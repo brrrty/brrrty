@@ -117,6 +117,28 @@ function configRecorder() {
     if (options && options.immediate) return runPlugin(fn, options);
     queue.push({ fn, options });
   };
+  // 11ty's `getFilter(name)`: the filter a config added (the last of that name), else
+  // 11ty's own `slugify` (`@sindresorhus/slugify` with `decamelize: false`, as `@11ty/eleventy`
+  // resolves it); undefined for any other name, as 11ty returns for an unknown filter.
+  let builtInSlugify;
+  methods.getFilter = (name) => {
+    for (let i = functions.length - 1; i >= 0; i--) {
+      if (functions[i].kind === "filter" && functions[i].name === String(name)) return functions[i].fn;
+    }
+    if (name !== "slugify") return undefined;
+    if (builtInSlugify === undefined) {
+      let sluggish;
+      try {
+        const eleventyDir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+        const loaded = createRequire(path.join(eleventyDir, "brrrty-resolve.js"))("@sindresorhus/slugify");
+        sluggish = loaded && loaded.default ? loaded.default : loaded;
+      } catch {
+        sluggish = null;
+      }
+      builtInSlugify = typeof sluggish === "function" ? (str, options = {}) => sluggish("" + str, Object.assign({ decamelize: false }, options)) : null;
+    }
+    return builtInSlugify === null ? undefined : builtInSlugify;
+  };
   methods.addPassthroughCopy = function (input, options = {}) {
     if (typeof input === "string") {
       values.passthroughCopy.push({ input, output: true, options });

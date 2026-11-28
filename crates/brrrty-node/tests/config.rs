@@ -381,7 +381,10 @@ fn get_filter_returns_added_and_built_in_filters() {
             "node_modules/@11ty/eleventy/package.json",
             r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"./src/main.cjs"}"#,
         ),
-        ("node_modules/@11ty/eleventy/src/main.cjs", "module.exports = {};\n"),
+        (
+            "node_modules/@11ty/eleventy/src/main.cjs",
+            "module.exports = {};\n",
+        ),
         (
             "node_modules/@11ty/eleventy/node_modules/@sindresorhus/slugify/package.json",
             r#"{"name":"@sindresorhus/slugify","type":"module","exports":"./index.js"}"#,
