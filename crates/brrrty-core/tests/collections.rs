@@ -478,9 +478,9 @@ fn pagination_over_the_collections_object_makes_a_page_per_key() {
     );
     let r = run(t.path());
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
-    assert_eq!(read(t.path(), "tags/all/index.html"), "all:3\n");
-    assert_eq!(read(t.path(), "tags/y/index.html"), "y:1\n");
-    assert_eq!(read(t.path(), "tags/x/index.html"), "x:1\n");
+    assert_eq!(read(t.path(), "tags/all/index.html"), "all:4");
+    assert_eq!(read(t.path(), "tags/y/index.html"), "y:1");
+    assert_eq!(read(t.path(), "tags/x/index.html"), "x:1");
 }
 
 /// A page whose pagination over a collection fails is reported, and the

@@ -1405,15 +1405,6 @@ fn check_collection_target(
 ) -> Result<(), Problem> {
     let key = spec.key();
     let fail = |p: Problem| pagination_problem(p, from.clone(), line, shown);
-    if membership.pagination.as_deref() == Some("[keys]") {
-        return Err(fail(
-            Problem::error(
-                codes::PAGINATION_UNSUPPORTED,
-                "pagination over the whole `collections` object isn't supported yet",
-            )
-            .with_help("Paginate one collection, like `collections.posts`."),
-        ));
-    }
     if membership.pagination.is_none() {
         return Err(fail(
             Problem::error(
