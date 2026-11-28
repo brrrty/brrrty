@@ -976,3 +976,30 @@ fn front_matter_excerpt_sets_alias_and_strips_separator() {
     let idx = std::fs::read_to_string(dir.path().join("_site/index.html")).unwrap();
     assert_eq!(idx, "[Intro text\n]\n");
 }
+
+/// 11ty's TemplateLayout is a TemplateContent: a layout's separator line leaves its body
+/// too, and its own excerpt is layout data, so a page without one sees the layout's.
+#[test]
+fn front_matter_excerpt_applies_to_layouts() {
+    let dir = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_front_matter_excerpt(#{});\n",
+        ),
+        (
+            "src/_includes/base.njk",
+            "---\nx: 1\n---\nlayout pre\n---\n[{{ page.excerpt }}]{{ content | safe }}",
+        ),
+        (
+            "src/l.md",
+            "---\nlayout: base.njk\n---\nL intro\n---\nL body\n",
+        ),
+        ("src/m.md", "---\nlayout: base.njk\n---\nno separator\n"),
+    ]);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let l = std::fs::read_to_string(dir.path().join("_site/l/index.html")).unwrap();
+    assert_eq!(l, "layout pre\n[L intro\n]<p>L intro\nL body</p>\n");
+    let m = std::fs::read_to_string(dir.path().join("_site/m/index.html")).unwrap();
+    assert_eq!(m, "layout pre\n[layout pre\n]<p>no separator</p>\n");
+}
