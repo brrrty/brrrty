@@ -217,6 +217,8 @@ pub struct SiteConfig {
     pub input_path_to_url: bool,
     /// `add_plugin("render")`: 11ty's `RenderPlugin`.
     pub render_plugin: bool,
+    /// `set_front_matter_excerpt(...)`: the last call's options.
+    pub front_matter_excerpt: Option<brrrty_core::FrontMatterExcerpt>,
     /// `add_layout_alias` aliases: a layout name and the file it stands for.
     pub layout_aliases: indexmap::IndexMap<String, String>,
     /// Renderer rules `amend_library("md", ...)` set on 11ty's library.
@@ -260,6 +262,7 @@ impl SiteConfig {
             layouts: self.dir.layouts.clone(),
             data_folder: self.dir.data.clone(),
             layout_aliases: self.layout_aliases.clone(),
+            front_matter_excerpt: self.front_matter_excerpt.clone(),
             template_engines: self.template_engines,
             template_formats: self.template_formats.clone(),
             template_formats_set: self.template_formats_set,
@@ -527,6 +530,7 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         input_path_to_url: state.input_path_to_url,
         render_plugin: state.render_plugin,
         layout_aliases: state.layout_aliases,
+        front_matter_excerpt: state.front_matter_excerpt,
         reads,
         late_problems,
         unported: None,

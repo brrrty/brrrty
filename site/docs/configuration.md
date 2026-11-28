@@ -44,6 +44,7 @@ Nothing runs until the whole script has. An error in the script stops the build 
 | `config.add_random_filter(name, fn)` | `addFilter`, for a filter that uses `Math.random`. Inside it, `random()` stands in for `Math.random()`. Pages that use it build, each with a note that its output differs from build to build, as it does in 11ty. See [Random filters](#random-filters). |
 | `config.add_nondeterministic_filter(name)` | Stands in for a filter that uses `Math.random` in your JavaScript config, without porting it: pages that use it are refused. `add_random_filter` ports it instead. |
 | `config.add_collection(name, fn)` | `addCollection`. Adds a collection. |
+| `config.set_front_matter_excerpt(#{ separator, alias })` | `setFrontMatterParsingOptions({ excerpt: true, excerpt_separator, excerpt_alias })`. The text before the separator in a page is its data under `alias` (default `page.excerpt`), and the separator leaves the page's content. Not applied to layouts. |
 | `config.add_layout_alias(name, file)` | `addLayoutAlias`. `layout: name` uses `file`, relative to the layouts folder. |
 | `config.set_template_formats(list)` | `setTemplateFormats`. Replaces the list of formats to build. It wins over the returned `templateFormats`. |
 | `config.add_template_formats(list)` | `addTemplateFormats`. Adds formats to the list (the default one, if none was set). |

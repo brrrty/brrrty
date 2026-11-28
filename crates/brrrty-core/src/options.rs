@@ -26,6 +26,16 @@ pub struct BuildOptions {
     pub js: JsOptions,
 }
 
+/// gray-matter's excerpt option as `setFrontMatterParsingOptions` sets it: the text before
+/// the separator is page data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrontMatterExcerpt {
+    /// `excerpt_separator`; `None` is gray-matter's `---`.
+    pub separator: Option<String>,
+    /// `excerpt_alias`, a lodash path (`a.b` sets `b` inside `a`); `None` is `page.excerpt`.
+    pub alias: Option<String>,
+}
+
 /// Whether a site's JavaScript data files run (`config.set_js_data`,
 /// `--js-data`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -189,6 +199,8 @@ pub struct ConfigOptions {
     pub input_path_to_url: bool,
     /// `addPlugin(RenderPlugin)`: the `renderTemplate`, `renderFile` and `renderContent` tags and filter.
     pub render_plugin: bool,
+    /// `setFrontMatterParsingOptions` with `excerpt` on, when the config set it.
+    pub front_matter_excerpt: Option<FrontMatterExcerpt>,
     /// `dir.includes`, relative to the input folder; `None` is `_includes`.
     pub includes: Option<String>,
     /// `dir.layouts`, relative to the input folder; `None` is the includes folder.
