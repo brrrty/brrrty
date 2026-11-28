@@ -357,3 +357,50 @@ module.exports = (c) => {
         .collect();
     assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
 }
+
+/// `eleventyConfig.getFilter(name)` returns the filter a config added, and 11ty's own
+/// `slugify` (the one `@11ty/eleventy` resolves), so a plugin that calls it while it
+/// loads (eleventy-plugin-rss's feed plugin) doesn't throw "slugifyFilter is not a function".
+#[test]
+fn get_filter_returns_added_and_built_in_filters() {
+    let Some(node) = node() else { return };
+    let cfg = r#"module.exports = function (c) {
+  c.addFilter("shout", (s) => String(s).toUpperCase());
+  c.addPlugin(function plugin(config) {
+    const slugify = config.getFilter("slugify");
+    config.addGlobalData("slug", slugify("Hello World"));
+    config.addGlobalData("shout", config.getFilter("shout")("hi"));
+    config.addGlobalData("none", config.getFilter("nope") === undefined);
+  });
+  return {};
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", cfg),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"./src/main.cjs"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/main.cjs",
+            "module.exports = {};\n",
+        ),
+        (
+            "node_modules/@11ty/eleventy/node_modules/@sindresorhus/slugify/package.json",
+            r#"{"name":"@sindresorhus/slugify","type":"module","exports":"./index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/node_modules/@sindresorhus/slugify/index.js",
+            "export default (s, o) => String(s).toLowerCase().replace(/\\W+/g, \"-\") + (o && o.decamelize === false ? \"\" : \"!\");\n",
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let data = get(get(&d.value, "values"), "globalData");
+    assert_eq!(get(data, "slug"), &s("hello-world"));
+    assert_eq!(get(data, "shout"), &s("HI"));
+    assert_eq!(get(data, "none"), &Value::Bool(true));
+}
