@@ -948,3 +948,31 @@ fn includes_and_layouts_leading_back_into_the_input_are_not_pages() {
     assert!(!dir.path().join("_site/_layouts").exists(), "{s}");
     assert!(dir.path().join("_site/index.html").exists(), "{s}");
 }
+
+/// gray-matter's excerpts through `setFrontMatterParsingOptions`: the text before the
+/// separator is `data.<alias>` (untrimmed), and the page's content loses the separator
+/// and the line break after it (11ty's TemplateContent).
+#[test]
+fn front_matter_excerpt_sets_alias_and_strips_separator() {
+    let dir = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_front_matter_excerpt(#{ separator: \"<!-- excerpt -->\", alias: \"excerpt\" });\n",
+        ),
+        (
+            "src/a.md",
+            "---\ntitle: A\n---\nIntro text\n<!-- excerpt -->\nBody\n",
+        ),
+        ("src/b.md", "---\ntitle: B\n---\nNo separator here\n"),
+        (
+            "src/index.njk",
+            "{% for i in collections.all %}{% if i.data.excerpt %}[{{ i.data.excerpt }}]{% endif %}{% endfor %}\n",
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let a = std::fs::read_to_string(dir.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>Intro text\nBody</p>\n");
+    let idx = std::fs::read_to_string(dir.path().join("_site/index.html")).unwrap();
+    assert_eq!(idx, "[Intro text\n]\n");
+}
