@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.29 - 2026-11-28
+
+- `setFrontMatterParsingOptions` excerpts are now supported as `config.set_front_matter_excerpt(#{ separator, alias })`. The text before the separator (default `---`) is set under the alias (default `page.excerpt`), and when the content starts with it the separator line leaves the content, as in 11ty. A page's own `excerpt_separator` front matter is used to find it. Layouts get the same, and a layout's excerpt is layout data, so a page without its own sees the layout's. `brrrty init` ports `setFrontMatterParsingOptions({ excerpt: true, ... })` with string `excerpt_separator` and `excerpt_alias`. Before this, `init` left a TODO.
+- With `set_js_config("node")`, `eleventyConfig.getFilter` now returns filters added with `addFilter` and 11ty's built-in `slugify`. Before this, a plugin that called it (for example `@11ty/eleventy-plugin-rss`'s feed plugin) threw `slugifyFilter is not a function` and the config failed to load.
+
 ## 0.1.28 - 2026-11-28
 
 - With `set_js_config("node")`, plugins added with `addPlugin` can now read `eleventyConfig.dir` and `eleventyConfig.directories` while they run, as in 11ty. `dir` is the defaults merged with the config's returned and exported `dir`. `directories` gives normalized `./x/` paths with the set-directory calls applied too, and `directories.layouts` stays `undefined` unless a layouts dir is set. Before this, a plugin that read `eleventyConfig.dir.output` (for example) threw `Cannot read properties of undefined`, and the config failed to load.
