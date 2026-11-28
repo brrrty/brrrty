@@ -238,6 +238,8 @@ struct Shared<'a> {
     langs: &'a Langs<'a>,
     /// `markdownTemplateEngine` and `htmlTemplateEngine`.
     template_engines: TemplateEngines,
+    /// `setFrontMatterParsingOptions` with an excerpt.
+    excerpt: Option<&'a crate::options::FrontMatterExcerpt>,
     input: &'a Path,
     input_rel: &'a Path,
     layouts: &'a Layouts<'a>,
@@ -943,6 +945,13 @@ fn load_page_inner(
         Some(t) => (t.data.clone(), ""),
         None => split_front_matter(&text).map_err(|p| p.with_path(&shown))?,
     };
+    // The line the body starts on is the source's, before an excerpt separator leaves it.
+    let source_body_line = body_line(&text, body);
+    let excerpted = match (shared.excerpt, js, feed) {
+        (Some(opts), None, None) => crate::frontmatter::apply_excerpt(&mut front, body, opts),
+        _ => None,
+    };
+    let body = excerpted.as_deref().unwrap_or(body);
     if let Some(f) = feed {
         // `Object.assign(frontMatterData, virtualTemplateData)`.
         for (k, v) in &f.data {
@@ -1231,7 +1240,7 @@ fn load_page_inner(
         shown: shown.clone(),
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
-        body_line: body_line(&text, body),
+        body_line: source_body_line,
         engines,
         layouts,
         withheld,
@@ -2625,6 +2634,7 @@ fn build_once(
         opts.config.layout_aliases.clone(),
         opts.config.layout_extensions(),
     );
+    layouts.set_excerpt(opts.config.front_matter_excerpt.clone());
     let data_dir = input_rel.join(opts.config.data_dir());
     let (globals, output_shown) = globals(opts, &root, &input_rel);
     // 11ty sets the config's `addGlobalData` values, adds its `eleventy`
@@ -2916,6 +2926,7 @@ fn build_once(
     let shared = Shared {
         langs: &langs,
         template_engines,
+        excerpt: opts.config.front_matter_excerpt.as_ref(),
         input: &input,
         input_rel: &input_rel,
         layouts: &layouts,

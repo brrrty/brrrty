@@ -105,6 +105,8 @@ pub struct State {
     pub js_data: Option<(brrrty_core::JsData, Option<usize>)>,
     /// `set_js_config(...)`: the last call's mode and line.
     pub js_config: Option<(brrrty_core::JsData, Option<usize>)>,
+    /// `set_front_matter_excerpt(...)`: the last call's options.
+    pub front_matter_excerpt: Option<brrrty_core::FrontMatterExcerpt>,
     /// `set_order_check(...)`: the last call's answer.
     pub order_check: Option<bool>,
 }
@@ -429,6 +431,42 @@ pub fn engine_for(
         "set_order_check",
         |ctx: rhai::NativeCallContext, c: &mut Config, on: bool| {
             open(&c.0, "config.set_order_check", ctx.call_position()).order_check = Some(on);
+        },
+    );
+    // 11ty's `setFrontMatterParsingOptions({ excerpt: true, excerpt_separator, excerpt_alias })`.
+    e.register_fn(
+        "set_front_matter_excerpt",
+        |ctx: rhai::NativeCallContext,
+         c: &mut Config,
+         options: Map|
+         -> Result<(), Box<EvalAltResult>> {
+            let pos = ctx.call_position();
+            let mut out = brrrty_core::FrontMatterExcerpt::default();
+            for (key, value) in options {
+                let slot = match key.as_str() {
+                    "separator" => &mut out.separator,
+                    "alias" => &mut out.alias,
+                    other => {
+                        return Err(invalid(
+                            format!(
+                                "config.set_front_matter_excerpt: unknown option `{other}` (use `separator` and `alias`)"
+                            ),
+                            pos,
+                        ));
+                    }
+                };
+                match value.into_string() {
+                    Ok(s) => *slot = Some(s),
+                    Err(_) => {
+                        return Err(invalid(
+                            format!("config.set_front_matter_excerpt: `{key}` must be a string"),
+                            pos,
+                        ));
+                    }
+                }
+            }
+            open(&c.0, "config.set_front_matter_excerpt", pos).front_matter_excerpt = Some(out);
+            Ok(())
         },
     );
     // 11ty's `addLayoutAlias`: `layout: from` names the layout file `to`,

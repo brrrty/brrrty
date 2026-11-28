@@ -5,6 +5,7 @@ use std::sync::Arc;
 use brrrty_js::Value;
 use indexmap::IndexMap;
 
+use crate::options::FrontMatterExcerpt;
 use crate::problem::{Problem, codes};
 
 /// Page, layout and data-file data: a JavaScript object's own properties, in insertion order.
@@ -41,6 +42,33 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
     )
     .at(1, 1)
     .with_help("add a line containing only `---` after the front matter"))
+}
+
+/// gray-matter's excerpt, as 11ty applies it (`TemplateContent`): the text of `body` before
+/// the separator is set as data under the alias, and the separator and the line break after
+/// it leave the body. Returns the new body when it changed.
+pub fn apply_excerpt(data: &mut Data, body: &str, opts: &FrontMatterExcerpt) -> Option<String> {
+    // gray-matter lets the page's own `excerpt_separator` win for finding the excerpt, but
+    // 11ty strips only the configured one.
+    let configured = opts.separator.as_deref().unwrap_or("---");
+    let found = match data.get("excerpt_separator") {
+        Some(Value::String(s)) if !s.is_empty() => s.to_string(),
+        _ => configured.to_string(),
+    };
+    let idx = body.find(&found)?;
+    let excerpt = &body[..idx];
+    if excerpt.is_empty() {
+        return None;
+    }
+    let alias = opts.alias.as_deref().unwrap_or("page.excerpt");
+    let path: Vec<String> = alias.split('.').map(str::to_string).collect();
+    let _ = crate::data::set_path(data, &path, Value::String(excerpt.into()));
+    let marker = format!("{excerpt}{configured}");
+    let rest = body.strip_prefix(&marker)?;
+    Some(match rest.strip_prefix('\n') {
+        Some(after) => format!("{}\n{after}", excerpt.trim()),
+        None => format!("{excerpt}{rest}"),
+    })
 }
 
 /// Returns the next line (without its line ending) and the text after it.

@@ -3396,6 +3396,57 @@ impl<'o, 'l> Reader<'o, 'l> {
                     }
                 }
             }
+            "setFrontMatterParsingOptions" => {
+                let lit = if args.len() == 1 {
+                    self.lit(scope, args[0])
+                } else {
+                    None
+                };
+                // Only gray-matter's excerpt options, with excerpt on, are ported.
+                let ported = match lit {
+                    Some(Lit::Object(pairs)) => {
+                        let mut on = false;
+                        let mut sep = None;
+                        let mut alias = None;
+                        let mut ok = true;
+                        for (k, v) in pairs {
+                            match (k.as_str(), v) {
+                                ("excerpt", Lit::Bool(b)) => on = b,
+                                ("excerpt_separator", Lit::Str(s)) => sep = Some(s),
+                                ("excerpt_alias", Lit::Str(s)) => alias = Some(s),
+                                _ => ok = false,
+                            }
+                        }
+                        (ok && on).then_some((sep, alias))
+                    }
+                    _ => None,
+                };
+                match ported {
+                    Some((sep, alias)) => {
+                        let mut fields = Vec::new();
+                        if let Some(s) = sep {
+                            fields.push(format!("separator: {}", js::rhai_string(&s)));
+                        }
+                        if let Some(a) = alias {
+                            fields.push(format!("alias: {}", js::rhai_string(&a)));
+                        }
+                        self.out.items.push(Item::Rhai(format!(
+                            "config.set_front_matter_excerpt(#{{ {} }});",
+                            fields.join(", ")
+                        )));
+                        true
+                    }
+                    None => {
+                        self.todo(
+                            a,
+                            b,
+                            "port this to config.set_front_matter_excerpt (only `excerpt: true` with `excerpt_separator` and `excerpt_alias` strings is supported)",
+                            format!("{DOCS}#the-config-object"),
+                        );
+                        false
+                    }
+                }
+            }
             "addLayoutAlias" => {
                 let from = args.first().and_then(|&r| self.lit(scope, r));
                 let to = args.get(1).and_then(|&r| self.lit(scope, r));
@@ -4676,6 +4727,20 @@ module.exports = function (eleventyConfig) {
             .filter_map(|l| l.strip_prefix("// TODO(brrrty): "))
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn front_matter_excerpt_options_are_ported() {
+        let src = "module.exports = function (c) {\n  c.setFrontMatterParsingOptions({ excerpt: true, excerpt_separator: \"<!-- excerpt -->\", excerpt_alias: 'excerpt' });\n  c.setFrontMatterParsingOptions({ language: 'toml' });\n};\n";
+        let p = port(src, "eleventy.config.js");
+        assert!(
+            p.text.contains(
+                "config.set_front_matter_excerpt(#{ separator: \"<!-- excerpt -->\", alias: \"excerpt\" });"
+            ),
+            "{}",
+            p.text
+        );
+        assert_eq!(p.text.matches("TODO(brrrty)").count(), 1, "{}", p.text);
     }
 
     #[test]

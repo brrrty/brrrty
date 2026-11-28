@@ -99,6 +99,8 @@ pub(crate) struct Layouts<'a> {
     /// The extensions tried after a bare layout name, in `templateFormats` order.
     extensions: Vec<String>,
     cache: Mutex<HashMap<PathBuf, Result<Arc<LayoutFile>, Failure>>>,
+    /// `setFrontMatterParsingOptions` with an excerpt: layouts get it too.
+    excerpt: Option<crate::options::FrontMatterExcerpt>,
     /// JavaScript layouts loaded in Node, by canonical path: the instance
     /// and its data, or why it can't be used. `None` when JavaScript
     /// doesn't run.
@@ -137,8 +139,14 @@ impl<'a> Layouts<'a> {
             aliases,
             extensions,
             cache: Mutex::new(HashMap::new()),
+            excerpt: None,
             js: None,
         }
+    }
+
+    /// Applies the front matter excerpt option to layouts.
+    pub fn set_excerpt(&mut self, excerpt: Option<crate::options::FrontMatterExcerpt>) {
+        self.excerpt = excerpt;
     }
 
     /// Every JavaScript layout file in the layouts folder (`.11ty.js`,
@@ -440,9 +448,14 @@ impl<'a> Layouts<'a> {
                     )
                 })
             })?;
-        let (data, body) =
+        let (mut data, body) =
             split_front_matter(&text).map_err(|p| Failure::File(p.with_path(&shown)))?;
         let body_line = body_line(&text, body);
+        let excerpted = self
+            .excerpt
+            .as_ref()
+            .and_then(|opts| crate::frontmatter::apply_excerpt(&mut data, body, opts));
+        let body = excerpted.as_deref().unwrap_or(body);
         // A layout that doesn't parse still has its data: it only refuses
         // writing its pages.
         let compile = |lang: Lang| {
