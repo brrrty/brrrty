@@ -2634,6 +2634,7 @@ fn build_once(
         opts.config.layout_aliases.clone(),
         opts.config.layout_extensions(),
     );
+    layouts.set_excerpt(opts.config.front_matter_excerpt.clone());
     let data_dir = input_rel.join(opts.config.data_dir());
     let (globals, output_shown) = globals(opts, &root, &input_rel);
     // 11ty sets the config's `addGlobalData` values, adds its `eleventy`
