@@ -633,7 +633,7 @@ fn a_javascript_read_of_collections_under_a_gap_is_refused() {
         // Refused by Brrrty, so the collections would lack its page.
         (
             "src/pk.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n---\nx",
+            "---\npagination:\n  data: collections[tagvar]\n  size: 1\n---\nx",
         ),
         (
             "src/read.11ty.js",
