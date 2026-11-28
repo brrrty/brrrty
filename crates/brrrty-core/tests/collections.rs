@@ -466,20 +466,21 @@ fn a_circular_pagination_reference_is_an_error() {
     assert_eq!(read(t.path(), "a/index.html"), "<p>a</p>\n");
 }
 
-/// Paginating the whole `collections` object isn't supported yet.
+/// Paginating the whole `collections` object makes a page per key.
 #[test]
-fn pagination_over_the_collections_object_is_refused() {
+fn pagination_over_the_collections_object_makes_a_page_per_key() {
     let t = site("x");
+    write(t.path(), "src/c.liquid", "---\ntags: [y]\n---\nc");
     write(
         t.path(),
-        "src/all.liquid",
-        "---\npagination:\n  data: collections\n  size: 1\n---\nx",
+        "src/tags.liquid",
+        "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}:{{ collections[tag] | size }}",
     );
     let r = run(t.path());
-    let errs = errors(&r);
-    assert_eq!(errs.len(), 1, "{:#?}", r.problems);
-    assert_eq!(errs[0].code, codes::PAGINATION_UNSUPPORTED);
-    assert!(errs[0].message.contains("whole `collections` object"));
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "tags/all/index.html"), "all:3\n");
+    assert_eq!(read(t.path(), "tags/y/index.html"), "y:1\n");
+    assert_eq!(read(t.path(), "tags/x/index.html"), "x:1\n");
 }
 
 /// A page whose pagination over a collection fails is reported, and the
