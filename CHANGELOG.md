@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.28 - 2026-11-28
+
+- With `set_js_config("node")`, plugins added with `addPlugin` can now read `eleventyConfig.dir` and `eleventyConfig.directories` while they run, as in 11ty. `dir` is the defaults merged with the config's returned and exported `dir`. `directories` gives normalized `./x/` paths with the set-directory calls applied too, and `directories.layouts` stays `undefined` unless a layouts dir is set. Before this, a plugin that read `eleventyConfig.dir.output` (for example) threw `Cannot read properties of undefined`, and the config failed to load.
+
 ## 0.1.27 - 2026-11-28
 
 - 11ty's built-in `RenderPlugin` is now supported as `config.add_plugin("render")`. It adds the paired `renderTemplate` tag, the `renderFile` shortcode and the `renderContent` filter in Liquid and Nunjucks. The nested template sees only the data it is given, plus the caller's `page` and `eleventy`, as in 11ty. `brrrty init` ports `addPlugin(RenderPlugin)` with no options, and a JS config's own `RenderPlugin` runs natively. Before this, `init` left a TODO and the site built no pages. Plugin options (`tagName`, `tagNameFile`, `filterName`, `accessGlobalData`) are refused by name. `this.renderTemplate` in `.11ty.js` templates and `renderFile` of a `.11ty.js` file are not supported yet.
