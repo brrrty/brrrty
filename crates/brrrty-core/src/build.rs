@@ -3676,6 +3676,7 @@ fn build_once(
                     return Err(Refused::Page(problem, None));
                 }
             };
+            let split_urls = steps.contains(&PosthtmlStep::Urls);
             for step in steps {
                 let pass: Result<String, String> = match step {
                     PosthtmlStep::Node(picked) => {
@@ -3689,20 +3690,23 @@ fn build_once(
                             None => Ok(html.clone()),
                         }
                     }
-                    PosthtmlStep::Native if native => {
+                    PosthtmlStep::Native | PosthtmlStep::Urls if native => {
+                        let plugins = !matches!(step, PosthtmlStep::Urls);
+                        // Split around Node plugins, the URL callbacks have a step of their own.
+                        let urls = !plugins || !split_urls;
                         let input_path = match p.data.get("page").map(|pg| pg.get("inputPath")) {
                             Some(Value::String(u)) => u.to_string(),
                             _ => String::new(),
                         };
                         crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
-                            if bundles.is_some() {
+                            if plugins && bundles.is_some() {
                                 crate::plugins::bundle::prune_tree(&mut tree);
                             }
-                            if opts.config.id_attribute {
+                            if plugins && opts.config.id_attribute {
                                 crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
                             }
                             // The URL callbacks run after the posthtml plugins.
-                            if let Some(map) = content_map {
+                            if let Some(map) = content_map.filter(|_| urls) {
                                 crate::plugins::input_path_to_url::apply(
                                     &mut tree,
                                     map,
@@ -4710,9 +4714,6 @@ fn posthtml_steps(
     }
     let split = mine.iter().take_while(|i| before(**i)).count();
     let after = mine.split_off(split);
-    if urls && !after.is_empty() {
-        return Err("a posthtml plugin from the JS config would run between 11ty's heading ids or bundle pruning and its link rewriting, and Brrrty can't split that pass".to_string());
-    }
     let mut steps = Vec::new();
     if !mine.is_empty() {
         steps.push(PosthtmlStep::Node(mine));
@@ -4720,6 +4721,10 @@ fn posthtml_steps(
     steps.push(PosthtmlStep::Native);
     if !after.is_empty() {
         steps.push(PosthtmlStep::Node(after));
+        // The URL callbacks run after every plugin: a pass of their own.
+        if urls {
+            steps.push(PosthtmlStep::Urls);
+        }
     }
     Ok(steps)
 }
