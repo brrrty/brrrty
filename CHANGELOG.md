@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.43 - 2026-11-29
+
+- `addBundle` options from the JS config: `toFileDirectory` with `{% getBundleFileUrl "css" %}` (Nunjucks and Liquid) writes the bundle to `<toFileDirectory>/<hash>.<ext>` under the output folder and prints its URL, with the hash 11ty uses (the first 10 characters of the base64url SHA-256). No code means no file and an empty URL. `brrrty serve` puts these files in the output folder too. `bundleHtmlContentFromSelector` moves the content of matching elements (`tag`, `tag[attr]`, `tag[attr=value]`, comma-separated) into the bundle and swaps it in after the transforms, as 11ty's delayed stage does. `eleventy:ignore` elements are left in place. `outputFileExtension` and `hoist` are read too. A `toFileDirectory` with a leading slash, an unreadable selector and other options are refused by name. Before this, any `addBundle` call with options refused every page.
+
 ## 0.1.42 - 2026-11-29
 
 - With `set_js_config("node")`, `eleventyConfig.addPreprocessor(name, extensions, fn)` now runs in Node, as 11ty's `Template.runPreprocessors` does: each preprocessor whose extensions match the page (`"*"` is all) is called with `this.inputPath` and `(data, content)` before the page renders, with `data.page` holding the keys 11ty has set by then (`inputPath`, `fileSlug`, `filePathStem`, `outputFileExtension`, `templateSyntax`, `date`). Returning `false` skips the page (it isn't written and isn't in any collection), returning a string replaces its content, and changes to `data` such as `data.title` stay. `ELEVENTY_RUN_MODE` is `build` or `serve` as in 11ty. A preprocessor that throws refuses its page, naming it. One that changes `layout`, `templateEngineOverride` or `page` on a page it keeps, or runs on a JavaScript template, is refused. Before this, any `addPreprocessor` call refused every page.
