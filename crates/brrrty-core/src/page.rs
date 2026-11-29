@@ -247,6 +247,31 @@ mod tests {
         );
     }
 
+    /// ISO 8601 basic offsets (`-0500`, `+02`) are valid for luxon's `fromISO`.
+    #[test]
+    fn iso_basic_offsets() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let got = |s: &str| {
+            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch).map(|d| d.to_rfc3339())
+        };
+        assert_eq!(
+            got("2026-09-02T21:00:00-0500").unwrap(),
+            "2026-09-03T02:00:00+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00.5+0200").unwrap(),
+            "2026-09-02T19:00:00.500+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00+02").unwrap(),
+            "2026-09-02T19:00:00+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00-0500x").unwrap_err().code,
+            codes::DATE_INVALID
+        );
+    }
+
     #[test]
     fn rfc3339_and_invalid_dates() {
         let epoch = SystemTime::UNIX_EPOCH;
