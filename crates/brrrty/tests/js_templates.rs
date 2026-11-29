@@ -1488,6 +1488,58 @@ fn a_detached_config_filter_that_reads_this_page_in_a_layout_is_refused() {
 }
 
 #[test]
+fn a_detached_config_filter_that_sets_this_page_leaves_the_layouts_page_alone() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('f', function (s) { this.page = { url: '/x/' }; return s; }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/_includes/l.11ty.js",
+            "module.exports = function (d) { const { f } = this; f(d.content); return this.page.url; };\n",
+        ),
+        ("src/one.md", "---\nlayout: l.11ty.js\n---\nhi"),
+        ("src/two.md", "---\nlayout: l.11ty.js\n---\nyo"),
+    ]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("reads `this.page` in a JavaScript layout"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/one/index.html").exists(), "{out}");
+}
+
+#[test]
+fn a_detached_config_filter_that_sets_this_page_builds_when_the_layout_ignores_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('f', function (s) { this.page = { url: '/x/' }; return String(s).toUpperCase(); }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/_includes/l.11ty.js",
+            "module.exports = function (d) { const { f } = this; return f(d.content); };\n",
+        ),
+        ("src/one.md", "---\nlayout: l.11ty.js\n---\nhi"),
+        ("src/two.md", "---\nlayout: l.11ty.js\n---\nyo"),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "one/index.html"), "<P>HI</P>\n");
+    assert_eq!(read(t.path(), "two/index.html"), "<P>YO</P>\n");
+}
+
+#[test]
 fn a_filter_called_with_a_null_page_gets_the_templates_page() {
     if !has_node() {
         return;
