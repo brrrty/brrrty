@@ -1544,6 +1544,75 @@ fn adding_the_syntaxhighlight_package_twice_is_not_a_config_error() {
     );
 }
 
+/// What `brrrty init` writes (a Rhai `add_plugin`) and the JS config's own `addPlugin` of the
+/// same package describe one call: the JS one, as 11ty reads it, is the one that counts.
+#[test]
+fn a_rhai_add_plugin_of_syntaxhighlight_and_the_js_one_are_not_a_config_error() {
+    if !has_node() {
+        return;
+    }
+    let md = "```js\nlet a = 1;\n```\n";
+    let stub =
+        hl_stub("module.exports = function () { throw new Error('the package ran as JS'); };\n");
+    let build = |rhai: &str, js: &str| {
+        let mut files: Vec<(&str, &str)> = vec![
+            ("brrrty.config.rhai", rhai),
+            ("eleventy.config.js", js),
+            ("a.md", md),
+        ];
+        for (p, b) in &stub {
+            files.push((p, b));
+        }
+        let t = site(&files);
+        let o = run(t.path(), "build", &[]);
+        let s = text(&o);
+        assert!(o.status.success(), "{s}");
+        assert!(!s.contains("called twice"), "{s}");
+        fs::read_to_string(t.path().join("_site/a/index.html")).expect(&s)
+    };
+    let js = "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl); };\n";
+    let both = build(
+        "config.set_js_config(\"node\");\nconfig.add_plugin(\"syntaxhighlight\", #{ pre_attributes: object(#{ tabindex: 0 }) });\n",
+        js,
+    );
+    let only_js = build("config.set_js_config(\"node\");\n", js);
+    assert!(both.contains("language-js"), "{both}");
+    assert_eq!(both, only_js);
+}
+
+#[test]
+fn a_rhai_add_plugin_of_the_rss_feed_and_the_js_one_are_not_a_config_error() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {FEED_OPTIONS}); }};\n"
+        ),
+    ));
+    files.push((
+        "p.md".into(),
+        "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\nbody".into(),
+    ));
+    files.push((
+        "brrrty.config.rhai".into(),
+        "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n".into(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("Virtual template conflict"), "{s}");
+    assert!(t.path().join("_site/feed.xml").is_file(), "{s}");
+}
+
 #[test]
 fn the_untested_rss_filters_warning_does_not_mention_virtual_templates() {
     if !has_node() {
