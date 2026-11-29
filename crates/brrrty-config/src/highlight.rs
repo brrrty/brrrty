@@ -136,3 +136,20 @@ pub fn syntax_highlight(options: Option<&Map>) -> Result<SyntaxHighlight, String
     }
     SyntaxHighlight::new(o)
 }
+
+/// Read the options of an `addPlugin(syntaxhighlight, options)` call in the 11ty config, under
+/// 11ty's own names (`lineSeparator`, ...).
+pub fn syntax_highlight_js(options: &Value) -> Result<SyntaxHighlight, String> {
+    let Value::Object(given) = options else {
+        return Err("addPlugin(syntaxhighlight, ...): the options must be an object".into());
+    };
+    let mut map = Map::new();
+    for (k, v) in given.iter() {
+        let key = OPTIONS
+            .iter()
+            .find(|(_, js)| js == k)
+            .map_or(k.as_str(), |(rhai, _)| rhai);
+        map.insert(key.into(), crate::convert::to_dynamic(v));
+    }
+    syntax_highlight(Some(&map))
+}

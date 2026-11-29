@@ -134,6 +134,8 @@ mod markdown_rules;
 pub mod markers;
 mod object;
 mod plugins;
+pub use highlight::syntax_highlight_js;
+pub use plugins::feed_js;
 pub mod rss_version;
 use brrrty_jsregex::matcher as regex;
 // Public for `tests/sort_probes.rs`, which checks it against V8 call by call.

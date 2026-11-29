@@ -182,6 +182,72 @@ pub fn apply(
         }
     }
 
+    // `addPlugin` of a package Brrrty has a native version of, at a version it is byte-identical
+    // for (the worker decides): the options are read the way the Rhai call's are.
+    if let Some(Value::Array(a)) = val("nativePackages") {
+        for p in a.iter() {
+            let name = text(get(p, "name")).unwrap_or_default();
+            let opts = get(p, "options").cloned().unwrap_or(Value::Undefined);
+            let opts = if matches!(opts, Value::Undefined | Value::Null) {
+                Value::Object(Default::default())
+            } else {
+                opts
+            };
+            let bad = |why: String| vec![problem(why, Some(&shown), None)];
+            match (name.as_str(), text(get(p, "kind")).as_deref()) {
+                ("rss", Some("feed")) => {
+                    let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
+                    if config.feeds.iter().any(|f| f.input_path == feed.input_path) {
+                        return Err(bad(format!(
+                            "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {} (11ty's error; give one feed another `inputPath`, or another `metadata.title` or `type`)",
+                            feed.input_path
+                        )));
+                    }
+                    config.feeds.push(feed);
+                }
+                ("rss", _) => config.rss_filters = true,
+                ("syntaxhighlight", _) => {
+                    if config.syntax_highlight.is_some() {
+                        return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
+                    }
+                    config.syntax_highlight =
+                        Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
+                }
+                _ => {}
+            }
+        }
+    }
+    // A package Brrrty's own version doesn't cover (an untested version, an option it doesn't
+    // read, a second call) runs as JS: say so.
+    if let Some(Value::Array(a)) = val("untestedPlugins") {
+        for p in a.iter() {
+            let name = text(get(p, "name")).unwrap_or_default();
+            let version = text(get(p, "version")).unwrap_or_default();
+            let tested = text(get(p, "tested")).unwrap_or_default();
+            let option = text(get(p, "option"));
+            let filters = text(get(p, "kind")).as_deref() == Some("filters");
+            let message = if let Some(o) = &option {
+                format!(
+                    "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
+                )
+            } else if matches!(get(p, "twice"), Some(Value::Bool(true))) {
+                format!(
+                    "{name} is added more than once, so the later call runs the plugin as JavaScript instead"
+                )
+            } else {
+                format!(
+                    "{name} is at version {version}, and Brrrty's own version of it is for {tested}, so the plugin runs as JavaScript instead"
+                )
+            };
+            let mut problem =
+                Problem::warning(codes::CONFIG_UNSUPPORTED, message).with_path(shown.clone());
+            if !filters {
+                problem = problem.with_help("its virtual templates and Markdown highlighter are not supported when it runs as JS, so pages that need them are refused");
+            }
+            config.problems.push(problem);
+        }
+    }
+
     if let Some(Value::Object(o)) = val("globalData") {
         for (k, x) in o.iter() {
             config

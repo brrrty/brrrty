@@ -137,7 +137,29 @@ pub fn feed(options: &Value) -> Result<FeedOptions, String> {
             }
         }
     }
-    let raw = Value::Object(Arc::new(js));
+    build_feed(Value::Object(Arc::new(js)), call)
+}
+
+/// Read the options of an `addPlugin(feedPlugin, options)` call in the 11ty config, under
+/// 11ty's own names.
+pub fn feed_js(options: &Value) -> Result<FeedOptions, String> {
+    let call = "addPlugin(feedPlugin, ...)";
+    let Value::Object(given) = options else {
+        return Err(format!("{call}: the options must be an object"));
+    };
+    for k in given.keys() {
+        if !OPTIONS.iter().any(|(_, js)| js == k) {
+            let known: Vec<String> = OPTIONS.iter().map(|(_, j)| format!("`{j}`")).collect();
+            return Err(format!(
+                "{call}: Brrrty doesn't support the option `{k}`; it supports {}",
+                known.join(", ")
+            ));
+        }
+    }
+    build_feed(options.clone(), call)
+}
+
+fn build_feed(raw: Value, call: &str) -> Result<FeedOptions, String> {
     // `options.metadata.title` names the template, before the defaults.
     let title = get(&get(&raw, "metadata"), "title");
     let suffix = if title.js_truthy() {
