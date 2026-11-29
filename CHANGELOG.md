@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.35 - 2026-11-29
+
+- Front matter dates with a basic ISO 8601 offset (`2026-09-02T21:00:00-0500`, `+0200`, `+02`) now parse, as they do in 11ty. Before this, such a page was refused with `date-invalid`.
+
 ## 0.1.34 - 2026-11-29
 
 - With `set_js_config("node")`, `addPlugin` of `@11ty/eleventy-plugin-rss` (`feedPlugin`, or the default export for the filters) at version 3, or `@11ty/eleventy-plugin-syntaxhighlight` at 5.0.x, now uses Brrrty's own version of the plugin, read from the options under 11ty's names. Before this, they ran as JavaScript: the feed's virtual template was reported unsupported and the Markdown highlighter was not applied. At any other version, with options Brrrty can't read as data (a function, `init`), with an option its own version doesn't read, or when syntaxhighlight is added a second time, the plugin still runs as JS. A `config-unsupported` warning then names the version, the option, or the repeated call.
