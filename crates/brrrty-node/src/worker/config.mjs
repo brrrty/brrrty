@@ -227,8 +227,15 @@ function configRecorder() {
   };
   // 11ty's bundle plugin: only `addBundle(name)`; options are recorded as unsupported.
   methods.addBundle = (name, options) => {
-    if (options && Object.keys(options).length > 0) return notedAt("addBundle (with options)");
+    if (options && Object.keys(options).length > 0) notedAt("addBundle (with options)");
     (values.bundles = values.bundles || []).push(String(name));
+  };
+  // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
+  // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).
+  methods.getBundleManagers = () => {
+    const out = {};
+    for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
+    return out;
   };
   methods.versionCheck = () => {};
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
