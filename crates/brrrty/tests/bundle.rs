@@ -88,7 +88,7 @@ fn bundle_options_are_refused_by_name() {
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
-            &config("eleventyConfig.addBundle(\"css\", { toFileDirectory: \"bundle\" });"),
+            &config("eleventyConfig.addBundle(\"css\", { shortcodeName: \"styles\" });"),
         ),
         ("package.json", "{}"),
         ("index.njk", "x"),
@@ -431,4 +431,85 @@ fn get_bundle_with_an_empty_bucket_reads_default() {
     }
     let t = css_site("{% css %}d{}{% endcss %}<style>{% getBundle \"css\", \"\" %}</style>");
     assert_eq!(built(&t), "<style>d{}</style>");
+}
+
+const FILE_CFG: &str = "eleventyConfig.addBundle(\"css\", { toFileDirectory: \"dist\" });";
+
+#[test]
+fn get_bundle_file_url_writes_a_hashed_file_in_to_file_directory() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(FILE_CFG);
+    let t = bundle_site(&[
+        ("eleventy.config.js", &cfg),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}<link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\">",
+        ),
+        (
+            "other.liquid",
+            "{% css %}a{color:red}{% endcss %}{% getBundleFileUrl \"css\" %}",
+        ),
+        ("empty.njk", "[{% getBundleFileUrl \"css\" %}]"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    // sha256 of the code, base64url, first 10 characters; named by the bundle.
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<link rel=\"stylesheet\" href=\"/dist/6hWWMOcF-m.css\">"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("other/index.html")).unwrap(),
+        "/dist/6hWWMOcF-m.css"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("dist/6hWWMOcF-m.css")).unwrap(),
+        "a{color:red}"
+    );
+    // No code, no file and no URL.
+    assert_eq!(fs::read_to_string(out.join("empty/index.html")).unwrap(), "[]");
+}
+
+#[test]
+fn a_selector_moves_matching_elements_into_the_bundle_except_eleventy_ignore() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { toFileDirectory: \"dist\", bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addBundle(\"js\", { toFileDirectory: \"dist\", bundleHtmlContentFromSelector: \"script\" });",
+    );
+    let t = bundle_site(&[
+        ("eleventy.config.js", &cfg),
+        (
+            "index.njk",
+            "<style>a{color:red}</style><p>x</p><style eleventy:ignore>b{}</style><script>console.log(1)</script><style>{% getBundle \"css\" %}</style><script type=\"module\" src=\"{% getBundleFileUrl \"js\" %}\"></script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>x</p><style>b{}</style><style>a{color:red}</style><script type=\"module\" src=\"/dist/CihokcEcBW.js\"></script>"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dist/CihokcEcBW.js")).unwrap(),
+        "console.log(1)"
+    );
+}
+
+#[test]
+fn an_unreadable_selector_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"head > style\" });",
+    );
+    let t = bundle_site(&[("eleventy.config.js", &cfg), ("index.njk", "x")]);
+    let o = run(t.path(), "build");
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("bundleHtmlContentFromSelector"), "{}", text(&o));
 }
