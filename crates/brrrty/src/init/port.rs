@@ -5857,6 +5857,23 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn js_mode_ignores_set_calls_inside_a_filter_body() {
+        let src = "module.exports = function (c) {\n  c.addFilter(\"day\", d => { const x = new Date(d); x.setHours(0); return x.toISOString(); });\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port_js(src, &[]);
+        assert!(p.js, "{}", p.text);
+        assert_eq!(p.todos, 0, "{}", p.text);
+        assert!(!p.text.contains("TODO(brrrty"), "{}", p.text);
+        assert!(
+            p.text.contains("config.set_js_config(\"node\");"),
+            "{}",
+            p.text
+        );
+        let chained = "module.exports = function (c) {\n  c.addFilter(\"a\", f).addNunjucksGlobal(\"x\", 1);\n};\n";
+        let p = port_js(chained, &[]);
+        assert_eq!(todos(&p).len(), 1, "{}", p.text);
+    }
+
+    #[test]
     fn js_mode_keeps_todos_for_what_the_js_config_does_not_run() {
         let src = "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addCollection(\"all2\", (api) => api.getAll());\n};\n";
         let p = port_js(src, &[]);
