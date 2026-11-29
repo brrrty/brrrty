@@ -1433,8 +1433,8 @@ fn a_detached_config_filter_in_a_layout_builds_when_it_ignores_this_page() {
     ]);
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(read(t.path(), "one/index.html"), "<P>HI</P>");
-    assert_eq!(read(t.path(), "two/index.html"), "<P>YO</P>");
+    assert_eq!(read(t.path(), "one/index.html"), "<P>HI</P>\n");
+    assert_eq!(read(t.path(), "two/index.html"), "<P>YO</P>\n");
 }
 
 #[test]

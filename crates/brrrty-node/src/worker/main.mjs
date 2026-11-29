@@ -2829,8 +2829,18 @@ function filterFunctions(inst) {
       out[name] = function (...args) {
         const ctx = this || {};
         if (inst) {
+          // 11ty's `augmentObject` skips a key only when the target's
+          // value is truthy. An accessor on the instance (the layout
+          // `page` trap) is forwarded, not read, so it refuses only if
+          // the filter reads `this.page`.
           for (const k of ["page", "eleventy"]) {
-            if (!(k in ctx) && inst[k] !== undefined) ctx[k] = inst[k];
+            if (ctx[k]) continue;
+            const d = Object.getOwnPropertyDescriptor(inst, k);
+            if (d && d.get) {
+              Object.defineProperty(ctx, k, { get: () => inst[k], configurable: true, enumerable: true });
+            } else if (inst[k] !== undefined) {
+              ctx[k] = inst[k];
+            }
           }
         }
         return own.apply(ctx, args);
