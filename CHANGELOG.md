@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.33 - 2026-11-28
+
+- With `set_js_config("node")`, a Nunjucks shortcode (plain, paired or async) that returns a `Date`, or an array holding one, now prints it in the process's local time zone, as `Date#toString()` does in 11ty. Before this, it printed in UTC (`Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)`), while filters and Liquid shortcodes already printed local time.
+
 ## 0.1.32 - 2026-11-28
 
 - With `set_js_config("node")`, an ESM `export const config = {...}` now merges into the config function's return value the way 11ty's `Merge` does. Arrays concatenate (so `templateFormats: ["md"]` in the export adds to a returned `["njk"]` instead of replacing it), an `override:` key prefix replaces instead of merging, at any depth, null-prototype objects merge like plain objects, and a returned plain object is kept when the export's value for that key isn't a plain object (for example `dir: undefined`). Before this, the export replaced arrays and kept `override:` keys as they were, so some pages were silently not built.
