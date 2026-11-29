@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.39 - 2026-11-29
+
+- `addBundle`: a non-default bucket printed two or more times on a page (`{% getBundle "css", "a" %}` twice) now moves its code into the `default` bucket, as 11ty's hoisting does, so those calls print nothing and `{% getBundle "css" %}` prints it. `{% getBundle "css", "" %}` now reads the `default` bucket. Before this, both printed different code than 11ty, with no error.
+
 ## 0.1.38 - 2026-11-29
 
 - Liquid pages (and Markdown pages, which 11ty preprocesses with Liquid) now support `addBundle`: `{% css %}...{% endcss %}` (any bundle's name, with an optional bucket) collects code, and `{% getBundle "css" %}` prints it, sharing each page's bundles with its Nunjucks layouts and includes, as in 11ty. Before this, such a page was refused with "bundles are Nunjucks-only for now".
