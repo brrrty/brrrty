@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.31 - 2026-11-28
+
+- With `set_js_config("node")`, a config that loads `eleventyImageTransformPlugin` no longer fails to load with `is not compatible with this version of Eleventy`. The plugin checks that `eleventyConfig.htmlTransformer` has `addPosthtmlPlugin`, which now answers true. Its HTML transform is still not run, so the pages that need it are refused by name.
+
 ## 0.1.30 - 2026-11-28
 
 - Pagination over the whole `collections` object (`pagination: { data: collections }`) now builds, one page per collection name, as in 11ty. Tag collections come in template order, then config collections, then `all`, and `pagination.filter` drops names as usual. It's refused, naming the cause, wherever listing every collection is refused: an 11ty config file that isn't ported to brrrty.config.rhai yet, a config collection that failed or was left out because of an undated page, or a site where 11ty's collection order depends on file-read timing. Before this, the page was refused with `pagination over the whole collections object isn't supported yet`.
