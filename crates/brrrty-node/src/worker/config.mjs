@@ -256,16 +256,43 @@ function configRecorder() {
   };
 }
 
-// 11ty's `Merge(local, exported)`: plain objects recurse, the exported value wins.
+// 11ty's `Merge(local, exported)` (eleventy-utils `getMergedItem`): plain objects (including
+// null-prototype ones) recurse, arrays concatenate, an `override:` key prefix replaces instead
+// of merging, anything else: the exported value wins.
+const OVERRIDE = "override:";
 function isPlain(v) {
-  return v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+  if (v === null || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return !proto || proto === Object.prototype;
+}
+function mergeItem(target, source) {
+  // Shortcut for a frozen plain source when the target is missing: returned as is.
+  if (!target && isPlain(source) && Object.isFrozen(source)) return source;
+  let fromSource = false;
+  if (!target && isPlain(source)) {
+    // A fresh copy, so the `override:` prefixes inside get stripped too.
+    target = {};
+    fromSource = true;
+  }
+  if (Array.isArray(target) && Array.isArray(source)) return target.concat(source);
+  if (isPlain(target)) {
+    if (fromSource || isPlain(source)) {
+      for (const key in source) {
+        const clean = key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key;
+        target[clean] = mergeItem(target[key], source[key]);
+      }
+    }
+    return target;
+  }
+  return source;
 }
 function deepMerge(target, source) {
-  const out = { ...target };
-  for (const [k, v] of Object.entries(source)) {
-    out[k] = isPlain(v) && isPlain(out[k]) ? deepMerge(out[k], v) : v;
+  // `Merge` also strips the prefix from the root target's own keys.
+  const root = {};
+  for (const key of Object.keys(target)) {
+    root[key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key] = target[key];
   }
-  return out;
+  return mergeItem(root, source);
 }
 
 async function loadConfig(file) {
@@ -288,7 +315,7 @@ async function loadConfig(file) {
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   let returned = await fn(rec.proxy);
-  if (exported && typeof exported === "object") {
+  if (isPlain(exported)) {
     returned = deepMerge(returned && typeof returned === "object" ? returned : {}, exported);
   }
   // 11ty's `processPlugins` runs after the config merged, with `userConfig.pathPrefix` set to
