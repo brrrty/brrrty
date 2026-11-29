@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.44 - 2026-11-29
+
+- With `set_js_data("node")`, a page's `eleventyDataSchema` function now runs in Node, as 11ty's `TemplateMap.runDataSchemas` does: once for each page (every pagination page and `permalink: false` pages too), after computed data and before any content renders, with the page's data. It is awaited and what it returns is ignored. A throw stops the build with `Error in the data schema for: <page> (via \`eleventyDataSchema\`)` and the message. The usual `_data/eleventyDataSchema.js` that exports a function returning the schema works, as does a schema set in a directory data file or front matter. A schema that reads `collections` or changes the data it is given is refused. Before this, every page that used `eleventyDataSchema` was refused.
+
 ## 0.1.43 - 2026-11-29
 
 - `addBundle` options from the JS config: `toFileDirectory` with `{% getBundleFileUrl "css" %}` (Nunjucks and Liquid) writes the bundle to `<toFileDirectory>/<hash>.<ext>` under the output folder and prints its URL, with the hash 11ty uses (the first 10 characters of the base64url SHA-256). No code means no file and an empty URL. `brrrty serve` puts these files in the output folder too. `bundleHtmlContentFromSelector` moves the content of matching elements (`tag`, `tag[attr]`, `tag[attr=value]`, comma-separated) into the bundle and swaps it in after the transforms, as 11ty's delayed stage does. `eleventy:ignore` elements are left in place. `outputFileExtension` and `hoist` are read too. A `toFileDirectory` with a leading slash, an unreadable selector and other options are refused by name. Before this, any `addBundle` call with options refused every page.
