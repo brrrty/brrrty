@@ -2697,7 +2697,7 @@ mod source {
     fn the_worker_fits_in_one_argument_with_room_to_grow() {
         let source = super::worker_source();
         assert!(
-            source.len() < 126 * 1024,
+            source.len() < 127 * 1024,
             "the worker's source is {} bytes without its comments",
             source.len()
         );

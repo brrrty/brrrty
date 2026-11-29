@@ -163,21 +163,18 @@ async function runPreprocessors(entries, given, content, inputPath) {
   // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
   // inside a value shared with other pages is still caught (11ty would keep it for them).
   const data = { ...given };
-  let skippedVia = false;
+  let skipped = false;
   for (const { name, fn } of entries) {
     let ret;
     try {
       ret = await fn.call({ inputPath }, data, content);
     } catch (e) {
-      throw new Error(`Preprocessor \`${name}\` encountered an error when transforming ${inputPath}: ${e && e.message !== undefined ? e.message : e}`);
+      throw new Error(`Preprocessor \`${name}\` encountered an error when transforming ${inputPath}: ${e?.message ?? e}`);
     }
-    if (ret === false) {
-      skippedVia = name;
-      continue;
-    }
-    if (ret) content = ret;
+    if (ret === false) skipped = true;
+    else if (ret) content = ret;
   }
-  return { skipped: skippedVia !== false, content, data };
+  return { skipped, content, data };
 }
 
 function configRecorder() {
@@ -292,25 +289,14 @@ function configRecorder() {
     values.globalData[name] = data;
     return this;
   };
-  // `addPreprocessor(name, fileExtensions, callback)`: kept as a function, run in Node by
-  // `runPreprocessors` on the pages whose input path ends in one of the extensions.
+  // `addPreprocessor(name, fileExtensions, callback)`: run in Node by `runPreprocessors` on the
+  // pages whose input path ends in one of the extensions.
   let preprocessors = 0;
-  methods.addPreprocessor = (name, fileExtensions, fn) => {
-    // 11ty throws on a bad `fileExtensions` when it runs a page; a callback that isn't a
-    // function is recorded as unsupported rather than guessed at.
-    let filters;
-    if (Array.isArray(fileExtensions)) filters = fileExtensions;
-    else if (typeof fileExtensions === "string") filters = fileExtensions.split(",");
-    if (typeof fn !== "function" || filters === undefined || !filters.every((f) => typeof f === "string")) {
-      return notedAt("addPreprocessor");
-    }
+  methods.addPreprocessor = (name, exts, fn) => {
+    const filters = Array.isArray(exts) ? exts : typeof exts === "string" ? exts.split(",") : [];
+    if (typeof fn !== "function" || !filters.length || !filters.every((f) => typeof f === "string")) return notedAt("addPreprocessor");
     preprocessors++;
-    functions.push({
-      kind: "preprocessor",
-      name: String(name),
-      extensions: filters.map((f) => (f.startsWith(".") || f === "*" ? f : `.${f}`)),
-      fn,
-    });
+    functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
