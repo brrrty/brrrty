@@ -231,12 +231,12 @@ fn run_user(
             match &out {
                 Value::String(_) => {}
                 Value::Array(_) | Value::Object(_) | Value::Date(_) => {
-                    return Ok(Val::safe(jsops::escape(&out.to_js_string())));
+                    return Ok(Val::safe(jsops::escape(&out.to_js_string_in(ops.tz))));
                 }
                 _ => return Ok(Val::safe("undefined".to_string())),
             }
         }
-        return Ok(Val::safe(out.to_js_string()));
+        return Ok(Val::safe(out.to_js_string_in(ops.tz)));
     }
     if env.did_return_input() && env.input_safe {
         // `return input`: the `SafeString` itself.
