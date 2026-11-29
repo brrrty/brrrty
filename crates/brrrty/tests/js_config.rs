@@ -1451,3 +1451,99 @@ fn add_plugin_of_the_syntaxhighlight_package_highlights_natively() {
     assert!(js.contains("language-js"), "{js}");
     assert_eq!(js, native);
 }
+
+fn hl_stub(body: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            format!("{HL_PKG}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-syntaxhighlight\",\"version\":\"5.0.2\",\"main\":\".eleventy.js\"}".into(),
+        ),
+        (format!("{HL_PKG}/.eleventy.js"), body.to_string()),
+    ]
+}
+
+#[test]
+fn an_unknown_syntaxhighlight_option_runs_the_package_as_js_with_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let mut files = hl_stub(
+        "module.exports = function (c) { c.addFilter('fromPackage', () => 'ran as JS'); };\n",
+    );
+    files.push((
+        "eleventy.config.js".into(),
+        "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl, { lineSeparator: \"<br>\", bogus: 1 }); };\n".into(),
+    ));
+    files.push(("i.njk".into(), "{{ 1 | fromPackage }}".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(s.contains("bogus"), "{s}");
+    assert!(!s.contains("add_plugin("), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).expect(&s);
+    assert_eq!(html, "ran as JS");
+}
+
+#[test]
+fn an_unknown_feed_option_runs_the_package_as_js_with_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let body =
+        "export const feedPlugin = (c) => { c.addFilter('fromPackage', () => 'ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", body);
+    files.push((
+        "eleventy.config.mjs".into(),
+        "import { feedPlugin } from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => { c.addPlugin(feedPlugin, { type: \"atom\", bogus: 1 }); };\n".into(),
+    ));
+    files.push(("i.njk".into(), "{{ 1 | fromPackage }}".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(s.contains("bogus"), "{s}");
+    assert!(!s.contains("add_plugin("), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).expect(&s);
+    assert_eq!(html, "ran as JS");
+}
+
+#[test]
+fn adding_the_syntaxhighlight_package_twice_is_not_a_config_error() {
+    if !has_node() {
+        return;
+    }
+    let mut files = hl_stub("module.exports = function () {};\n");
+    files.push((
+        "eleventy.config.js".into(),
+        "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl); c.addPlugin(hl, { trim: false }); };\n".into(),
+    ));
+    files.push(("i.njk".into(), "ok".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("called twice"), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/i/index.html")).expect(&s),
+        "ok"
+    );
+}
+
+#[test]
+fn the_untested_rss_filters_warning_does_not_mention_virtual_templates() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss_stub(
+        "2.0.0",
+        "export default (c) => { c.addFilter('fromPackage', () => 'ran as JS'); };\n",
+    );
+    files.push((
+        "eleventy.config.mjs".into(),
+        "import rss from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => { c.addPlugin(rss); };\n".into(),
+    ));
+    files.push(("i.njk".into(), "{{ 1 | fromPackage }}".into()));
+    let (_t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(s.contains("version 2.0.0"), "{s}");
+    assert!(!s.contains("virtual templates"), "{s}");
+}
