@@ -113,6 +113,10 @@ fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(d) = DateTime::parse_from_rfc3339(&normalized) {
         return Some(d.with_timezone(&Utc));
     }
+    // ISO 8601 basic offsets (`-0500`, `+02`), which luxon's `fromISO` accepts.
+    if let Ok(d) = DateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f%#z") {
+        return Some(d.with_timezone(&Utc));
+    }
     chrono::NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
         .ok()
         .map(|d| d.and_utc())
@@ -244,6 +248,31 @@ mod tests {
                 .unwrap()
                 .timestamp(),
             0
+        );
+    }
+
+    /// ISO 8601 basic offsets (`-0500`, `+02`) are valid for luxon's `fromISO`.
+    #[test]
+    fn iso_basic_offsets() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let got = |s: &str| {
+            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch).map(|d| d.to_rfc3339())
+        };
+        assert_eq!(
+            got("2026-09-02T21:00:00-0500").unwrap(),
+            "2026-09-03T02:00:00+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00.5+0200").unwrap(),
+            "2026-09-02T19:00:00.500+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00+02").unwrap(),
+            "2026-09-02T19:00:00+00:00"
+        );
+        assert_eq!(
+            got("2026-09-02T21:00:00-0500x").unwrap_err().code,
+            codes::DATE_INVALID
         );
     }
 
