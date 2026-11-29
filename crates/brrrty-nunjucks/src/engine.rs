@@ -204,7 +204,9 @@ impl Engine {
         source: &str,
     ) -> Result<Arc<Program>, NunjucksError> {
         let t = crate::parse_with(name, source, &self.shortcodes)?;
-        let program = crate::compile::compile(name, path, &t.nodes).map_err(|e| e.named(name))?;
+        let mut program =
+            crate::compile::compile(name, path, &t.nodes).map_err(|e| e.named(name))?;
+        program.reads_pages = reads_other_pages(source);
         Ok(Arc::new(program))
     }
 
@@ -229,4 +231,38 @@ impl Engine {
     ) -> Result<Rendered, NunjucksError> {
         Renderer::new(self, loader).render(&t.program, data)
     }
+}
+
+/// Whether `source` may read a page's `pagination` other than `items` and
+/// the page's own number: `pagination.pages`, `pagination.page.*`, or the
+/// whole `pagination` object. Such a read sees the chunks other pages
+/// share, which a page's `.reverse()` changes in an order Brrrty doesn't
+/// follow. Conservative: a mention in a comment counts.
+pub fn reads_other_pages(source: &str) -> bool {
+    let b = source.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut from = 0;
+    while let Some(i) = source[from..].find("pagination") {
+        let at = from + i;
+        let end = at + "pagination".len();
+        from = end;
+        if at > 0 && word(b[at - 1]) {
+            continue;
+        }
+        if end < b.len() && word(b[end]) {
+            continue;
+        }
+        if b.get(end) != Some(&b'.') {
+            return true;
+        }
+        let rest = &source[end + 1..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name == "page" || name == "pages" {
+            return true;
+        }
+    }
+    false
 }

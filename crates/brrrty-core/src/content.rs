@@ -54,6 +54,9 @@ impl ContentPage<'_> {
 enum State {
     Done {
         content: Value,
+        /// The page's `pagination.items` after its template changed them
+        /// in place: its layouts see them.
+        items: Option<Vec<Value>>,
         /// The pages whose content it read, in the order it read them.
         reads: Vec<usize>,
         /// What its syntax highlighting needs from the pages 11ty renders
@@ -232,12 +235,14 @@ impl Run<'_, '_> {
                     html,
                     undefined,
                     js,
+                    items,
                 }),
             ) => match (self.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
                 None => State::Done {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
+                    items,
                     reads: ready,
                     highlight,
                     drawn,
@@ -507,6 +512,15 @@ impl Contents {
     /// Page `i`'s content, or why it has none, and the page whose problem
     /// explains it, if another. Text, except what a JavaScript template
     /// gave that isn't (`undefined`, a number).
+    /// The page's `pagination.items` its template changed in place, for the
+    /// layouts.
+    pub fn items(&self, i: usize) -> Option<&[Value]> {
+        match &self.states[i] {
+            State::Done { items, .. } => items.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn content(&self, i: usize) -> Result<&Value, (Problem, Option<usize>)> {
         match &self.states[i] {
             State::Done { content, .. } if self.settled[i] => Ok(content),

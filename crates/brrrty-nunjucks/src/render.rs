@@ -168,10 +168,13 @@ impl Gc {
 
 /// A render's output, and the variables it read that were not defined, in
 /// sorted order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// The page's `pagination.items` after the render, when the template
+    /// changed it in place (`.reverse()`). Layouts see the changed array.
+    pub items: Option<Vec<Value>>,
 }
 
 pub(crate) struct Renderer<'a> {
@@ -214,8 +217,18 @@ impl<'a> Renderer<'a> {
             _ => Value::Object(Default::default()),
         };
         let mut vars = CtxVars::new(base);
-        own_pagination_items(&mut vars);
+        let chunk = own_pagination_items(&mut vars);
         let result = self.render_program(program, vars, None);
+        let items = chunk.and_then(|(own, was)| changed_chunk(&own, &was));
+        let result = match result {
+            Ok(_)
+                if items.is_some()
+                    && (program.reads_pages || self.cache.values().any(|p| p.reads_pages)) =>
+            {
+                Err(unsupported_pages())
+            }
+            r => r,
+        };
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
             gc.sweep();
         }
@@ -227,6 +240,7 @@ impl<'a> Renderer<'a> {
                 Ok(Rendered {
                     output,
                     undefined: undefined.into_iter().collect(),
+                    items,
                 })
             }
             Err(e) => Err(e.into_error(&program.name)),
@@ -802,32 +816,72 @@ fn stmt_span(s: &Stmt) -> Option<Span> {
     })
 }
 
+/// A page's own copy of its chunk, and the chunk it copied.
+type OwnChunk = (Rc<std::cell::RefCell<Vec<Val>>>, Arc<Vec<Value>>);
+
 /// A page's `pagination.items` is its own array (11ty slices it per page), so
 /// a template may change it in place, as JS does: `.reverse()` then shows in
-/// every later read of `pagination.items` on that page. The data is never
-/// changed; the page gets an array of its own, shared by every read.
-fn own_pagination_items(vars: &mut CtxVars) {
+/// every later read of `pagination.items` and of the alias (the same array
+/// in 11ty) on that page. The data is never changed; the page gets an array
+/// of its own, shared by those names. Returns it, with the chunk it copied.
+fn own_pagination_items(vars: &mut CtxVars) -> Option<OwnChunk> {
     let Value::Object(top) = &vars.base else {
-        return;
+        return None;
     };
     let Some(Value::Object(pag)) = top.get("pagination") else {
-        return;
+        return None;
     };
     let Some(Value::Array(items)) = pag.get("items") else {
-        return;
+        return None;
     };
+    let own = Rc::new(std::cell::RefCell::new(
+        items.iter().cloned().map(Val::V).collect::<Vec<_>>(),
+    ));
     let mut props: indexmap::IndexMap<String, Val> = pag
         .iter()
         .map(|(k, v)| (k.clone(), Val::V(v.clone())))
         .collect();
-    let own: Vec<Val> = items.iter().cloned().map(Val::V).collect();
-    props.insert(
-        "items".into(),
-        Val::Arr(Rc::new(std::cell::RefCell::new(own))),
-    );
+    props.insert("items".into(), Val::Arr(own.clone()));
+    for (k, v) in top.iter() {
+        if matches!(v, Value::Array(a) if Arc::ptr_eq(a, items)) {
+            vars.own.insert(k.clone(), Val::Arr(own.clone()));
+        }
+    }
     vars.own
         .insert("pagination".into(), Val::Obj(Obj::new(props)));
+    Some((own, items.clone()))
 }
+
+/// The chunk after the render, when the template changed it.
+fn changed_chunk(own: &std::cell::RefCell<Vec<Val>>, was: &[Value]) -> Option<Vec<Value>> {
+    let now = own.borrow();
+    let same = now.len() == was.len()
+        && now
+            .iter()
+            .zip(was)
+            .all(|(n, w)| matches!(n, Val::V(v) if v == w));
+    if same {
+        return None;
+    }
+    let mut out = Vec::with_capacity(now.len());
+    for v in now.iter() {
+        match v {
+            Val::V(v) => out.push(v.clone()),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A page changed its `pagination.items` in place and also reads other
+/// pages' chunks.
+pub fn unsupported_pages() -> RenderErr {
+    crate::jsops::unsupported(CHUNK_SHARED).with_help(CHUNK_SHARED_HELP)
+}
+
+/// The error text for [`unsupported_pages`], for the layout chain to reuse.
+pub const CHUNK_SHARED: &str = "`.reverse()` changes this page's `pagination.items` in place, and the template also reads other pages' items";
+pub const CHUNK_SHARED_HELP: &str = "11ty shares the array with `pagination.pages` and `pagination.page.*`, so what other pages see depends on render order, which Brrrty doesn't follow. Copy the items first, for example with `.slice()`";
 
 #[cfg(test)]
 mod tests {

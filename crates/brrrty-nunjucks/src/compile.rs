@@ -40,6 +40,9 @@ pub(crate) struct Program {
     pub path: Option<String>,
     pub root: FnBody,
     pub blocks: Vec<BlockDef>,
+    /// The source may read another page's `pagination` chunk (see
+    /// [`reads_other_pages`]).
+    pub reads_pages: bool,
 }
 
 pub(crate) struct FnBody {
@@ -339,6 +342,7 @@ pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Pr
         path: path.map(str::to_string),
         root,
         blocks: defs,
+        reads_pages: false,
     })
 }
 

@@ -26,9 +26,10 @@ mod value;
 pub use ast::Template;
 pub use brrrty_js::FilterEnv;
 pub use brrrty_js::{LoadError, Loader, Tz};
+pub use engine::reads_other_pages;
 pub use engine::{Compiled, Engine, EngineOptions, FilterFn};
 pub use error::{ErrorKind, NunjucksError};
-pub use render::Rendered;
+pub use render::{CHUNK_SHARED, CHUNK_SHARED_HELP, Rendered};
 pub use symbols::symbols;
 
 /// Parses `source`. `template_name` names the template in errors.

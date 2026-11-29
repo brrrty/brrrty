@@ -350,6 +350,9 @@ pub(crate) struct Output {
     /// What a JavaScript template or layout gave, as it gave it, when that
     /// isn't text: `undefined` (11ty writes no file), a number, an array.
     pub js: Option<Value>,
+    /// The page's `pagination.items` after its template changed it in place
+    /// (`.reverse()`): its layouts see that array.
+    pub items: Option<Vec<Value>>,
 }
 
 pub(crate) struct Pipeline<'a> {
@@ -401,6 +404,7 @@ impl Pipeline<'_> {
     /// `templateContent`, and what a collection item's `content` holds.
     pub fn content(&self, job: &Job<'_>) -> Result<Output, Problem> {
         let mut undefined = BTreeSet::new();
+        let items = std::cell::RefCell::new(None);
         let page = |lang: Lang, undefined: &mut BTreeSet<String>| -> Result<String, Problem> {
             // Without its delimiters, a body renders as written.
             if !has_tags(lang, job.body) {
@@ -412,7 +416,9 @@ impl Pipeline<'_> {
                 .compile(lang, &name, job.real, job.body)
                 .map_err(|e| self.problem(&e, job))?;
             let data = Value::Object(Arc::new(job.data.clone()));
-            self.render(&t, &data, undefined, job)
+            let (out, changed) = self.render_items(&t, &data, undefined, job)?;
+            *items.borrow_mut() = changed;
+            Ok(out)
         };
         if let Some(feed) = job.feed {
             let r = crate::plugins::rss::feed::render(feed, job.data).map_err(|why| {
@@ -424,6 +430,7 @@ impl Pipeline<'_> {
                 html: r.text,
                 undefined: r.undefined,
                 js: None,
+                items: None,
             });
         }
         let html = match job.engines {
@@ -434,11 +441,13 @@ impl Pipeline<'_> {
                         html: s.to_string(),
                         undefined,
                         js: None,
+                        items: None,
                     }),
                     other => Ok(Output {
                         html: String::new(),
                         undefined,
                         js: Some(other),
+                        items: None,
                     }),
                 };
             }
@@ -459,15 +468,34 @@ impl Pipeline<'_> {
             html,
             undefined,
             js: None,
+            items: items.into_inner(),
         })
     }
 
     /// The page's layout chain around `content`, its rendered content (text,
     /// or what a JavaScript template gave). `js` in the result is what the
     /// last layout gave when that isn't text.
-    pub fn layouts(&self, job: &Job<'_>, content: &Value) -> Result<Output, Problem> {
+    pub fn layouts(
+        &self,
+        job: &Job<'_>,
+        content: &Value,
+        items: Option<&[Value]>,
+    ) -> Result<Output, Problem> {
         let mut undefined = BTreeSet::new();
         let mut content = content.clone();
+        // The page's `pagination.items` as the layouts see it: the page's
+        // own array, which an earlier template may have changed in place.
+        let mut chunk: Option<Arc<Vec<Value>>> = match job.data.get("pagination") {
+            Some(Value::Object(p)) => match p.get("items") {
+                Some(Value::Array(a)) => Some(a.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut changed = false;
+        if let (Some(now), Some(was)) = (items, &mut chunk) {
+            *was = self.share_items(job, now, &mut changed)?;
+        }
         for layout in job.layouts {
             // 11ty renders a layout with `{ content, ...data }`.
             let mut with_content = IndexMap::with_capacity(job.data.len() + 1);
@@ -475,13 +503,26 @@ impl Pipeline<'_> {
             for (k, v) in job.data {
                 with_content.insert(k.clone(), v.clone());
             }
+            if let (true, Some(now)) = (changed, &chunk) {
+                swap_items(&mut with_content, job.data, now);
+            }
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
+            let mut after = None;
             content = match &layout.kind {
-                Kind::Template(t) => text(self.render(t, &layout_data, &mut undefined, job)?),
+                Kind::Template(t) => {
+                    let (out, c) = self.render_items(t, &layout_data, &mut undefined, job)?;
+                    after = c;
+                    text(out)
+                }
                 Kind::Markdown(pre) => {
                     let out = match pre {
-                        Some(t) => self.render(t, &layout_data, &mut undefined, job)?,
+                        Some(t) => {
+                            let (out, c) =
+                                self.render_items(t, &layout_data, &mut undefined, job)?;
+                            after = c;
+                            out
+                        }
                         None => layout.body.clone(),
                     };
                     text(self.render_markdown(&out, &layout.shown, None)?)
@@ -491,19 +532,50 @@ impl Pipeline<'_> {
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
+            if let (Some(now), Some(was)) = (after, &mut chunk) {
+                *was = self.share_items(job, &now, &mut changed)?;
+            }
         }
         Ok(match content {
             Value::String(s) => Output {
                 html: s.to_string(),
                 undefined,
                 js: None,
+                items: None,
             },
             other => Output {
                 html: String::new(),
                 undefined,
                 js: Some(other),
+                items: None,
             },
         })
+    }
+
+    /// `now` is the page's `pagination.items` after a template changed it in
+    /// place. Gives the array the next layouts see, or refuses when a
+    /// template of the page also reads other pages' chunks, whose order
+    /// 11ty's render order decides.
+    fn share_items(
+        &self,
+        job: &Job<'_>,
+        now: &[Value],
+        changed: &mut bool,
+    ) -> Result<Arc<Vec<Value>>, Problem> {
+        let reads = brrrty_nunjucks::reads_other_pages(job.body)
+            || job
+                .layouts
+                .iter()
+                .any(|l| brrrty_nunjucks::reads_other_pages(&l.body));
+        if reads {
+            return Err(
+                Problem::error(codes::NUNJUCKS_UNSUPPORTED, brrrty_nunjucks::CHUNK_SHARED)
+                    .with_path(job.shown)
+                    .with_help(brrrty_nunjucks::CHUNK_SHARED_HELP),
+            );
+        }
+        *changed = true;
+        Ok(Arc::new(now.to_vec()))
     }
 
     /// Renders Markdown, turning a panic in the Markdown library into a Problem for this page.
@@ -595,19 +667,21 @@ impl Pipeline<'_> {
             })
     }
 
-    fn render(
+    /// Renders `t`, and gives the page's `pagination.items` when the
+    /// template changed it in place.
+    fn render_items(
         &self,
         t: &Compiled,
         data: &Value,
         undefined: &mut BTreeSet<String>,
         job: &Job<'_>,
-    ) -> Result<String, Problem> {
+    ) -> Result<(String, Option<Vec<Value>>), Problem> {
         let r = self
             .langs
             .render(t, data)
             .map_err(|e| self.problem(&e, job))?;
         undefined.extend(r.undefined);
-        Ok(r.output)
+        Ok((r.output, r.items))
     }
 
     /// Where an error came from: the page, one of its layouts, or a
@@ -627,6 +701,30 @@ impl Pipeline<'_> {
             )
         };
         self.langs.problem(e, path, offset, Some(job.shown))
+    }
+}
+
+/// Puts `now` where the layout data holds the page's own `pagination.items`
+/// array (`orig` is the page's data): there, and under every top-level name
+/// that holds the same array, such as the `alias`.
+fn swap_items(
+    layout: &mut IndexMap<String, Value>,
+    orig: &IndexMap<String, Value>,
+    now: &Arc<Vec<Value>>,
+) {
+    let Some(Value::Object(pag)) = orig.get("pagination") else {
+        return;
+    };
+    let Some(Value::Array(items)) = pag.get("items") else {
+        return;
+    };
+    let mut p = (**pag).clone();
+    p.insert("items".into(), Value::Array(now.clone()));
+    layout.insert("pagination".into(), Value::Object(Arc::new(p)));
+    for (k, v) in orig {
+        if matches!(v, Value::Array(a) if Arc::ptr_eq(a, items)) {
+            layout.insert(k.clone(), Value::Array(now.clone()));
+        }
     }
 }
 

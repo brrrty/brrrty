@@ -76,6 +76,8 @@ impl TplError {
 pub(crate) struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// The page's `pagination.items` when the template changed it in place.
+    pub items: Option<Vec<Value>>,
 }
 
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
@@ -138,6 +140,7 @@ impl Langs<'_> {
                 .map(|r| Rendered {
                     output: r.output,
                     undefined: r.undefined,
+                    items: None,
                 })
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
@@ -148,6 +151,7 @@ impl Langs<'_> {
                     Ok(Ok(r)) => Ok(Rendered {
                         output: r.output,
                         undefined: r.undefined,
+                        items: r.items,
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
