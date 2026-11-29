@@ -411,6 +411,60 @@ fn an_override_prefixed_export_key_replaces_instead_of_merging() {
 }
 
 #[test]
+fn a_nested_override_key_under_a_missing_returned_key_is_stripped() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "eleventy.config.js",
+                "export default function () { return {}; }\nexport const config = { dir: { \"override:input\": \"src\" } };\n",
+            ),
+            ("src/a.md", "a"),
+            ("b.md", "b"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        t.path().join("_site/a/index.html").is_file(),
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/b/index.html").exists());
+}
+
+#[test]
+fn a_plain_returned_object_wins_over_a_non_plain_export_value() {
+    if !has_node() {
+        return;
+    }
+    for exported in ["undefined", "\"x\""] {
+        let cfg = format!(
+            "export default function () {{ return {{ dir: {{ input: \"src\" }} }}; }}\nexport const config = {{ dir: {exported} }};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                ("package.json", r#"{"type":"module"}"#),
+                ("eleventy.config.js", cfg.as_str()),
+                ("src/a.md", "a"),
+                ("b.md", "b"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{exported}: {}", text(&o));
+        assert!(
+            t.path().join("_site/a/index.html").is_file(),
+            "{exported}: {}",
+            text(&o)
+        );
+        assert!(!t.path().join("_site/b/index.html").exists());
+    }
+}
+
+#[test]
 fn the_missing_config_help_lists_the_files_in_lookup_order() {
     let t = site(&[("brrrty.config.rhai", "config.set_js_config(\"node\");\n")]);
     let o = run(t.path(), "build", &[]);
