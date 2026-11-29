@@ -2043,3 +2043,56 @@ fn a_throwing_preprocessor_refuses_its_page_naming_the_preprocessor() {
         "ok"
     );
 }
+
+#[test]
+fn a_nunjucks_async_filter_gets_a_callback() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addNunjucksAsyncFilter("tagit", function (v, callback) {
+    Promise.resolve().then(() => callback(null, v + "?t=1"));
+  });
+};
+"#,
+            ),
+            ("index.njk", "{{ \"a.css\" | tagit }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "a.css?t=1");
+}
+
+#[test]
+fn a_nunjucks_async_filter_callback_error_names_the_filter() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addNunjucksAsyncFilter("tagit", function (v, callback) {
+    Promise.resolve().then(() => callback(new Error("nope")));
+  });
+};
+"#,
+            ),
+            ("index.njk", "{{ \"a.css\" | tagit }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("tagit") && out.contains("nope"), "{out}");
+    assert!(!out.contains("js-worker-failed"), "{out}");
+}
