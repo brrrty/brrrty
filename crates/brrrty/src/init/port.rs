@@ -3352,9 +3352,9 @@ impl<'o, 'l> Reader<'o, 'l> {
                     }
                     Some(Lit::Object(pairs))
                         if !pairs.is_empty()
-                            && pairs
-                                .iter()
-                                .all(|(k, v)| !glob(k) && matches!(v, Lit::Str(_))) =>
+                            && pairs.iter().all(|(k, v)| {
+                                (!glob(k) || copyable_glob(k)) && matches!(v, Lit::Str(_))
+                            }) =>
                     {
                         let lines: Vec<String> = pairs
                             .iter()
@@ -4559,6 +4559,23 @@ module.exports = function (eleventyConfig) {
         // The watcher setting is left out, not a TODO: it changes nothing 11ty writes.
         assert_eq!(p.todos, 2, "{t}");
         assert_eq!(p.input.as_deref(), Some("src"));
+    }
+
+    #[test]
+    fn ports_a_passthrough_glob_with_a_target() {
+        let src = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addPassthroughCopy({ "src/posts/**/*.png": "img" });
+  eleventyConfig.addPassthroughCopy({ "!src/x/*.png": "y" });
+};
+"#;
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(
+            t.contains("config.add_passthrough_copy(#{ \"src/posts/**/*.png\": \"img\" });"),
+            "{t}"
+        );
+        assert!(!t.contains("config.add_passthrough_copy(#{ \"!"), "{t}");
+        assert_eq!(p.todos, 1, "{t}");
     }
 
     #[test]

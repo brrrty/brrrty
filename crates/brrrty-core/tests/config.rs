@@ -124,7 +124,7 @@ fn passthrough_targets_that_cant_be_copied_are_refused() {
     write(root, "src/b.txt", "b");
     let config = ConfigOptions {
         passthrough: vec![
-            entry("src/*.txt", Some("out")),
+            entry("!src/*.txt", Some("out")),
             entry("src/a.txt", Some("../escaped.txt")),
             entry("src/b.txt", Some("/")),
         ],
@@ -171,6 +171,29 @@ fn passthrough_globs_copy_every_match_keeping_their_paths() {
     assert_eq!(
         files(&root.join("_site")),
         ["index.html", "posts/a/p.png", "posts/b/c/q.JPG"]
+    );
+}
+
+#[test]
+fn passthrough_globs_with_a_target_copy_matches_by_file_name() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/index.md", "hi");
+    write(root, "src/posts/a/p.png", "x");
+    write(root, "src/posts/b/c/q.PNG", "y");
+    write(root, "src/posts/a/notes.txt", "z");
+    let config = ConfigOptions {
+        passthrough: vec![
+            entry("src/posts/**/*.png", Some("img")),
+            entry("src/posts/**/*.txt", Some("/docs/")),
+        ],
+        ..Default::default()
+    };
+    let r = build(&opts(root, config), &MarkdownIt::new());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert_eq!(
+        files(&root.join("_site")),
+        ["docs/notes.txt", "img/p.png", "img/q.PNG", "index.html"]
     );
 }
 
