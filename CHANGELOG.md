@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.37 - 2026-11-29
+
+- `brrrty init` with `set_js_config("node")` no longer writes a TODO for a filter whose body calls a `setX`/`addX` method (`x.setHours(0)`) on its own values. Only calls at the config statement's top level count as config calls.
+
 ## 0.1.36 - 2026-11-29
 
 - `toUTCString()` and `toGMTString()` on a date in a Nunjucks template now print the RFC 7231 form in UTC (`Wed, 02 Sep 2026 00:00:00 GMT`), as they do in 11ty. Before this, such a page was refused with `nunjucks-unsupported`.
