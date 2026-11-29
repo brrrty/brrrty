@@ -14,6 +14,8 @@ const CONFIG_FUNCTIONS = {
   addNunjucksFilter: ["filter", "nunjucks", null],
   addNunjucksAsyncFilter: ["filter", "nunjucks", true],
   addJavaScriptFilter: ["filter", "javascript", null],
+  // 11ty: `addJavaScriptFilter` is `addJavaScriptFunction` plus a JS-template filter; same recording.
+  addJavaScriptFunction: ["filter", "javascript", null],
   addShortcode: ["shortcode", "all", null],
   addAsyncShortcode: ["shortcode", "all", true],
   addLiquidShortcode: ["shortcode", "liquid", false],

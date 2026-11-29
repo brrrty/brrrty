@@ -128,6 +128,23 @@ fn doctor_lists_unsupported_methods_with_file_and_line() {
     assert!(s.contains("eleventy.config.js:4"), "{s}");
 }
 
+#[test]
+fn add_javascript_function_is_recorded_not_unsupported() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.addJavaScriptFunction(\"helper\", () => 1);\n};\n",
+        ),
+        ("index.njk", "hi"),
+    ]);
+    let s = text(&run(t.path(), "doctor", &[]));
+    assert!(!s.contains("addJavaScriptFunction"), "{s}");
+}
+
 fn build_with(files: &[(&str, &str)], args: &[&str]) -> (tempfile::TempDir, Output) {
     let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
     all.extend_from_slice(files);
