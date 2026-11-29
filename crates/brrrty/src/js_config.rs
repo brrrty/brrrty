@@ -246,6 +246,12 @@ pub fn apply(
 
     // `addPlugin` of a package Brrrty has a native version of, at a version it is byte-identical
     // for (the worker decides): the options are read the way the Rhai call's are.
+    // What `brrrty init` ported from this config is already in `config` from the Rhai file; the
+    // JS config's own call is the one 11ty reads, so it replaces the Rhai one. Two JS calls of
+    // the same package can't both reach here for the highlighter (the second runs as JS) or a
+    // feed (11ty refuses it).
+    let rhai_feeds = config.feeds.len();
+    let mut js_highlight = false;
     if let Some(Value::Array(a)) = val("nativePackages") {
         for p in a.iter() {
             let name = text(get(p, "name")).unwrap_or_default();
@@ -259,19 +265,31 @@ pub fn apply(
             match (name.as_str(), text(get(p, "kind")).as_deref()) {
                 ("rss", Some("feed")) => {
                     let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
-                    if config.feeds.iter().any(|f| f.input_path == feed.input_path) {
-                        return Err(bad(format!(
-                            "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {} (11ty's error; give one feed another `inputPath`, or another `metadata.title` or `type`)",
-                            feed.input_path
-                        )));
+                    match config
+                        .feeds
+                        .iter()
+                        .position(|f| f.input_path == feed.input_path)
+                    {
+                        Some(i) if i < rhai_feeds => {
+                            config.feeds[i] = feed;
+                            continue;
+                        }
+                        Some(_) => {
+                            return Err(bad(format!(
+                                "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {} (11ty's error; give one feed another `inputPath`, or another `metadata.title` or `type`)",
+                                feed.input_path
+                            )));
+                        }
+                        None => {}
                     }
                     config.feeds.push(feed);
                 }
                 ("rss", _) => config.rss_filters = true,
                 ("syntaxhighlight", _) => {
-                    if config.syntax_highlight.is_some() {
+                    if js_highlight {
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
                     }
+                    js_highlight = true;
                     config.syntax_highlight =
                         Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
                 }
