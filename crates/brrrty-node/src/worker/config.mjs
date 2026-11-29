@@ -37,18 +37,11 @@ const CONFIG_FUNCTIONS = {
 function withCallback(fn) {
   const wrapped = function (...args) {
     return new Promise((resolve, reject) => {
-      const done = (err, result) => (err ? reject(err) : resolve(result));
-      let r;
-      try {
-        r = fn.call(this, ...args, done);
-      } catch (e) {
-        return reject(e);
-      }
-      if (r && typeof r.then === "function") r.then(resolve, reject);
+      const r = fn.call(this, ...args, (err, v) => (err ? reject(err) : resolve(v)));
+      if (r && r.then) r.then(resolve, reject);
     });
   };
-  Object.defineProperty(wrapped, "name", { value: fn.name });
-  return wrapped;
+  return Object.defineProperty(wrapped, "name", { value: fn.name });
 }
 
 // Directory setters, by the `dir` key they set.
