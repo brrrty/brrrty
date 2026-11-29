@@ -5,7 +5,7 @@
 //! 11ty prints a placeholder where `getBundle` is called and swaps in the code once the page
 //! is rendered, so code collected after the call (a footer include, say) is in. [`Bundles::resolve`]
 //! does the same swap. Entries are kept once each, in the order added, and joined with a
-//! newline. Not supported (named refusals): `addBundle` options, `getBundleFileUrl`.
+//! newline. Not supported (named refusals): `addBundle` options, `getBundleFileUrl`. Works in Nunjucks and Liquid.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -147,18 +147,7 @@ impl Bundles {
                     Value::String(s) => s.to_string(),
                     other => other.to_js_string(),
                 };
-                // 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
-                let code = code.trim().to_string();
-                if !code.is_empty() {
-                    let mut pages = me.pages.lock().unwrap();
-                    let page = pages.entry(url).or_default();
-                    for b in buckets(&bucket) {
-                        let list = page.entry((n.clone(), b)).or_default();
-                        if !list.contains(&code) {
-                            list.push(code.clone());
-                        }
-                    }
-                }
+                me.add(url, &n, &bucket, code);
                 Ok(Value::String("".into()))
             });
             engine.register_shortcode(name, true, f);
@@ -168,33 +157,66 @@ impl Bundles {
             let Value::String(kind) = input else {
                 return Err("`getBundle` needs the name of a bundle".to_string());
             };
-            if !me.names.iter().any(|n| **n == **kind) {
-                return Err(format!(
-                    "{}`getBundle` asks for the bundle `{kind}`, which the config doesn't add (`addBundle`)",
-                    brrrty_js::REFUSAL_PREFIX
-                ));
-            }
             let bucket = bucket(args, env.kwargs.is_empty(), "getBundle")?;
-            Ok(Value::String(
-                format!("{OPEN}{kind}:{}{CLOSE}", buckets(&bucket).join(",")).into(),
-            ))
+            me.placeholder(kind, &bucket)
         });
         engine.register_shortcode("getBundle", false, f);
     }
 
-    /// Registers the same tags for Liquid as named refusals.
-    pub fn register_liquid_refusals(&self, engine: &mut brrrty_liquid::Engine) {
-        let msg = format!(
-            "{}bundles ({{% css %}}, getBundle) are Nunjucks-only for now",
-            brrrty_js::REFUSAL_PREFIX
-        );
+    /// Adds the same tags to Liquid, sharing the per-page store with Nunjucks.
+    pub fn register_liquid(self: &Arc<Self>, engine: &mut brrrty_liquid::Engine) {
         for name in &self.names {
-            let m = msg.clone();
-            let f: brrrty_liquid::ShortcodeFn = Arc::new(move |_, _| Err(m.clone()));
+            let (me, n) = (self.clone(), name.clone());
+            let f: brrrty_liquid::ShortcodeFn = Arc::new(move |args, ctx| {
+                let url = page_url(&ctx.page)?;
+                let code = match args.first() {
+                    Some(Value::String(s)) => s.to_string(),
+                    Some(other) => other.to_js_string(),
+                    None => String::new(),
+                };
+                let bucket = bucket(args.get(1..).unwrap_or(&[]), true, &format!("{{% {n} %}}"))?;
+                me.add(url, &n, &bucket, code);
+                Ok(Value::String("".into()))
+            });
             engine.register_shortcode(name, true, f);
         }
-        let f: brrrty_liquid::ShortcodeFn = Arc::new(move |_, _| Err(msg.clone()));
+        let me = self.clone();
+        let f: brrrty_liquid::ShortcodeFn = Arc::new(move |args, _| {
+            let Some(Value::String(kind)) = args.first() else {
+                return Err("`getBundle` needs the name of a bundle".to_string());
+            };
+            let bucket = bucket(&args[1..], true, "getBundle")?;
+            me.placeholder(kind, &bucket)
+        });
         engine.register_shortcode("getBundle", false, f);
+    }
+
+    /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
+    fn add(&self, url: String, name: &str, bucket: &str, code: String) {
+        let code = code.trim().to_string();
+        if code.is_empty() {
+            return;
+        }
+        let mut pages = self.pages.lock().unwrap();
+        let page = pages.entry(url).or_default();
+        for b in buckets(bucket) {
+            let list = page.entry((name.to_string(), b)).or_default();
+            if !list.contains(&code) {
+                list.push(code.clone());
+            }
+        }
+    }
+
+    fn placeholder(&self, kind: &str, bucket: &str) -> Result<Value, String> {
+        if !self.names.iter().any(|n| n == kind) {
+            return Err(format!(
+                "{}`getBundle` asks for the bundle `{kind}`, which the config doesn't add (`addBundle`)",
+                brrrty_js::REFUSAL_PREFIX
+            ));
+        }
+        Ok(Value::String(
+            format!("{OPEN}{kind}:{}{CLOSE}", buckets(bucket).join(",")).into(),
+        ))
     }
 
     /// Whether `html` still holds a `getBundle` placeholder (Brrrty's differs from 11ty's text):

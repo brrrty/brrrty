@@ -2490,7 +2490,7 @@ fn build_once(
     let bundles = (!opts.config.js_bundles.is_empty())
         .then(|| crate::plugins::bundle::Bundles::new(opts.config.js_bundles.clone()));
     if let Some(b) = &bundles {
-        b.register_liquid_refusals(&mut engine);
+        b.register_liquid(&mut engine);
     }
     // 11ty's own `inputPathToUrl` filter needs the content map, built once the pages' URLs are.
     // Registered first: the config's filter of the same name replaces it, as in 11ty.
