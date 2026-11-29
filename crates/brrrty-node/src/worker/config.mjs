@@ -71,6 +71,64 @@ function nativePlugin(fn) {
   return null;
 }
 
+// Brrrty's own versions of two npm plugins, and the versions each is byte-identical for.
+// `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
+// from the config's folder up (the package the config imported), not by its source.
+const NATIVE_PACKAGES = {
+  "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v) },
+};
+
+function holdsFunction(v, seen = new Set()) {
+  if (typeof v === "function") return true;
+  if (!v || typeof v !== "object" || seen.has(v)) return false;
+  seen.add(v);
+  return Object.values(v).some((x) => holdsFunction(x, seen));
+}
+
+// `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
+// NATIVE_PACKAGES installed above `dir`, else null.
+const packageCache = new Map();
+async function packageOf(fn, dir) {
+  for (const [name, info] of Object.entries(NATIVE_PACKAGES)) {
+    if (!packageCache.has(name)) {
+      let found = null;
+      try {
+        for (let d = dir; ; d = path.dirname(d)) {
+          const pj = path.join(d, "node_modules", name, "package.json");
+          if (fs.existsSync(pj)) {
+            const json = JSON.parse(fs.readFileSync(pj, "utf8"));
+            let main = json.main || "index.js";
+            const dot = json.exports && (json.exports["."] ?? json.exports);
+            const pick = (e) => (typeof e === "string" ? e : e && typeof e === "object" ? pick(e.import ?? e.default ?? e.require) : null);
+            if (typeof pick(dot) === "string") main = pick(dot);
+            const entry = path.resolve(path.dirname(pj), main);
+            found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
+            break;
+          }
+          if (path.dirname(d) === d) break;
+        }
+      } catch {
+        found = null;
+      }
+      packageCache.set(name, found);
+    }
+    const f = packageCache.get(name);
+    if (!f) continue;
+    const mod = f.mod;
+    const def = mod && (mod.default ?? mod);
+    let kind = null;
+    if (info.native === "rss") {
+      if (mod.feedPlugin === fn || (def && def.feedPlugin === fn)) kind = "feed";
+      else if (def === fn || mod.rssPlugin === fn || mod.default === fn) kind = "filters";
+    } else if (def === fn || mod === fn) {
+      kind = "plugin";
+    }
+    if (kind) return { name, version: f.version, kind, ...info };
+  }
+  return null;
+}
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -237,16 +295,30 @@ function configRecorder() {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
     },
-    async runPlugins() {
+    async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
         const { fn, options, native } = queue[i];
         // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
         // its `addUrlTransform` call is recorded and the build refuses, as before.
         if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
           (values.nativePlugins = values.nativePlugins || []).push(native);
-        } else {
-          await runPlugin(fn, options);
+          continue;
         }
+        // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
+        // for the installed version and the options are plain data it reads (`init`, functions
+        // and the rss filters' options are not).
+        const pkg = native ? null : await packageOf(fn, configDir);
+        if (pkg) {
+          const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+          const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
+          if (!pkg.ok(pkg.version)) {
+            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested });
+          } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
+            (values.nativePackages = values.nativePackages || []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+            continue;
+          }
+        }
+        await runPlugin(fn, options);
       }
     },
     done(returned) {
@@ -326,6 +398,6 @@ async function loadConfig(file) {
   const merged = plainDir(returned);
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
-  await rec.runPlugins();
+  await rec.runPlugins(path.dirname(file));
   return rec.done(returned);
 }

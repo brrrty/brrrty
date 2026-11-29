@@ -182,6 +182,60 @@ pub fn apply(
         }
     }
 
+    // `addPlugin` of a package Brrrty has a native version of, at a version it is byte-identical
+    // for (the worker decides): the options are read the way the Rhai call's are.
+    if let Some(Value::Array(a)) = val("nativePackages") {
+        for p in a.iter() {
+            let name = text(get(p, "name")).unwrap_or_default();
+            let opts = get(p, "options").cloned().unwrap_or(Value::Undefined);
+            let opts = if matches!(opts, Value::Undefined | Value::Null) {
+                Value::Object(Default::default())
+            } else {
+                opts
+            };
+            let bad = |why: String| vec![problem(why, Some(&shown), None)];
+            match (name.as_str(), text(get(p, "kind")).as_deref()) {
+                ("rss", Some("feed")) => {
+                    let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
+                    if config.feeds.iter().any(|f| f.input_path == feed.input_path) {
+                        return Err(bad(format!(
+                            "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {} (11ty's error; give one feed another `inputPath`, or another `metadata.title` or `type`)",
+                            feed.input_path
+                        )));
+                    }
+                    config.feeds.push(feed);
+                }
+                ("rss", _) => config.rss_filters = true,
+                ("syntaxhighlight", _) => {
+                    if config.syntax_highlight.is_some() {
+                        return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
+                    }
+                    config.syntax_highlight =
+                        Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
+                }
+                _ => {}
+            }
+        }
+    }
+    // A package at a version Brrrty's plugin isn't tested against runs as JS: say so.
+    if let Some(Value::Array(a)) = val("untestedPlugins") {
+        for p in a.iter() {
+            let name = text(get(p, "name")).unwrap_or_default();
+            let version = text(get(p, "version")).unwrap_or_default();
+            let tested = text(get(p, "tested")).unwrap_or_default();
+            config.problems.push(
+                Problem::warning(
+                    codes::CONFIG_UNSUPPORTED,
+                    format!(
+                        "{name} is at version {version}, and Brrrty's own version of it is for {tested}, so the plugin runs as JavaScript instead"
+                    ),
+                )
+                .with_path(shown.clone())
+                .with_help("its virtual templates and Markdown highlighter are not supported when it runs as JS, so pages that need them are refused"),
+            );
+        }
+    }
+
     if let Some(Value::Object(o)) = val("globalData") {
         for (k, x) in o.iter() {
             config
