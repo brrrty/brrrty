@@ -574,6 +574,20 @@ impl Pipeline<'_> {
                     .with_help(brrrty_nunjucks::CHUNK_SHARED_HELP),
             );
         }
+        // The alias's own array sits at a nested path (`x.posts`), which
+        // Brrrty doesn't follow: refuse rather than write it wrong.
+        let dotted = matches!(
+            job.data.get("pagination"),
+            Some(Value::Object(p)) if matches!(p.get("alias"), Some(Value::String(a)) if a.contains(['.', '[']))
+        );
+        if dotted {
+            return Err(Problem::error(
+                codes::NUNJUCKS_UNSUPPORTED,
+                "`.reverse()` changes this page's `pagination.items` in place, and the page has a dotted alias",
+            )
+            .with_path(job.shown)
+            .with_help("11ty puts the same array at the alias's nested path, which Brrrty doesn't follow. Copy the items first, for example with `.slice()`, or use a plain alias name"));
+        }
         *changed = true;
         Ok(Arc::new(now.to_vec()))
     }

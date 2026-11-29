@@ -527,7 +527,9 @@ fn reverse_with_a_dotted_alias_is_refused() {
     );
     let r = run(root);
     assert!(
-        errors(&r).iter().any(|p| p.message.contains("dotted alias")),
+        errors(&r)
+            .iter()
+            .any(|p| p.message.contains("dotted alias")),
         "{:#?}",
         r.problems
     );
