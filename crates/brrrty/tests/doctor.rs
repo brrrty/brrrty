@@ -1593,7 +1593,7 @@ fn javascript_reads_of_collections_under_a_gap_wait_on_its_blocker() {
         ("brrrty.config.rhai", "config.set_js_data(\"node\");\n"),
         (
             "pk.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n---\nx",
+            "---\npagination:\n  data: collections[tagvar]\n  size: 1\n---\nx",
         ),
         (
             "a.11ty.js",

@@ -633,7 +633,7 @@ fn a_javascript_read_of_collections_under_a_gap_is_refused() {
         // Refused by Brrrty, so the collections would lack its page.
         (
             "src/pk.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n---\nx",
+            "---\npagination:\n  data: collections[tagvar]\n  size: 1\n---\nx",
         ),
         (
             "src/read.11ty.js",
@@ -1380,4 +1380,33 @@ fn a_throwing_config_filter_on_this_reports_its_error() {
     assert!(out.contains("kaboom"), "{out}");
     assert!(!out.contains("js-data-impure"), "{out}");
     assert!(out.contains("js-data-error"), "{out}");
+}
+
+/// Paginating the whole `collections` object makes a page per key, and the
+/// key order sets each page's number and neighbours, so it is refused with
+/// the order unknown, like listing the names.
+#[test]
+fn paginating_all_collections_is_refused_with_the_order_unknown() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/job.11ty.js",
+            "module.exports = { data: { tags: 'job', date: '2024-02-01', title: 'Js' }, render: () => 'js job' };\n",
+        ),
+        (
+            "src/tags.njk",
+            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("this page paginates the names in `collections`, whose order 11ty decides by file-read timing"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/tags").exists(), "{out}");
 }

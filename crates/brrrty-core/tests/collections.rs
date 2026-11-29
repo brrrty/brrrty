@@ -466,20 +466,46 @@ fn a_circular_pagination_reference_is_an_error() {
     assert_eq!(read(t.path(), "a/index.html"), "<p>a</p>\n");
 }
 
-/// Paginating the whole `collections` object isn't supported yet.
+/// Paginating the whole `collections` object makes a page per key.
 #[test]
-fn pagination_over_the_collections_object_is_refused() {
+fn pagination_over_the_collections_object_makes_a_page_per_key() {
     let t = site("x");
+    write(t.path(), "src/c.liquid", "---\ntags: [y]\n---\nc");
     write(
         t.path(),
-        "src/all.liquid",
-        "---\npagination:\n  data: collections\n  size: 1\n---\nx",
+        "src/tags.liquid",
+        "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}:{{ collections[tag] | size }}",
+    );
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "tags/all/index.html"), "all:4");
+    assert_eq!(read(t.path(), "tags/y/index.html"), "y:1");
+    assert_eq!(read(t.path(), "tags/x/index.html"), "x:1");
+}
+
+/// An 11ty config file may add collections Brrrty can't see, so the keys
+/// can't be listed: refused like `{% for k, v in collections %}`.
+#[test]
+fn pagination_over_the_collections_object_is_refused_with_a_config_file() {
+    let t = site("x");
+    write(t.path(), ".eleventy.js", "module.exports = () => ({});");
+    write(
+        t.path(),
+        "src/tags.liquid",
+        "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
     );
     let r = run(t.path());
     let errs = errors(&r);
     assert_eq!(errs.len(), 1, "{:#?}", r.problems);
-    assert_eq!(errs[0].code, codes::PAGINATION_UNSUPPORTED);
-    assert!(errs[0].message.contains("whole `collections` object"));
+    assert!(
+        errs[0]
+            .message
+            .contains("11ty config file that may add collections"),
+        "{}",
+        errs[0].message
+    );
+    assert_eq!(errs[0].path.as_deref(), Some(Path::new("src/tags.liquid")));
+    assert!(!t.path().join("_site/tags").exists());
 }
 
 /// A page whose pagination over a collection fails is reported, and the

@@ -660,7 +660,15 @@ pub(crate) fn build(
         } else if let Some(&i) = by_path.get(&node) {
             order.push(i);
             let target = entries[i].membership.pagination.clone().and_then(|t| {
-                let blocked = |n: &str| poisoned.contains_key(n) || broken.contains_key(n);
+                // Paginating the whole object lists every key, so any collection
+                // left out blocks it.
+                let blocked = |n: &str| {
+                    if n == "[keys]" {
+                        !poisoned.is_empty() || !broken.is_empty()
+                    } else {
+                        poisoned.contains_key(n) || broken.contains_key(n)
+                    }
+                };
                 blocked_by(&t, blocked, &config_set)
                     .filter(|_| entries[i].pages.is_none())
                     .map(str::to_string)

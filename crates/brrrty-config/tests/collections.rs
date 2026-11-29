@@ -704,3 +704,51 @@ config.add_filter("mut", |o| { o.x = 1; o.content });
     assert!(out(&t, "m/index.html").is_none());
     assert_eq!(out(&t, "k/index.html").unwrap(), "13\n");
 }
+
+const PAGED_KEYS: &str = "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}";
+
+/// Paginating the whole `collections` object lists every key, so a
+/// collection that failed can't be left out: the pages are refused.
+#[test]
+fn paginating_all_collections_is_refused_when_one_failed() {
+    let (t, r) = site(
+        "config.add_collection(\"bad\", |api| {\n    throw \"no luck\";\n});",
+        &with(posts(), &[("tags.liquid", PAGED_KEYS)]),
+    );
+    assert!(
+        errors(&r).iter().any(|p| {
+            p.path.as_deref() == Some(Path::new("src/tags.liquid"))
+                && p.message.contains("collections.bad")
+                && p.message.contains("which failed")
+        }),
+        "{:#?}",
+        r.problems
+    );
+    assert!(out(&t, "tags/all/index.html").is_none());
+    assert!(out(&t, "tags/t1/index.html").is_none());
+}
+
+/// The same when a collection was left out for an undated page.
+#[test]
+fn paginating_all_collections_is_refused_when_one_is_poisoned() {
+    let (t, r) = site(
+        "config.add_collection(\"every\", |api| api.get_all_sorted());",
+        &with(
+            posts(),
+            &[
+                ("undated.md", "---\ntitle: U\ndate: someday\n---\nx\n"),
+                ("tags.liquid", PAGED_KEYS),
+            ],
+        ),
+    );
+    assert!(
+        errors(&r).iter().any(|p| {
+            p.path.as_deref() == Some(Path::new("src/tags.liquid"))
+                && p.message.contains("paginates every collection")
+                && p.message.contains("undated.md")
+        }),
+        "{:#?}",
+        r.problems
+    );
+    assert!(out(&t, "tags/all/index.html").is_none());
+}

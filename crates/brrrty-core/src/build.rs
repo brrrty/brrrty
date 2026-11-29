@@ -1405,15 +1405,6 @@ fn check_collection_target(
 ) -> Result<(), Problem> {
     let key = spec.key();
     let fail = |p: Problem| pagination_problem(p, from.clone(), line, shown);
-    if membership.pagination.as_deref() == Some("[keys]") {
-        return Err(fail(
-            Problem::error(
-                codes::PAGINATION_UNSUPPORTED,
-                "pagination over the whole `collections` object isn't supported yet",
-            )
-            .with_help("Paginate one collection, like `collections.posts`."),
-        ));
-    }
     if membership.pagination.is_none() {
         return Err(fail(
             Problem::error(
@@ -3105,6 +3096,31 @@ fn build_once(
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
                 };
+                // Paginating the whole object lists every key: refused where
+                // listing them is.
+                if targets[i].as_deref() == Some("[keys]") {
+                    let refusal = if let Some(why) = &order_unknown {
+                        Some((
+                            format!("this page paginates the names in `collections`, {why}"),
+                            "11ty's key order here changes with the order its files load; Brrrty refuses the page rather than guess it. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                        ))
+                    } else if has_config && opts.config.file.is_none() {
+                        Some((
+                            "this page paginates every collection, and this site has an 11ty config file that may add collections".to_string(),
+                            "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some((why, help)) = refusal {
+                        return Err(pagination_problem(
+                            Problem::error(codes::DATA_UNSUPPORTED, why).with_help(help),
+                            d.pagination_from.clone(),
+                            d.pagination_line,
+                            &d.shown,
+                        ));
+                    }
+                }
                 // With the order unknown, the template gets the one collection
                 // it paginates, which is complete whatever the order (every
                 // template that adds to it comes first in 11ty's graph); any
@@ -3148,7 +3164,23 @@ fn build_once(
         report.problems.extend(built.broken.values().cloned());
         for (i, name) in built.refused {
             if let Slot::Deferred(d) = &slots[i] {
-                let what = format!("this page paginates `collections.{name}`");
+                // Paginating the whole object names the first collection left out.
+                let (name, what) = if name == "[keys]" {
+                    let first = built
+                        .broken
+                        .keys()
+                        .chain(built.poisoned.keys())
+                        .next()
+                        .cloned()
+                        .unwrap_or_default();
+                    let what = format!(
+                        "this page paginates every collection, including `collections.{first}`"
+                    );
+                    (first, what)
+                } else {
+                    let what = format!("this page paginates `collections.{name}`");
+                    (name, what)
+                };
                 let problem = match built.broken.get(&name) {
                     Some(p) => broken_problem(what, p),
                     None => {
