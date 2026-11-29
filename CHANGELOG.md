@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.32 - 2026-11-28
+
+- With `set_js_config("node")`, an ESM `export const config = {...}` now merges into the config function's return value the way 11ty's `Merge` does. Arrays concatenate (so `templateFormats: ["md"]` in the export adds to a returned `["njk"]` instead of replacing it), an `override:` key prefix replaces instead of merging, at any depth, null-prototype objects merge like plain objects, and a returned plain object is kept when the export's value for that key isn't a plain object (for example `dir: undefined`). Before this, the export replaced arrays and kept `override:` keys as they were, so some pages were silently not built.
+
 ## 0.1.31 - 2026-11-28
 
 - With `set_js_config("node")`, a config that loads `eleventyImageTransformPlugin` no longer fails to load with `is not compatible with this version of Eleventy`. The plugin checks that `eleventyConfig.htmlTransformer` has `addPosthtmlPlugin`, which now answers true. Its HTML transform is still not run, so the pages that need it are refused by name.
