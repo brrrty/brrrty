@@ -56,3 +56,36 @@ fn string_locale_compare_is_icus_root_order() {
     let e = render("{{ \"缵\".localeCompare(\"纓\") }}").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Unsupported, "{e:?}");
 }
+
+#[test]
+fn date_to_utc_string_is_rfc_7231() {
+    // Node: new Date("2026-09-02").toUTCString(); an offset timestamp is
+    // converted to UTC first; toGMTString is the same function.
+    let e = Engine::new(EngineOptions {
+        timezone: Tz::Utc,
+        autoescape: true,
+    });
+    let mut m = indexmap::IndexMap::new();
+    for (k, s) in [
+        ("a", "2026-09-02T00:00:00Z"),
+        ("b", "2026-09-02T23:30:05+05:00"),
+    ] {
+        m.insert(
+            k.to_string(),
+            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap()),
+        );
+    }
+    let tpl = e
+        .compile(
+            "t",
+            "{{ a.toUTCString() }}|{{ b.toUTCString() }}|{{ a.toGMTString() }}",
+        )
+        .unwrap();
+    let out = e
+        .render(&tpl, &Value::Object(std::sync::Arc::new(m)), &NoIncludes)
+        .unwrap();
+    assert_eq!(
+        out,
+        "Wed, 02 Sep 2026 00:00:00 GMT|Wed, 02 Sep 2026 18:30:05 GMT|Wed, 02 Sep 2026 00:00:00 GMT"
+    );
+}
