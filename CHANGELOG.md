@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.40 - 2026-11-29
+
+- Passthrough copy now takes a glob with a target. `config.add_passthrough_copy(#{ "src/posts/**/*.png": "img" })` copies each match into `_site/img/` by its file name alone, flattening its folders, as 11ty does. Two matches with the same file name are a `passthrough-collision` error, as in 11ty. A target outside the output folder is `output-escapes`. `brrrty init` ports these object-form globs now. Negated globs stay refused, and the error now names them as negated. Before this, a glob with a target was refused with "a glob with a target, which Brrrty doesn't copy yet".
+
 ## 0.1.39 - 2026-11-29
 
 - `addBundle`: a non-default bucket printed two or more times on a page (`{% getBundle "css", "a" %}` twice) now moves its code into the `default` bucket, as 11ty's hoisting does, so those calls print nothing and `{% getBundle "css" %}` prints it. `{% getBundle "css", "" %}` now reads the `default` bucket. Before this, both printed different code than 11ty, with no error.
