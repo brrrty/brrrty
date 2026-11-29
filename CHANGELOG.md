@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.38 - 2026-11-29
+
+- Liquid pages (and Markdown pages, which 11ty preprocesses with Liquid) now support `addBundle`: `{% css %}...{% endcss %}` (any bundle's name, with an optional bucket) collects code, and `{% getBundle "css" %}` prints it, sharing each page's bundles with its Nunjucks layouts and includes, as in 11ty. Before this, such a page was refused with "bundles are Nunjucks-only for now".
+
 ## 0.1.37 - 2026-11-29
 
 - `brrrty init` with `set_js_config("node")` no longer writes a TODO for a filter whose body calls a `setX`/`addX` method (`x.setHours(0)`) on its own values. Only calls at the config statement's top level count as config calls.
