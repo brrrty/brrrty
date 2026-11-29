@@ -3352,9 +3352,9 @@ impl<'o, 'l> Reader<'o, 'l> {
                     }
                     Some(Lit::Object(pairs))
                         if !pairs.is_empty()
-                            && pairs
-                                .iter()
-                                .all(|(k, v)| !glob(k) && matches!(v, Lit::Str(_))) =>
+                            && pairs.iter().all(|(k, v)| {
+                                (!glob(k) || copyable_glob(k)) && matches!(v, Lit::Str(_))
+                            }) =>
                     {
                         let lines: Vec<String> = pairs
                             .iter()
@@ -4574,7 +4574,7 @@ module.exports = function (eleventyConfig) {
             t.contains("config.add_passthrough_copy(#{ \"src/posts/**/*.png\": \"img\" });"),
             "{t}"
         );
-        assert!(!t.contains("src/x/*.png\": \"y\" });"), "{t}");
+        assert!(!t.contains("config.add_passthrough_copy(#{ \"!"), "{t}");
         assert_eq!(p.todos, 1, "{t}");
     }
 

@@ -100,20 +100,20 @@ pub(crate) fn copy_passthrough_avoiding(
     for (entry, to, from_config) in entries {
         let entry: PathBuf = entry;
         if from_config && is_glob(&entry.to_string_lossy()) {
-            if to.is_none_or(str::is_empty) && !entry.to_string_lossy().starts_with('!') {
-                collect_glob(&entry, &input, &mut c, opts);
+            if !entry.to_string_lossy().starts_with('!') {
+                collect_glob(&entry, to.filter(|t| !t.is_empty()), &input, &mut c, opts);
                 continue;
             }
             c.problems.push(
                 Problem::error(
                     codes::PASSTHROUGH_UNSUPPORTED,
                     format!(
-                        "passthrough path {} is a glob with a target, which Brrrty doesn't copy yet",
+                        "passthrough path {} is a negated glob, which Brrrty doesn't copy",
                         entry.display()
                     ),
                 )
                 .with_path(config_path(opts, &entry))
-                .with_help("drop the target, or name the files or folders to copy, one entry each"),
+                .with_help("name the files or folders to copy, one entry each"),
             );
             continue;
         }
@@ -224,10 +224,29 @@ pub(crate) fn copy_passthrough_avoiding(
     }
 }
 
-/// Expand a glob entry (no target) into files, each copied to the same path
-/// minus the input folder, as a plain file entry would be. A glob that matches
-/// nothing copies nothing. Matching ignores case and includes dotfiles.
-fn collect_glob(entry: &Path, input: &Path, c: &mut Copier, opts: &BuildOptions) {
+/// Expand a glob entry into files. With no target each is copied to the same
+/// path minus the input folder, as a plain file entry would be; with one, each
+/// goes into the target folder by its file name alone, as 11ty does. A glob
+/// that matches nothing copies nothing. Matching ignores case and includes
+/// dotfiles.
+fn collect_glob(entry: &Path, to: Option<&str>, input: &Path, c: &mut Copier, opts: &BuildOptions) {
+    let target = to.map(|t| crate::options::normalize(&c.out.join(t.trim_start_matches('/'))));
+    if let Some(dir) = &target
+        && *dir != *c.out
+        && !crate::build::is_inside(c.out, dir)
+    {
+        c.problems.push(
+            Problem::error(
+                codes::OUTPUT_ESCAPES,
+                format!(
+                    "{} would be written outside the output folder",
+                    dir.display()
+                ),
+            )
+            .with_path(entry),
+        );
+        return;
+    }
     let pattern = entry.to_string_lossy().replace('\\', "/");
     let pattern = pattern.trim_start_matches("./");
     let matcher = match globset::GlobBuilder::new(pattern)
@@ -262,9 +281,12 @@ fn collect_glob(entry: &Path, input: &Path, c: &mut Copier, opts: &BuildOptions)
     walk_glob(c.root, &c.root.join(&base), &matcher, c, &mut found);
     found.sort();
     for rel in found {
-        let dest = match c.root.join(&rel).strip_prefix(input) {
-            Ok(r) => c.out.join(r),
-            Err(_) => c.out.join(&rel),
+        let dest = match (&target, rel.file_name()) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => match c.root.join(&rel).strip_prefix(input) {
+                Ok(r) => c.out.join(r),
+                Err(_) => c.out.join(&rel),
+            },
         };
         collect_entry(&c.root.join(&rel), &dest, c);
     }
