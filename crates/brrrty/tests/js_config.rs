@@ -1803,7 +1803,7 @@ fn a_preprocessor_skips_a_page_and_changes_data_and_content() {
     // A string return replaces the content, `this.inputPath` is the page's.
     assert_eq!(
         read("_site/note/index.html"),
-        "<P>HELLO|./SRC/NOTE.MD</P>\n"
+        "<p>HELLO|./src/note.md</p>\n"
     );
 }
 

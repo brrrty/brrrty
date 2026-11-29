@@ -155,6 +155,31 @@ async function runPosthtml(html, context, entries) {
   return result.html;
 }
 
+// 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
+// 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
+// `false` skips the page (the others still run), a truthy return replaces the content.
+// Returns what the page now is, with the `data` the preprocessors changed.
+async function runPreprocessors(entries, given, content, inputPath) {
+  // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
+  // inside a value shared with other pages is still caught (11ty would keep it for them).
+  const data = { ...given };
+  let skippedVia = false;
+  for (const { name, fn } of entries) {
+    let ret;
+    try {
+      ret = await fn.call({ inputPath }, data, content);
+    } catch (e) {
+      throw new Error(`Preprocessor \`${name}\` encountered an error when transforming ${inputPath}: ${e && e.message !== undefined ? e.message : e}`);
+    }
+    if (ret === false) {
+      skippedVia = name;
+      continue;
+    }
+    if (ret) content = ret;
+  }
+  return { skipped: skippedVia !== false, content, data };
+}
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -266,6 +291,26 @@ function configRecorder() {
     values.globalData = values.globalData || {};
     values.globalData[name] = data;
     return this;
+  };
+  // `addPreprocessor(name, fileExtensions, callback)`: kept as a function, run in Node by
+  // `runPreprocessors` on the pages whose input path ends in one of the extensions.
+  let preprocessors = 0;
+  methods.addPreprocessor = (name, fileExtensions, fn) => {
+    // 11ty throws on a bad `fileExtensions` when it runs a page; a callback that isn't a
+    // function is recorded as unsupported rather than guessed at.
+    let filters;
+    if (Array.isArray(fileExtensions)) filters = fileExtensions;
+    else if (typeof fileExtensions === "string") filters = fileExtensions.split(",");
+    if (typeof fn !== "function" || filters === undefined || !filters.every((f) => typeof f === "string")) {
+      return notedAt("addPreprocessor");
+    }
+    preprocessors++;
+    functions.push({
+      kind: "preprocessor",
+      name: String(name),
+      extensions: filters.map((f) => (f.startsWith(".") || f === "*" ? f : `.${f}`)),
+      fn,
+    });
   };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
@@ -383,6 +428,7 @@ function configRecorder() {
     },
     done(returned) {
       values.ignores = [...ignores];
+      if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };
     },

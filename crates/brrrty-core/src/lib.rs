@@ -50,9 +50,9 @@ pub use options::{
     ConfigFilter, ConfigOptions, DataFn, DataRequest, DataRunner, FileReads, FilterEngine,
     FrontMatterExcerpt, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsData, JsDataSource,
     JsFunctionStats, JsLiquidShortcode, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
-    JsPosthtmlPlugin, JsStarter, JsUnsupported, LateProblems, MarkdownRules, PassthroughEntry,
-    PosthtmlFn, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage,
-    UndatedPage,
+    JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownRules,
+    PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode, SERVE_STAGING_DIR,
+    StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use passthrough::copy_passthrough;
