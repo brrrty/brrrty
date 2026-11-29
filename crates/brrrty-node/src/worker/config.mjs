@@ -81,7 +81,16 @@ function configRecorder() {
   // 11ty's `eleventyConfig.htmlTransformer` (plugins call `addUrlTransform` and
   // `addPosthtmlPlugin`): not run by Brrrty's JS config, so each call is recorded as
   // unsupported instead of throwing a TypeError at config load.
+  // Plugins also test `"addPosthtmlPlugin" in eleventyConfig.htmlTransformer` (eleventy-img's
+  // transform plugin does), so `in` answers true for 11ty 3.1.8's `HtmlTransformer` methods.
+  const HTML_TRANSFORMER_METHODS = new Set([
+    "setUserConfig", "addPosthtmlPlugin", "remove", "addUrlTransform", "setPosthtmlProcessOptions",
+    "isTransformable", "getCallbacks", "getPlugins", "transformContent",
+  ]);
   const htmlTransformer = new Proxy({}, {
+    has(_t, key) {
+      return typeof key === "string" && HTML_TRANSFORMER_METHODS.has(key);
+    },
     get(_t, key) {
       if (typeof key === "symbol" || key === "then") return undefined;
       return () => {

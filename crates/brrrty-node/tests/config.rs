@@ -270,6 +270,35 @@ fn html_transformer_calls_are_recorded_not_thrown() {
     );
 }
 
+/// eleventy-img's `eleventyImageTransformPlugin` checks `"addPosthtmlPlugin" in
+/// eleventyConfig.htmlTransformer` and throws "not compatible" when it is false. The
+/// recorder must answer `in` for 11ty 3.1.8's `HtmlTransformer` methods, and still record
+/// the call as unsupported.
+#[test]
+fn html_transformer_answers_the_in_check() {
+    let Some(node) = node() else { return };
+    let cfg = r#"module.exports = (c) => {
+  if (!("addPosthtmlPlugin" in c.htmlTransformer)) {
+    throw new Error("`eleventyImageTransformPlugin` is not compatible with this version of Eleventy.");
+  }
+  if ("nope" in c.htmlTransformer) throw new Error("unknown name reported present");
+  c.htmlTransformer.addPosthtmlPlugin("html", () => {});
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert_eq!(methods, [&s("htmlTransformer.addPosthtmlPlugin")]);
+}
+
 /// 11ty's `IdAttributePlugin` and `HtmlBasePlugin` with no options are what Brrrty runs
 /// natively: the recorder records them by name and doesn't run the JS (whose
 /// `htmlTransformer` calls would refuse every page). With options, or for a plugin of the
