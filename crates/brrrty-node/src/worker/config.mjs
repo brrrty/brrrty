@@ -31,6 +31,26 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its
+// last argument. Wrap it as a promise-returning function, which also honors a
+// promise the filter returns.
+function withCallback(fn) {
+  const wrapped = function (...args) {
+    return new Promise((resolve, reject) => {
+      const done = (err, result) => (err ? reject(err) : resolve(result));
+      let r;
+      try {
+        r = fn.call(this, ...args, done);
+      } catch (e) {
+        return reject(e);
+      }
+      if (r && typeof r.then === "function") r.then(resolve, reject);
+    });
+  };
+  Object.defineProperty(wrapped, "name", { value: fn.name });
+  return wrapped;
+}
+
 // Directory setters, by the `dir` key they set.
 const CONFIG_DIRS = {
   setInputDirectory: "input",
@@ -232,7 +252,7 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn });
+      functions.push({ kind, name: String(name), engine, async: isAsync, fn: method === "addNunjucksAsyncFilter" ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
