@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use brrrty_js::Value;
 
-use super::js::{JsLoad, JsSession, first_unusable};
+use super::js::{JsLoad, JsSession, first_unusable_in};
 use super::rhai;
 use super::{js_object, merged_item, reserved_keys, reserved_problem};
 use crate::discover::{broken_link_warning, loop_warning};
@@ -152,7 +152,9 @@ pub(crate) fn load_global(
                             path.clone(),
                             shown.clone(),
                         ));
-                        if let Some((at, what)) = first_unusable(&d) {
+                        if let Some((at, what)) =
+                            first_unusable_in(&d, path == ["eleventyDataSchema"])
+                        {
                             out.js_values.push(JsValueRef {
                                 key_path: path.clone(),
                                 file: shown.clone(),
@@ -245,7 +247,7 @@ pub(crate) fn load_global(
             out.unavailable.insert(root_key);
             continue;
         }
-        if let Some((at, what)) = first_unusable(&d) {
+        if let Some((at, what)) = first_unusable_in(&d, *path == ["eleventyDataSchema"]) {
             out.js_values.push(JsValueRef {
                 key_path: path.clone(),
                 file: shown.clone(),

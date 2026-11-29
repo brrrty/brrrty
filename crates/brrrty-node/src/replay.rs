@@ -910,6 +910,7 @@ fn where_(label: &str) -> Option<String> {
             "computing the data of {}",
             page(rest.strip_prefix("page ")?)
         ),
+        "4" => format!("in the data schema of {}", rest.strip_prefix("schema ")?),
         "5" => format!("in the content of {}", rest.strip_prefix("content ")?),
         "6" => format!("in the layouts of {}", rest.strip_prefix("layout ")?),
         _ => return None,

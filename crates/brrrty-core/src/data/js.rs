@@ -648,6 +648,35 @@ impl JsCalls {
         returned_value(d, shown)
     }
 
+    /// Call `f` (a page's `eleventyDataSchema`) with the page's data and
+    /// await it, as 11ty's `runDataSchemas` does: what it returns is
+    /// dropped, and a throw is the build's error, naming the page.
+    pub fn data_schema(
+        &self,
+        data: &Value,
+        traps: &[(String, String)],
+        f: FnHandle,
+        shown: &Path,
+    ) -> Result<(), Problem> {
+        let (mut results, _) = self.run(Op::PageOnce {
+            data,
+            traps,
+            defaults: &[],
+            f,
+        });
+        let r = results
+            .pop()
+            .unwrap_or_else(|| JsResult::Failed(gone("a data schema gave no reply")));
+        self.problem(r, shown).map(|_| ()).map_err(|mut p| {
+            p.message = format!(
+                "Error in the data schema for: {} (via `eleventyDataSchema`): {}",
+                shown.display(),
+                p.message
+            );
+            p
+        })
+    }
+
     /// One operation of a page: sent while the runtime is held, waited
     /// for without it (so the other render threads send theirs meanwhile
     /// and Node runs them back to back), then settled with it held again.
@@ -1166,11 +1195,17 @@ pub(crate) fn value_problem(keys: &str, file: &Path, at: &[PathPart], what: &str
 /// `permalink`, and anywhere outside the keys that change how a page is
 /// built, where templates call them.
 pub(crate) fn first_unusable(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
+    first_unusable_in(d, false)
+}
+
+/// [`first_unusable`] for a global data file; `whole` when the file is
+/// `eleventyDataSchema`, whose function at the root is the schema itself.
+pub(crate) fn first_unusable_in(d: &Decoded, whole: bool) -> Option<(Vec<PathPart>, String)> {
     let refused = d.refused.first().cloned();
     let function = d
         .functions
         .iter()
-        .find(|(p, _)| !function_allowed(p))
+        .find(|(p, _)| !(function_allowed(p) || whole && p.is_empty()))
         .map(|(p, _)| (p.clone(), "a function".to_string()));
     match (refused, function) {
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),
@@ -1190,7 +1225,9 @@ pub(crate) fn function_allowed(path: &[PathPart]) -> bool {
     if !super::BUILD_KEYS.contains(&key) {
         return true;
     }
-    key == "eleventyComputed" || (key == "permalink" && path.len() == 1)
+    key == "eleventyComputed"
+        || (key == "eleventyDataSchema" && path.len() == 1)
+        || (key == "permalink" && path.len() == 1)
 }
 
 /// The first part of a decoded value that can't cross, and what it is: a

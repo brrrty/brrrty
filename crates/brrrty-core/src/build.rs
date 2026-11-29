@@ -3410,6 +3410,31 @@ fn build_once(
             }
         }
     }
+    // 11ty runs each page's `eleventyDataSchema` once every page's data is
+    // final, before any content renders; a throw stops the build.
+    if let Some(calls) = &js_calls {
+        for p in &prepared {
+            if let Some(Value::Function(f)) = p.data.get("eleventyDataSchema") {
+                // The whole `collections` object can't cross to a function:
+                // a schema that reads it is refused instead.
+                let mut data = p.data.clone();
+                data.shift_remove("collections");
+                let mut traps = p.source.traps.clone();
+                traps.push((
+                    "collections".to_string(),
+                    "reads `collections`, which Brrrty doesn't pass to a data schema yet"
+                        .to_string(),
+                ));
+                let _unit = UnitGuard::enter(format!("4 schema {}", p.label()));
+                if let Err(e) =
+                    calls.data_schema(&Value::Object(Arc::new(data)), &traps, *f, &p.source.shown)
+                {
+                    report.problems.push(e);
+                    return finish(report, strict, start);
+                }
+            }
+        }
+    }
     if strict && (has_error(&report) || !layout_refusals.is_empty()) {
         report
             .problems

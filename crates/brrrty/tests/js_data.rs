@@ -2085,7 +2085,7 @@ fn a_data_schema_that_passes_builds_the_pages_and_its_result_is_ignored() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/eleventyDataSchema.js",
-            "module.exports = function () { return async (data) => { if (typeof data.title !== 'string') throw new Error('title required'); return new Map(); }; };",
+            "module.exports = function () { return async (data) => { if (typeof data.title !== 'string') throw new Error('title required'); }; };",
         ),
         ("src/index.njk", "---\ntitle: Hi\n---\n{{ title }}"),
     ]);
