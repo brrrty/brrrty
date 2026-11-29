@@ -1463,13 +1463,28 @@ impl<'o, 'l> Reader<'o, 'l> {
         if !self.out.site.js {
             return false;
         }
-        let idents = || {
-            self.m.toks[a.min(b)..b.min(self.m.toks.len())]
-                .iter()
-                .filter_map(|t| t.ident())
-        };
+        let toks = &self.m.toks[a.min(b)..b.min(self.m.toks.len())];
+        let idents = || toks.iter().filter_map(|t| t.ident());
         let runs = idents().any(|i| JS_RUNS.contains(&i) || is_shortcode(i));
-        if !runs || idents().any(|i| config_method_like(i) && js_blocks(i)) {
+        // Only calls at the statement's top level count (`c.a(..).b(..)`, chained
+        // included): a callback's body calling `setHours` is not a config call.
+        let mut depth = 0usize;
+        let mut blocked = false;
+        for (k, t) in toks.iter().enumerate() {
+            if t.is("(") || t.is("[") || t.is("{") {
+                depth += 1;
+            } else if t.is(")") || t.is("]") || t.is("}") {
+                depth = depth.saturating_sub(1);
+            } else if depth == 0
+                && let Some(i) = t.ident()
+                && toks.get(k + 1).is_some_and(|n| n.is("("))
+                && config_method_like(i)
+                && js_blocks(i)
+            {
+                blocked = true;
+            }
+        }
+        if !runs || blocked {
             return false;
         }
         self.js_note(a, b);
@@ -5854,6 +5869,24 @@ module.exports = function (eleventyConfig) {
             "{}",
             p.text
         );
+    }
+
+    #[test]
+    fn js_mode_ignores_set_calls_inside_a_filter_body() {
+        let src = "module.exports = function (c) {\n  c.addFilter(\"day\", d => { const x = new Date(d); x.setHours(0); return x.toISOString(); });\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port_js(src, &[]);
+        assert!(p.js, "{}", p.text);
+        assert_eq!(p.todos, 0, "{}", p.text);
+        assert!(!p.text.contains("TODO(brrrty"), "{}", p.text);
+        assert!(
+            p.text.contains("config.set_js_config(\"node\");"),
+            "{}",
+            p.text
+        );
+        let chained = "module.exports = function (c) {\n  c.addFilter(\"a\", f).addCollection(\"x\", (api) => api.getAll());\n};\n";
+        let p = port_js(chained, &[]);
+        // A blocking link in a chain is still not left to the JS config silently.
+        assert!(p.text.contains("code Brrrty can't port"), "{}", p.text);
     }
 
     #[test]
