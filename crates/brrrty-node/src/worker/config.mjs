@@ -155,6 +155,28 @@ async function runPosthtml(html, context, entries) {
   return result.html;
 }
 
+// 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
+// 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
+// `false` skips the page (the others still run), a truthy return replaces the content.
+// Returns what the page now is, with the `data` the preprocessors changed.
+async function runPreprocessors(entries, given, content, inputPath) {
+  // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
+  // inside a value shared with other pages is still caught (11ty would keep it for them).
+  const data = { ...given };
+  let skipped = false;
+  for (const { name, fn } of entries) {
+    let ret;
+    try {
+      ret = await fn.call({ inputPath }, data, content);
+    } catch (e) {
+      throw new Error(`Preprocessor \`${name}\` encountered an error when transforming ${inputPath}: ${e?.message ?? e}`);
+    }
+    if (ret === false) skipped = true;
+    else if (ret) content = ret;
+  }
+  return { skipped, content, data };
+}
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -266,6 +288,15 @@ function configRecorder() {
     values.globalData = values.globalData || {};
     values.globalData[name] = data;
     return this;
+  };
+  // `addPreprocessor(name, fileExtensions, callback)`: run in Node by `runPreprocessors` on the
+  // pages whose input path ends in one of the extensions.
+  let preprocessors = 0;
+  methods.addPreprocessor = (name, exts, fn) => {
+    const filters = Array.isArray(exts) ? exts : typeof exts === "string" ? exts.split(",") : [];
+    if (typeof fn !== "function" || !filters.length || !filters.every((f) => typeof f === "string")) return notedAt("addPreprocessor");
+    preprocessors++;
+    functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
@@ -383,6 +414,7 @@ function configRecorder() {
     },
     done(returned) {
       values.ignores = [...ignores];
+      if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };
     },

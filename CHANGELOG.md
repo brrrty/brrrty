@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With `set_js_config("node")`, `eleventyConfig.addPreprocessor(name, extensions, fn)` now runs in Node, as 11ty's `Template.runPreprocessors` does: each preprocessor whose extensions match the page (`"*"` is all) is called with `this.inputPath` and `(data, content)` before the page renders. Returning `false` skips the page (it isn't written and isn't in any collection), returning a string replaces its content, and changes to `data` such as `data.title` stay. `ELEVENTY_RUN_MODE` is `build` or `serve` as in 11ty. A preprocessor that throws refuses its page, naming it. One that changes `layout` or `templateEngineOverride`, or runs on a JavaScript template, is refused. Before this, any `addPreprocessor` call refused every page.
+
 ## 0.1.41 - 2026-11-29
 
 - With `set_js_config("node")`, posthtml plugins the JS config adds with `eleventyConfig.htmlTransformer.addPosthtmlPlugin(extensions, plugin, options)` now run in Node, with the site's own `posthtml`, on each page whose output extension they name. They run in 11ty's order (highest `priority` first, ties in the order added) together with Brrrty's own heading ids, bundle pruning and link rewriting, and get the context 11ty gives (`url`, `inputPath`, `outputPath`, `page`, `pluginOptions`). A plugin that throws is reported at the page, with its file and line. A page where a config plugin would run between two of Brrrty's own is refused, with the cause named. `enabled`, `addUrlTransform`, `remove` and `setPosthtmlProcessOptions` are still refused. Before this, any `addPosthtmlPlugin` call was a config TODO that refused every page.

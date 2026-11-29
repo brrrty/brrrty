@@ -488,8 +488,33 @@ fn add_filters(
     let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
     let mut posthtml: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)> = Vec::new();
     let mut posthtml_runner = None;
+    let mut preprocessors: Vec<(String, Vec<String>, Value)> = Vec::new();
+    let mut preprocess_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
+            Some("preprocessor") => {
+                if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn"))
+                {
+                    let extensions = match get(f, "extensions") {
+                        Some(Value::Array(a)) => a.iter().filter_map(|e| text(Some(e))).collect(),
+                        _ => Vec::new(),
+                    };
+                    let entry = (name.clone(), extensions, Value::Function(*h));
+                    // 11ty keeps preprocessors in an object: a name added again replaces
+                    // the function and keeps its place.
+                    match preprocessors.iter_mut().find(|(n, _, _)| *n == name) {
+                        Some(slot) => *slot = entry,
+                        None => preprocessors.push(entry),
+                    }
+                }
+                continue;
+            }
+            Some("preprocessorRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    preprocess_runner = Some(*h);
+                }
+                continue;
+            }
             Some("posthtml") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     let number = |k: &str| match get(f, k) {
@@ -665,6 +690,21 @@ fn add_filters(
             run,
         });
     }
+    if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
+        preprocessors.sort_by_key(|(n, _, _)| index(n).map_or((1, 0), |i| (0, i)));
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
+            "preprocessor",
+            "preprocessors",
+        ));
+        config.js_functions.push(stats.clone());
+        let entries = preprocessors
+            .iter()
+            .map(|(n, e, _)| (n.clone(), e.clone()))
+            .collect();
+        let fns = preprocessors.into_iter().map(|(n, _, f)| (n, f)).collect();
+        let run = preprocess_run(runner, shown, fns, stats);
+        config.js_preprocessors = Some(brrrty_core::JsPreprocessors { entries, run });
+    }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
     config
         .js_transforms
@@ -775,4 +815,67 @@ fn posthtml_run(
             Err(why) => Err(fail(why)),
         }
     })
+}
+
+/// The preprocessors of the config, called in Node as 11ty's `Template.runPreprocessors` does,
+/// with `this = { inputPath }` and `(data, content)`.
+fn preprocess_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    fns: Vec<(String, Value)>,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::PreprocessFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(
+        move |input_path: &str,
+              data: &indexmap::IndexMap<String, Value>,
+              content: &str,
+              picked: &[usize]| {
+            let fail = |why: String| {
+                format!(
+                    "{}a preprocessor (from {shown}) failed: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            let entries: Vec<Value> = picked
+                .iter()
+                .map(|i| {
+                    let (name, f) = &fns[*i];
+                    let mut e = indexmap::IndexMap::new();
+                    e.insert("name".to_string(), Value::String(name.as_str().into()));
+                    e.insert("fn".to_string(), f.clone());
+                    Value::Object(std::sync::Arc::new(e))
+                })
+                .collect();
+            let args = [
+                Value::Array(std::sync::Arc::new(entries)),
+                Value::Object(std::sync::Arc::new(data.clone())),
+                Value::String(content.into()),
+                Value::String(input_path.into()),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            let out = called.map_err(&fail)?;
+            let (Some(Value::Bool(skipped)), Some(Value::String(content)), Some(Value::Object(d))) = (
+                get(&out, "skipped"),
+                get(&out, "content"),
+                get(&out, "data"),
+            ) else {
+                return Err(fail(
+                    "a preprocessor returned content that isn't text, which 11ty can't render"
+                        .to_string(),
+                ));
+            };
+            Ok(brrrty_core::Preprocessed {
+                skipped: *skipped,
+                content: content.to_string(),
+                data: (**d).clone(),
+            })
+        },
+    )
 }

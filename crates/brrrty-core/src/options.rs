@@ -240,6 +240,8 @@ pub struct ConfigOptions {
     pub js_transforms: Vec<JsConfigTransform>,
     /// Posthtml plugins from the JS config (`htmlTransformer.addPosthtmlPlugin`), run in Node.
     pub js_posthtml: Option<JsPosthtml>,
+    /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
+    pub js_preprocessors: Option<JsPreprocessors>,
     /// The Node that loaded the JS config, when it did.
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
@@ -569,6 +571,44 @@ impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsConfigTransform")
             .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The preprocessors the JS config added with `addPreprocessor`, in the order 11ty runs them.
+#[derive(Clone)]
+pub struct JsPreprocessors {
+    /// Each one's name and the extensions it names (`.md`, or `*` for every page).
+    pub entries: Vec<(String, Vec<String>)>,
+    /// `run(input_path, data, content, picked)`: the preprocessors at those indexes, in order.
+    pub run: PreprocessFn,
+}
+
+/// What the preprocessors made of a page.
+pub struct Preprocessed {
+    /// One returned an explicit `false`: the page is not built.
+    pub skipped: bool,
+    pub content: String,
+    /// The page's data, with what the preprocessors changed.
+    pub data: indexmap::IndexMap<String, brrrty_js::Value>,
+}
+
+/// `(input path, data, content, preprocessor indexes) -> the page after them`.
+pub type PreprocessFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &indexmap::IndexMap<String, brrrty_js::Value>,
+            &str,
+            &[usize],
+        ) -> Result<Preprocessed, String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsPreprocessors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsPreprocessors")
+            .field("entries", &self.entries)
             .finish_non_exhaustive()
     }
 }

@@ -1753,3 +1753,172 @@ module.exports = (c) => {
     assert!(img.join("awaited.txt").exists(), "{s}");
     assert!(img.join("late.txt").exists(), "{s}");
 }
+
+// Expected from 11ty 3.1.8: src/Template.js `runPreprocessors` calls each preprocessor whose
+// extensions match the input path (`*` is all) with `this = { inputPath }` and `(data, content)`
+// in registration order, before the page renders. `false` skips the page (the others still
+// run); a truthy return replaces the content; any other return keeps it. Changes to `data` stay.
+const PREPROCESSOR_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addPreprocessor("drafts", "*", (data, content) => {
+    if (data.draft) {
+      data.title = data.title + " (draft)";
+      if (process.env.ELEVENTY_RUN_MODE === "build") return false;
+    }
+  });
+  eleventyConfig.addPreprocessor("shout", "md,txt", function (data, content) {
+    return content.toUpperCase() + "|" + this.inputPath;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+const PREPROCESSOR_FILES: [(&str, &str); 6] = [
+    ("eleventy.config.js", PREPROCESSOR_CONFIG),
+    ("src/post.njk", "---\ntitle: Post\n---\n{{ title }}"),
+    (
+        "src/draft.njk",
+        "---\ntitle: Wip\ndraft: true\ntags: post\n---\n{{ title }}",
+    ),
+    ("src/note.md", "---\ntitle: Note\n---\nhello"),
+    ("src/list.njk", "{{ collections.post | length }}"),
+    (
+        "src/plain.njk",
+        "---\ntitle: Plain\ndraft: true\ntags: post\n---\n{{ title }}",
+    ),
+];
+
+#[test]
+fn a_preprocessor_skips_a_page_and_changes_data_and_content() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(&PREPROCESSOR_FILES, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_site/post/index.html"), "Post");
+    // Both draft pages are skipped in a build, and not in the collection.
+    assert!(!t.path().join("_site/draft").exists());
+    assert!(!t.path().join("_site/plain").exists());
+    assert_eq!(read("_site/list/index.html"), "0");
+    // A string return replaces the content, `this.inputPath` is the page's.
+    assert_eq!(
+        read("_site/note/index.html"),
+        "<p>HELLO|./src/note.md</p>\n"
+    );
+}
+
+#[test]
+fn a_preprocessor_keeps_a_page_in_serve_with_the_data_it_changed() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        &[
+            &[("brrrty.config.rhai", "config.set_js_config(\"node\");\n")][..],
+            &PREPROCESSOR_FILES[..],
+        ]
+        .concat(),
+    );
+    let flags = brrrty::options::Flags {
+        serve: true,
+        ..Default::default()
+    };
+    let mut opts = brrrty::options::build_options(t.path(), &flags).expect("options");
+    opts.run_mode = brrrty_core::RunMode::Serve;
+    opts.write_to = Some(t.path().join("_serve"));
+    let report = brrrty_core::build(&opts, &brrrty_markdown::MarkdownIt::new());
+    assert!(!report.has_errors(), "{:?}", report.problems);
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_serve/draft/index.html"), "Wip (draft)");
+    assert_eq!(read("_serve/list/index.html"), "2");
+}
+
+// Expected from 11ty 3.1.8: `getData()` runs `addPage` before the preprocessors, so they read
+// `data.page` with `inputPath`, `fileSlug`, `filePathStem`, `outputFileExtension`,
+// `templateSyntax` and `date` (no `url` or `outputPath` yet).
+#[test]
+fn a_preprocessor_reads_the_page_keys_11ty_has_set_by_then() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("pg", "njk", (data) => {
+    if (data.page.fileSlug === "p") return false;
+    data.title = [data.page.inputPath, data.page.filePathStem, data.page.outputFileExtension,
+      data.page.templateSyntax, data.page.date instanceof Date, "url" in data.page].join("|");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("src/p.njk", "hello"),
+            ("src/q.njk", "{{ title }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/p").exists());
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/q/index.html")).unwrap(),
+        "./src/q.njk|/q|html|njk|true|false"
+    );
+}
+
+#[test]
+fn a_preprocessor_writing_to_page_is_refused_with_its_cause() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("mv", "njk", (data) => { data.page.fileSlug = "x"; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(&[("eleventy.config.js", cfg), ("src/q.njk", "q")], &[]);
+    let s = text(&o);
+    assert!(s.contains("changes the data it is given"), "{s}");
+}
+
+#[test]
+fn a_skipped_preprocessed_page_may_change_its_layout() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("gone", "njk", (data) => { data.layout = "nope.njk"; return false; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/q.njk", "q")], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/q").exists());
+}
+
+#[test]
+fn a_throwing_preprocessor_refuses_its_page_naming_the_preprocessor() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("boom", "njk", (data) => { if (data.bad) throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("src/ok.njk", "ok"),
+            ("src/bad.njk", "---\nbad: true\n---\nx"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(s.contains("boom") && s.contains("nope"), "{s}");
+    assert!(!s.contains("not supported by Brrrty yet"), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/ok/index.html")).unwrap(),
+        "ok"
+    );
+}

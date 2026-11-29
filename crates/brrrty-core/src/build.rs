@@ -263,6 +263,8 @@ struct Shared<'a> {
     js_templates: &'a HashMap<PathBuf, Result<JsTemplate, Problem>>,
     /// Warnings found while pages are placed, for the report.
     warnings: Mutex<Vec<Problem>>,
+    /// `addPreprocessor` from the JS config.
+    preprocessors: Option<&'a crate::options::JsPreprocessors>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -1174,6 +1176,94 @@ fn load_page_inner(
         log.data_strings(&shown, data_engine.lang, strings);
     }
 
+    // 11ty's `Template.runPreprocessors`, on the merged data and the text after the front
+    // matter: they may skip the page, replace its text, or change its data.
+    let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
+    let mut skipped = false;
+    let mut preprocessed = None;
+    if let Some(pre) = shared.preprocessors {
+        let picked: Vec<usize> = pre
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, exts))| exts.iter().any(|e| e == "*" || input_name.ends_with(e)))
+            .map(|(i, _)| i)
+            .collect();
+        if !picked.is_empty() {
+            let names = picked
+                .iter()
+                .map(|i| format!("`{}`", pre.entries[*i].0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let refuse =
+                |why: String| Problem::error(codes::JS_DATA_FUNCTION, why).with_path(&shown);
+            if js.is_some() {
+                return Err(refuse(format!(
+                    "the preprocessor {names} would run on this JavaScript template, which Brrrty doesn't do yet"
+                )));
+            }
+            if let Some((key, w)) = withheld.first() {
+                return Err(refuse(format!(
+                    "the preprocessor {names} reads this page's data, which lacks `{key}`: it {}",
+                    w.trap_reason(key)
+                )));
+            }
+            // 11ty's `addPage` has filled in these `page` keys by now (not `url` or
+            // `outputPath`), so the preprocessors read them.
+            let own_page = data.get("page").cloned();
+            let mut given_page = match &own_page {
+                Some(Value::Object(own)) => js_object(own),
+                _ => IndexMap::new(),
+            };
+            let text_of = |s: String| Value::String(s.into());
+            given_page.insert("inputPath".into(), text_of(input_name.clone()));
+            given_page.insert("fileSlug".into(), text_of(file_slug(rel)));
+            given_page.insert("filePathStem".into(), text_of(file_path_stem(rel)));
+            given_page.insert("outputFileExtension".into(), text_of("html".into()));
+            given_page.insert("templateSyntax".into(), text_of(syntax.clone()));
+            // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
+            let ms = date.timestamp_millis();
+            let date_ms = chrono::DateTime::from_timestamp_millis(ms).unwrap_or(date);
+            given_page.insert("date".into(), Value::Date(date_ms.fixed_offset()));
+            let given_page = Value::Object(Arc::new(given_page));
+            let mut given = data.clone();
+            given.insert("page".into(), given_page.clone());
+            let out = (pre.run)(&input_name, &given, body, &picked).map_err(|why| {
+                refuse(
+                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                        .unwrap_or(&why)
+                        .to_string(),
+                )
+            })?;
+            skipped = out.skipped;
+            // A skipped page is dropped, so what else changed doesn't matter.
+            let mut after = out.data;
+            if !skipped {
+                // The layout and engine are chosen before the preprocessors run here.
+                for key in ["layout", "templateEngineOverride"] {
+                    if after.get(key) != data.get(key) {
+                        return Err(refuse(format!(
+                            "the preprocessor {names} changed `{key}`, which Brrrty doesn't follow yet"
+                        )));
+                    }
+                }
+                if after.get("page") != Some(&given_page) {
+                    return Err(refuse(format!(
+                        "the preprocessor {names} changed `page`, which Brrrty doesn't follow yet"
+                    )));
+                }
+            }
+            // `page` is filled in again below, after the page's own keys.
+            after.shift_remove("page");
+            if let Some(own) = own_page {
+                after.insert("page".into(), own);
+            }
+            data = after;
+            preprocessed = Some(out.content);
+        }
+    }
+    let body = preprocessed.as_deref().unwrap_or(body);
+
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
     let mut page = match data.get("page") {
@@ -1318,7 +1408,7 @@ fn load_page_inner(
             date_problem: date_problem.clone(),
         })))
     };
-    if date_problem.is_some() {
+    if date_problem.is_some() || skipped {
         return templ(Pages::Ready(Vec::new()));
     }
     let Some(spec) = spec else {
@@ -2931,6 +3021,7 @@ fn build_once(
         items_withheld: Mutex::new(ItemsWithheld::default()),
         js_templates: &js_templates,
         warnings: Mutex::new(Vec::new()),
+        preprocessors: opts.config.js_preprocessors.as_ref(),
     };
 
     let loaded: Vec<Loaded> = loadable.par_iter().map(|rel| load(&shared, rel)).collect();
