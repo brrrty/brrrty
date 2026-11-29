@@ -266,17 +266,24 @@ function isPlain(v) {
   return !proto || proto === Object.prototype;
 }
 function mergeItem(target, source) {
-  if (isPlain(target) && isPlain(source)) {
-    for (const key of Object.keys(source)) {
-      if (key.startsWith(OVERRIDE)) {
-        target[key.slice(OVERRIDE.length)] = source[key];
-      } else {
-        target[key] = mergeItem(target[key], source[key]);
+  // Shortcut for a frozen plain source when the target is missing: returned as is.
+  if (!target && isPlain(source) && Object.isFrozen(source)) return source;
+  let fromSource = false;
+  if (!target && isPlain(source)) {
+    // A fresh copy, so the `override:` prefixes inside get stripped too.
+    target = {};
+    fromSource = true;
+  }
+  if (Array.isArray(target) && Array.isArray(source)) return target.concat(source);
+  if (isPlain(target)) {
+    if (fromSource || isPlain(source)) {
+      for (const key in source) {
+        const clean = key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key;
+        target[clean] = mergeItem(target[key], source[key]);
       }
     }
     return target;
   }
-  if (Array.isArray(target) && Array.isArray(source)) return target.concat(source);
   return source;
 }
 function deepMerge(target, source) {
