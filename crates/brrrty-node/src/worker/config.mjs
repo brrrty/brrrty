@@ -219,7 +219,7 @@ function configRecorder() {
       return typeof key === "string" && HTML_TRANSFORMER_METHODS.has(key);
     },
     get(_t, key) {
-      if (typeof key === "symbol" || key === "then") return undefined;
+      if (typeof key === "symbol" || key === "then") return;
       if (key === "addPosthtmlPlugin") return addPosthtmlPlugin;
       return () => {
         notedAt(`htmlTransformer.${key}`);
@@ -262,7 +262,7 @@ function configRecorder() {
     for (let i = functions.length - 1; i >= 0; i--) {
       if (functions[i].kind === "filter" && functions[i].name === String(name)) return functions[i].fn;
     }
-    if (name !== "slugify") return undefined;
+    if (name !== "slugify") return;
     if (builtInSlugify === undefined) {
       let sluggish;
       try {
@@ -285,7 +285,7 @@ function configRecorder() {
     return this;
   };
   methods.addGlobalData = function (name, data) {
-    values.globalData = values.globalData || {};
+    values.globalData ||= {};
     values.globalData[name] = data;
     return this;
   };
@@ -302,12 +302,16 @@ function configRecorder() {
     values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {
-    (values.templateFormatsAdded = values.templateFormatsAdded || []).push(formats);
+    (values.templateFormatsAdded ||= []).push(formats);
   };
-  // 11ty's bundle plugin: only `addBundle(name)`; options are recorded as unsupported.
-  methods.addBundle = (name, options) => {
-    if (options && Object.keys(options).length > 0) notedAt("addBundle (with options)");
-    (values.bundles = values.bundles || []).push(String(name));
+  // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
+  methods.addBundle = (name, o) => {
+    name = String(name);
+    if ((values.bundles ||= []).includes(name)) return;
+    values.bundles.push(name);
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, ...r } = o || {};
+    for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
+    (values.bundleOptions ||= {})[name] = { d, s, e, h };
   };
   // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
   // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).
@@ -319,7 +323,7 @@ function configRecorder() {
   methods.versionCheck = () => {};
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
     methods[method] = (dir) => {
-      (values.dir = values.dir || {})[key] = dir;
+      (values.dir ||= {})[key] = dir;
     };
   }
   // 11ty's userspace `directories` (ProjectDirectories): normalized `./x/` paths, read live.
@@ -348,8 +352,8 @@ function configRecorder() {
   };
   const directories = {
     get input() { return input(); },
-    get inputFile() { return undefined; },
-    get inputGlob() { return undefined; },
+    get inputFile() { return; },
+    get inputGlob() { return; },
     get data() { return norm(input(), dirValue("data") ?? "_data"); },
     get includes() { return norm(input(), dirValue("includes") ?? "_includes"); },
     get layouts() { return layoutsDir(); },
@@ -358,14 +362,14 @@ function configRecorder() {
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
   const proxy = new Proxy(target, {
     get(t, key) {
-      if (typeof key === "symbol" || key === "then") return undefined;
+      if (typeof key === "symbol" || key === "then") return;
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
       if (key === "ignores") return ignores;
       if (key === "htmlTransformer") return htmlTransformer;
       if (CONFIG_PROPS.has(key)) return t[key];
       return (...rest) => {
         notedAt(key);
-        return undefined;
+        return;
       };
     },
     set(t, key, value) {
@@ -387,8 +391,8 @@ function configRecorder() {
         // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
         // its `addUrlTransform` call is recorded and the build refuses, as before.
         if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
-          (values.nativePlugins = values.nativePlugins || []).push(native);
-          (values.nativeOrder = values.nativeOrder || []).push({ name: native, seq: seq++ });
+          (values.nativePlugins ||= []).push(native);
+          (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
           continue;
         }
         // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
@@ -401,11 +405,11 @@ function configRecorder() {
           const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
           const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
           if (!pkg.ok(pkg.version)) {
-            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
           } else if (unknown !== undefined || twice) {
-            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
+            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
           } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-            (values.nativePackages = values.nativePackages || []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+            (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
             continue;
           }
         }

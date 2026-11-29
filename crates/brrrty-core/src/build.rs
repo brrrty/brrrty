@@ -2578,7 +2578,10 @@ fn build_once(
         engine.register_shortcode(&s.name, s.paired, s.run.clone());
     }
     let bundles = (!opts.config.js_bundles.is_empty())
-        .then(|| crate::plugins::bundle::Bundles::new(opts.config.js_bundles.clone()));
+        .then(|| crate::plugins::bundle::Bundles::new(&opts.config.js_bundles));
+    if let Some(b) = &bundles {
+        b.set_output(out.clone(), !mode.dry_run);
+    }
     if let Some(b) = &bundles {
         b.register_liquid(&mut engine);
     }
@@ -3740,7 +3743,16 @@ fn build_once(
                     Some(Value::String(u)) => u.to_string(),
                     _ => String::new(),
                 };
-                html = b.resolve(&url, html);
+                html = match b.resolve(&url, html) {
+                    Ok(h) => h,
+                    Err(why) => {
+                        let problem = Problem::error(codes::WRITE_FAILED, why).with_path(shown);
+                        if let Some(log) = log {
+                            log.problem(shown, &problem);
+                        }
+                        return Err(Refused::Page(problem, None));
+                    }
+                };
             }
             // 11ty runs every posthtml plugin in one pass, by descending priority, then the URL
             // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
@@ -3790,8 +3802,15 @@ fn build_once(
                             _ => String::new(),
                         };
                         crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
-                            if plugins && bundles.is_some() {
+                            if let Some(b) = bundles.as_ref().filter(|_| plugins) {
                                 crate::plugins::bundle::prune_tree(&mut tree);
+                                if is_html {
+                                    let url = match p.data.get("page").map(|pg| pg.get("url")) {
+                                        Some(Value::String(u)) => u.to_string(),
+                                        _ => String::new(),
+                                    };
+                                    b.pluck_tree(&url, &mut tree);
+                                }
                             }
                             if plugins && opts.config.id_attribute {
                                 crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
@@ -3824,6 +3843,21 @@ fn build_once(
                 };
             }
             for t in opts.config.js_transforms.iter().filter(|t| !t.early) {
+                if bundles.as_ref().is_some_and(|b| b.has_delayed_placeholder(&html)) {
+                    let problem = Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        format!(
+                            "the config transform `{}` runs before 11ty swaps in the code of a bundle added with `bundleHtmlContentFromSelector` and would see 11ty's `/*__EleventyBundle:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
+                            t.name
+                        ),
+                    )
+                    .with_path(shown)
+                    .with_help("This happens on a page, or a layout, that calls `getBundle` or `getBundleFileUrl` for a bundle that moves HTML content into itself.");
+                    if let Some(log) = log {
+                        log.problem(shown, &problem);
+                    }
+                    return Err(Refused::Page(problem, None));
+                }
                 let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
                 match (t.run)(&html, &page) {
                     Ok(out) => html = out,
@@ -3841,6 +3875,23 @@ fn build_once(
                         return Err(Refused::Page(problem, None));
                     }
                 }
+            }
+            // The bundles' last stage: the code of a bundle with a selector goes in.
+            if let Some(b) = &bundles {
+                let url = match p.data.get("page").map(|pg| pg.get("url")) {
+                    Some(Value::String(u)) => u.to_string(),
+                    _ => String::new(),
+                };
+                html = match b.finish(&url, html) {
+                    Ok(h) => h,
+                    Err(why) => {
+                        let problem = Problem::error(codes::WRITE_FAILED, why).with_path(shown);
+                        if let Some(log) = log {
+                            log.problem(shown, &problem);
+                        }
+                        return Err(Refused::Page(problem, None));
+                    }
+                };
             }
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })

@@ -1309,7 +1309,7 @@ Math.random = function random() {
     const bytes = ambient("bytes", () => rb(size), hex, (h) => Buffer.from(h, "hex"));
     if (typeof cb === "function") {
       setImmediate(() => cb(null, bytes));
-      return undefined;
+      return;
     }
     return bytes;
   });
@@ -1323,7 +1323,7 @@ Math.random = function random() {
     const n = ambient("int", () => rint(...args));
     if (cb) {
       setImmediate(() => cb(null, n));
-      return undefined;
+      return;
     }
     return n;
   });
@@ -1942,7 +1942,7 @@ function quickRecord(v, freezing = false) {
 const UNSTABLE = "a getter whose value changes as it is read";
 
 function getterValue(x, get) {
-  if (!get) return undefined;
+  if (!get) return;
   try {
     const a = get.call(x);
     const b = get.call(x);
@@ -2438,7 +2438,7 @@ function fromMarker(w, tag, def) {
       return v;
     }
     case "$u":
-      return undefined;
+      return;
     case "$n":
       return Number(w.$n);
     case "$d":
@@ -2688,7 +2688,7 @@ function getInstance(mod) {
     }
     return mod;
   }
-  return undefined;
+  return;
 }
 
 // 11ty's own refusal of a template: it stops the whole build.
@@ -2797,7 +2797,7 @@ function askFilter(name, args) {
       const where = ctx && typeof ctx.template === "number" && templates[ctx.template] ? ` in ${relFile(templates[ctx.template].file)}` : "";
       strayFilter = `\`this.${name}\` is called${where} after its render ended (from a timer or a promise it didn't wait for), where Brrrty can't tell which page it belongs to`;
     }
-    return undefined;
+    return;
   }
   if (answersFd === null) {
     throw refuse(`calls \`this.${name}\`, one of the filters 11ty gives a JavaScript template, which Brrrty can't run here`);

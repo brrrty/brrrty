@@ -470,7 +470,10 @@ fn get_bundle_file_url_writes_a_hashed_file_in_to_file_directory() {
         "a{color:red}"
     );
     // No code, no file and no URL.
-    assert_eq!(fs::read_to_string(out.join("empty/index.html")).unwrap(), "[]");
+    assert_eq!(
+        fs::read_to_string(out.join("empty/index.html")).unwrap(),
+        "[]"
+    );
 }
 
 #[test]
@@ -511,5 +514,9 @@ fn an_unreadable_selector_is_refused_by_name() {
     let t = bundle_site(&[("eleventy.config.js", &cfg), ("index.njk", "x")]);
     let o = run(t.path(), "build");
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("bundleHtmlContentFromSelector"), "{}", text(&o));
+    assert!(
+        text(&o).contains("bundleHtmlContentFromSelector"),
+        "{}",
+        text(&o)
+    );
 }

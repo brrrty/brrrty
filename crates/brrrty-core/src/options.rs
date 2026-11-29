@@ -234,8 +234,8 @@ pub struct ConfigOptions {
     pub js_shortcodes: Vec<JsConfigShortcode>,
     /// Shortcodes from the JS config for Liquid, in the order added.
     pub js_liquid_shortcodes: Vec<JsLiquidShortcode>,
-    /// Bundles the JS config added with `addBundle`, by name.
-    pub js_bundles: Vec<String>,
+    /// Bundles the JS config added with `addBundle`, in the order added.
+    pub js_bundles: Vec<JsBundle>,
     /// Transforms from the JS config, in the order 11ty runs them.
     pub js_transforms: Vec<JsConfigTransform>,
     /// Posthtml plugins from the JS config (`htmlTransformer.addPosthtmlPlugin`), run in Node.
@@ -646,6 +646,32 @@ impl std::fmt::Debug for JsPosthtml {
         f.debug_struct("JsPosthtml")
             .field("plugins", &self.plugins)
             .finish_non_exhaustive()
+    }
+}
+
+/// A bundle the JS config added with `addBundle(name, options)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsBundle {
+    pub name: String,
+    /// `toFileDirectory`, normalized (`a/b`, no slashes at the ends); empty for the output folder.
+    pub directory: String,
+    /// `outputFileExtension`; the bundle's name when absent.
+    pub extension: Option<String>,
+    /// `bundleHtmlContentFromSelector`: moves the matching elements' content into the bundle.
+    pub selector: Option<String>,
+    /// `hoist` (default on).
+    pub hoist: bool,
+}
+
+impl JsBundle {
+    pub fn new(name: &str) -> JsBundle {
+        JsBundle {
+            name: name.to_string(),
+            directory: String::new(),
+            extension: None,
+            selector: None,
+            hoist: true,
+        }
     }
 }
 
