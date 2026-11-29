@@ -1547,3 +1547,30 @@ fn the_untested_rss_filters_warning_does_not_mention_virtual_templates() {
     assert!(s.contains("version 2.0.0"), "{s}");
     assert!(!s.contains("virtual templates"), "{s}");
 }
+
+#[test]
+fn get_bundle_managers_is_keyed_by_the_added_bundle_names() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"function plug(eleventyConfig) {
+  eleventyConfig.addBundle("svg", { hoist: false });
+  const managers = eleventyConfig.getBundleManagers();
+  if (!managers["svg"]) throw new Error("missing");
+  managers["svg"].addToPage("/", "<svg></svg>");
+}
+export default function (eleventyConfig) {
+  eleventyConfig.addPlugin(plug);
+}
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (".eleventy.js", cfg),
+        ("package.json", "{\"type\":\"module\"}"),
+        ("index.md", "# hi\n"),
+    ]);
+    let o = run(t.path(), "doctor", &[]);
+    let s = text(&o);
+    assert!(!s.contains("config-error"), "{s}");
+    assert!(!s.contains("threw"), "{s}");
+}
