@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.41 - 2026-11-29
+
+- With `set_js_config("node")`, posthtml plugins the JS config adds with `eleventyConfig.htmlTransformer.addPosthtmlPlugin(extensions, plugin, options)` now run in Node, with the site's own `posthtml`, on each page whose output extension they name. They run in 11ty's order (highest `priority` first, ties in the order added) together with Brrrty's own heading ids, bundle pruning and link rewriting, and get the context 11ty gives (`url`, `inputPath`, `outputPath`, `page`, `pluginOptions`). A plugin that throws is reported at the page, with its file and line. A page where a config plugin would run between two of Brrrty's own is refused, with the cause named. `enabled`, `addUrlTransform`, `remove` and `setPosthtmlProcessOptions` are still refused. Before this, any `addPosthtmlPlugin` call was a config TODO that refused every page.
+
 ## 0.1.40 - 2026-11-29
 
 - Passthrough copy now takes a glob with a target. `config.add_passthrough_copy(#{ "src/posts/**/*.png": "img" })` copies each match into `_site/img/` by its file name alone, flattening its folders, as 11ty does. Two matches with the same file name are a `passthrough-collision` error, as in 11ty. A target outside the output folder is `output-escapes`. `brrrty init` ports these object-form globs now. Negated globs stay refused, and the error now names them as negated. Before this, a glob with a target was refused with "a glob with a target, which Brrrty doesn't copy yet".
