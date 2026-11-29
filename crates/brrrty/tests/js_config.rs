@@ -1613,6 +1613,52 @@ fn a_rhai_add_plugin_of_the_rss_feed_and_the_js_one_are_not_a_config_error() {
     assert!(t.path().join("_site/feed.xml").is_file(), "{s}");
 }
 
+/// Builds a site whose JS config adds the same feed twice, with an optional Rhai file.
+fn build_two_identical_js_feeds(rhai: Option<&str>) -> String {
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {FEED_OPTIONS}); c.addPlugin(feedPlugin, {FEED_OPTIONS}); }};\n"
+        ),
+    ));
+    files.push((
+        "p.md".into(),
+        "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\nbody".into(),
+    ));
+    if let Some(r) = rhai {
+        files.push(("brrrty.config.rhai".into(), r.into()));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let o = run(t.path(), "build", &[]);
+    text(&o)
+}
+
+#[test]
+fn two_identical_js_feeds_are_a_virtual_template_conflict() {
+    if !has_node() {
+        return;
+    }
+    let s = build_two_identical_js_feeds(Some("config.set_js_config(\"node\");\n"));
+    assert!(s.contains("Virtual template conflict"), "{s}");
+}
+
+#[test]
+fn two_identical_js_feeds_after_a_rhai_ported_one_are_a_virtual_template_conflict() {
+    if !has_node() {
+        return;
+    }
+    let s = build_two_identical_js_feeds(Some(
+        "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n",
+    ));
+    assert!(s.contains("Virtual template conflict"), "{s}");
+}
+
 #[test]
 fn the_untested_rss_filters_warning_does_not_mention_virtual_templates() {
     if !has_node() {
