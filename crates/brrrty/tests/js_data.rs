@@ -2075,3 +2075,47 @@ fn a_result_two_orders_agree_on_is_refused_by_the_third_every_time() {
         assert!(!t.path().join("_site").exists());
     }
 }
+
+#[test]
+fn a_data_schema_that_passes_builds_the_pages_and_its_result_is_ignored() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyDataSchema.js",
+            "module.exports = function () { return async (data) => { if (typeof data.title !== 'string') throw new Error('title required'); return new Map(); }; };",
+        ),
+        ("src/index.njk", "---\ntitle: Hi\n---\n{{ title }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "Hi"
+    );
+}
+
+#[test]
+fn a_data_schema_that_throws_names_the_page_and_carries_the_message() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyDataSchema.js",
+            "module.exports = function () { return (data) => { if (typeof data.title !== 'string') throw new Error('title required'); }; };",
+        ),
+        ("src/good.njk", "---\ntitle: Hi\n---\n{{ title }}"),
+        ("src/bad.njk", "no title"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("title required"), "{out}");
+    assert!(out.contains("src/bad.njk"), "{out}");
+    assert!(out.contains("eleventyDataSchema"), "{out}");
+    assert!(!out.contains("can't cross"), "{out}");
+}
