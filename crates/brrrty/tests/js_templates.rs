@@ -1405,7 +1405,7 @@ fn paginating_all_collections_is_refused_with_the_order_unknown() {
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("src/tags.njk: this page paginates the names in `collections`, whose order 11ty decides by file-read timing"),
+        out.contains("this page paginates the names in `collections`, whose order 11ty decides by file-read timing"),
         "{out}"
     );
     assert!(!t.path().join("_site/tags").exists(), "{out}");

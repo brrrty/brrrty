@@ -744,7 +744,7 @@ fn paginating_all_collections_is_refused_when_one_is_poisoned() {
     assert!(
         errors(&r).iter().any(|p| {
             p.path.as_deref() == Some(Path::new("src/tags.liquid"))
-                && p.message.contains("collections.every")
+                && p.message.contains("paginates every collection")
                 && p.message.contains("undated.md")
         }),
         "{:#?}",
