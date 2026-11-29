@@ -372,8 +372,16 @@ fn an_esm_config_export_concatenates_arrays_like_11tys_merge() {
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
-    assert!(t.path().join("_site/a/index.html").is_file(), "{}", text(&o));
-    assert!(t.path().join("_site/b/index.html").is_file(), "{}", text(&o));
+    assert!(
+        t.path().join("_site/a/index.html").is_file(),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        t.path().join("_site/b/index.html").is_file(),
+        "{}",
+        text(&o)
+    );
 }
 
 #[test]
@@ -394,7 +402,11 @@ fn an_override_prefixed_export_key_replaces_instead_of_merging() {
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
-    assert!(t.path().join("_site/a/index.html").is_file(), "{}", text(&o));
+    assert!(
+        t.path().join("_site/a/index.html").is_file(),
+        "{}",
+        text(&o)
+    );
     assert!(!t.path().join("_site/b/index.html").exists());
 }
 
