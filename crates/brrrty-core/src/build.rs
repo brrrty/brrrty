@@ -53,6 +53,9 @@ pub struct BuildReport {
     /// Each passthrough file now in place: its source relative to the project folder, and
     /// its destination relative to the folder written to.
     pub passthrough: Vec<(PathBuf, PathBuf)>,
+    /// Each `getBundleFileUrl` file written, relative to the folder written to, with a hash
+    /// of its bytes (only meaningful within one run of the program).
+    pub bundle_files: Vec<(PathBuf, u64)>,
     /// The build got as far as writing pages. False when it stopped before any page could
     /// be written: the folders or the settings are wrong, discovery failed, or `strict` met
     /// an error early.
@@ -2380,6 +2383,7 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
                 elapsed: Duration::ZERO,
                 pages: Vec::new(),
                 passthrough: Vec::new(),
+                bundle_files: Vec::new(),
                 complete: false,
                 refused: Vec::new(),
                 survey: None,
@@ -2441,6 +2445,7 @@ fn build_once(
         elapsed: Duration::ZERO,
         pages: Vec::new(),
         passthrough: Vec::new(),
+        bundle_files: Vec::new(),
         complete: false,
         refused: Vec::new(),
         survey: None,
@@ -4100,6 +4105,9 @@ fn build_once(
         .pages
         .retain(|p| !pt.overridden.contains(&out.join(&p.output)));
     report.passthrough = pt.files;
+    if let Some(b) = &bundles {
+        report.bundle_files = b.files();
+    }
     report.copied = pt.copied;
     report.unchanged = pt.unchanged;
     report.problems.extend(pt.problems);

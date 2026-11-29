@@ -183,6 +183,12 @@ pub fn apply(
             // 11ty's `path.join(output, dir)`: `.` parts go, `..` would leave the output folder.
             match get(o, "d") {
                 Some(Value::String(d)) => {
+                    if d.starts_with('/') {
+                        return Err(bad(
+                            "toFileDirectory",
+                            "a leading slash isn't supported: 11ty prints `//dir/file` URLs for it, so write `dir`",
+                        ));
+                    }
                     let parts: Vec<&str> = d
                         .split('/')
                         .filter(|p| !p.is_empty() && *p != ".")

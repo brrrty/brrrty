@@ -121,6 +121,8 @@ pub struct Bundles {
     /// Where a bundle's file goes, and whether to write it (no, in a dry run).
     output: Mutex<Option<(PathBuf, bool)>>,
     written: Mutex<HashSet<PathBuf>>,
+    /// The files written, relative to the output folder, with a hash of their bytes.
+    files: Mutex<Vec<(PathBuf, u64)>>,
 }
 
 fn page_url(page: &Option<Value>) -> Result<String, String> {
@@ -336,6 +338,11 @@ impl Bundles {
     /// Where `getBundleFileUrl` files go (the output folder), and whether to write them.
     pub fn set_output(&self, dir: PathBuf, write: bool) {
         *self.output.lock().unwrap() = Some((dir, write));
+    }
+
+    /// The bundle files written so far (relative to the output folder), with a hash of each.
+    pub fn files(&self) -> Vec<(PathBuf, u64)> {
+        self.files.lock().unwrap().clone()
     }
 
     fn spec(&self, name: &str) -> Option<&Spec> {
@@ -597,6 +604,12 @@ impl Bundles {
                 }
                 std::fs::write(&path, code)
                     .map_err(|e| format!("cannot write the bundle file {relative}: {e}"))?;
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(code, &mut h);
+                self.files
+                    .lock()
+                    .unwrap()
+                    .push((PathBuf::from(&relative), std::hash::Hasher::finish(&h)));
             }
         }
         Ok(format!("/{relative}"))
