@@ -1682,6 +1682,7 @@ fn date_method(this: &Val, ms: f64, name: &str, ops: Ops) -> R<Val> {
         "getUTCSeconds" => num(utc(), |f| f64::from(f.second)),
         "getUTCMilliseconds" => num(utc(), |f| f64::from(f.millis)),
         "toString" => Ok(Val::str(brrrty_js::tz::date_to_string(ops.tz, ms))),
+        "toUTCString" | "toGMTString" => Ok(Val::str(brrrty_js::tz::utc_string(ms))),
         "toISOString" | "toJSON" => brrrty_js::tz::iso_string(ms)
             .map(Val::str)
             .ok_or_else(|| js_err("RangeError", "Invalid time value")),

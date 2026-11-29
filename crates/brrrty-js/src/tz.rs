@@ -538,6 +538,23 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/// `Date.prototype.toUTCString()` (also `toGMTString()`):
+/// `Wed, 02 Sep 2026 00:00:00 GMT`.
+pub fn utc_string(ms: f64) -> String {
+    let Some(f) = fields(Tz::Utc, ms) else {
+        return "Invalid Date".into();
+    };
+    let year = if f.year < 0 {
+        format!("-{:04}", -f.year)
+    } else {
+        format!("{:04}", f.year)
+    };
+    format!(
+        "{}, {:02} {} {year} {:02}:{:02}:{:02} GMT",
+        DAYS[f.weekday as usize], f.day, MONTHS[f.month0 as usize], f.hour, f.minute, f.second
+    )
+}
+
 /// `Date.prototype.toString()` of the instant `ms`:
 /// `Fri Nov 15 2026 00:00:00 GMT+0000 (Coordinated Universal Time)`.
 pub fn date_to_string(tz: Tz, ms: f64) -> String {

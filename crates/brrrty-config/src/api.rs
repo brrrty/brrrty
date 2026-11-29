@@ -180,25 +180,9 @@ fn number(n: f64) -> Dynamic {
     Dynamic::from_float(n)
 }
 
-const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// `Date.prototype.toUTCString()`.
 pub fn utc_string(ms: f64) -> String {
-    let Some(f) = tz::fields(Tz::Utc, ms) else {
-        return "Invalid Date".into();
-    };
-    let year = if f.year < 0 {
-        format!("-{:04}", -f.year)
-    } else {
-        format!("{:04}", f.year)
-    };
-    format!(
-        "{}, {:02} {} {year} {:02}:{:02}:{:02} GMT",
-        DAYS[f.weekday as usize], f.day, MONTHS[f.month0 as usize], f.hour, f.minute, f.second
-    )
+    brrrty_js::tz::utc_string(ms)
 }
 
 /// An engine with Brrrty's limits and the config API registered, for a
