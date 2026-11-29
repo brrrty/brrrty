@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- With `set_js_config("node")`, `addPlugin` of `@11ty/eleventy-plugin-rss` (`feedPlugin`, or the default export for the filters) at version 3, or `@11ty/eleventy-plugin-syntaxhighlight` at 5.0.x, now uses Brrrty's own version of the plugin, read from the options under 11ty's names. Before this, they ran as JavaScript: the feed's virtual template was reported unsupported and the Markdown highlighter was not applied. At any other version, or with options Brrrty can't read as data (a function, `init`), the plugin still runs as JS, and a `config-unsupported` warning names the version.
+## 0.1.34 - 2026-11-29
+
+- With `set_js_config("node")`, `addPlugin` of `@11ty/eleventy-plugin-rss` (`feedPlugin`, or the default export for the filters) at version 3, or `@11ty/eleventy-plugin-syntaxhighlight` at 5.0.x, now uses Brrrty's own version of the plugin, read from the options under 11ty's names. Before this, they ran as JavaScript: the feed's virtual template was reported unsupported and the Markdown highlighter was not applied. At any other version, with options Brrrty can't read as data (a function, `init`), with an option its own version doesn't read, or when syntaxhighlight is added a second time, the plugin still runs as JS. A `config-unsupported` warning then names the version, the option, or the repeated call.
 
 ## 0.1.33 - 2026-11-28
 
