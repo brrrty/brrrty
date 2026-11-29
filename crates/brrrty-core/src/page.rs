@@ -113,6 +113,10 @@ fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(d) = DateTime::parse_from_rfc3339(&normalized) {
         return Some(d.with_timezone(&Utc));
     }
+    // ISO 8601 basic offsets (`-0500`, `+02`), which luxon's `fromISO` accepts.
+    if let Ok(d) = DateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f%#z") {
+        return Some(d.with_timezone(&Utc));
+    }
     chrono::NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
         .ok()
         .map(|d| d.and_utc())
