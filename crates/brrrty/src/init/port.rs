@@ -4562,6 +4562,23 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn ports_a_passthrough_glob_with_a_target() {
+        let src = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addPassthroughCopy({ "src/posts/**/*.png": "img" });
+  eleventyConfig.addPassthroughCopy({ "!src/x/*.png": "y" });
+};
+"#;
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(
+            t.contains("config.add_passthrough_copy(#{ \"src/posts/**/*.png\": \"img\" });"),
+            "{t}"
+        );
+        assert!(!t.contains("src/x/*.png\": \"y\" });"), "{t}");
+        assert_eq!(p.todos, 1, "{t}");
+    }
+
+    #[test]
     fn says_which_statement_stops_porting() {
         let cases = [
             // `config_escapes`: config handed to an imported function.
