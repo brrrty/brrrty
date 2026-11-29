@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.30 - 2026-11-28
+
+- Pagination over the whole `collections` object (`pagination: { data: collections }`) now builds, one page per collection name, as in 11ty. Tag collections come in template order, then config collections, then `all`, and `pagination.filter` drops names as usual. It's refused, naming the cause, wherever listing every collection is refused: an 11ty config file that isn't ported to brrrty.config.rhai yet, a config collection that failed or was left out because of an undated page, or a site where 11ty's collection order depends on file-read timing. Before this, the page was refused with `pagination over the whole collections object isn't supported yet`.
+
 ## 0.1.29 - 2026-11-28
 
 - `setFrontMatterParsingOptions` excerpts are now supported as `config.set_front_matter_excerpt(#{ separator, alias })`. The text before the separator (default `---`) is set under the alias (default `page.excerpt`), and when the content starts with it the separator line leaves the content, as in 11ty. A page's own `excerpt_separator` front matter is used to find it. Layouts get the same, and a layout's excerpt is layout data, so a page without its own sees the layout's. `brrrty init` ports `setFrontMatterParsingOptions({ excerpt: true, ... })` with string `excerpt_separator` and `excerpt_alias`. Before this, `init` left a TODO.
