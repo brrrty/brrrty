@@ -1078,10 +1078,16 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
     assert_eq!(js["mode"], "node", "{json}");
     assert_eq!(js["file"], "eleventy.config.js", "{json}");
     let fns = js["functions"].as_array().unwrap();
-    assert_eq!(fns[0]["kind"], "filter", "{json}");
-    assert_eq!(fns[0]["name"], "shout", "{json}");
-    assert_eq!(fns[0]["calls"], 3, "{json}");
-    assert!(fns[0]["ms"].is_number(), "{json}");
+    // Slowest first, so which function leads depends on timing: find `shout` by name.
+    let shout = fns.iter().find(|f| f["name"] == "shout").unwrap();
+    assert_eq!(shout["kind"], "filter", "{json}");
+    assert_eq!(shout["calls"], 3, "{json}");
+    assert!(shout["ms"].is_number(), "{json}");
+    let ms: Vec<f64> = fns.iter().map(|f| f["ms"].as_f64().unwrap()).collect();
+    assert!(
+        ms.windows(2).all(|w| w[0] >= w[1]),
+        "not slowest first: {json}"
+    );
     let idle = fns.iter().find(|f| f["name"] == "idle").unwrap();
     assert_eq!(idle["calls"], 0, "{json}");
     assert!(
