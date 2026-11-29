@@ -173,18 +173,33 @@ fn comma_buckets_add_to_each_and_get_returns_each() {
 }
 
 #[test]
-fn liquid_bundles_are_refused_by_name() {
+fn liquid_pages_collect_and_print_bundles() {
     if !has_node() {
         return;
     }
     let cfg = config(BOTH);
     let t = bundle_site(&[
         ("eleventy.config.js", &cfg),
-        ("index.liquid", "{% css %}a{}{% endcss %}"),
+        (
+            "index.liquid",
+            "{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        ),
+        (
+            "other.liquid",
+            "<style>{% getBundle \"css\" %}</style>{% css %}b{}{% endcss %}{% css %}b{}{% endcss %}{% css %}c{}{% endcss %}",
+        ),
     ]);
     let o = run(t.path(), "build");
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("Nunjucks-only"), "{}", text(&o));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<style>a{}</style>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("other/index.html")).unwrap(),
+        "<style>b{}\nc{}</style>"
+    );
 }
 
 #[test]
