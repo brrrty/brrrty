@@ -75,8 +75,8 @@ function nativePlugin(fn) {
 // `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
-  "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v) },
+  "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v), keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
 
 function holdsFunction(v, seen = new Set()) {
@@ -311,8 +311,12 @@ function configRecorder() {
         if (pkg) {
           const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
           const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
+          const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+          const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
           if (!pkg.ok(pkg.version)) {
-            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested });
+            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+          } else if (unknown !== undefined || twice) {
+            (values.untestedPlugins = values.untestedPlugins || []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
           } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
             (values.nativePackages = values.nativePackages || []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
             continue;

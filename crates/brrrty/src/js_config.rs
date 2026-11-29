@@ -217,22 +217,34 @@ pub fn apply(
             }
         }
     }
-    // A package at a version Brrrty's plugin isn't tested against runs as JS: say so.
+    // A package Brrrty's own version doesn't cover (an untested version, an option it doesn't
+    // read, a second call) runs as JS: say so.
     if let Some(Value::Array(a)) = val("untestedPlugins") {
         for p in a.iter() {
             let name = text(get(p, "name")).unwrap_or_default();
             let version = text(get(p, "version")).unwrap_or_default();
             let tested = text(get(p, "tested")).unwrap_or_default();
-            config.problems.push(
-                Problem::warning(
-                    codes::CONFIG_UNSUPPORTED,
-                    format!(
-                        "{name} is at version {version}, and Brrrty's own version of it is for {tested}, so the plugin runs as JavaScript instead"
-                    ),
+            let option = text(get(p, "option"));
+            let filters = text(get(p, "kind")).as_deref() == Some("filters");
+            let message = if let Some(o) = &option {
+                format!(
+                    "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
-                .with_path(shown.clone())
-                .with_help("its virtual templates and Markdown highlighter are not supported when it runs as JS, so pages that need them are refused"),
-            );
+            } else if matches!(get(p, "twice"), Some(Value::Bool(true))) {
+                format!(
+                    "{name} is added more than once, so the later call runs the plugin as JavaScript instead"
+                )
+            } else {
+                format!(
+                    "{name} is at version {version}, and Brrrty's own version of it is for {tested}, so the plugin runs as JavaScript instead"
+                )
+            };
+            let mut problem =
+                Problem::warning(codes::CONFIG_UNSUPPORTED, message).with_path(shown.clone());
+            if !filters {
+                problem = problem.with_help("its virtual templates and Markdown highlighter are not supported when it runs as JS, so pages that need them are refused");
+            }
+            config.problems.push(problem);
         }
     }
 
