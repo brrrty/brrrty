@@ -1295,3 +1295,159 @@ fn nunjucks_shortcode_date_return_prints_in_the_local_zone() {
         format!("{one}|{one}|{one}")
     );
 }
+
+// `addPlugin` of `@11ty/eleventy-plugin-rss` / `-syntaxhighlight` at a version Brrrty's native
+// plugin is byte-identical for uses the native one. The stub packages throw if their code runs.
+const RSS_PKG: &str = "node_modules/@11ty/eleventy-plugin-rss";
+const HL_PKG: &str = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+
+fn rss_stub(version: &str, body: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            format!("{RSS_PKG}/package.json"),
+            format!(
+                "{{\"name\":\"@11ty/eleventy-plugin-rss\",\"version\":\"{version}\",\"type\":\"module\",\"main\":\"index.js\"}}"
+            ),
+        ),
+        (format!("{RSS_PKG}/index.js"), body.to_string()),
+    ]
+}
+
+fn build_files(files: &[(String, String)], args: &[&str]) -> (tempfile::TempDir, Output) {
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    build_with(&refs, args)
+}
+
+const FEED_OPTIONS: &str = r#"{ type: "atom", outputPath: "/feed.xml", collection: { name: "posts", limit: 0 }, metadata: { title: "T", subtitle: "S", language: "en", base: "https://example.com/", author: { name: "A" } } }"#;
+
+#[test]
+fn add_plugin_of_the_rss_package_builds_the_native_feed() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {FEED_OPTIONS}); }};\n"
+        ),
+    ));
+    files.push((
+        "p.md".into(),
+        "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\nbody".into(),
+    ));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let js = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+
+    // The same feed from the Rhai config.
+    let rhai = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n",
+        ),
+        (
+            &format!("{RSS_PKG}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-rss\",\"version\":\"3.1.0\"}",
+        ),
+        (
+            "p.md",
+            "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\nbody",
+        ),
+    ]);
+    let r = run(rhai.path(), "build", &[]);
+    assert!(r.status.success(), "{}", text(&r));
+    let native = fs::read_to_string(rhai.path().join("_site/feed.xml")).unwrap();
+    assert_eq!(js, native);
+}
+
+#[test]
+fn add_plugin_of_the_rss_default_export_adds_the_filters_natively() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        "import rss from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => { c.addPlugin(rss); };\n".into(),
+    ));
+    files.push((
+        "i.njk".into(),
+        "{{ 'https://x.org/a/' | absoluteUrl('https://y.org') }}".into(),
+    ));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).expect(&s);
+    assert_eq!(html, "https://x.org/a/");
+}
+
+#[test]
+fn an_untested_rss_version_runs_as_js_with_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let body =
+        "export const feedPlugin = (c) => { c.addFilter('fromPackage', () => 'ran as JS'); };\n";
+    let mut files = rss_stub("2.0.0", body);
+    files.push((
+        "eleventy.config.mjs".into(),
+        "import { feedPlugin } from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => { c.addPlugin(feedPlugin, { type: \"atom\" }); };\n".into(),
+    ));
+    files.push(("i.njk".into(), "{{ 1 | fromPackage }}".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(
+        s.contains("version 2.0.0") && s.contains("eleventy-plugin-rss"),
+        "{s}"
+    );
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).expect(&s);
+    assert_eq!(html, "ran as JS");
+}
+
+#[test]
+fn add_plugin_of_the_syntaxhighlight_package_highlights_natively() {
+    if !has_node() {
+        return;
+    }
+    let md = "```js\nlet a = 1;\n```\n";
+    let files: Vec<(String, String)> = vec![
+        (
+            format!("{HL_PKG}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-syntaxhighlight\",\"version\":\"5.0.2\",\"main\":\".eleventy.js\"}".into(),
+        ),
+        (
+            format!("{HL_PKG}/.eleventy.js"),
+            "module.exports = function () { throw new Error('the package ran as JS'); };\n".into(),
+        ),
+        (
+            "eleventy.config.js".into(),
+            "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl, { trim: false, preAttributes: { tabindex: 0 } }); };\n".into(),
+        ),
+        ("a.md".into(), md.into()),
+    ];
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let js = fs::read_to_string(t.path().join("_site/a/index.html")).expect(&s);
+
+    let rhai = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"syntaxhighlight\", #{ trim: false, pre_attributes: object(#{ tabindex: 0 }) });\n",
+        ),
+        ("a.md", md),
+    ]);
+    let r = run(rhai.path(), "build", &[]);
+    assert!(r.status.success(), "{}", text(&r));
+    let native = fs::read_to_string(rhai.path().join("_site/a/index.html")).unwrap();
+    assert!(js.contains("language-js"), "{js}");
+    assert_eq!(js, native);
+}
