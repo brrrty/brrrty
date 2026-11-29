@@ -520,3 +520,23 @@ fn an_unreadable_selector_is_refused_by_name() {
         text(&o)
     );
 }
+
+#[test]
+fn a_to_file_directory_with_a_leading_slash_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    // 11ty prints `//dist/<hash>.css` for it, which Brrrty doesn't reproduce.
+    let t = bundle_site(&[
+        (
+            "eleventy.config.js",
+            &config("eleventyConfig.addBundle(\"css\", { toFileDirectory: \"/dist\" });"),
+        ),
+        ("index.njk", "{% getBundleFileUrl \"css\" %}"),
+    ]);
+    let o = run(t.path(), "build");
+    let all = text(&o);
+    assert!(all.contains("toFileDirectory"), "{all}");
+    assert!(all.contains("leading slash"), "{all}");
+    assert!(!t.path().join("_site/index.html").exists(), "{all}");
+}
