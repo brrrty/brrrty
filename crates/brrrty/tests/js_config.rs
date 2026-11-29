@@ -1261,3 +1261,37 @@ fn an_integer_named_transform_runs_before_the_html_transformer() {
     let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
     assert!(html.contains("<h2 late>Hi</h2>"), "{html}");
 }
+
+// Expected from 11ty: a shortcode that returns a Date prints `Date#toString()` in the
+// process's local zone, like a filter does.
+#[test]
+fn nunjucks_shortcode_date_return_prints_in_the_local_zone() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addShortcode("d", () => new Date(0));
+  c.addPairedShortcode("pd", () => new Date(0));
+  c.addFilter("fd", () => new Date(0));
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config),
+        ("src/a.njk", "{% d %}|{% pd %}x{% endpd %}|{{ 1 | fd }}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("TZ", "America/Chicago")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let one = "Wed Dec 31 1969 18:00:00 GMT-0600 (Central Standard Time)";
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        format!("{one}|{one}|{one}")
+    );
+}
