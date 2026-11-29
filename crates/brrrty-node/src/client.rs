@@ -2269,7 +2269,8 @@ impl Drop for Worker {
         if let Some(mut stdin) = locked(&self.mux.stdin).take() {
             let _ = stdin.write_all(b"{\"op\":\"bye\"}\n");
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Node finishes what a plugin left running (see the worker's `settled`) before it exits.
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let mut child = locked(&self.mux.child);
             match child.try_wait() {

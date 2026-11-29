@@ -1716,3 +1716,40 @@ fn a_node_plugin_after_a_native_one_sees_its_output() {
         "{html}"
     );
 }
+
+/// What a plugin writes into the output directory (as eleventy-img does) is build output:
+/// the build waits for writes the plugin started, and a second build keeps the files.
+#[test]
+fn files_a_posthtml_plugin_writes_are_kept_as_build_output() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"const fs = require("node:fs");
+const path = require("node:path");
+module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", (ctx) => async (tree) => {
+    const dir = path.join(path.dirname(ctx.outputPath), "img");
+    fs.mkdirSync(dir, { recursive: true });
+    await new Promise((r) => setTimeout(r, 20));
+    await fs.promises.writeFile(path.join(dir, "awaited.txt"), "a");
+    // Started and not awaited: the build still waits for it.
+    setTimeout(() => fs.writeFileSync(path.join(dir, "late.txt"), "l"), 300);
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("index.md", "hi\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let img = t.path().join("_site/img");
+    assert_eq!(fs::read_to_string(img.join("awaited.txt")).expect(&s), "a");
+    assert_eq!(fs::read_to_string(img.join("late.txt")).expect(&s), "l");
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(img.join("awaited.txt").exists(), "{s}");
+    assert!(img.join("late.txt").exists(), "{s}");
+}
