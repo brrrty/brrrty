@@ -2848,8 +2848,21 @@ function filterFunctions(inst) {
             }
             if (skip) continue;
             const d = Object.getOwnPropertyDescriptor(inst, k);
-            if (d && (d.get || d.set)) Object.defineProperty(ctx, k, d);
-            else if (inst[k]) ctx[k] = inst[k];
+            if (d && (d.get || d.set)) {
+              // A fresh accessor, not the trap's own descriptor: its setter
+              // closes over the instance, so a filter's `this.page = x`
+              // would replace the layout's trap. Here a set lands on `ctx`.
+              Object.defineProperty(ctx, k, {
+                get() {
+                  return inst[k];
+                },
+                set(v) {
+                  Object.defineProperty(ctx, k, { value: v, writable: true, enumerable: true, configurable: true });
+                },
+                enumerable: true,
+                configurable: true,
+              });
+            } else if (inst[k]) ctx[k] = inst[k];
           }
         }
         return own.apply(ctx, args);
