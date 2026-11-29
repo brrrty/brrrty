@@ -486,7 +486,41 @@ fn add_filters(
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
     let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
+    let mut posthtml: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)> = Vec::new();
+    let mut posthtml_runner = None;
     for f in fns.iter() {
+        match text(get(f, "kind")).as_deref() {
+            Some("posthtml") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    let number = |k: &str| match get(f, k) {
+                        Some(Value::Number(n)) => *n,
+                        _ => 0.0,
+                    };
+                    let extensions = text(get(f, "extensions"))
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::to_string)
+                        .collect();
+                    posthtml.push((
+                        brrrty_core::JsPosthtmlPlugin {
+                            extensions,
+                            priority: number("priority"),
+                            seq: number("seq") as u64,
+                        },
+                        Value::Function(*h),
+                        get(f, "options").cloned().unwrap_or(Value::Undefined),
+                    ));
+                }
+                continue;
+            }
+            Some("posthtmlRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    posthtml_runner = Some(*h);
+                }
+                continue;
+            }
+            _ => {}
+        }
         if text(get(f, "kind")).as_deref() == Some("transform") {
             if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn")) {
                 let stats =
@@ -611,6 +645,26 @@ fn add_filters(
             .ok()
             .filter(|i| i.to_string() == n && *i != u32::MAX)
     };
+    if let Some(runner) = posthtml_runner.filter(|_| !posthtml.is_empty()) {
+        let id_attribute_seq = match get(v, "values").and_then(|x| get(x, "nativeOrder")) {
+            Some(Value::Array(order)) => order
+                .iter()
+                .find(|o| text(get(o, "name")).as_deref() == Some("idattribute"))
+                .and_then(|o| match get(o, "seq") {
+                    Some(Value::Number(n)) => Some(*n as u64),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("posthtml", "posthtml"));
+        config.js_functions.push(stats.clone());
+        let run = posthtml_run(runner, shown, posthtml.clone(), stats);
+        config.js_posthtml = Some(brrrty_core::JsPosthtml {
+            plugins: posthtml.into_iter().map(|(p, _, _)| p).collect(),
+            id_attribute_seq,
+            run,
+        });
+    }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
     config
         .js_transforms
@@ -664,4 +718,61 @@ fn transform(
         .parse::<u32>()
         .is_ok_and(|i| i.to_string() == name && i != u32::MAX);
     brrrty_core::JsConfigTransform { name, early, run }
+}
+
+/// The posthtml pass of the config's plugins, called in Node as 11ty's `HtmlTransformer` does:
+/// the context is what a transform's `this` is (`inputPath`, `outputPath`, `url`, `page`).
+fn posthtml_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    plugins: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)>,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::PosthtmlFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(move |html: &str, page: &Value, picked: &[usize]| {
+        let fail = |why: String| {
+            format!(
+                "{}a posthtml plugin (from {shown}) failed: {why}",
+                brrrty_js::REFUSAL_PREFIX
+            )
+        };
+        let Some(caller) = brrrty_js::functions::installed() else {
+            return Err(fail("Node isn't running".to_string()));
+        };
+        let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
+        let mut o = indexmap::IndexMap::new();
+        o.insert("inputPath".to_string(), field("inputPath"));
+        o.insert("outputPath".to_string(), field("outputPath"));
+        o.insert("url".to_string(), field("url"));
+        o.insert("page".to_string(), page.clone());
+        o.insert("baseHref".to_string(), Value::Undefined);
+        let context = Value::Object(std::sync::Arc::new(o));
+        let entries: Vec<Value> = picked
+            .iter()
+            .map(|i| {
+                let (_, f, options) = &plugins[*i];
+                let mut e = indexmap::IndexMap::new();
+                e.insert("fn".to_string(), f.clone());
+                e.insert("options".to_string(), options.clone());
+                Value::Object(std::sync::Arc::new(e))
+            })
+            .collect();
+        let args = [
+            Value::String(html.into()),
+            context.clone(),
+            Value::Array(std::sync::Arc::new(entries)),
+        ];
+        let started = std::time::Instant::now();
+        let called = caller.call(runner, This::Value(&context), &args, Settle::Await);
+        stats.record(started.elapsed());
+        match called {
+            Ok(Value::String(s)) => Ok(s.to_string()),
+            Ok(other) => Err(fail(format!(
+                "it gave {}, not text, and 11ty can't write that",
+                other.to_js_string()
+            ))),
+            Err(why) => Err(fail(why)),
+        }
+    })
 }

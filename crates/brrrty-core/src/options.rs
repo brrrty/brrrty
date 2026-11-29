@@ -238,6 +238,8 @@ pub struct ConfigOptions {
     pub js_bundles: Vec<String>,
     /// Transforms from the JS config, in the order 11ty runs them.
     pub js_transforms: Vec<JsConfigTransform>,
+    /// Posthtml plugins from the JS config (`htmlTransformer.addPosthtmlPlugin`), run in Node.
+    pub js_posthtml: Option<JsPosthtml>,
     /// The Node that loaded the JS config, when it did.
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
@@ -567,6 +569,42 @@ impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsConfigTransform")
             .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The posthtml plugins the JS config added with `htmlTransformer.addPosthtmlPlugin`.
+#[derive(Clone)]
+pub struct JsPosthtml {
+    /// In the order added.
+    pub plugins: Vec<JsPosthtmlPlugin>,
+    /// Where 11ty's IdAttributePlugin was added among them (`JsPosthtmlPlugin::seq`), when it was.
+    pub id_attribute_seq: Option<u64>,
+    /// `run(html, page, plugins)`: the posthtml pass of the plugins at those indexes (already
+    /// in 11ty's order) over `html`, with the context 11ty gives a transform.
+    pub run: PosthtmlFn,
+}
+
+/// One `addPosthtmlPlugin` call.
+#[derive(Clone, Debug)]
+pub struct JsPosthtmlPlugin {
+    /// The output extensions it names (`"html,css"` is two).
+    pub extensions: Vec<String>,
+    /// 11ty runs the highest first; the default is 0.
+    pub priority: f64,
+    /// The order of the call among the plugins and the native ones.
+    pub seq: u64,
+}
+
+/// `(html, page, plugin indexes) -> html`.
+pub type PosthtmlFn = std::sync::Arc<
+    dyn Fn(&str, &brrrty_js::Value, &[usize]) -> Result<String, String> + Send + Sync,
+>;
+
+impl std::fmt::Debug for JsPosthtml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsPosthtml")
+            .field("plugins", &self.plugins)
             .finish_non_exhaustive()
     }
 }

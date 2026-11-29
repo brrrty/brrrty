@@ -985,4 +985,51 @@ mod tests {
             "<p a0=\"0\" a1=\"1\" a2=\"2\"></p>"
         );
     }
+
+    /// A page's posthtml pass is split into groups when the config's Node plugins and Brrrty's
+    /// own meet (see `build.rs`): each group parses what the one before printed. That is the
+    /// same as one parse only if parse then print is a fixed point on its own output, on the
+    /// quirks the module doc lists.
+    #[test]
+    fn parse_then_print_is_a_fixed_point_on_its_own_output() {
+        for input in [
+            "<p>a<b>c</b></p>",
+            "<input disabled>",
+            "<img src='a\"b'/>",
+            "<p>a<div>b</div>",
+            "</p>",
+            "</br>",
+            "<IMG src=x>after",
+            "<?xml version=\"1.0\"?><a>",
+            "<!DOCTYPE html><p>",
+            "<![CDATA[x]]>",
+            "<div data-x='{\"a\":1}'>",
+            "<a b=1 b=2>",
+            "<a z=1 2=x 1=y>",
+            "<p>&amp; &lt; &nbsp; &#169; &copy</p>",
+            "<a href=\"x?a=1&b=2\">t</a>",
+            "<!-- c --><!--->x<!---->",
+            "<script>if (a < b && c) { x = '</'+'p>'; }</script>",
+            "<style>a > b { color: red }</style>",
+            "<pre>\n  a\n</pre><textarea>\n x</textarea>",
+            "<svg><circle r=1 /><path d=\"M0\"/></svg><math><mi>x</mi></math>",
+            "<br/><hr/><wbr>",
+            "<ul><li>a<li>b</ul><table><tr><td>a<td>b</table>",
+            "<a href='it&#39;s'>x</a><b title=\"a'b\">",
+            "text only\n\n  with   spaces\t",
+            "<div class=\"\" id>x</div>",
+            "<custom-element some-attr=\"v\"><slot></slot></custom-element>",
+            "<p>unclosed <b>bold",
+            "</div></span>stray",
+        ] {
+            let first = parse(input).unwrap();
+            let printed = render(&first, Closing::Default);
+            let second = parse(&printed).unwrap();
+            assert_eq!(
+                second, first,
+                "parse changed on its own output: {input:?} -> {printed:?}"
+            );
+            assert_eq!(render(&second, Closing::Default), printed, "{input:?}");
+        }
+    }
 }

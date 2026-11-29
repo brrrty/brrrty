@@ -1574,3 +1574,128 @@ export default function (eleventyConfig) {
     assert!(!s.contains("config-error"), "{s}");
     assert!(!s.contains("threw"), "{s}");
 }
+
+/// A stand-in for the `posthtml` package 11ty resolves: the tree is `[html]`, a plugin edits
+/// it in place (or returns another), and `process` gives `{ html }`. The real package is
+/// checked against 11ty on the corpus.
+const STUB_POSTHTML: &[(&str, &str)] = &[
+    (
+        "node_modules/@11ty/eleventy/package.json",
+        "{\"name\":\"@11ty/eleventy\",\"version\":\"3.1.8\",\"main\":\"index.js\"}",
+    ),
+    (
+        "node_modules/@11ty/eleventy/index.js",
+        "module.exports = {};\n",
+    ),
+    (
+        "node_modules/posthtml/index.js",
+        "module.exports = function posthtml() {\n  const plugins = [];\n  return {\n    use(p) { plugins.push(p); return this; },\n    async process(html, options) {\n      let tree = [html];\n      for (const p of plugins) { const r = await p(tree); if (Array.isArray(r)) tree = r; }\n      return { html: tree.join(\"\") };\n    },\n  };\n};\n",
+    ),
+];
+
+fn with_stub<'a>(files: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut all = STUB_POSTHTML.to_vec();
+    all.extend_from_slice(files);
+    all
+}
+
+/// A posthtml plugin the config registers runs in Node, on each page whose output
+/// extension it names, with the page's context (`url`, `outputPath`, `page`).
+#[test]
+fn a_posthtml_plugin_from_the_config_runs_in_node() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function (ctx) {
+    return function (tree) { tree[0] = tree[0] + "<!--" + ctx.url + "|" + ctx.outputPath + "|" + ctx.page.url + "|" + ctx.tag + "-->"; };
+  }, { pluginOptions: { tag: "T" } });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[
+            ("eleventy.config.js", cfg),
+            ("index.md", "hi\n"),
+            ("a.njk", "---\npermalink: a.txt\n---\nplain\n"),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html, "<p>hi</p>\n<!--/|./_site/index.html|/|T-->", "{s}");
+    // Not an `html` output: left alone.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.txt")).unwrap(),
+        "plain\n"
+    );
+}
+
+/// 11ty runs every posthtml plugin in one pass, highest priority first, ties in the order added.
+#[test]
+fn posthtml_plugins_run_in_priority_order() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"const add = (name, priority) => (c) => c.htmlTransformer.addPosthtmlPlugin("html", () => (tree) => { tree[0] += "[" + name + "]"; }, { priority });
+module.exports = (c) => {
+  add("low", -1)(c);
+  add("a", 0)(c);
+  add("high", 5)(c);
+  add("b", 0)(c);
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("index.md", "hi\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html, "<p>hi</p>\n[high][a][b][low]", "{s}");
+}
+
+/// A plugin that throws stops the build at the page, naming the plugin's file and line.
+#[test]
+fn a_posthtml_plugin_that_throws_is_reported_at_the_page() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = (c) => {\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => (tree) => {\n    throw new Error(\"no good\");\n  });\n  return {};\n};\n";
+    let (_t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("index.md", "hi\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("index.md"), "{s}");
+    assert!(s.contains("no good"), "{s}");
+    assert!(s.contains("eleventy.config.js:3"), "{s}");
+}
+
+/// Native plugins (IdAttributePlugin) and Node ones run in priority order: a plugin added
+/// after the native one at the same priority sees the heading ids (plugins added in the config
+/// body come first, as in 11ty: they run before the queued `addPlugin` calls).
+#[test]
+fn a_node_plugin_after_a_native_one_sees_its_output() {
+    if !has_node() {
+        return;
+    }
+    let plugin = "const POSTHTML_PLUGIN_NAME = \"11ty/eleventy/id-attribute\";\nfunction IdAttributePlugin(c, options = {}) {\n  const sel = \"[id],h1,h2,h3,h4,h5,h6\", checkDuplicates = 1;\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => {}, { name: POSTHTML_PLUGIN_NAME });\n}\n";
+    let cfg = format!(
+        "{plugin}module.exports = (c) => {{\n  c.addPlugin(IdAttributePlugin);\n  c.addPlugin((c) => c.htmlTransformer.addPosthtmlPlugin(\"html\", () => (tree) => {{ tree[0] = tree[0].replace(/id=\"([a-z-]+)\"/, \"data-seen=\\\"$1\\\"\"); }}));\n  return {{}};\n}};\n"
+    );
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", &cfg), ("index.md", "## Hi there\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert!(
+        html.contains("<h2 data-seen=\"hi-there\">Hi there</h2>"),
+        "{html}"
+    );
+}

@@ -129,6 +129,30 @@ async function packageOf(fn, dir) {
   return null;
 }
 
+// 11ty's `HtmlTransformer._getPosthtmlInstance` + `process` for the posthtml plugins the
+// config added (`entries`, already in 11ty's order): `plugin(Object.assign({}, context,
+// options))` for each, with the `posthtml` that `@11ty/eleventy` resolves.
+let posthtmlModule;
+function loadPosthtml() {
+  if (posthtmlModule === undefined) {
+    let loaded;
+    try {
+      const eleventyDir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+      loaded = createRequire(path.join(eleventyDir, "brrrty-resolve.js"))("posthtml");
+    } catch {
+      loaded = requireHere("posthtml");
+    }
+    posthtmlModule = loaded && loaded.default ? loaded.default : loaded;
+  }
+  return posthtmlModule;
+}
+async function runPosthtml(html, context, entries) {
+  const inst = loadPosthtml()();
+  for (const { fn, options } of entries) inst.use(fn(Object.assign({}, context, options)));
+  const result = await inst.process(html, {});
+  return result.html;
+}
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -145,12 +169,34 @@ function configRecorder() {
     "setUserConfig", "addPosthtmlPlugin", "remove", "addUrlTransform", "setPosthtmlProcessOptions",
     "isTransformable", "getCallbacks", "getPlugins", "transformContent",
   ]);
+  // `addPosthtmlPlugin(extensions, fn, options)` is kept as a function: Brrrty runs it in Node,
+  // on the pages whose output extension it names, with `posthtml` (see `runPosthtml`).
+  // `seq` orders it among the native plugins Brrrty runs itself (`values.nativeOrder`).
+  let seq = 0;
+  let posthtmlPlugins = 0;
+  const addPosthtmlPlugin = (extensions, fn, options = {}) => {
+    if (typeof fn !== "function") return notedAt("htmlTransformer.addPosthtmlPlugin");
+    // `enabled` is called by 11ty for every page: not modelled.
+    if (options && options.enabled !== undefined) return notedAt("htmlTransformer.addPosthtmlPlugin (with `enabled`)");
+    const priority = options && typeof options.priority === "number" ? options.priority : 0;
+    posthtmlPlugins++;
+    functions.push({
+      kind: "posthtml",
+      name: options && options.name !== undefined ? String(options.name) : "",
+      extensions: String(extensions || ""),
+      priority,
+      seq: seq++,
+      options: options ? options.pluginOptions : undefined,
+      fn,
+    });
+  };
   const htmlTransformer = new Proxy({}, {
     has(_t, key) {
       return typeof key === "string" && HTML_TRANSFORMER_METHODS.has(key);
     },
     get(_t, key) {
       if (typeof key === "symbol" || key === "then") return undefined;
+      if (key === "addPosthtmlPlugin") return addPosthtmlPlugin;
       return () => {
         notedAt(`htmlTransformer.${key}`);
       };
@@ -309,6 +355,7 @@ function configRecorder() {
         // its `addUrlTransform` call is recorded and the build refuses, as before.
         if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
           (values.nativePlugins = values.nativePlugins || []).push(native);
+          (values.nativeOrder = values.nativeOrder || []).push({ name: native, seq: seq++ });
           continue;
         }
         // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
@@ -334,6 +381,7 @@ function configRecorder() {
     },
     done(returned) {
       values.ignores = [...ignores];
+      if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };
     },
   };
