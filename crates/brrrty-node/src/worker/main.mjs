@@ -2834,9 +2834,21 @@ function filterFunctions(inst) {
           // trap) is forwarded, not read: it refuses only if the filter
           // reads `this.page`.
           for (const k of ["page", "eleventy"]) {
+            if (ctx === inst) break;
+            // A `ctx` that already has an accessor for the key (it is, or
+            // inherits from, the instance) is left alone: reading it
+            // could fire the trap.
+            let skip = false;
+            for (let o = Object(ctx); o; o = Object.getPrototypeOf(o)) {
+              const cd = Object.getOwnPropertyDescriptor(o, k);
+              if (cd) {
+                skip = !!cd.get || !!cd.set || !!cd.value;
+                break;
+              }
+            }
+            if (skip) continue;
             const d = Object.getOwnPropertyDescriptor(inst, k);
-            if (ctx[k]) continue;
-            if (d) Object.defineProperty(ctx, k, d);
+            if (d && (d.get || d.set)) Object.defineProperty(ctx, k, d);
             else if (inst[k]) ctx[k] = inst[k];
           }
         }

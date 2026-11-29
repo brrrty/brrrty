@@ -1438,6 +1438,30 @@ fn a_detached_config_filter_in_a_layout_builds_when_it_ignores_this_page() {
 }
 
 #[test]
+fn a_bound_config_filter_in_a_layout_builds_when_it_ignores_this_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('up', function (s) { return String(s).toUpperCase(); }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/_includes/l.11ty.js",
+            "module.exports = function (d) { return this.up(d.content); };\n",
+        ),
+        ("src/one.md", "---\nlayout: l.11ty.js\n---\nhi"),
+        ("src/two.md", "---\nlayout: l.11ty.js\n---\nyo"),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "one/index.html"), "<P>HI</P>\n");
+    assert_eq!(read(t.path(), "two/index.html"), "<P>YO</P>\n");
+}
+
+#[test]
 fn a_detached_config_filter_that_reads_this_page_in_a_layout_is_refused() {
     if !has_node() {
         return;
