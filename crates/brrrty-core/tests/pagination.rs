@@ -512,3 +512,23 @@ fn reverse_with_other_pages_is_refused() {
         );
     }
 }
+
+/// A dotted alias holds the page's own array too (`x.posts`), but Brrrty only
+/// follows top-level names: refused rather than written wrong.
+#[test]
+fn reverse_with_a_dotted_alias_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_data/items.json", "[\"a\",\"b\",\"c\",\"d\"]");
+    write(
+        root,
+        "src/posts.njk",
+        "---\npagination:\n  data: items\n  size: 2\n  alias: x.posts\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% set l = pagination.items.reverse() %}{{ l | join(\"\") }}|{{ x.posts | join(\"\") }}",
+    );
+    let r = run(root);
+    assert!(
+        errors(&r).iter().any(|p| p.message.contains("dotted alias")),
+        "{:#?}",
+        r.problems
+    );
+}
