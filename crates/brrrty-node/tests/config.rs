@@ -247,6 +247,7 @@ fn plugins_see_the_directories() {
 /// 11ty's plugins (HtmlBasePlugin, InputPathToUrlTransformPlugin) call
 /// `eleventyConfig.htmlTransformer.addUrlTransform(...)`. The recorder must not throw a
 /// TypeError there: it records the call as unsupported, so the build refuses by name.
+/// `addPosthtmlPlugin` is kept as a function (Brrrty runs it in Node, see below).
 #[test]
 fn html_transformer_calls_are_recorded_not_thrown() {
     let Some(node) = node() else { return };
@@ -261,19 +262,62 @@ fn html_transformer_calls_are_recorded_not_thrown() {
         .iter()
         .map(|u| get(u, "method"))
         .collect();
-    assert_eq!(
-        methods,
-        [
-            &s("htmlTransformer.addUrlTransform"),
-            &s("htmlTransformer.addPosthtmlPlugin")
-        ]
+    assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
+    assert_eq!(list(get(&d.value, "functions")).len(), 1);
+}
+
+/// `addPosthtmlPlugin(extensions, fn, options)` is kept with its extensions, priority (11ty's
+/// default is 0), name and plugin options, and a sequence number that orders it among the
+/// native plugins (`values.nativePlugins`) registered in the same config.
+#[test]
+fn posthtml_plugins_are_recorded_as_functions() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function IdAttributePlugin(c, options = {}) {
+  const sel = "[id],h1,h2,h3,h4,h5,h6", checkDuplicates = 1;
+  c.htmlTransformer.addPosthtmlPlugin("html", () => {}, { name: "x" });
+}
+module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html,css", function first() {}, { priority: 3, name: "first", pluginOptions: { a: 1 } });
+  c.addPlugin(IdAttributePlugin);
+  c.htmlTransformer.addPosthtmlPlugin("html", function second() {});
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let fns: Vec<&Value> = list(get(&d.value, "functions"))
+        .iter()
+        .filter(|f| get(f, "kind") == &s("posthtml"))
+        .collect();
+    assert_eq!(fns.len(), 2, "{:?}", d.value);
+    assert_eq!(get(fns[0], "extensions"), &s("html,css"));
+    assert_eq!(get(fns[0], "priority"), &Value::Number(3.0));
+    assert_eq!(get(fns[0], "name"), &s("first"));
+    assert_eq!(get(get(fns[0], "options"), "a"), &Value::Number(1.0));
+    assert_eq!(get(fns[1], "priority"), &Value::Number(0.0));
+    assert!(
+        list(get(&d.value, "unsupported")).is_empty(),
+        "{:?}",
+        d.value
     );
+    // The native plugin sits between them.
+    let native = list(get(get(&d.value, "values"), "nativeOrder"));
+    assert_eq!(get(&native[0], "name"), &s("idattribute"));
+    let seq = |v: &Value| match get(v, "seq") {
+        Value::Number(n) => *n,
+        other => panic!("{other:?}"),
+    };
+    assert!(seq(fns[0]) < seq(&native[0]) && seq(&native[0]) < seq(fns[1]));
 }
 
 /// eleventy-img's `eleventyImageTransformPlugin` checks `"addPosthtmlPlugin" in
 /// eleventyConfig.htmlTransformer` and throws "not compatible" when it is false. The
 /// recorder must answer `in` for 11ty 3.1.8's `HtmlTransformer` methods, and still record
-/// the call as unsupported.
+/// the call.
 #[test]
 fn html_transformer_answers_the_in_check() {
     let Some(node) = node() else { return };
@@ -296,7 +340,7 @@ fn html_transformer_answers_the_in_check() {
         .iter()
         .map(|u| get(u, "method"))
         .collect();
-    assert_eq!(methods, [&s("htmlTransformer.addPosthtmlPlugin")]);
+    assert!(methods.is_empty(), "{methods:?}");
 }
 
 /// 11ty's `IdAttributePlugin` and `HtmlBasePlugin` with no options are what Brrrty runs
@@ -341,19 +385,13 @@ module.exports = (c) => {
         list(get(get(&d.value, "values"), "nativePlugins")),
         [s("idattribute"), s("htmlbase"), s("inputpathtourl")]
     );
-    // Only the call with options and the other plugin ran.
     let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
         .iter()
         .map(|u| get(u, "method"))
         .collect();
-    assert_eq!(
-        methods,
-        [
-            &s("htmlTransformer.addPosthtmlPlugin"),
-            &s("htmlTransformer.addPosthtmlPlugin")
-        ]
-    );
-    assert!(list(get(&d.value, "functions")).is_empty());
+    assert!(methods.is_empty(), "{methods:?}");
+    // Only the call with options and the other plugin ran: both kept as functions.
+    assert_eq!(list(get(&d.value, "functions")).len(), 2);
 }
 
 /// HtmlBasePlugin is native only under the default `pathPrefix` (`/`): with another, the
