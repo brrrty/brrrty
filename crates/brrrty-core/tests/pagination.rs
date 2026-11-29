@@ -440,3 +440,75 @@ fn reverse_on_a_pages_items() {
         r.problems
     );
 }
+
+/// The alias is the same array as `pagination.items` (size > 1), so a
+/// `.reverse()` shows through it; a layout sees the reversed items too.
+#[test]
+fn reverse_shows_through_the_alias_and_layouts() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_data/items.json", "[\"a\",\"b\",\"c\",\"d\"]");
+    write(
+        root,
+        "src/posts.njk",
+        "---\npagination:\n  data: items\n  size: 2\n  alias: posts\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% set l = pagination.items.reverse() %}{{ l | join(\"\") }}|{{ posts | join(\"\") }}",
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "p0/index.html"), "ba|ba");
+    assert_eq!(read(root, "p1/index.html"), "dc|dc");
+
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_data/items.json", "[\"a\",\"b\",\"c\",\"d\"]");
+    write(
+        root,
+        "src/_includes/l.njk",
+        "[{{ pagination.items | join(\"\") }}]{{ content | safe }}",
+    );
+    write(
+        root,
+        "src/posts.njk",
+        "---\nlayout: l.njk\npagination:\n  data: items\n  size: 2\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% set l = pagination.items.reverse() %}{{ l | join(\"\") }}",
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "p0/index.html"), "[ba]ba");
+    assert_eq!(read(root, "p1/index.html"), "[dc]dc");
+}
+
+/// A page that reverses its items and reads other pages' chunks depends on
+/// 11ty's render order: refused, in the page or in a layout.
+#[test]
+fn reverse_with_other_pages_is_refused() {
+    for (layout, page) in [
+        (
+            "{{ content | safe }}",
+            "{% set l = pagination.items.reverse() %}{{ pagination.pages | length }}",
+        ),
+        (
+            "{{ pagination.page.next | length }}{{ content | safe }}",
+            "{% set l = pagination.items.reverse() %}x",
+        ),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "src/_data/items.json", "[\"a\",\"b\",\"c\",\"d\"]");
+        write(root, "src/_includes/l.njk", layout);
+        write(
+            root,
+            "src/posts.njk",
+            &format!(
+                "---\nlayout: l.njk\npagination:\n  data: items\n  size: 2\npermalink: \"p{{{{ pagination.pageNumber }}}}/index.html\"\n---\n{page}"
+            ),
+        );
+        let r = run(root);
+        assert!(
+            errors(&r)
+                .iter()
+                .any(|p| p.message.contains("also reads other pages")),
+            "{:#?}",
+            r.problems
+        );
+    }
+}
