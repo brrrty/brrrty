@@ -1410,3 +1410,76 @@ fn paginating_all_collections_is_refused_with_the_order_unknown() {
     );
     assert!(!t.path().join("_site/tags").exists(), "{out}");
 }
+
+const BOTH: &str = "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n";
+
+#[test]
+fn a_detached_config_filter_in_a_layout_builds_when_it_ignores_this_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('up', function (s) { return String(s).toUpperCase(); }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/_includes/l.11ty.js",
+            "module.exports = function (d) { const { up } = this; return up(d.content); };\n",
+        ),
+        ("src/one.md", "---\nlayout: l.11ty.js\n---\nhi"),
+        ("src/two.md", "---\nlayout: l.11ty.js\n---\nyo"),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "one/index.html"), "<P>HI</P>");
+    assert_eq!(read(t.path(), "two/index.html"), "<P>YO</P>");
+}
+
+#[test]
+fn a_detached_config_filter_that_reads_this_page_in_a_layout_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('at', function (s) { return this.page.url + s; }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/_includes/l.11ty.js",
+            "module.exports = function (d) { const { at } = this; return at(d.content); };\n",
+        ),
+        ("src/one.md", "---\nlayout: l.11ty.js\n---\nhi"),
+    ]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("reads `this.page` in a JavaScript layout"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_filter_called_with_a_null_page_gets_the_templates_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", BOTH),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter('pg', function () { return this.page.url; }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/p.11ty.js",
+            "module.exports = function () { return this.pg.call({ page: null }); };\n",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "p/index.html"), "/p/");
+}
