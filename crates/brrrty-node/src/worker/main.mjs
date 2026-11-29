@@ -3498,7 +3498,27 @@ function handleLine(line) {
   });
 }
 
+// 11ty's process lives until what a plugin started (an image written after the transform
+// returned) has finished, so the build's last word waits for the same: no timer, file
+// operation or immediate still pending. Bounded, so a plugin that never stops can't hold
+// the build.
+const count = (kind) => process.getActiveResourcesInfo().filter((r) => r === kind).length;
+// The timers the worker keeps for itself.
+let ownTimers = Infinity;
+async function settled() {
+  const pending = new Set(["Immediate", "FSReqCallback", "FSReqPromise", "FSReqWrap"]);
+  const until = Date.now() + 15000;
+  // The wait's own timer is still listed while its callback runs.
+  for (let own = ownTimers; ; own = ownTimers + 1) {
+    const busy =
+      count("Timeout") > own || process.getActiveResourcesInfo().some((r) => pending.has(r));
+    if (!busy || Date.now() > until) return;
+    await new Promise((r) => realSetTimeout(r, 10));
+  }
+}
+
 async function handleRequest(line) {
+  if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
     let req;
     try {
@@ -3507,7 +3527,10 @@ async function handleRequest(line) {
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
-    if (req.op === "bye") process.exit(0);
+    if (req.op === "bye") {
+      await settled();
+      process.exit(0);
+    }
     if (req.op === "def") {
       define(req);
       return;
@@ -3611,5 +3634,5 @@ async function handleRequest(line) {
     }
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));
   });
-  process.stdin.on("end", () => process.exit(0));
+  process.stdin.on("end", () => settled().then(() => process.exit(0)));
 }
