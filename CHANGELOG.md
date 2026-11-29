@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.36 - 2026-11-29
+
+- `toUTCString()` and `toGMTString()` on a date in a Nunjucks template now print the RFC 7231 form in UTC (`Wed, 02 Sep 2026 00:00:00 GMT`), as they do in 11ty. Before this, such a page was refused with `nunjucks-unsupported`.
+
 ## 0.1.35 - 2026-11-29
 
 - Front matter dates with a basic ISO 8601 offset (`2026-09-02T21:00:00-0500`, `+0200`, `+02`) now parse, as they do in 11ty. Before this, such a page was refused with `date-invalid`.
