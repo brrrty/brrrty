@@ -380,3 +380,55 @@ fn an_early_transform_on_a_page_with_a_private_use_glyph_and_no_get_bundle_still
         "<i>\u{E000}</i> y"
     );
 }
+
+fn css_site(index: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            &config("eleventyConfig.addBundle(\"css\");"),
+        ),
+        ("package.json", "{}"),
+        ("index.njk", index),
+    ])
+}
+
+fn built(t: &tempfile::TempDir) -> String {
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+/// 11ty hoists a non-default bucket printed 2+ times into `default` (`hoistBucket`).
+#[test]
+fn a_bucket_printed_twice_is_hoisted_into_default() {
+    if !has_node() {
+        return;
+    }
+    let t = css_site(
+        "{% css \"a\" %}x{}{% endcss %}<style>{% getBundle \"css\", \"a\" %}</style><style>{% getBundle \"css\", \"a\" %}</style><style>{% getBundle \"css\" %}</style>",
+    );
+    assert_eq!(built(&t), "<style>x{}</style>");
+}
+
+/// A bucket printed once stays where it is, and hoisted code follows what `default` held.
+#[test]
+fn a_bucket_printed_once_is_not_hoisted_and_hoisted_code_follows_default() {
+    if !has_node() {
+        return;
+    }
+    let t = css_site(
+        "{% css %}d{}{% endcss %}{% css \"a\" %}x{}{% endcss %}{% css \"b\" %}y{}{% endcss %}<i>{% getBundle \"css\", \"a\" %}{% getBundle \"css\", \"a\" %}</i><b>{% getBundle \"css\", \"b\" %}</b><u>{% getBundle \"css\" %}</u>",
+    );
+    assert_eq!(built(&t), "<i></i><b>y{}</b><u>d{}\nx{}</u>");
+}
+
+/// `getBundle` with an empty bucket reads `default`, as 11ty's `bucket || "default"` does.
+#[test]
+fn get_bundle_with_an_empty_bucket_reads_default() {
+    if !has_node() {
+        return;
+    }
+    let t = css_site("{% css %}d{}{% endcss %}<style>{% getBundle \"css\", \"\" %}</style>");
+    assert_eq!(built(&t), "<style>d{}</style>");
+}
