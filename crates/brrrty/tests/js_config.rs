@@ -1617,7 +1617,7 @@ fn a_posthtml_plugin_from_the_config_runs_in_node() {
         &with_stub(&[
             ("eleventy.config.js", cfg),
             ("index.md", "hi\n"),
-            ("a.md", "---\npermalink: a.txt\n---\nplain\n"),
+            ("a.njk", "---\npermalink: a.txt\n---\nplain\n"),
         ]),
         &[],
     );
@@ -1676,7 +1676,8 @@ fn a_posthtml_plugin_that_throws_is_reported_at_the_page() {
 }
 
 /// Native plugins (IdAttributePlugin) and Node ones run in priority order: a plugin added
-/// after the native one at the same priority sees the heading ids.
+/// after the native one at the same priority sees the heading ids (plugins added in the config
+/// body come first, as in 11ty: they run before the queued `addPlugin` calls).
 #[test]
 fn a_node_plugin_after_a_native_one_sees_its_output() {
     if !has_node() {
@@ -1684,7 +1685,7 @@ fn a_node_plugin_after_a_native_one_sees_its_output() {
     }
     let plugin = "const POSTHTML_PLUGIN_NAME = \"11ty/eleventy/id-attribute\";\nfunction IdAttributePlugin(c, options = {}) {\n  const sel = \"[id],h1,h2,h3,h4,h5,h6\", checkDuplicates = 1;\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => {}, { name: POSTHTML_PLUGIN_NAME });\n}\n";
     let cfg = format!(
-        "{plugin}module.exports = (c) => {{\n  c.addPlugin(IdAttributePlugin);\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => (tree) => {{ tree[0] = tree[0].replace(/id=\"([a-z-]+)\"/, \"data-seen=\\\"$1\\\"\"); }});\n  return {{}};\n}};\n"
+        "{plugin}module.exports = (c) => {{\n  c.addPlugin(IdAttributePlugin);\n  c.addPlugin((c) => c.htmlTransformer.addPosthtmlPlugin(\"html\", () => (tree) => {{ tree[0] = tree[0].replace(/id=\"([a-z-]+)\"/, \"data-seen=\\\"$1\\\"\"); }}));\n  return {{}};\n}};\n"
     );
     let (t, o) = build_with(
         &with_stub(&[("eleventy.config.js", &cfg), ("index.md", "## Hi there\n")]),

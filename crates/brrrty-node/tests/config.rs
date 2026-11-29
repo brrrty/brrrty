@@ -263,7 +263,8 @@ fn html_transformer_calls_are_recorded_not_thrown() {
         .map(|u| get(u, "method"))
         .collect();
     assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
-    assert_eq!(list(get(&d.value, "functions")).len(), 1);
+    // The plugin, and the runner that calls it.
+    assert_eq!(list(get(&d.value, "functions")).len(), 2);
 }
 
 /// `addPosthtmlPlugin(extensions, fn, options)` is kept with its extensions, priority (11ty's
@@ -294,6 +295,11 @@ module.exports = (c) => {
         .filter(|f| get(f, "kind") == &s("posthtml"))
         .collect();
     assert_eq!(fns.len(), 2, "{:?}", d.value);
+    assert!(
+        list(get(&d.value, "functions"))
+            .iter()
+            .any(|f| get(f, "kind") == &s("posthtmlRunner"))
+    );
     assert_eq!(get(fns[0], "extensions"), &s("html,css"));
     assert_eq!(get(fns[0], "priority"), &Value::Number(3.0));
     assert_eq!(get(fns[0], "name"), &s("first"));
@@ -304,14 +310,14 @@ module.exports = (c) => {
         "{:?}",
         d.value
     );
-    // The native plugin sits between them.
+    // Calls in the config body run before the queued plugin, as in 11ty.
     let native = list(get(get(&d.value, "values"), "nativeOrder"));
     assert_eq!(get(&native[0], "name"), &s("idattribute"));
     let seq = |v: &Value| match get(v, "seq") {
         Value::Number(n) => *n,
         other => panic!("{other:?}"),
     };
-    assert!(seq(fns[0]) < seq(&native[0]) && seq(&native[0]) < seq(fns[1]));
+    assert!(seq(fns[0]) < seq(fns[1]) && seq(fns[1]) < seq(&native[0]));
 }
 
 /// eleventy-img's `eleventyImageTransformPlugin` checks `"addPosthtmlPlugin" in
@@ -391,7 +397,7 @@ module.exports = (c) => {
         .collect();
     assert!(methods.is_empty(), "{methods:?}");
     // Only the call with options and the other plugin ran: both kept as functions.
-    assert_eq!(list(get(&d.value, "functions")).len(), 2);
+    assert_eq!(list(get(&d.value, "functions")).len(), 3);
 }
 
 /// HtmlBasePlugin is native only under the default `pathPrefix` (`/`): with another, the
