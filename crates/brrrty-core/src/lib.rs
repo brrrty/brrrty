@@ -48,8 +48,8 @@ pub use js::js_truthy;
 pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionPage, ConfigCollection,
     ConfigFilter, ConfigOptions, DataFn, DataRequest, DataRunner, FileReads, FilterEngine,
-    FrontMatterExcerpt, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsData, JsDataSource,
-    JsFunctionStats, JsLiquidShortcode, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
+    FrontMatterExcerpt, JsBundle, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsData,
+    JsDataSource, JsFunctionStats, JsLiquidShortcode, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
     JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownRules,
     PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode, SERVE_STAGING_DIR,
     StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,

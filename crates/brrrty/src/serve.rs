@@ -754,6 +754,10 @@ impl Session {
                 rel: p.output.clone(),
                 version: Version::Page(p.hash),
             })
+            .chain(report.bundle_files.iter().map(|(rel, hash)| Entry {
+                rel: rel.clone(),
+                version: Version::Page(*hash),
+            }))
             .chain(report.passthrough.iter().map(|(src, dest)| {
                 let stamp = stamp_of(&self.copied, &self.root.join(src)).cloned();
                 Entry {

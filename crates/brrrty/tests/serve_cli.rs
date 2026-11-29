@@ -393,3 +393,37 @@ fn a_host_that_does_not_resolve_exits_1_and_cleans_up() {
     assert!(dir.path().join("_site/index.html").is_file());
     assert!(!dir.path().join("_site/.brrrty-serve").exists());
 }
+
+#[test]
+fn serve_puts_the_bundle_files_in_the_output_folder() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    }
+    let dir = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{}"),
+        (
+            "eleventy.config.js",
+            "module.exports = function (eleventyConfig) {\n  eleventyConfig.addBundle(\"css\", { toFileDirectory: \"dist\" });\n};\n",
+        ),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}<link href=\"{% getBundleFileUrl \"css\" %}\">",
+        ),
+    ]);
+    let mut serve = Serve::start(dir.path(), &["--port", "0"]);
+    let port = serve.port();
+    assert!(get(port, "/dist/6hWWMOcF-m.css").contains("a{color:red}"));
+    serve.signal(libc::SIGINT);
+    let (status, _, err) = serve.wait();
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("_site/dist/6hWWMOcF-m.css")).unwrap(),
+        "a{color:red}"
+    );
+}

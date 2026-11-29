@@ -166,10 +166,72 @@ pub fn apply(
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
 
+    let bundle_options = val("bundleOptions");
     for name in strings(val("bundles")) {
-        if !config.js_bundles.contains(&name) {
-            config.js_bundles.push(name);
+        if config.js_bundles.iter().any(|b| b.name == name) {
+            continue;
         }
+        let mut bundle = brrrty_core::JsBundle::new(&name);
+        if let Some(o) = bundle_options.and_then(|o| get(o, &name)) {
+            let bad = |option: &str, why: &str| {
+                vec![problem(
+                    format!("addBundle(\"{name}\") option `{option}`: {why}"),
+                    Some(&shown),
+                    None,
+                )]
+            };
+            // 11ty's `path.join(output, dir)`: `.` parts go, `..` would leave the output folder.
+            match get(o, "d") {
+                Some(Value::String(d)) => {
+                    if d.starts_with('/') {
+                        return Err(bad(
+                            "toFileDirectory",
+                            "a leading slash isn't supported: 11ty prints `//dir/file` URLs for it, so write `dir`",
+                        ));
+                    }
+                    let parts: Vec<&str> = d
+                        .split('/')
+                        .filter(|p| !p.is_empty() && *p != ".")
+                        .collect();
+                    if parts.contains(&"..") {
+                        return Err(bad(
+                            "toFileDirectory",
+                            "a folder outside the output folder isn't supported",
+                        ));
+                    }
+                    bundle.directory = parts.join("/");
+                }
+                None | Some(Value::Undefined) | Some(Value::Null) => {}
+                Some(_) => return Err(bad("toFileDirectory", "Brrrty reads a string")),
+            }
+            match get(o, "e") {
+                Some(Value::String(e)) if !e.is_empty() => bundle.extension = Some(e.to_string()),
+                None | Some(Value::Undefined) | Some(Value::Null) | Some(Value::Bool(false)) => {}
+                Some(Value::String(_)) => {}
+                Some(_) => return Err(bad("outputFileExtension", "Brrrty reads a string")),
+            }
+            match get(o, "h") {
+                None | Some(Value::Undefined) => {}
+                Some(Value::Bool(b)) => bundle.hoist = *b,
+                Some(_) => return Err(bad("hoist", "Brrrty reads true or false")),
+            }
+            match get(o, "s") {
+                Some(Value::String(selector)) if !selector.is_empty() => {
+                    brrrty_core::plugins::bundle::parse_selector(selector)
+                        .map_err(|why| bad("bundleHtmlContentFromSelector", &why))?;
+                    bundle.selector = Some(selector.to_string());
+                }
+                None | Some(Value::Undefined) | Some(Value::Null) | Some(Value::Bool(false)) => {}
+                Some(Value::String(_)) => {}
+                Some(_) => {
+                    return Err(bad(
+                        "bundleHtmlContentFromSelector",
+                        "Brrrty reads a string",
+                    ));
+                }
+            }
+        }
+        config.js_bundles.push(bundle);
     }
 
     for name in strings(val("nativePlugins")) {

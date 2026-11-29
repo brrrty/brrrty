@@ -5,13 +5,23 @@
 //! 11ty prints a placeholder where `getBundle` is called and swaps in the code once the page
 //! is rendered, so code collected after the call (a footer include, say) is in. [`Bundles::resolve`]
 //! does the same swap. Entries are kept once each, in the order added, and joined with a
-//! newline. Not supported (named refusals): `addBundle` options, `getBundleFileUrl`. Works in Nunjucks and Liquid.
+//! newline. Works in Nunjucks and Liquid.
+//!
+//! Options read: `toFileDirectory` and `getBundleFileUrl` (the code goes to a file named by a
+//! hash of it), `outputFileExtension`, `hoist`, and `bundleHtmlContentFromSelector`, which moves
+//! the content of matching elements into the bundle (a posthtml step) and makes the bundle
+//! "delayed": its placeholders are swapped in after the page's posthtml pass and transforms,
+//! not before. Not supported (named refusals): `transforms`, `delayed`, `shortcodeName`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::{FilterFn, Value};
 use brrrty_nunjucks::Engine;
+use sha2::{Digest, Sha256};
+
+use crate::options::JsBundle;
 
 use super::rss::posthtml::{self, Element, Node, js_space};
 
@@ -20,11 +30,99 @@ const CLOSE: char = '\u{E001}';
 
 type Entries = HashMap<(String, String), Vec<String>>;
 
+/// One simple selector of `bundleHtmlContentFromSelector`: a tag with attribute tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selector {
+    tag: String,
+    /// `[name]` (any value) or `[name=value]` (exactly that).
+    attrs: Vec<(String, Option<String>)>,
+}
+
+/// Reads the part of posthtml-match-helper's selectors Brrrty runs: a comma list of `tag`,
+/// `tag[attr]` and `tag[attr=value]`. Anything else is an `Err` naming what isn't read.
+pub fn parse_selector(selector: &str) -> Result<Vec<Selector>, String> {
+    let unsupported = |what: &str| {
+        format!(
+            "the selector \"{selector}\" has {what}, which Brrrty doesn't read yet (a tag name with `[attr]` or `[attr=value]` tests, comma separated, works)"
+        )
+    };
+    let mut out = Vec::new();
+    for part in selector.split(',') {
+        let part = part.trim();
+        let (tag, mut rest) = match part.find('[') {
+            Some(i) => (&part[..i], &part[i..]),
+            None => (part, ""),
+        };
+        let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':');
+        if tag.is_empty() || !tag.chars().all(word) {
+            return Err(unsupported("a tag name Brrrty can't read, or none"));
+        }
+        let mut attrs = Vec::new();
+        while !rest.is_empty() {
+            let Some(end) = rest.find(']').filter(|_| rest.starts_with('[')) else {
+                return Err(unsupported("an attribute test it can't read"));
+            };
+            let inner = &rest[1..end];
+            rest = &rest[end + 1..];
+            match inner.split_once('=') {
+                None if !inner.is_empty() && inner.chars().all(word) => {
+                    attrs.push((inner.to_string(), None))
+                }
+                Some((k, v)) if !k.is_empty() && k.chars().all(word) => {
+                    let v = v
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                        .unwrap_or(v);
+                    // posthtml-match-helper turns the value into a regular expression.
+                    if v.chars().any(|c| "\\^$.|?*+()[]{}'\"".contains(c)) {
+                        return Err(unsupported("an attribute value with punctuation"));
+                    }
+                    attrs.push((k.to_string(), Some(v.to_string())));
+                }
+                _ => return Err(unsupported("an attribute test it can't read")),
+            }
+        }
+        out.push(Selector {
+            tag: tag.to_string(),
+            attrs,
+        });
+    }
+    Ok(out)
+}
+
+fn matches_selector(e: &Element, selectors: &[Selector]) -> bool {
+    selectors.iter().any(|s| {
+        e.tag == s.tag
+            && s.attrs.iter().all(|(k, v)| match (attr(e, k), v) {
+                (None, _) => false,
+                (Some(_), None) => true,
+                (Some(a), Some(v)) => a == v,
+            })
+    })
+}
+
+#[derive(Debug)]
+struct Spec {
+    name: String,
+    directory: String,
+    extension: Option<String>,
+    hoist: bool,
+    selectors: Vec<Selector>,
+    /// Has a selector: placeholders are swapped in after the page's posthtml pass.
+    delayed: bool,
+}
+
 /// The code the pages being rendered have collected, by page url, then bundle and bucket.
 #[derive(Debug, Default)]
 pub struct Bundles {
-    names: Vec<String>,
+    specs: Vec<Spec>,
     pages: Mutex<HashMap<String, Entries>>,
+    /// Where a bundle's file goes, and whether to write it (no, in a dry run).
+    output: Mutex<Option<(PathBuf, bool)>>,
+    written: Mutex<HashSet<PathBuf>>,
+    /// The files written, relative to the output folder, with a hash of their bytes.
+    files: Mutex<Vec<(PathBuf, u64)>>,
 }
 
 fn page_url(page: &Option<Value>) -> Result<String, String> {
@@ -128,34 +226,59 @@ fn prune_nodes(nodes: &mut Vec<Node>) {
     });
 }
 
-/// The `(kind, bucket)` of each placeholder in `html`, in order.
-fn placeholders(html: &str) -> Vec<(&str, &str)> {
+/// A placeholder is `OPEN`, `g` (`getBundle`) or `f` (`getBundleFileUrl`), `:`, the bundle,
+/// `:`, the bucket argument, `CLOSE`. Its `(is_file, bundle, buckets)`.
+fn parse_placeholder(inner: &str) -> Option<(bool, &str, &str)> {
+    let (t, rest) = inner.split_once(':')?;
+    let (kind, buckets) = rest.split_once(':')?;
+    match t {
+        "g" => Some((false, kind, buckets)),
+        "f" => Some((true, kind, buckets)),
+        _ => None,
+    }
+}
+
+/// Each placeholder in `html`, in order.
+fn placeholders(html: &str) -> Vec<(bool, &str, &str)> {
     let mut found = Vec::new();
     let mut rest = html;
     while let Some(start) = rest.find(OPEN) {
         let after = &rest[start + OPEN.len_utf8()..];
         let Some(end) = after.find(CLOSE) else { break };
-        if let Some(kb) = after[..end].split_once(':') {
-            found.push(kb);
+        if let Some(p) = parse_placeholder(&after[..end]) {
+            found.push(p);
         }
         rest = &after[end + CLOSE.len_utf8()..];
     }
     found
 }
 
-/// 11ty's `hoistBucket`: a non-default bucket printed 2+ times on a page moves its code into
-/// `default` (after what `default` holds, de-duplicated) and is deleted. A multi-bucket
-/// argument (`"a,b"`) names no bucket, so it hoists nothing.
-fn hoist(entries: &mut HashMap<(String, String), Vec<String>>, html: &str) {
-    let mut counts: Vec<((&str, &str), usize)> = Vec::new();
-    for kb in placeholders(html) {
-        match counts.iter_mut().find(|(k, _)| *k == kb) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((kb, 1)),
+/// 11ty's `hoistBucket`: a non-default bucket printed 2+ times on a page (or once, and also
+/// written to a file) moves its code into `default` (after what `default` holds,
+/// de-duplicated) and is deleted. A multi-bucket argument (`"a,b"`) names no bucket, so it
+/// hoists nothing. A bundle added with `hoist: false` hoists nothing.
+fn hoist(specs: &[Spec], entries: &mut Entries, html: &str) {
+    type Count<'a> = ((&'a str, &'a str), (usize, usize));
+    let mut counts: Vec<Count> = Vec::new();
+    for (file, kind, b) in placeholders(html) {
+        let slot = match counts.iter_mut().find(|(k, _)| *k == (kind, b)) {
+            Some((_, n)) => n,
+            None => {
+                counts.push(((kind, b), (0, 0)));
+                &mut counts.last_mut().unwrap().1
+            }
+        };
+        if file {
+            slot.1 += 1;
+        } else {
+            slot.0 += 1;
         }
     }
-    for ((kind, b), n) in counts {
-        if n < 2 || b == "default" {
+    for ((kind, b), (gets, files)) in counts {
+        if !(gets > 1 || (gets == 1 && files > 0)) || b == "default" {
+            continue;
+        }
+        if specs.iter().any(|s| s.name == kind && !s.hoist) {
             continue;
         }
         let Some(moved) = entries.remove(&(kind.to_string(), b.to_string())) else {
@@ -172,18 +295,68 @@ fn hoist(entries: &mut HashMap<(String, String), Vec<String>>, html: &str) {
     }
 }
 
+/// The first `len` characters of the base64url of `bytes`, as `eleventy-utils`'s `createHash`
+/// writes it.
+fn base64url_prefix(bytes: &[u8], len: usize) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out.truncate(len);
+    out
+}
+
 impl Bundles {
-    pub fn new(names: Vec<String>) -> Arc<Bundles> {
+    pub fn new(bundles: &[JsBundle]) -> Arc<Bundles> {
         Arc::new(Bundles {
-            names,
-            pages: Mutex::new(HashMap::new()),
+            specs: bundles
+                .iter()
+                .map(|b| Spec {
+                    name: b.name.clone(),
+                    directory: b.directory.clone(),
+                    extension: b.extension.clone(),
+                    hoist: b.hoist,
+                    selectors: b
+                        .selector
+                        .as_deref()
+                        .and_then(|s| parse_selector(s).ok())
+                        .unwrap_or_default(),
+                    delayed: b.selector.is_some(),
+                })
+                .collect(),
+            ..Default::default()
         })
+    }
+
+    /// Where `getBundleFileUrl` files go (the output folder), and whether to write them.
+    pub fn set_output(&self, dir: PathBuf, write: bool) {
+        *self.output.lock().unwrap() = Some((dir, write));
+    }
+
+    /// The bundle files written so far (relative to the output folder), with a hash of each.
+    pub fn files(&self) -> Vec<(PathBuf, u64)> {
+        self.files.lock().unwrap().clone()
+    }
+
+    fn spec(&self, name: &str) -> Option<&Spec> {
+        self.specs.iter().find(|s| s.name == name)
+    }
+
+    fn has_delayed(&self) -> bool {
+        self.specs.iter().any(|s| s.delayed)
     }
 
     /// Adds the `{% name %}` paired tag of each bundle, and `getBundle`, to Nunjucks.
     pub fn register(self: &Arc<Self>, engine: &mut Engine) {
-        for name in &self.names {
-            let (me, n) = (self.clone(), name.clone());
+        for spec in &self.specs {
+            let (me, n) = (self.clone(), spec.name.clone());
             let f: FilterFn = Arc::new(move |input, args, env| {
                 let bucket = bucket(args, env.kwargs.is_empty(), &format!("{{% {n} %}}"))?;
                 let url = page_url(&env.page)?;
@@ -194,23 +367,25 @@ impl Bundles {
                 me.add(url, &n, &bucket, code);
                 Ok(Value::String("".into()))
             });
-            engine.register_shortcode(name, true, f);
+            engine.register_shortcode(&spec.name, true, f);
         }
-        let me = self.clone();
-        let f: FilterFn = Arc::new(move |input, args, env| {
-            let Value::String(kind) = input else {
-                return Err("`getBundle` needs the name of a bundle".to_string());
-            };
-            let bucket = bucket(args, env.kwargs.is_empty(), "getBundle")?;
-            me.placeholder(kind, &bucket)
-        });
-        engine.register_shortcode("getBundle", false, f);
+        for (tag, file) in [("getBundle", false), ("getBundleFileUrl", true)] {
+            let me = self.clone();
+            let f: FilterFn = Arc::new(move |input, args, env| {
+                let Value::String(kind) = input else {
+                    return Err(format!("`{tag}` needs the name of a bundle"));
+                };
+                let bucket = bucket(args, env.kwargs.is_empty(), tag)?;
+                me.placeholder(file, kind, &bucket)
+            });
+            engine.register_shortcode(tag, false, f);
+        }
     }
 
     /// Adds the same tags to Liquid, sharing the per-page store with Nunjucks.
     pub fn register_liquid(self: &Arc<Self>, engine: &mut brrrty_liquid::Engine) {
-        for name in &self.names {
-            let (me, n) = (self.clone(), name.clone());
+        for spec in &self.specs {
+            let (me, n) = (self.clone(), spec.name.clone());
             let f: brrrty_liquid::ShortcodeFn = Arc::new(move |args, ctx| {
                 let url = page_url(&ctx.page)?;
                 let code = match args.first() {
@@ -222,17 +397,19 @@ impl Bundles {
                 me.add(url, &n, &bucket, code);
                 Ok(Value::String("".into()))
             });
-            engine.register_shortcode(name, true, f);
+            engine.register_shortcode(&spec.name, true, f);
         }
-        let me = self.clone();
-        let f: brrrty_liquid::ShortcodeFn = Arc::new(move |args, _| {
-            let Some(Value::String(kind)) = args.first() else {
-                return Err("`getBundle` needs the name of a bundle".to_string());
-            };
-            let bucket = bucket(&args[1..], true, "getBundle")?;
-            me.placeholder(kind, &bucket)
-        });
-        engine.register_shortcode("getBundle", false, f);
+        for (tag, file) in [("getBundle", false), ("getBundleFileUrl", true)] {
+            let me = self.clone();
+            let f: brrrty_liquid::ShortcodeFn = Arc::new(move |args, _| {
+                let Some(Value::String(kind)) = args.first() else {
+                    return Err(format!("`{tag}` needs the name of a bundle"));
+                };
+                let bucket = bucket(&args[1..], true, tag)?;
+                me.placeholder(file, kind, &bucket)
+            });
+            engine.register_shortcode(tag, false, f);
+        }
     }
 
     /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
@@ -251,45 +428,106 @@ impl Bundles {
         }
     }
 
-    fn placeholder(&self, kind: &str, bucket: &str) -> Result<Value, String> {
-        if !self.names.iter().any(|n| n == kind) {
+    fn placeholder(&self, file: bool, kind: &str, bucket: &str) -> Result<Value, String> {
+        let tag = if file {
+            "getBundleFileUrl"
+        } else {
+            "getBundle"
+        };
+        if self.spec(kind).is_none() {
             return Err(format!(
-                "{}`getBundle` asks for the bundle `{kind}`, which the config doesn't add (`addBundle`)",
+                "{}`{tag}` asks for the bundle `{kind}`, which the config doesn't add (`addBundle`)",
                 brrrty_js::REFUSAL_PREFIX
             ));
         }
         // 11ty's `getAssetKey` writes `bucket || "default"`: an empty name reads `default`.
         let bucket = if bucket.is_empty() { "default" } else { bucket };
+        let t = if file { 'f' } else { 'g' };
         Ok(Value::String(
-            format!("{OPEN}{kind}:{bucket}{CLOSE}").into(),
+            format!("{OPEN}{t}:{kind}:{bucket}{CLOSE}").into(),
         ))
     }
 
     /// Whether `html` still holds a `getBundle` placeholder (Brrrty's differs from 11ty's text):
-    /// `OPEN`, `kind:buckets` with a known `kind`, then `CLOSE`. A lone private-use glyph isn't one.
+    /// `OPEN`, `g:kind:buckets` with a known `kind`, then `CLOSE`. A lone private-use glyph isn't
+    /// one. With `delayed`, only a placeholder of a bundle with a selector counts.
     pub fn has_placeholder(&self, html: &str) -> bool {
-        let mut rest = html;
-        while let Some(start) = rest.find(OPEN) {
-            let after = &rest[start + OPEN.len_utf8()..];
-            if let Some(end) = after.find(CLOSE)
-                && let Some((kind, _)) = after[..end].split_once(':')
-                && self.names.iter().any(|n| n == kind)
-            {
-                return true;
-            }
-            rest = after;
-        }
-        false
+        self.has_placeholder_where(html, |_| true)
     }
 
-    /// `html` with each `getBundle` placeholder replaced by what the page at `url` collected,
-    /// which the page then forgets.
-    pub fn resolve(&self, url: &str, html: String) -> String {
-        let mut entries = self.pages.lock().unwrap().remove(url).unwrap_or_default();
-        if !html.contains(OPEN) {
-            return html;
+    /// [`has_placeholder`](Self::has_placeholder) for the bundles that are swapped in last.
+    pub fn has_delayed_placeholder(&self, html: &str) -> bool {
+        self.has_placeholder_where(html, |s| s.delayed)
+    }
+
+    fn has_placeholder_where(&self, html: &str, keep: impl Fn(&Spec) -> bool) -> bool {
+        placeholders(html)
+            .iter()
+            .any(|(_, kind, _)| self.spec(kind).is_some_and(&keep))
+    }
+
+    /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
+    /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish).
+    pub fn resolve(&self, url: &str, html: String) -> Result<String, String> {
+        self.replace(url, html, false)
+    }
+
+    /// The last stage, after the page's posthtml pass and transforms: the swap for the bundles
+    /// with a selector, and the page forgets what it collected.
+    pub fn finish(&self, url: &str, html: String) -> Result<String, String> {
+        self.replace(url, html, true)
+    }
+
+    /// Moves the content of the elements a bundle's selector matches into the bundle, the way
+    /// 11ty's html-bundle-plucker posthtml plugin does: an element with `eleventy:ignore` stays
+    /// (minus the attribute), so does one holding a `getBundle` placeholder or no content.
+    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>) {
+        for spec in self.specs.iter().filter(|s| s.delayed) {
+            self.pluck_nodes(url, spec, tree);
         }
-        hoist(&mut entries, &html);
+    }
+
+    fn pluck_nodes(&self, url: &str, spec: &Spec, nodes: &mut Vec<Node>) {
+        nodes.retain_mut(|n| {
+            let Node::Element(e) = n else { return true };
+            if matches_selector(e, &spec.selectors) {
+                if attr(e, "eleventy:ignore").is_some() {
+                    if let Some(a) = &mut e.attrs {
+                        a.retain(|(k, _)| k != "eleventy:ignore");
+                    }
+                } else if !e.content.is_empty()
+                    && e.content.iter().all(|c| matches!(c, Node::Text(_)))
+                    && !e
+                        .content
+                        .iter()
+                        .any(|c| matches!(c, Node::Text(t) if t.contains(OPEN)))
+                {
+                    let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
+                    for c in &e.content {
+                        if let Node::Text(t) = c {
+                            self.add(url.to_string(), &spec.name, &bucket, t.clone());
+                        }
+                    }
+                    return false;
+                }
+            }
+            self.pluck_nodes(url, spec, &mut e.content);
+            true
+        });
+    }
+
+    fn replace(&self, url: &str, html: String, last: bool) -> Result<String, String> {
+        let mut pages = self.pages.lock().unwrap();
+        // What the page collected stays until the last stage when a bundle has a selector.
+        let keep = !last && self.has_delayed();
+        if !html.contains(OPEN) {
+            if !keep {
+                pages.remove(url);
+            }
+            return Ok(html);
+        }
+        let entries = pages.entry(url.to_string()).or_default();
+        hoist(&self.specs, entries, &html);
         let mut out = String::with_capacity(html.len());
         let mut rest = html.as_str();
         while let Some(start) = rest.find(OPEN) {
@@ -299,28 +537,81 @@ impl Bundles {
                 rest = &rest[start..];
                 break;
             };
-            if let Some((kind, bs)) = after[..end].split_once(':') {
-                let mut seen: Vec<&String> = Vec::new();
-                for b in bs.split(',') {
-                    if let Some(list) = entries.get(&(kind.to_string(), b.to_string())) {
-                        for c in list {
-                            if !seen.contains(&c) {
-                                seen.push(c);
+            let whole = &rest[start..start + OPEN.len_utf8() + end + CLOSE.len_utf8()];
+            if let Some((file, kind, bs)) = parse_placeholder(&after[..end]) {
+                match self.spec(kind) {
+                    Some(spec) if spec.delayed && !last => out.push_str(whole),
+                    Some(spec) => {
+                        let mut seen: Vec<&String> = Vec::new();
+                        for b in bs.split(',') {
+                            if let Some(list) = entries.get(&(kind.to_string(), b.to_string())) {
+                                for c in list {
+                                    if !seen.contains(&c) {
+                                        seen.push(c);
+                                    }
+                                }
                             }
                         }
+                        let code = seen
+                            .iter()
+                            .map(|c| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if file {
+                            out.push_str(&self.write_file(spec, &code)?);
+                        } else {
+                            out.push_str(&code);
+                        }
                     }
+                    None => {}
                 }
-                out.push_str(
-                    &seen
-                        .iter()
-                        .map(|c| c.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
             }
             rest = &after[end + CLOSE.len_utf8()..];
         }
         out.push_str(rest);
-        out
+        if !keep {
+            pages.remove(url);
+        }
+        Ok(out)
+    }
+
+    /// 11ty's `BundleFileOutput.writeBundle`: the code goes to `<directory>/<hash>.<extension>`
+    /// (the first 10 characters of the base64url SHA-256), and the URL is returned. No code,
+    /// no file and an empty URL.
+    fn write_file(&self, spec: &Spec, code: &str) -> Result<String, String> {
+        if code.is_empty() {
+            return Ok(String::new());
+        }
+        let hash = base64url_prefix(&Sha256::digest(code.as_bytes()), 10);
+        // 11ty adds `.ext` unless the extension already starts with a dot.
+        let ext = spec.extension.as_deref().unwrap_or(&spec.name);
+        let filename = if !ext.is_empty() && !ext.starts_with('.') {
+            format!("{hash}.{ext}")
+        } else {
+            hash
+        };
+        let relative = if spec.directory.is_empty() {
+            filename.clone()
+        } else {
+            format!("{}/{filename}", spec.directory)
+        };
+        if let Some((dir, true)) = self.output.lock().unwrap().clone() {
+            let path = dir.join(&relative);
+            if self.written.lock().unwrap().insert(path.clone()) {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create the folder for a bundle file: {e}"))?;
+                }
+                std::fs::write(&path, code)
+                    .map_err(|e| format!("cannot write the bundle file {relative}: {e}"))?;
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(code, &mut h);
+                self.files
+                    .lock()
+                    .unwrap()
+                    .push((PathBuf::from(&relative), std::hash::Hasher::finish(&h)));
+            }
+        }
+        Ok(format!("/{relative}"))
     }
 }
