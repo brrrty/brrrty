@@ -1833,6 +1833,69 @@ fn a_preprocessor_keeps_a_page_in_serve_with_the_data_it_changed() {
     assert_eq!(read("_serve/list/index.html"), "2");
 }
 
+// Expected from 11ty 3.1.8: `getData()` runs `addPage` before the preprocessors, so they read
+// `data.page` with `inputPath`, `fileSlug`, `filePathStem`, `outputFileExtension`,
+// `templateSyntax` and `date` (no `url` or `outputPath` yet).
+#[test]
+fn a_preprocessor_reads_the_page_keys_11ty_has_set_by_then() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("pg", "njk", (data) => {
+    if (data.page.fileSlug === "p") return false;
+    data.title = [data.page.inputPath, data.page.filePathStem, data.page.outputFileExtension,
+      data.page.templateSyntax, data.page.date instanceof Date, "url" in data.page].join("|");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("src/p.njk", "hello"),
+            ("src/q.njk", "{{ title }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/p").exists());
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/q/index.html")).unwrap(),
+        "./src/q.njk|/q|html|njk|true|false"
+    );
+}
+
+#[test]
+fn a_preprocessor_writing_to_page_is_refused_with_its_cause() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("mv", "njk", (data) => { data.page.fileSlug = "x"; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(&[("eleventy.config.js", cfg), ("src/q.njk", "q")], &[]);
+    let s = text(&o);
+    assert!(s.contains("changes the data it is given"), "{s}");
+}
+
+#[test]
+fn a_skipped_preprocessed_page_may_change_its_layout() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("gone", "njk", (data) => { data.layout = "nope.njk"; return false; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/q.njk", "q")], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/q").exists());
+}
+
 #[test]
 fn a_throwing_preprocessor_refuses_its_page_naming_the_preprocessor() {
     if !has_node() {
