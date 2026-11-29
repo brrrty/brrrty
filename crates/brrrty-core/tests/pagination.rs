@@ -408,3 +408,35 @@ fn five_thousand_pages() {
         "<main>item-4999 4999/5000 </main>"
     );
 }
+
+/// `.reverse()` on a page's `pagination.items` works in place on that page's
+/// own array (JS `Array.reverse`), so a second read sees the reversed order;
+/// the same call on shared data stays refused.
+#[test]
+fn reverse_on_a_pages_items() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_data/items.json", "[\"a\",\"b\",\"c\",\"d\"]");
+    write(
+        root,
+        "src/posts.njk",
+        "---\npagination:\n  data: items\n  size: 2\n  reverse: true\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% set l = pagination.items.reverse() %}{% for i in l %}{{ i }},{% endfor %}|{{ pagination.items | join(\"\") }}",
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "p0/index.html"), "c,d,|cd");
+    assert_eq!(read(root, "p1/index.html"), "a,b,|ab");
+
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_data/items.json", "[\"a\",\"b\"]");
+    write(root, "src/x.njk", "{% set l = items.reverse() %}{{ l }}");
+    let r = run(root);
+    assert!(
+        errors(&r)
+            .iter()
+            .any(|p| p.message.contains("would change an array from the data")),
+        "{:#?}",
+        r.problems
+    );
+}
