@@ -128,6 +128,50 @@ fn prune_nodes(nodes: &mut Vec<Node>) {
     });
 }
 
+/// The `(kind, bucket)` of each placeholder in `html`, in order.
+fn placeholders(html: &str) -> Vec<(&str, &str)> {
+    let mut found = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len_utf8()..];
+        let Some(end) = after.find(CLOSE) else { break };
+        if let Some(kb) = after[..end].split_once(':') {
+            found.push(kb);
+        }
+        rest = &after[end + CLOSE.len_utf8()..];
+    }
+    found
+}
+
+/// 11ty's `hoistBucket`: a non-default bucket printed 2+ times on a page moves its code into
+/// `default` (after what `default` holds, de-duplicated) and is deleted. A multi-bucket
+/// argument (`"a,b"`) names no bucket, so it hoists nothing.
+fn hoist(entries: &mut HashMap<(String, String), Vec<String>>, html: &str) {
+    let mut counts: Vec<((&str, &str), usize)> = Vec::new();
+    for kb in placeholders(html) {
+        match counts.iter_mut().find(|(k, _)| *k == kb) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((kb, 1)),
+        }
+    }
+    for ((kind, b), n) in counts {
+        if n < 2 || b == "default" {
+            continue;
+        }
+        let Some(moved) = entries.remove(&(kind.to_string(), b.to_string())) else {
+            continue;
+        };
+        let target = entries
+            .entry((kind.to_string(), "default".to_string()))
+            .or_default();
+        for c in moved {
+            if !target.contains(&c) {
+                target.push(c);
+            }
+        }
+    }
+}
+
 impl Bundles {
     pub fn new(names: Vec<String>) -> Arc<Bundles> {
         Arc::new(Bundles {
@@ -214,8 +258,10 @@ impl Bundles {
                 brrrty_js::REFUSAL_PREFIX
             ));
         }
+        // 11ty's `getAssetKey` writes `bucket || "default"`: an empty name reads `default`.
+        let bucket = if bucket.is_empty() { "default" } else { bucket };
         Ok(Value::String(
-            format!("{OPEN}{kind}:{}{CLOSE}", buckets(bucket).join(",")).into(),
+            format!("{OPEN}{kind}:{bucket}{CLOSE}").into(),
         ))
     }
 
@@ -239,10 +285,11 @@ impl Bundles {
     /// `html` with each `getBundle` placeholder replaced by what the page at `url` collected,
     /// which the page then forgets.
     pub fn resolve(&self, url: &str, html: String) -> String {
-        let entries = self.pages.lock().unwrap().remove(url).unwrap_or_default();
+        let mut entries = self.pages.lock().unwrap().remove(url).unwrap_or_default();
         if !html.contains(OPEN) {
             return html;
         }
+        hoist(&mut entries, &html);
         let mut out = String::with_capacity(html.len());
         let mut rest = html.as_str();
         while let Some(start) = rest.find(OPEN) {
