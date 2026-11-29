@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.45 - 2026-11-29
+
+- A JS config that adds `@11ty/eleventy-plugin-syntaxhighlight` or an `@11ty/eleventy-plugin-rss` feed, together with the `brrrty.config.rhai` that `brrrty init` ported from it, loads again. The JS config's call replaces the ported Rhai one, so the options 11ty reads are the ones used. Before this, such a config was refused with `addPlugin(syntaxhighlight, ...) is called twice` or `Virtual template conflict`. Two identical feeds in the JS config are still refused with `Virtual template conflict`, as in 11ty.
+
 ## 0.1.44 - 2026-11-29
 
 - With `set_js_data("node")`, a page's `eleventyDataSchema` function now runs in Node, as 11ty's `TemplateMap.runDataSchemas` does: once for each page (every pagination page and `permalink: false` pages too), after computed data and before any content renders, with the page's data. It is awaited and what it returns is ignored. A throw stops the build with `Error in the data schema for: <page> (via \`eleventyDataSchema\`)` and the message. The usual `_data/eleventyDataSchema.js` that exports a function returning the schema works, as does a schema set in a directory data file or front matter. A schema that reads `collections` or changes the data it is given is refused. Before this, every page that used `eleventyDataSchema` was refused.
