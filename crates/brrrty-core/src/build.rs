@@ -3676,6 +3676,7 @@ fn build_once(
                     return Err(Refused::Page(problem, None));
                 }
             };
+            let split_urls = steps.contains(&PosthtmlStep::Urls);
             for step in steps {
                 let pass: Result<String, String> = match step {
                     PosthtmlStep::Node(picked) => {
@@ -3689,20 +3690,23 @@ fn build_once(
                             None => Ok(html.clone()),
                         }
                     }
-                    PosthtmlStep::Native if native => {
+                    PosthtmlStep::Native | PosthtmlStep::Urls if native => {
+                        let plugins = !matches!(step, PosthtmlStep::Urls);
+                        // Split around Node plugins, the URL callbacks have a step of their own.
+                        let urls = !plugins || !split_urls;
                         let input_path = match p.data.get("page").map(|pg| pg.get("inputPath")) {
                             Some(Value::String(u)) => u.to_string(),
                             _ => String::new(),
                         };
                         crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
-                            if bundles.is_some() {
+                            if plugins && bundles.is_some() {
                                 crate::plugins::bundle::prune_tree(&mut tree);
                             }
-                            if opts.config.id_attribute {
+                            if plugins && opts.config.id_attribute {
                                 crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
                             }
                             // The URL callbacks run after the posthtml plugins.
-                            if let Some(map) = content_map {
+                            if let Some(map) = content_map.filter(|_| urls) {
                                 crate::plugins::input_path_to_url::apply(
                                     &mut tree,
                                     map,
@@ -3715,7 +3719,7 @@ fn build_once(
                             ))
                         })
                     }
-                    PosthtmlStep::Native => continue,
+                    PosthtmlStep::Native | PosthtmlStep::Urls => continue,
                 };
                 html = match pass {
                     Ok(h) => h,
@@ -4502,7 +4506,7 @@ mod tests {
     /// 11ty's one posthtml pass, split into Brrrty's groups and the config's.
     #[test]
     fn posthtml_groups_follow_priority_and_order_added() {
-        use PosthtmlStep::{Native, Node};
+        use PosthtmlStep::{Native, Node, Urls};
         // Only Node plugins: priority, then order added; the URL callbacks (if any) last.
         let j = js(
             &[
@@ -4544,9 +4548,13 @@ mod tests {
             posthtml_steps(Some(&j), "html", (true, false), false),
             Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3])])
         );
-        // The link rewriting runs after every plugin, so a Node plugin after the ids would sit
-        // between two of Brrrty's: refused.
-        assert!(posthtml_steps(Some(&j), "html", (true, false), true).is_err());
+        // The link rewriting runs after every plugin, so a Node plugin after the ids sits
+        // between two of Brrrty's passes: the native pass splits around it (the parse and print
+        // is a fixed point on its own output).
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, false), true),
+            Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3]), Urls])
+        );
         // The bundles' pruning has no place of its own: a plugin at priority 0 is refused.
         assert!(posthtml_steps(Some(&j), "html", (true, true), false).is_err());
         let j = js(&[("html", 3.0, 0)], None);
@@ -4653,6 +4661,8 @@ enum PosthtmlStep {
     Native,
     /// The config's plugins (indexes into `JsPosthtml::plugins`), in Node, in 11ty's order.
     Node(Vec<usize>),
+    /// Only the URL callbacks, in Rust, when Node plugins sit between them and Brrrty's plugins.
+    Urls,
 }
 
 /// The groups of a page's posthtml pass, in order. `native` is whether Brrrty has plugins of its
@@ -4704,9 +4714,6 @@ fn posthtml_steps(
     }
     let split = mine.iter().take_while(|i| before(**i)).count();
     let after = mine.split_off(split);
-    if urls && !after.is_empty() {
-        return Err("a posthtml plugin from the JS config would run between 11ty's heading ids or bundle pruning and its link rewriting, and Brrrty can't split that pass".to_string());
-    }
     let mut steps = Vec::new();
     if !mine.is_empty() {
         steps.push(PosthtmlStep::Node(mine));
@@ -4714,6 +4721,10 @@ fn posthtml_steps(
     steps.push(PosthtmlStep::Native);
     if !after.is_empty() {
         steps.push(PosthtmlStep::Node(after));
+        // The URL callbacks run after every plugin: a pass of their own.
+        if urls {
+            steps.push(PosthtmlStep::Urls);
+        }
     }
     Ok(steps)
 }
