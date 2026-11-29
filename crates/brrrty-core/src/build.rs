@@ -3715,7 +3715,7 @@ fn build_once(
                             ))
                         })
                     }
-                    PosthtmlStep::Native => continue,
+                    PosthtmlStep::Native | PosthtmlStep::Urls => continue,
                 };
                 html = match pass {
                     Ok(h) => h,
@@ -4502,7 +4502,7 @@ mod tests {
     /// 11ty's one posthtml pass, split into Brrrty's groups and the config's.
     #[test]
     fn posthtml_groups_follow_priority_and_order_added() {
-        use PosthtmlStep::{Native, Node};
+        use PosthtmlStep::{Native, Node, Urls};
         // Only Node plugins: priority, then order added; the URL callbacks (if any) last.
         let j = js(
             &[
@@ -4544,9 +4544,13 @@ mod tests {
             posthtml_steps(Some(&j), "html", (true, false), false),
             Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3])])
         );
-        // The link rewriting runs after every plugin, so a Node plugin after the ids would sit
-        // between two of Brrrty's: refused.
-        assert!(posthtml_steps(Some(&j), "html", (true, false), true).is_err());
+        // The link rewriting runs after every plugin, so a Node plugin after the ids sits
+        // between two of Brrrty's passes: the native pass splits around it (the parse and print
+        // is a fixed point on its own output).
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, false), true),
+            Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3]), Urls])
+        );
         // The bundles' pruning has no place of its own: a plugin at priority 0 is refused.
         assert!(posthtml_steps(Some(&j), "html", (true, true), false).is_err());
         let j = js(&[("html", 3.0, 0)], None);
@@ -4653,6 +4657,8 @@ enum PosthtmlStep {
     Native,
     /// The config's plugins (indexes into `JsPosthtml::plugins`), in Node, in 11ty's order.
     Node(Vec<usize>),
+    /// Only the URL callbacks, in Rust, when Node plugins sit between them and Brrrty's plugins.
+    Urls,
 }
 
 /// The groups of a page's posthtml pass, in order. `native` is whether Brrrty has plugins of its
