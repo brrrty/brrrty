@@ -213,7 +213,9 @@ impl<'a> Renderer<'a> {
             Value::Object(_) => data.clone(),
             _ => Value::Object(Default::default()),
         };
-        let result = self.render_program(program, CtxVars::new(base), None);
+        let mut vars = CtxVars::new(base);
+        own_pagination_items(&mut vars);
+        let result = self.render_program(program, vars, None);
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
             gc.sweep();
         }
@@ -798,6 +800,33 @@ fn stmt_span(s: &Stmt) -> Option<Span> {
         | Stmt::Switch { span, .. } => *span,
         Stmt::For(f) => f.span,
     })
+}
+
+/// A page's `pagination.items` is its own array (11ty slices it per page), so
+/// a template may change it in place, as JS does: `.reverse()` then shows in
+/// every later read of `pagination.items` on that page. The data is never
+/// changed; the page gets an array of its own, shared by every read.
+fn own_pagination_items(vars: &mut CtxVars) {
+    let Value::Object(top) = &vars.base else {
+        return;
+    };
+    let Some(Value::Object(pag)) = top.get("pagination") else {
+        return;
+    };
+    let Some(Value::Array(items)) = pag.get("items") else {
+        return;
+    };
+    let mut props: indexmap::IndexMap<String, Val> = pag
+        .iter()
+        .map(|(k, v)| (k.clone(), Val::V(v.clone())))
+        .collect();
+    let own: Vec<Val> = items.iter().cloned().map(Val::V).collect();
+    props.insert(
+        "items".into(),
+        Val::Arr(Rc::new(std::cell::RefCell::new(own))),
+    );
+    vars.own
+        .insert("pagination".into(), Val::Obj(Obj::new(props)));
 }
 
 #[cfg(test)]
