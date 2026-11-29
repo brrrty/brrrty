@@ -251,6 +251,7 @@ pub fn apply(
     // the same package can't both reach here for the highlighter (the second runs as JS) or a
     // feed (11ty refuses it).
     let rhai_feeds = config.feeds.len();
+    let mut replaced = vec![false; rhai_feeds];
     let mut js_highlight = false;
     if let Some(Value::Array(a)) = val("nativePackages") {
         for p in a.iter() {
@@ -270,7 +271,8 @@ pub fn apply(
                         .iter()
                         .position(|f| f.input_path == feed.input_path)
                     {
-                        Some(i) if i < rhai_feeds => {
+                        Some(i) if i < rhai_feeds && !replaced[i] => {
+                            replaced[i] = true;
                             config.feeds[i] = feed;
                             continue;
                         }
