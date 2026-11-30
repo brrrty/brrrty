@@ -100,3 +100,48 @@ fn compile_returning_undefined_skips_the_file() {
     assert!(!out.join("_partial/index.html").exists());
     assert_eq!(fs::read_to_string(out.join("index.html")).unwrap(), "home");
 }
+
+#[test]
+fn an_async_compile_and_a_layout_build_and_the_default_output_is_html() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    async compile(content) {
+      return async (data) => `<p>${content.trim()} / ${data.title}</p>`;
+    },
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/_includes/base.njk", "[{{ content | safe }}]"),
+        (
+            "src/note.txt2",
+            "---\ntitle: T\nlayout: base.njk\n---\nhello\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/note/index.html")).unwrap(),
+        "[<p>hello / T</p>]"
+    );
+}
+
+#[test]
+fn an_option_brrrty_does_not_model_is_refused_not_ignored() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", { compile: () => () => "x", useLayouts: false });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/a.txt2", "a")]);
+    let o = build(t.path());
+    assert!(text(&o).contains("useLayouts"), "{}", text(&o));
+}

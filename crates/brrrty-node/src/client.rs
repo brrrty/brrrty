@@ -1807,6 +1807,51 @@ fn unit(r: JsResult<Decoded>) -> JsResult<()> {
     }
 }
 
+impl Worker {
+    /// `templateLoad`: a JavaScript template or layout, or with `custom` (extension, content) a
+    /// file of a custom extension.
+    fn load_template_as(
+        &mut self,
+        file: &Path,
+        layout: bool,
+        custom: Option<(&str, &str)>,
+    ) -> JsResult<LoadedTemplate> {
+        let what = self.shown(file);
+        let text = op_text("templateLoad", |t| {
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &file.to_string_lossy());
+            let _ = write!(t, ",\"layout\":{layout}");
+            if let Some((ext, content)) = custom {
+                t.push_str(",\"custom\":{\"ext\":");
+                crate::wire::string(t, ext);
+                t.push_str(",\"content\":");
+                crate::wire::string(t, content);
+                t.push('}');
+            }
+        });
+        self.last_template = None;
+        let r = self.request(
+            Request {
+                path: Some(file),
+                ..Request::new("templateLoad", text)
+            },
+            &what,
+        );
+        match r {
+            JsResult::Ok(data) => match self.last_template {
+                Some(id) => JsResult::Ok(LoadedTemplate {
+                    id: TemplateId(id),
+                    data,
+                }),
+                None => JsResult::Failed(self.fail("templateLoad gave no template id")),
+            },
+            JsResult::Thrown(e) => JsResult::Thrown(e),
+            JsResult::Refused(r) => JsResult::Refused(r),
+            JsResult::Failed(f) => JsResult::Failed(f),
+        }
+    }
+}
+
 impl JsRuntime for Worker {
     fn set_argument(&mut self, arg: &Value) -> JsResult<()> {
         let text = op_text("setArg", |t| {
@@ -2150,32 +2195,16 @@ impl JsRuntime for Worker {
     }
 
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate> {
-        let what = self.shown(file);
-        let text = op_text("templateLoad", |t| {
-            t.push_str(",\"path\":");
-            crate::wire::string(t, &file.to_string_lossy());
-            let _ = write!(t, ",\"layout\":{layout}");
-        });
-        self.last_template = None;
-        let r = self.request(
-            Request {
-                path: Some(file),
-                ..Request::new("templateLoad", text)
-            },
-            &what,
-        );
-        match r {
-            JsResult::Ok(data) => match self.last_template {
-                Some(id) => JsResult::Ok(LoadedTemplate {
-                    id: TemplateId(id),
-                    data,
-                }),
-                None => JsResult::Failed(self.fail("templateLoad gave no template id")),
-            },
-            JsResult::Thrown(e) => JsResult::Thrown(e),
-            JsResult::Refused(r) => JsResult::Refused(r),
-            JsResult::Failed(f) => JsResult::Failed(f),
-        }
+        self.load_template_as(file, layout, None)
+    }
+
+    fn load_custom_template(
+        &mut self,
+        file: &Path,
+        ext: &str,
+        content: &str,
+    ) -> JsResult<LoadedTemplate> {
+        self.load_template_as(file, false, Some((ext, content)))
     }
 
     fn render(

@@ -210,6 +210,8 @@ pub struct ConfigOptions {
     /// The template formats to build; `None` is 11ty's defaults (`liquid`,
     /// `md`, `njk`, `html`, `11ty.js`).
     pub template_formats: Option<Vec<String>>,
+    /// Template formats the JS config added with `addExtension`.
+    pub custom_extensions: Vec<CustomExtension>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.
@@ -257,7 +259,26 @@ pub struct ConfigOptions {
     pub unported: Option<Problem>,
 }
 
+/// A template format the JS config added with `addExtension`: files named `*.<name>` are
+/// templates its `compile` makes render functions for, written with the output extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomExtension {
+    /// The extension, lowercase and without its dot.
+    pub name: String,
+    /// `outputFileExtension` (`html` when the entry has none), without its dot.
+    pub output: String,
+}
+
 impl ConfigOptions {
+    /// The custom extension a file at `rel` has, when it is one of the template formats.
+    pub fn custom_extension(&self, rel: &Path) -> Option<&CustomExtension> {
+        let name = rel.file_name()?.to_string_lossy().to_lowercase();
+        self.custom_extensions
+            .iter()
+            .find(|c| name.len() > c.name.len() + 1 && name.ends_with(&format!(".{}", c.name)))
+            .filter(|c| self.has_format(&c.name))
+    }
+
     /// The includes folder, relative to the input folder.
     pub fn includes_dir(&self) -> &str {
         self.includes.as_deref().unwrap_or("_includes")

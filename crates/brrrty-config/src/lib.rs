@@ -147,7 +147,7 @@ use std::sync::Arc;
 
 pub use api::{
     MAX_ARRAY_SIZE, MAX_CALL_LEVELS, MAX_MAP_SIZE, MAX_OPERATIONS, MAX_SECONDS, MAX_STRING_SIZE,
-    normalize_template_formats, utc_string,
+    normalize_template_formats, normalize_template_formats_with, utc_string,
 };
 pub use brrrty_core::PassthroughEntry;
 use brrrty_core::frontmatter::Data;
@@ -267,6 +267,7 @@ impl SiteConfig {
             front_matter_excerpt: self.front_matter_excerpt.clone(),
             template_engines: self.template_engines,
             template_formats: self.template_formats.clone(),
+            custom_extensions: Vec::new(),
             template_formats_set: self.template_formats_set,
             added_template_formats: self.added_template_formats.clone(),
             reads: self.reads.clone(),

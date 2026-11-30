@@ -249,11 +249,36 @@ impl<'a> JsSession<'a> {
     /// Load the JavaScript template or layout `full` (shown as `shown`):
     /// its instance stays in the runtime, its data comes back.
     pub fn load_template(&mut self, full: &Path, shown: &Path, layout: bool) -> JsTemplateLoad {
+        self.load_template_as(full, shown, layout, None)
+    }
+
+    /// [`JsSession::load_template`] for a file of a custom extension (`addExtension`): the
+    /// extension and the file's content without its front matter.
+    pub fn load_custom_template(
+        &mut self,
+        full: &Path,
+        shown: &Path,
+        ext: &str,
+        content: &str,
+    ) -> JsTemplateLoad {
+        self.load_template_as(full, shown, false, Some((ext, content)))
+    }
+
+    fn load_template_as(
+        &mut self,
+        full: &Path,
+        shown: &Path,
+        layout: bool,
+        custom: Option<(&str, &str)>,
+    ) -> JsTemplateLoad {
         let Some(rt) = self.runtime() else {
             return JsTemplateLoad::Unavailable;
         };
         let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
-        let r = rt.load_template(&full, layout);
+        let r = match custom {
+            Some((ext, content)) => rt.load_custom_template(&full, ext, content),
+            None => rt.load_template(&full, layout),
+        };
         self.loads += 1;
         match r {
             JsResult::Ok(t) => JsTemplateLoad::Loaded(t),

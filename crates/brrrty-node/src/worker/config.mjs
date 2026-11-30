@@ -193,6 +193,11 @@ async function runPreprocessors(entries, given, content, inputPath) {
   return { skipped, content, data };
 }
 
+// The `addExtension` entries by extension, as 11ty's `extensionMap` has them; the worker
+// compiles a custom template's file with its entry's `compile` (see `customInstance`).
+const customExtensions = new Map();
+let customConfig;
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -314,6 +319,29 @@ function configRecorder() {
     preprocessors++;
     functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
+  // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
+  // template; `compile(content, inputPath)` makes its render function. The extension is
+  // recorded as `{ name, output }`; an option Brrrty does not model is noted, not ignored.
+  methods.addExtension = (fileExtension, options = {}) => {
+    for (const extension of Array.isArray(fileExtension) ? fileExtension : [fileExtension]) {
+      if (customExtensions.has(extension)) {
+        throw new Error(`An attempt was made to override the "${extension}" template syntax twice (via the \`addExtension\` configuration API). A maximum of one override is currently supported.`);
+      }
+      const entry = Object.assign({ key: extension, extension }, options);
+      const name = String(extension).toLowerCase();
+      if (entry.key !== entry.extension) notedAt("addExtension (an alias, option `key`)");
+      else if (["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"].includes(name)) notedAt(`addExtension ("${name}", a built-in format)`);
+      else if (typeof entry.compile !== "function") notedAt("addExtension (without `compile`)");
+      else {
+        customExtensions.set(extension, entry);
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });
+        const permalink = entry.compileOptions?.permalink;
+        for (const [key, why] of [["getData", entry.getData !== undefined && entry.getData !== false], ["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
+          if (why) notedAt(`addExtension (option \`${key}\`)`);
+        }
+      }
+    }
+  };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
   };
@@ -394,6 +422,7 @@ function configRecorder() {
       return true;
     },
   });
+  customConfig = proxy;
   return {
     proxy,
     values,

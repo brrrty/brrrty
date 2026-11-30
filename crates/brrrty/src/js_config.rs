@@ -343,8 +343,23 @@ pub fn apply(
     // set (or the defaults) plus both sides' additions.
     let fmt_err = |m: String| vec![problem(m, Some(&shown), None)];
     let js_returned = get(v, "returned");
+    let custom: Vec<brrrty_core::CustomExtension> = match val("extensions") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|e| {
+                Some(brrrty_core::CustomExtension {
+                    name: text(get(e, "name"))?,
+                    output: text(get(e, "output"))?,
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let custom_names: Vec<String> = custom.iter().map(|c| c.name.clone()).collect();
+    config.custom_extensions = custom;
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
-        brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
+        brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
+            .map_err(fmt_err)
     };
     if !config.template_formats_set {
         let set = match val("templateFormats") {

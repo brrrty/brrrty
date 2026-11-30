@@ -484,6 +484,15 @@ pub trait JsRuntime: Send {
     /// Import the JavaScript template or layout `file` (absolute) as 11ty
     /// does, make its instance, and read its `data`.
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate>;
+    /// Make a template of `file` (absolute), a file of the custom extension `ext` the JS config
+    /// added (`addExtension`): its `content` (the file without its front matter) goes to the
+    /// extension's `compile`, and the page's data to the render function that makes.
+    fn load_custom_template(
+        &mut self,
+        file: &Path,
+        ext: &str,
+        content: &str,
+    ) -> JsResult<LoadedTemplate>;
     /// Render a loaded template with the page's `data` (for a layout, with
     /// `content`), as 11ty's JavaScript engine does: `first` is the `page`
     /// 11ty's first render of it set as `this.page`. Each of `traps` (a

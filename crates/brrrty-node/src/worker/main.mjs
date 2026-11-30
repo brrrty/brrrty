@@ -2703,6 +2703,14 @@ function invalidTemplate(message) {
 // (`Object.assign({}, extraData)`).
 async function loadTemplate(req) {
   let made;
+  if (req.custom) {
+    const inst = customInstance(req.custom.ext, req.path, req.custom.content);
+    const root = {};
+    loadedRoots.set(root, req.path);
+    loadRecords.set(root, completeRecord(root, false));
+    templates.push({ inst, file: req.path, layout: false, pageSet: false });
+    return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+  }
   const early = preloaded.get(req.path);
   if (early) {
     preloaded.delete(req.path);
@@ -2717,6 +2725,29 @@ async function loadTemplate(req) {
   loadRecords.set(root, completeRecord(root, false));
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+}
+
+// A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
+// `compile(content, inputPath)` makes the render function (once), which the page's data goes
+// to. `undefined` from `compile` skips the page. `init` runs before the first compile.
+function customInstance(ext, inputPath, content) {
+  const entry = customExtensions.get(ext);
+  let compiled;
+  let inited = false;
+  return {
+    async render(data) {
+      if (!compiled) {
+        if (!inited && typeof entry.init === "function") {
+          inited = true;
+          await entry.init.call({ config: customConfig, bench: { get: () => ({ before() {}, after() {} }) } });
+        }
+        const self = { config: customConfig, addDependencies() {}, defaultRenderer: undefined };
+        compiled = Promise.resolve(entry.compile.call(self, content, inputPath)).then((fn) => (typeof fn === "function" ? fn.bind({ defaultRenderer: undefined }) : fn));
+      }
+      const fn = await compiled;
+      return typeof fn === "function" ? fn(data) : fn;
+    },
+  };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3439,7 +3470,9 @@ async function handle(req) {
         clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
         const before = clockFeed.length;
         try {
-          if (item.kind === "template") {
+          if (item.kind === "template" && customExtensions.has(path.extname(item.path).slice(1))) {
+            // A custom template's file is not a module: its load makes it.
+          } else if (item.kind === "template") {
             try {
               preloaded.set(item.path, { made: await makeTemplate(item.path) });
             } catch (e) {

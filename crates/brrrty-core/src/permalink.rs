@@ -30,6 +30,7 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
         front_matter.get("permalink"),
         front_matter,
         None,
+        None,
     )
 }
 
@@ -41,8 +42,9 @@ fn resolve_value(
     permalink: Option<&Value>,
     data: &Data,
     subdir: Option<usize>,
+    output_ext: Option<&str>,
 ) -> Result<Permalink, Problem> {
-    let default_permalink = |rel: &Path| default_permalink(rel, subdir);
+    let default_permalink = |rel: &Path| default_permalink(rel, subdir, output_ext);
     match permalink {
         None => Ok(default_permalink(rel)),
         Some(Value::Bool(false)) => Ok(Permalink::Skip),
@@ -130,7 +132,7 @@ fn build(segments: &[String], trailing_slash: bool) -> Permalink {
     Permalink::Write { url, output_rel }
 }
 
-fn default_permalink(rel: &Path, subdir: Option<usize>) -> Permalink {
+fn default_permalink(rel: &Path, subdir: Option<usize>, output_ext: Option<&str>) -> Permalink {
     let mut segments: Vec<String> = rel
         .parent()
         .into_iter()
@@ -152,6 +154,14 @@ fn default_permalink(rel: &Path, subdir: Option<usize>) -> Permalink {
                 .unwrap_or_default(),
         }
     });
+    // A custom extension writes `<name>.<outputFileExtension>` next to its source.
+    if let (Some(ext), Some(stem)) = (output_ext, &stem) {
+        if let Some(n) = subdir {
+            segments.push(n.to_string());
+        }
+        segments.push(format!("{stem}.{ext}"));
+        return build(&segments, false);
+    }
     if let Some(stem) = stem
         && stem != "index"
         && segments.last() != Some(&stem)
@@ -261,6 +271,9 @@ pub(crate) struct Locator<'a> {
     /// The page's top-level keys Brrrty can't supply, and why: a
     /// `permalink` function that reads one is refused.
     pub traps: &'a [(String, String)],
+    /// A custom extension's `outputFileExtension` (not `html`): the default permalink is
+    /// `<name>.<it>`, with no folder of its own.
+    pub output_ext: Option<&'a str>,
 }
 
 impl Locator<'_> {
@@ -361,7 +374,13 @@ impl Locator<'_> {
             }
             other => other.cloned(),
         };
-        let permalink = resolve_value(self.rel, rendered.as_ref(), data, self.subdir)?;
+        let permalink = resolve_value(
+            self.rel,
+            rendered.as_ref(),
+            data,
+            self.subdir,
+            self.output_ext,
+        )?;
         let (url, output_path) = match &permalink {
             Permalink::Write { url, output_rel } => {
                 let path: Vec<String> = output_rel
@@ -596,15 +615,15 @@ mod tests {
     #[test]
     fn default_permalinks_take_the_page_folder() {
         assert_eq!(
-            default_permalink(Path::new("list.liquid"), Some(2)),
+            default_permalink(Path::new("list.liquid"), Some(2), None),
             w("/list/2/", "list/2/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("index.liquid"), Some(1)),
+            default_permalink(Path::new("index.liquid"), Some(1), None),
             w("/1/", "1/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("posts/posts.md"), Some(1)),
+            default_permalink(Path::new("posts/posts.md"), Some(1), None),
             w("/posts/1/", "posts/1/index.html")
         );
     }

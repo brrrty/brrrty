@@ -232,6 +232,7 @@ struct Deferred {
     /// Where `permalink` and `pagination` come from, when not the page.
     permalink_from: Option<String>,
     permalink_line: Option<usize>,
+    output_ext: Option<String>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -266,6 +267,8 @@ struct Shared<'a> {
     js_templates: &'a HashMap<PathBuf, Result<JsTemplate, Problem>>,
     /// Warnings found while pages are placed, for the report.
     warnings: Mutex<Vec<Problem>>,
+    /// The custom extensions (`addExtension`) from the JS config.
+    custom_extensions: &'a [crate::options::CustomExtension],
     /// `addPreprocessor` from the JS config.
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
 }
@@ -408,6 +411,7 @@ fn load_js_templates(
     input_rel: &Path,
     root: &Path,
     templates: &[PathBuf],
+    config: &crate::options::ConfigOptions,
     layouts: &Layouts<'_>,
     names: Vec<String>,
     js_fallback: &HashMap<PathBuf, String>,
@@ -420,12 +424,33 @@ fn load_js_templates(
     let mut names = names;
     for rel in templates {
         let shown = input_rel.join(rel);
-        let r = match js.load_template(&input.join(rel), &shown, false) {
-            JsTemplateLoad::Loaded(t) => {
-                js_template_data(&t.data, &shown).map(|data| JsTemplate { id: t.id, data })
-            }
-            JsTemplateLoad::Failed(p) => Err(p),
-            JsTemplateLoad::Unavailable => return None,
+        let loaded = match config.custom_extension(rel) {
+            Some(c) => match load_custom_page(js, &input.join(rel), &shown, &c.name) {
+                Ok(Some((load, front))) => {
+                    // The file's front matter is the template's data.
+                    let own = match &load {
+                        JsTemplateLoad::Loaded(t) => js_template_data(&t.data, &shown),
+                        _ => Ok(Data::new()),
+                    };
+                    Ok((load, Some((front, own))))
+                }
+                Ok(None) => return None,
+                Err(p) => Err(p),
+            },
+            None => Ok((js.load_template(&input.join(rel), &shown, false), None)),
+        };
+        let r = match loaded {
+            Err(p) => Err(p),
+            Ok((JsTemplateLoad::Loaded(t), front)) => match front {
+                Some((front, own)) => own.map(|own| {
+                    let mut data = front;
+                    data.extend(own);
+                    JsTemplate { id: t.id, data }
+                }),
+                None => js_template_data(&t.data, &shown).map(|data| JsTemplate { id: t.id, data }),
+            },
+            Ok((JsTemplateLoad::Failed(p), _)) => Err(p),
+            Ok((JsTemplateLoad::Unavailable, _)) => return None,
         };
         if let Ok(t) = &r {
             names.extend(layout_name(&t.data).or_else(|| js_fallback.get(rel).cloned()));
@@ -472,6 +497,30 @@ fn load_js_templates(
         }
     }
     Some((pages, found))
+}
+
+/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
+/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
+fn load_custom_page(
+    js: &mut JsSession<'_>,
+    full: &Path,
+    shown: &Path,
+    ext: &str,
+) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
+    let bytes = fs::read(full).map_err(|e| {
+        Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
+            .with_path(shown)
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        Problem::error(codes::TEMPLATE_NOT_UTF8, "file is not valid UTF-8")
+            .with_path(shown)
+            .with_help("save the file as UTF-8")
+    })?;
+    let (front, body) = split_front_matter(&text).map_err(|p| p.with_path(shown))?;
+    match js.load_custom_template(full, shown, ext, body) {
+        JsTemplateLoad::Unavailable => Ok(None),
+        load => Ok(Some((load, front))),
+    }
 }
 
 /// The `data` objects of collection items that lack keys Brrrty can't
@@ -1327,6 +1376,12 @@ fn load_page_inner(
             .flatten(),
         subdir: None,
         traps: &traps,
+        output_ext: shared
+            .custom_extensions
+            .iter()
+            .find(|c| rel_has_extension(rel, &c.name))
+            .map(|c| c.output.as_str())
+            .filter(|o| *o != "html"),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
@@ -1466,6 +1521,7 @@ fn load_page_inner(
             data_engine,
             permalink_from: from("permalink"),
             permalink_line: locator.line,
+            output_ext: locator.output_ext.map(str::to_string),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -1814,6 +1870,7 @@ impl Deferred {
             line: self.permalink_line,
             subdir: None,
             traps: &self.source.traps,
+            output_ext: self.output_ext.as_deref(),
         };
         let place = Place {
             shared,
@@ -2936,6 +2993,7 @@ fn build_once(
             &input_rel,
             &root,
             &discovery.unsupported,
+            &opts.config,
             &layouts,
             names,
             &js_fallback,
@@ -3029,6 +3087,7 @@ fn build_once(
         items_withheld: Mutex::new(ItemsWithheld::default()),
         js_templates: &js_templates,
         warnings: Mutex::new(Vec::new()),
+        custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
     };
 
@@ -4373,6 +4432,15 @@ fn js_kind(v: &Value) -> String {
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),
     }
+}
+
+/// Whether the file at `rel` ends in `.<ext>` (`ext` lowercase), in any case.
+fn rel_has_extension(rel: &Path, ext: &str) -> bool {
+    rel.file_name().is_some_and(|n| {
+        n.to_string_lossy()
+            .to_lowercase()
+            .ends_with(&format!(".{ext}"))
+    })
 }
 
 /// Whether `rel` is a JavaScript template (`.11ty.js`, `.cjs`, `.mjs`).
