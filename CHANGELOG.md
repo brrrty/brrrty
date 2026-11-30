@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.48 - 2026-11-29
+
+- With `set_js_config("node")`, `eleventyConfig.addExtension(name, { compile, ... })` together with `addTemplateFormats(name)` now builds files of that extension, as 11ty's custom engine does. `compile(content, inputPath)` runs once per file in Node and returns the render function, which gets the page's data. `init` runs once per extension before the first compile. `outputFileExtension` sets the default permalink (`<dir>/<name>.<ext>`, with no `index/` folder). Front matter and layouts work. A `compile` that returns `undefined` skips the file (the Sass partial idiom). One that returns anything else that isn't a function stops the build with 11ty's message. In `compile` and `init`, `this.config` gives `dir`, `pathPrefix` and `directories`, and refuses other keys instead of returning `undefined`. The `key` alias, `getData`, `read: false`, `useLayouts: false`, a function `compileOptions.permalink` and overriding a built-in format are refused by name. Before this, a site that registered `scss` or `css` this way was refused with "`scss` is not a template format Brrrty builds". `webc` is not covered yet.
+
 ## 0.1.47 - 2026-11-29
 
 - With `set_js_config("node")`, when the config function returns something that is not a plain object (a class instance, an array) and the file also has `export const config = {...}`, the export alone is used, as 11ty's `Merge` does. Before this, Brrrty merged the export into the returned value's own keys, so a `dir` on a returned class instance changed the input folder.
