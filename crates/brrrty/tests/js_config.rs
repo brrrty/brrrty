@@ -2481,3 +2481,36 @@ fn reading_template_content_of_returned_item_is_worded_for_the_template() {
         text(&o)
     );
 }
+
+/// `addCollection` in a JS config: the function gets 11ty's collection API
+/// over the pages added so far, and its result is `collections.<name>`.
+#[test]
+fn js_add_collection_runs_with_the_collection_api() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("newest", (api) => api.getFilteredByTag("post").reverse().slice(0, 2));
+  eleventyConfig.addCollection("both", (api) => api.getFilteredByTags("post", "pinned"));
+  eleventyConfig.addCollection("count", (api) => [api.getAll().length, api.getAllSorted().length]);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\ndate: 2020-01-01\ntitle: One\n---\none\n"),
+            ("src/p2.md", "---\ntags: [post, pinned]\ndate: 2021-01-01\ntitle: Two\n---\ntwo\n"),
+            ("src/p3.md", "---\ntags: post\ndate: 2022-01-01\ntitle: Three\n---\nthree\n"),
+            (
+                "src/a.njk",
+                "{% for p in collections.newest %}{{ p.data.title }},{% endfor %}|{% for p in collections.both %}{{ p.data.title }},{% endfor %}|{{ collections.count | join('/') }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "Three,Two,|Two,|3/3");
+}
