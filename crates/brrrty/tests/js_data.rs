@@ -2323,3 +2323,78 @@ fn js_front_matter_missing_package_names_the_file_and_line() {
     );
     assert!(!out.contains("brrrty-worker-source"), "{out}");
 }
+
+#[test]
+fn js_front_matter_import_uses_the_most_specific_exports_pattern() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "node_modules/p/package.json",
+            "{\"name\":\"p\",\"type\":\"module\",\"exports\":{\"./*\":\"./dist/*.js\",\"./lib/*\":\"./lib/*.js\"}}",
+        ),
+        (
+            "node_modules/p/dist/lib/x.js",
+            "export default \"dist-lib-x\";\n",
+        ),
+        ("node_modules/p/lib/x.js", "export default \"lib-x\";\n"),
+        (
+            "src/a.md",
+            "---js\nimport v from \"p/lib/x\";\n---\n{{ v }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got, "<p>lib-x</p>\n");
+}
+
+#[test]
+fn js_front_matter_absolute_and_file_url_imports_still_work() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("helpers/h.mjs", "export default \"helper\";\n"),
+    ]);
+    let abs = t.path().join("helpers/h.mjs");
+    let abs = abs.to_string_lossy().to_string();
+    fs::create_dir_all(t.path().join("src")).unwrap();
+    fs::write(
+        t.path().join("src/a.md"),
+        format!(
+            "---js\nimport a from \"{abs}\";\nimport b from \"file://{abs}\";\n---\n{{{{ a }}}}{{{{ b }}}}\n"
+        ),
+    )
+    .unwrap();
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got, "<p>helperhelper</p>\n");
+}
+
+#[test]
+fn js_front_matter_import_supports_package_imports_and_self_reference() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "package.json",
+            "{\"name\":\"site\",\"type\":\"module\",\"imports\":{\"#h\":\"./helpers/h.js\"},\"exports\":{\"./h\":\"./helpers/h.js\"}}",
+        ),
+        ("helpers/h.js", "export default \"h\";\n"),
+        (
+            "src/a.md",
+            "---js\nimport a from \"#h\";\nimport b from \"site/h\";\n---\n{{ a }}{{ b }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got, "<p>hh</p>\n");
+}
