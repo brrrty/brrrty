@@ -2227,3 +2227,47 @@ fn js_front_matter_error_line_is_the_files_line() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("a.md:3"), "{out}");
 }
+
+#[test]
+fn js_front_matter_relative_import_resolves_from_the_project_root() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("v.mjs", "export default \"root\";\n"),
+        ("src/posts/v.mjs", "export default \"page-dir\";\n"),
+        (
+            "src/posts/a.md",
+            "---js\nimport v from \"./v.mjs\";\n---\n{{ v }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap();
+    assert_eq!(got, "<p>root</p>\n");
+}
+
+#[test]
+fn js_front_matter_input_path_matches_pages_with_input_outside_the_root() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("proj/brrrty.config.rhai", ON),
+        (
+            "x/b.md",
+            "---js\nconst w = page.inputPath;\n---\n{{ w }} / {{ page.inputPath }}\n",
+        ),
+    ]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    let o = cmd
+        .current_dir(t.path().join("proj"))
+        .args(["build", "--input", "../x"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("proj/_site/b/index.html")).unwrap();
+    assert_eq!(got, "<p>../x/b.md / ../x/b.md</p>\n");
+}
