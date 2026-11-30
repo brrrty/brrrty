@@ -2148,3 +2148,30 @@ fn an_async_function_filter_waits_for_a_delayed_callback() {
     let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert_eq!(a, "a.css!");
 }
+
+#[test]
+fn a_non_plain_config_return_loses_to_the_esm_export() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}"),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                "eleventy.config.js",
+                r#"class Cfg { constructor() { this.dir = { input: "src" }; } }
+export default function () { return new Cfg(); }
+export const config = { templateFormats: ["md"] };
+"#,
+            ),
+            ("src/a.md", "a"),
+            ("b.md", "b"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/b/index.html").exists(), "{}", text(&o));
+    assert!(t.path().join("_site/src/a/index.html").exists());
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
