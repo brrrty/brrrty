@@ -72,6 +72,7 @@ impl RenderErr {
                 line: span.map(|s| s.line),
                 column: span.map(|s| s.column),
                 help,
+                undefined: None,
             })),
             located => located,
         }
@@ -227,7 +228,13 @@ impl<'a> Renderer<'a> {
                     undefined: undefined.into_iter().collect(),
                 })
             }
-            Err(e) => Err(e.into_error(&program.name)),
+            Err(e) => {
+                let mut error = e.into_error(&program.name);
+                let mut undefined = self.undefined;
+                undefined.extend(traps);
+                error.undefined = Some(Box::new(undefined.into_iter().collect()));
+                Err(error)
+            }
         }
     }
 

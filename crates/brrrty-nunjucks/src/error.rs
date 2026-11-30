@@ -40,6 +40,9 @@ pub struct NunjucksError {
     pub line: Option<usize>,
     pub column: Option<usize>,
     pub help: Option<String>,
+    /// What the render read that nothing defined, when it got that far
+    /// (the page's reads of collections Brrrty can't give).
+    pub undefined: Option<Box<Vec<String>>>,
 }
 
 impl fmt::Display for NunjucksError {
@@ -119,6 +122,7 @@ impl Fail {
             line: self.at.map(|a| a.0),
             column: self.at.map(|a| a.1),
             help: self.help,
+            undefined: None,
         }
     }
 }

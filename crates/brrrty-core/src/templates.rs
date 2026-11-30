@@ -63,6 +63,14 @@ impl TplError {
         }
     }
 
+    /// What the render read that nothing defined before it failed.
+    pub fn undefined(&self) -> &[String] {
+        match self {
+            TplError::Liquid(_) => &[],
+            TplError::Nunjucks(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
+        }
+    }
+
     /// The name of the template the error is in, as the engine knows it.
     pub fn template(&self) -> &str {
         match self {
@@ -95,6 +103,7 @@ fn crashed(template: &str, why: String) -> NunjucksError {
         line: None,
         column: None,
         help: Some(NUNJUCKS_BUG_HELP.to_string()),
+        undefined: None,
     }
 }
 
