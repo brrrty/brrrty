@@ -3308,10 +3308,10 @@ function declaredNames(node, out) {
 
 // Rewrites top-level `import`s as dynamic imports (as node-retrieve-globals does) so the block
 // can run as a function body. Line breaks inside an import stay, so lines keep their numbers.
-function importsAsDynamic(code, tree, file, names) {
+function importsAsDynamic(code, tree, names) {
   const spec = (src) => {
     const s = String(src.value);
-    return JSON.stringify(s.startsWith(".") ? pathToFileURL(path.resolve(path.dirname(file), s)).href : s);
+    return JSON.stringify(s.startsWith(".") ? pathToFileURL(path.resolve(root, s)).href : s);
   };
   let out = "";
   let at = 0;
@@ -3370,7 +3370,10 @@ async function runFrontMatter(code, file, inputPath) {
   } catch (e) {
     if (!/'import' and 'export'/.test(String(e && e.message))) throw e;
     tree = acorn.parse(code, { ...opts, sourceType: "module" });
-    body = importsAsDynamic(code, tree, file, names);
+    if (tree.body.some((n) => n.type.startsWith("Export"))) {
+      throw new Error("`export` isn't allowed in front matter (11ty fails on it too)");
+    }
+    body = importsAsDynamic(code, tree, names);
   }
   for (const node of tree.body) {
     if (node.type === "VariableDeclaration") {

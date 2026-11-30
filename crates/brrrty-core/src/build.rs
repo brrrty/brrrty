@@ -2985,8 +2985,20 @@ fn build_once(
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
-            // 11ty's own form of the path: relative to where it runs, `./` first.
-            let input_path = format!("./{}", slash_path(&shown));
+            // 11ty's own form of the path, built as `page.inputPath` is: the input folder as
+            // spelled, then the file below it. Files outside it (a layouts folder elsewhere)
+            // are relative to where 11ty runs, `./` first.
+            let input_path = match full.strip_prefix(&input) {
+                Ok(below) => format!("{}{}", dot_dir(&input_rel), slash_path(below)),
+                Err(_) => {
+                    let s = slash_path(&shown);
+                    if shown.is_absolute() || s.starts_with("../") {
+                        s
+                    } else {
+                        format!("./{s}")
+                    }
+                }
+            };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
             match js.front_matter(code, &full, &shown, &input_path) {
                 Some(r) => {
