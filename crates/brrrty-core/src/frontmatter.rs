@@ -345,6 +345,23 @@ mod tests {
     }
 
     #[test]
+    fn language_front_matter_is_refused_not_rendered() {
+        let p = split_front_matter("---js\nconst title = \"T\";\n---\n# {{ title }}\n").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        assert_eq!(p.line, Some(1));
+        assert!(p.message.contains("`js`"), "{}", p.message);
+        let p = split_front_matter("---json\n{}\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        // Not front matter: no closing line, or not a language name.
+        assert!(split_front_matter("---js\nno close\n").unwrap().0.is_empty());
+        assert_eq!(split_front_matter("-----\na\n---\nx").unwrap().1, "-----\na\n---\nx");
+        // yaml is parsed.
+        let (m, body) = split_front_matter("---yaml\na: 1\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "x");
+    }
+
+    #[test]
     fn unclosed_front_matter_is_an_error() {
         let p = split_front_matter("---\ntitle: x\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
