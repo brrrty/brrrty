@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use brrrty_js::Value;
 
 use crate::data::{json_text, key_line};
-use crate::frontmatter::{Data, split_front_matter};
+use crate::frontmatter::{Data, split_front_matter_js};
 use crate::options::TemplateEngines;
 use crate::problem::{Problem, codes};
 use crate::render::body_line;
@@ -105,6 +105,8 @@ pub(crate) struct Layouts<'a> {
     /// and its data, or why it can't be used. `None` when JavaScript
     /// doesn't run.
     js: Option<JsLayouts>,
+    /// `---js` front matter evaluated beforehand, by block text.
+    front_js: crate::frontmatter::FrontJs,
 }
 
 /// JavaScript layouts loaded in Node, by canonical path: each instance's id
@@ -141,6 +143,7 @@ impl<'a> Layouts<'a> {
             cache: Mutex::new(HashMap::new()),
             excerpt: None,
             js: None,
+            front_js: Default::default(),
         }
     }
 
@@ -193,6 +196,31 @@ impl<'a> Layouts<'a> {
             .map(|c| self.input.join(c))
             .find(|c| c.exists())
             .filter(|c| c.is_file())
+    }
+
+    /// Every file in the layouts folder, in path order.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.input.join(&self.dir)];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => stack.push(e.path()),
+                    Ok(_) => out.push(e.path()),
+                    Err(_) => {}
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The `---js` front matter of layouts and pages, evaluated.
+    pub fn set_front_js(&mut self, table: crate::frontmatter::FrontJs) {
+        self.front_js = table;
     }
 
     /// The JavaScript layouts as loaded, by canonical path.
@@ -448,8 +476,8 @@ impl<'a> Layouts<'a> {
                     )
                 })
             })?;
-        let (mut data, body) =
-            split_front_matter(&text).map_err(|p| Failure::File(p.with_path(&shown)))?;
+        let (mut data, body) = split_front_matter_js(&text, &self.front_js)
+            .map_err(|p| Failure::File(p.with_path(&shown)))?;
         let body_line = body_line(&text, body);
         let excerpted = self
             .excerpt

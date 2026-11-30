@@ -16,7 +16,7 @@ use std::sync::Arc;
 use brrrty_js::Loader;
 
 use crate::data::js_help;
-use crate::frontmatter::split_front_matter;
+use crate::frontmatter::split_front_matter_body as split_front_matter;
 use crate::options::TemplateEngines;
 use crate::problem::{Problem, codes};
 use crate::render::body_line;

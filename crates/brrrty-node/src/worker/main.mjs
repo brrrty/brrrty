@@ -3281,6 +3281,54 @@ function filtersThis(computed) {
   return out;
 }
 
+
+// --- `---js` front matter. ---
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+function declaredNames(node, out) {
+  switch (node.type) {
+    case "Identifier":
+      out.push(node.name);
+      break;
+    case "ArrayPattern":
+      for (const e of node.elements) if (e) declaredNames(e, out);
+      break;
+    case "ObjectPattern":
+      for (const p of node.properties) declaredNames(p.type === "Property" ? p.value : p, out);
+      break;
+    case "AssignmentPattern":
+      declaredNames(node.left, out);
+      break;
+    case "RestElement":
+      declaredNames(node.argument, out);
+      break;
+  }
+}
+
+async function runFrontMatter(code, file) {
+  const page = { inputPath: file };
+  if (code.trimStart().startsWith("{")) {
+    // gray-matter's own JavaScript engine: the block is one expression.
+    const value = new RawFunction("page", `return (\n${code}\n);`)(page);
+    return value !== null && typeof value === "object" ? value : {};
+  }
+  const acorn = acornParser();
+  if (acorn === null) throw new Error("Brrrty: cannot read the front matter's declarations (no parser in this Node)");
+  const tree = acorn.parse(code, { ecmaVersion: "latest", sourceType: "script", allowAwaitOutsideFunction: true });
+  const names = [];
+  for (const node of tree.body) {
+    if (node.type === "VariableDeclaration") {
+      for (const d of node.declarations) declaredNames(d.id, names);
+    } else if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+      names.push(node.id.name);
+    }
+  }
+  const unique = [...new Set(names)];
+  const fn = new AsyncFunction("page", `${code}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
+  return await fn(page);
+}
+
 // --- The request loop. ---
 
 async function handle(req) {
@@ -3319,6 +3367,15 @@ async function handle(req) {
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
       return { okText: text, ...fixed };
+    }
+    case "frontMatter": {
+      // `---js` front matter, as 11ty 3 reads it: a block starting with `{`
+      // is an object literal; any other is a script whose top-level
+      // declarations (var, let, const, function, class) become the data.
+      cantVouch("front matter ran as JavaScript");
+      const value = await runFrontMatter(String(req.code), req.path);
+      encodedLive = false;
+      return { okText: JSON.stringify(encodeValue(value, register)) };
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);

@@ -11,13 +11,79 @@ use crate::problem::{Problem, codes};
 /// Page, layout and data-file data: a JavaScript object's own properties, in insertion order.
 pub type Data = IndexMap<String, Value>;
 
+/// Evaluated `---js` front matter by block text: the data, or why it didn't evaluate.
+/// Built before the pages load (the runtime is one session) and read by the page threads.
+pub type FrontJs = std::collections::HashMap<String, Result<Data, Problem>>;
+
+/// What to do with a front matter block in a language that isn't YAML or JSON.
+#[derive(Clone, Copy)]
+enum Scripts<'a> {
+    /// Refuse it: Brrrty can't run it here.
+    Refuse,
+    /// Data from the blocks evaluated beforehand; refuse a block that wasn't.
+    Table(&'a FrontJs),
+    /// The page's data is unknown (a scan that needs only the body).
+    Skip,
+}
+
 /// Splits `source` into its front matter map and the body that follows.
 ///
 /// Front matter is a first line of `---` (optionally followed by whitespace)
 /// through the next `---` line. Both `\n` and `\r\n` are accepted; the body is
 /// returned untouched. Without front matter the map is empty and the body is
-/// the whole source.
+/// the whole source. A `---js` block is refused: see [`split_front_matter_js`].
 pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
+    split(source, Scripts::Refuse)
+}
+
+/// [`split_front_matter`], with the data of `---js` blocks taken from `table`.
+pub fn split_front_matter_js<'a>(
+    source: &'a str,
+    table: &FrontJs,
+) -> Result<(Data, &'a str), Problem> {
+    split(source, Scripts::Table(table))
+}
+
+/// The body after the front matter, whatever language it is in: for scans that read only the
+/// body. A `---js` block's data is left empty.
+pub fn split_front_matter_body(source: &str) -> Result<(Data, &str), Problem> {
+    split(source, Scripts::Skip)
+}
+
+/// The code of a `---js` block at the top of `source` (gray-matter's `js` and `javascript`
+/// languages), for the runtime to evaluate.
+pub fn front_matter_script(source: &str) -> Option<&str> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let (first, rest) = next_line(source)?;
+    let lang = language_opener(first)?;
+    if !is_script_language(lang) {
+        return None;
+    }
+    Some(block_to_delimiter(rest).0)
+}
+
+fn is_script_language(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("js") || lang.eq_ignore_ascii_case("javascript")
+}
+
+/// The text up to the closing `---` line (or the end of the file, as gray-matter reads an
+/// unclosed block) and the body after it.
+fn block_to_delimiter(rest: &str) -> (&str, &str) {
+    let mut offset = 0;
+    let mut remaining = rest;
+    loop {
+        match next_line(remaining) {
+            Some((line, after)) if is_delimiter(line) => return (&rest[..offset], after),
+            Some((_, after)) => {
+                offset += remaining.len() - after.len();
+                remaining = after;
+            }
+            None => return (rest, ""),
+        }
+    }
+}
+
+fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), Problem> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let Some((first, rest)) = next_line(source) else {
         return Ok((Data::new(), source));
@@ -29,32 +95,28 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
             yaml_opener = true;
         } else if lang.eq_ignore_ascii_case("json") {
             json_opener = true;
+        } else if is_script_language(lang) && !matches!(scripts, Scripts::Refuse) {
+            let (code, body) = block_to_delimiter(rest);
+            return match scripts {
+                Scripts::Skip => Ok((Data::new(), body)),
+                Scripts::Table(t) => match t.get(code) {
+                    Some(Ok(data)) => Ok((data.clone(), body)),
+                    Some(Err(p)) => Err(p.clone()),
+                    None => Err(unsupported(lang, first)),
+                },
+                Scripts::Refuse => unreachable!(),
+            };
+        } else if matches!(scripts, Scripts::Skip) {
+            return Ok((Data::new(), block_to_delimiter(rest).1));
         } else {
-            // gray-matter reads these (`---js`); 11ty 3 does too, and an unclosed block runs
-            // to the end of the file. Writing the block as page text would be a silent
+            // gray-matter reads these (`---toml`); 11ty 3 does too, and an unclosed block
+            // runs to the end of the file. Writing the block as page text would be a silent
             // mismatch.
-            return Err(Problem::error(
-                codes::FRONT_MATTER_UNSUPPORTED,
-                format!("front matter in `{lang}` (opening line `{first}`) is not supported yet"),
-            )
-            .at(1, 1)
-            .with_help("write the front matter as YAML, between plain `---` lines"));
+            return Err(unsupported(lang, first));
         }
     }
     if json_opener {
-        let mut offset = 0;
-        let mut remaining = rest;
-        let (json, body) = loop {
-            match next_line(remaining) {
-                Some((line, after)) if is_delimiter(line) => break (&rest[..offset], after),
-                Some((_, after)) => {
-                    offset += remaining.len() - after.len();
-                    remaining = after;
-                }
-                // Unclosed: front matter to the end of the file.
-                None => break (rest, ""),
-            }
-        };
+        let (json, body) = block_to_delimiter(rest);
         return Ok((parse_json(json)?, body));
     }
     if !yaml_opener {
@@ -77,6 +139,20 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
     )
     .at(1, 1)
     .with_help("add a line containing only `---` after the front matter"))
+}
+
+fn unsupported(lang: &str, first: &str) -> Problem {
+    let help = if is_script_language(lang) {
+        "turn on JavaScript data (`config.set_js_data(\"node\");`, or --js-data=node) to run it, or write the front matter as YAML, between plain `---` lines"
+    } else {
+        "write the front matter as YAML, between plain `---` lines"
+    };
+    Problem::error(
+        codes::FRONT_MATTER_UNSUPPORTED,
+        format!("front matter in `{lang}` (opening line `{first}`) is not supported yet"),
+    )
+    .at(1, 1)
+    .with_help(help)
 }
 
 /// gray-matter's excerpt, as 11ty applies it (`TemplateContent`): the text of `body` before

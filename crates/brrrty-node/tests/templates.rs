@@ -376,3 +376,36 @@ fn a_filter_on_this_runs_in_brrrty_and_the_replay_gets_its_answers() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn js_front_matter_declarations_become_data() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[]);
+    let mut w = start(&t, &[]);
+    let file = t.path().join("a.md");
+    let d = ok(w.front_matter(
+        "const title = \"T\";\nlet n = 2, [a, {b}] = [1, {b: 3}];\nfunction f() { return n; }\nvar v = await Promise.resolve(5);\n",
+        &file,
+    ));
+    let Value::Object(o) = &d.value else {
+        panic!("{:?}", d.value)
+    };
+    assert_eq!(o.get("title"), Some(&Value::String("T".into())));
+    assert_eq!(o.get("n"), Some(&Value::Number(2.0)));
+    assert_eq!(o.get("b"), Some(&Value::Number(3.0)));
+    assert_eq!(o.get("v"), Some(&Value::Number(5.0)));
+    assert!(
+        matches!(o.get("f"), Some(Value::Function(_))),
+        "{:?}",
+        o.get("f")
+    );
+    let d = ok(w.front_matter("{ a: 1, b: [2] }", &file));
+    let Value::Object(o) = &d.value else { panic!() };
+    assert_eq!(o.get("a"), Some(&Value::Number(1.0)));
+    match w.front_matter("const = ;", &file) {
+        JsResult::Thrown(_) => {}
+        other => panic!("{other:?}"),
+    }
+}

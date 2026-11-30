@@ -1905,6 +1905,19 @@ impl JsRuntime for Worker {
         r
     }
 
+    /// Evaluate the `---js` front matter `code` of `file` the way 11ty 3 does.
+    fn front_matter(&mut self, code: &str, file: &Path) -> JsResult<Decoded> {
+        let what = self.shown(file);
+        let text = op_text("frontMatter", |t| {
+            t.push_str(",\"code\":");
+            crate::wire::string(t, code);
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &file.to_string_lossy());
+        });
+        self.earlier = None;
+        self.request(Request::new("frontMatter", text), &what)
+    }
+
     fn load_config(&mut self, file: &Path) -> JsResult<Decoded> {
         let what = self.shown(file);
         let cli = self.cli_dirs.clone();

@@ -246,6 +246,37 @@ impl<'a> JsSession<'a> {
         }
     }
 
+    /// Evaluate the `---js` front matter `code` of `full` (shown as `shown`), as 11ty does.
+    /// `None`: JavaScript can't run.
+    pub fn front_matter(
+        &mut self,
+        code: &str,
+        full: &Path,
+        shown: &Path,
+    ) -> Option<Result<crate::frontmatter::Data, Problem>> {
+        let rt = self.runtime()?;
+        let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
+        let r = rt.front_matter(code, &full);
+        self.loads += 1;
+        match r {
+            JsResult::Ok(d) => Some(match d.value {
+                Value::Object(map) => Ok(Arc::unwrap_or_clone(map)),
+                _ => Ok(crate::frontmatter::Data::new()),
+            }),
+            JsResult::Thrown(e) => Some(Err(thrown_problem(&e, shown, &self.root)
+                .with_help("11ty stops the whole build on front matter that throws"))),
+            JsResult::Refused(r) => Some(Err(
+                Problem::error(codes::JS_DATA_VALUE, r.why).with_path(shown)
+            )),
+            JsResult::Failed(f) => {
+                self.note_again(&f);
+                self.failed = Some(worker_failed_with(&f).with_path(shown));
+                self.runtime = None;
+                None
+            }
+        }
+    }
+
     /// Load the JavaScript template or layout `full` (shown as `shown`):
     /// its instance stays in the runtime, its data comes back.
     pub fn load_template(&mut self, full: &Path, shown: &Path, layout: bool) -> JsTemplateLoad {

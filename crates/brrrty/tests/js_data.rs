@@ -2127,7 +2127,10 @@ fn js_front_matter_runs_in_node_for_pages_and_layouts() {
     }
     let t = site(&[
         ("brrrty.config.rhai", ON),
-        ("src/_includes/base.njk", "---js\nconst tag = \"L\";\n---\n[{{ tag }}|{{ title }}] {{ content | safe }}"),
+        (
+            "src/_includes/base.njk",
+            "---js\nconst tag = \"L\";\n---\n[{{ tag }}|{{ title }}] {{ content | safe }}",
+        ),
         (
             "src/a.md",
             "---js\nconst title = \"T\";\nconst layout = \"base.njk\";\nfunction twice(n) { return n * 2; }\nconst n = twice(21);\n---\n# {{ title }} {{ n }}\n",
@@ -2136,8 +2139,14 @@ fn js_front_matter_runs_in_node_for_pages_and_layouts() {
             "src/b.md",
             "---js\n{ title: \"Obj\", permalink: \"/b.html\" }\n---\nb {{ title }}\n",
         ),
-        ("src/draft.md", "---js\nconst permalink = false;\n---\nnever\n"),
-        ("src/c.md", "--- javascript\nconst title = \"C\";\n---\n{{ title }}\n"),
+        (
+            "src/draft.md",
+            "---js\nconst permalink = false;\n---\nnever\n",
+        ),
+        (
+            "src/c.md",
+            "--- javascript\nconst title = \"C\";\n---\n{{ title }}\n",
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert!(o.status.success(), "{}", text(&o));

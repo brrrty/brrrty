@@ -30,7 +30,7 @@ use brrrty_js::Value;
 use brrrty_prism::grammar::grammars;
 
 use super::normalize;
-use crate::frontmatter::{Data, split_front_matter};
+use crate::frontmatter::{Data, split_front_matter_body as split_front_matter};
 use crate::options::{TemplateEngines, TemplateLanguage as Lang};
 use crate::render::{DataEngine, Engines, engines_for};
 
