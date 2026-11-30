@@ -352,6 +352,7 @@ function configRecorder() {
       };
       return fn(api);
     };
+    Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a

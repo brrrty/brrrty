@@ -833,8 +833,6 @@ fn add_filters(
         .extend(transforms.into_iter().map(|(_, t)| t));
 }
 
-/// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
-/// `this = { inputPath, outputPath, url, page }` and `(content, outputPath)`, awaited.
 /// A collection a JS config added: the function runs in Node over the items
 /// of the pages added so far (see `addCollection` in the worker's config).
 fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_core::CollectionFn {
@@ -850,9 +848,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     format!("collection `{name}` failed: {why}"),
                 )
                 .with_path(shown.clone())
-                .with_help(
-                    "pages that read this collection were not written; 11ty stops the whole build here",
-                ),
+                .with_help("pages that read this collection were not written"),
             )
         };
         // A page Brrrty can't date might belong in the result, and where it goes is unknowable.
@@ -898,15 +894,21 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 Settle::Await,
             )
             .map_err(|why| {
-                failed(
-                    why.trim_start_matches(brrrty_js::REFUSAL_PREFIX)
-                        .to_string(),
-                )
+                let why = why
+                    .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
+                    .replace(
+                        "a function from JavaScript data threw",
+                        "the callback threw",
+                    )
+                    .replace("; 11ty stops the whole build here", "");
+                failed(why)
             })
     };
     std::sync::Arc::new(run)
 }
 
+/// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
+/// `this = { inputPath, outputPath, url, page }` and `(content, outputPath)`, awaited.
 fn transform(
     h: brrrty_js::FnHandle,
     name: &str,

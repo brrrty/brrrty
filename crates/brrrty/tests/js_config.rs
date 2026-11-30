@@ -2558,3 +2558,35 @@ fn js_add_collection_failures_are_named() {
         "{out}"
     );
 }
+
+/// A refusal inside an `addCollection` callback names the user's callback in
+/// `eleventy.config.js` (not the worker's wrapper), is not a determinism
+/// failure, and the pages that don't read the collection are still written.
+#[test]
+fn js_add_collection_refusal_names_the_callback() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("x", (api) => api.getAll().map((i) => Object.keys(i.data.collections).length));
+  c.addCollection("mut", (api) => { api.getAll().forEach((i) => { i.data.m = 1; }); return []; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.x | dump }}"),
+            ("src/b.njk", "{{ collections.mut | dump }}"),
+            ("src/c.njk", "plain"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("eleventy.config.js"), "{out}");
+    assert!(!out.contains("brrrty-worker"), "{out}");
+    assert!(!out.contains("js-data-impure"), "{out}");
+    assert!(t.path().join("_site/c/index.html").exists(), "{out}");
+}
