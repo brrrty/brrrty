@@ -1971,10 +1971,10 @@ fn collections_problem(
         return Some(
             Problem::error(
                 codes::CONTENT_UNAVAILABLE,
-                "a permalink or computed value reads `templateContent` or `content` of a collection item, before 11ty renders any content",
+                "this page reads `templateContent` or `content` of a collection item Brrrty can't give it: in a permalink or computed value that is before 11ty renders any content, and in a template, an item a config function returned doesn't carry its content yet",
             )
             .with_help(
-                "11ty places every page before it renders content, and stops the whole build here (\"Tried to use templateContent too early\").",
+                "In a permalink or computed value, 11ty stops the whole build (\"Tried to use templateContent too early\"). For an item a JavaScript function returned, read the content from the collection item itself, not from the function's result.",
             ),
         );
     }

@@ -2476,7 +2476,7 @@ fn reading_template_content_of_returned_item_is_worded_for_the_template() {
     );
     assert!(!o.status.success(), "{}", text(&o));
     assert!(
-        !text(&o).contains("a permalink or computed value"),
+        text(&o).contains("an item a config function returned"),
         "{}",
         text(&o)
     );
