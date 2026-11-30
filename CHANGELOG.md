@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.56 - 2026-11-30
+
+- With `set_js_config("node")`, a config function that returns collection items (a filter that sorts, slices or filters a whole collection) now sends them back to Brrrty by reference instead of copying each item's merged data. A site with thousands of pages no longer runs out of memory in such a call: the Node worker for one 2200-page site stayed under 0.75 GB, down from about 15 GB. An item a function returns is now the collection's own item, as in 11ty 3.1.8, so a template can read its `templateContent`. Before this, that read was refused.
+
 ## 0.1.55 - 2026-11-30
 
 - A page that lists the names in `collections` (`collections | getKeys`, or `{% for c in collections %}`) now builds when the site's `.11tydata.js` files form one chain: a single file, or files that nest (a directory's file and one in a folder inside it, or a template's own file inside a directory that has one). The names come out in the same order as in 11ty 3.1.8. Before this, any `.11tydata.js` file made Brrrty refuse such a page. Two `.11tydata.js` files that cover different templates are still refused, because 11ty's order then changes from build to build. The error now names both files and says how to fix it.
