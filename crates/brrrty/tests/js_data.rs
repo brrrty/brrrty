@@ -2119,3 +2119,48 @@ fn a_data_schema_that_throws_names_the_page_and_carries_the_message() {
     assert!(out.contains("eleventyDataSchema"), "{out}");
     assert!(!out.contains("can't cross"), "{out}");
 }
+
+#[test]
+fn js_front_matter_runs_in_node_for_pages_and_layouts() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_includes/base.njk", "---js\nconst tag = \"L\";\n---\n[{{ tag }}|{{ title }}] {{ content | safe }}"),
+        (
+            "src/a.md",
+            "---js\nconst title = \"T\";\nconst layout = \"base.njk\";\nfunction twice(n) { return n * 2; }\nconst n = twice(21);\n---\n# {{ title }} {{ n }}\n",
+        ),
+        (
+            "src/b.md",
+            "---js\n{ title: \"Obj\", permalink: \"/b.html\" }\n---\nb {{ title }}\n",
+        ),
+        ("src/draft.md", "---js\nconst permalink = false;\n---\nnever\n"),
+        ("src/c.md", "--- javascript\nconst title = \"C\";\n---\n{{ title }}\n"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "[L|T] <h1>T 42</h1>\n");
+    assert_eq!(read("b.html"), "<p>b Obj</p>\n");
+    assert_eq!(read("c/index.html"), "<p>C</p>\n");
+    assert!(!t.path().join("_site/draft").exists());
+}
+
+#[test]
+fn js_front_matter_that_throws_names_the_file() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a.md", "---js\nthrow new Error(\"boom\");\n---\nx\n"),
+        ("src/ok.md", "ok\n"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a.md") && out.contains("boom"), "{out}");
+    assert!(t.path().join("_site/ok/index.html").exists());
+}
