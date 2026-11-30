@@ -2173,3 +2173,57 @@ fn js_front_matter_that_throws_names_the_file() {
     assert!(out.contains("a.md") && out.contains("boom"), "{out}");
     assert!(t.path().join("_site/ok/index.html").exists());
 }
+
+#[test]
+fn js_front_matter_is_per_file_with_11tys_input_path_and_imports() {
+    if !has_node() {
+        return;
+    }
+    let same = "---js\nconst where = page.inputPath;\n---\n{{ where }}\n";
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a.md", same),
+        ("src/b.md", same),
+        (
+            "src/i.md",
+            "---js\nimport path from \"node:path\";\nimport { sep as s } from \"node:path\";\nconst base = path.basename(\"x/y.txt\") + s;\n---\n{{ base }}\n",
+        ),
+        (
+            "src/lay.md",
+            "---js\nconst layout = \"base.11ty.js\";\n---\nbody\n",
+        ),
+        (
+            "src/_includes/base.11ty.js",
+            "module.exports = (d) => `[JS ${d.content}]`;\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "<p>./src/a.md</p>\n");
+    assert_eq!(read("b/index.html"), "<p>./src/b.md</p>\n");
+    assert_eq!(read("i/index.html"), "<p>y.txt/</p>\n");
+    assert!(
+        read("lay/index.html").contains("[JS "),
+        "{}",
+        read("lay/index.html")
+    );
+}
+
+#[test]
+fn js_front_matter_error_line_is_the_files_line() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/a.md",
+            "---js\nconst a = 1;\nthrow new Error(\"boom\");\n---\nx\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a.md:3"), "{out}");
+}

@@ -3306,17 +3306,72 @@ function declaredNames(node, out) {
   }
 }
 
-async function runFrontMatter(code, file) {
-  const page = { inputPath: file };
+// Rewrites top-level `import`s as dynamic imports (as node-retrieve-globals does) so the block
+// can run as a function body. Line breaks inside an import stay, so lines keep their numbers.
+function importsAsDynamic(code, tree, file, names) {
+  const spec = (src) => {
+    const s = String(src.value);
+    return JSON.stringify(s.startsWith(".") ? pathToFileURL(path.resolve(path.dirname(file), s)).href : s);
+  };
+  let out = "";
+  let at = 0;
+  let n = 0;
+  for (const node of tree.body) {
+    if (node.type !== "ImportDeclaration") continue;
+    const lines = code.slice(node.start, node.end).split("\n").length - 1;
+    const tmp = `__brrrtyImport${n++}`;
+    const parts = [`const ${tmp} = await import(${spec(node.source)});`];
+    for (const sp of node.specifiers) {
+      names.push(sp.local.name);
+      if (sp.type === "ImportDefaultSpecifier") parts.push(`const ${sp.local.name} = ${tmp}.default;`);
+      else if (sp.type === "ImportNamespaceSpecifier") parts.push(`const ${sp.local.name} = ${tmp};`);
+      else {
+        const imported = sp.imported.type === "Literal" ? sp.imported.value : sp.imported.name;
+        parts.push(`const ${sp.local.name} = ${tmp}[${JSON.stringify(imported)}];`);
+      }
+    }
+    out += code.slice(at, node.start) + parts.join(" ") + "\n".repeat(lines);
+    at = node.end;
+  }
+  return out + code.slice(at);
+}
+
+// Puts the block's own line and column on an error thrown inside the function Brrrty wraps it in.
+function placeFrontMatterError(e, file, header) {
+  if (e && typeof e === "object" && typeof e.stack === "string") {
+    const m = /<anonymous>:(\d+):(\d+)/.exec(e.stack);
+    if (m) {
+      const line = Number(m[1]) - header + 1;
+      e.stack = `${e.name}: ${e.message}\n    at ${file}:${line}:${m[2]}`;
+    }
+  }
+  return e;
+}
+
+async function runFrontMatter(code, file, inputPath) {
+  const page = { inputPath };
   if (code.trimStart().startsWith("{")) {
     // gray-matter's own JavaScript engine: the block is one expression.
-    const value = new RawFunction("page", `return (\n${code}\n);`)(page);
-    return value !== null && typeof value === "object" ? value : {};
+    try {
+      const value = new RawFunction("page", `return (\n${code}\n);`)(page);
+      return value !== null && typeof value === "object" ? value : {};
+    } catch (e) {
+      throw placeFrontMatterError(e, file, 3);
+    }
   }
   const acorn = acornParser();
   if (acorn === null) throw new Error("Brrrty: cannot read the front matter's declarations (no parser in this Node)");
-  const tree = acorn.parse(code, { ecmaVersion: "latest", sourceType: "script", allowAwaitOutsideFunction: true });
+  const opts = { ecmaVersion: "latest", allowAwaitOutsideFunction: true };
+  let tree;
+  let body = code;
   const names = [];
+  try {
+    tree = acorn.parse(code, { ...opts, sourceType: "script" });
+  } catch (e) {
+    if (!/'import' and 'export'/.test(String(e && e.message))) throw e;
+    tree = acorn.parse(code, { ...opts, sourceType: "module" });
+    body = importsAsDynamic(code, tree, file, names);
+  }
   for (const node of tree.body) {
     if (node.type === "VariableDeclaration") {
       for (const d of node.declarations) declaredNames(d.id, names);
@@ -3325,8 +3380,12 @@ async function runFrontMatter(code, file) {
     }
   }
   const unique = [...new Set(names)];
-  const fn = new AsyncFunction("page", `${code}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
-  return await fn(page);
+  try {
+    const fn = new AsyncFunction("page", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
+    return await fn(page);
+  } catch (e) {
+    throw placeFrontMatterError(e, file, 2);
+  }
 }
 
 // --- The request loop. ---
@@ -3373,7 +3432,7 @@ async function handle(req) {
       // is an object literal; any other is a script whose top-level
       // declarations (var, let, const, function, class) become the data.
       cantVouch("front matter ran as JavaScript");
-      const value = await runFrontMatter(String(req.code), req.path);
+      const value = await runFrontMatter(String(req.code), req.path, String(req.inputPath));
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }

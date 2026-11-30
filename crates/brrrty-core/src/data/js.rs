@@ -253,10 +253,11 @@ impl<'a> JsSession<'a> {
         code: &str,
         full: &Path,
         shown: &Path,
+        input_path: &str,
     ) -> Option<Result<crate::frontmatter::Data, Problem>> {
         let rt = self.runtime()?;
         let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
-        let r = rt.front_matter(code, &full);
+        let r = rt.front_matter(code, &full, input_path);
         self.loads += 1;
         match r {
             JsResult::Ok(d) => Some(match d.value {

@@ -370,6 +370,10 @@ fn includes(files: &mut [File], g: &Global) {
         let ext = extension(&f.rel);
         let mut found = Vec::new();
         if is_page_ext(&ext) {
+            // A `---js` block can name any layout, and this scan runs before it does.
+            if crate::frontmatter::front_matter_script(&f.text).is_some() {
+                unknown = true;
+            }
             if let Ok((front, _)) = split_front_matter(&f.text) {
                 layouts_in(
                     &Value::Object(std::sync::Arc::new(front)),

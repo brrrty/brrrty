@@ -105,7 +105,7 @@ pub(crate) struct Layouts<'a> {
     /// and its data, or why it can't be used. `None` when JavaScript
     /// doesn't run.
     js: Option<JsLayouts>,
-    /// `---js` front matter evaluated beforehand, by block text.
+    /// `---js` front matter evaluated beforehand, by canonical path.
     front_js: crate::frontmatter::FrontJs,
 }
 
@@ -219,6 +219,11 @@ impl<'a> Layouts<'a> {
     }
 
     /// The `---js` front matter of layouts and pages, evaluated.
+    pub fn front_js(&self) -> &crate::frontmatter::FrontJs {
+        &self.front_js
+    }
+
+    /// Keep the `---js` front matter of layouts and pages, evaluated.
     pub fn set_front_js(&mut self, table: crate::frontmatter::FrontJs) {
         self.front_js = table;
     }
@@ -476,7 +481,7 @@ impl<'a> Layouts<'a> {
                     )
                 })
             })?;
-        let (mut data, body) = split_front_matter_js(&text, &self.front_js)
+        let (mut data, body) = split_front_matter_js(&text, &self.front_js, &real)
             .map_err(|p| Failure::File(p.with_path(&shown)))?;
         let body_line = body_line(&text, body);
         let excerpted = self

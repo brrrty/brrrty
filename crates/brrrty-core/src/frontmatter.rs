@@ -11,9 +11,9 @@ use crate::problem::{Problem, codes};
 /// Page, layout and data-file data: a JavaScript object's own properties, in insertion order.
 pub type Data = IndexMap<String, Value>;
 
-/// Evaluated `---js` front matter by block text: the data, or why it didn't evaluate.
+/// Evaluated `---js` front matter by canonical file path: the data, or why it didn't evaluate.
 /// Built before the pages load (the runtime is one session) and read by the page threads.
-pub type FrontJs = std::collections::HashMap<String, Result<Data, Problem>>;
+pub type FrontJs = std::collections::HashMap<std::path::PathBuf, Result<Data, Problem>>;
 
 /// What to do with a front matter block in a language that isn't YAML or JSON.
 #[derive(Clone, Copy)]
@@ -21,7 +21,7 @@ enum Scripts<'a> {
     /// Refuse it: Brrrty can't run it here.
     Refuse,
     /// Data from the blocks evaluated beforehand; refuse a block that wasn't.
-    Table(&'a FrontJs),
+    Table(&'a FrontJs, &'a std::path::Path),
     /// The page's data is unknown (a scan that needs only the body).
     Skip,
 }
@@ -36,12 +36,13 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
     split(source, Scripts::Refuse)
 }
 
-/// [`split_front_matter`], with the data of `---js` blocks taken from `table`.
+/// [`split_front_matter`], with the data of a `---js` block taken from `table`, by `file`.
 pub fn split_front_matter_js<'a>(
     source: &'a str,
     table: &FrontJs,
+    file: &std::path::Path,
 ) -> Result<(Data, &'a str), Problem> {
-    split(source, Scripts::Table(table))
+    split(source, Scripts::Table(table, file))
 }
 
 /// The body after the front matter, whatever language it is in: for scans that read only the
@@ -96,14 +97,16 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
         } else if lang.eq_ignore_ascii_case("json") {
             json_opener = true;
         } else if is_script_language(lang) && !matches!(scripts, Scripts::Refuse) {
-            let (code, body) = block_to_delimiter(rest);
+            let (_, body) = block_to_delimiter(rest);
             return match scripts {
                 Scripts::Skip => Ok((Data::new(), body)),
-                Scripts::Table(t) => match t.get(code) {
-                    Some(Ok(data)) => Ok((data.clone(), body)),
-                    Some(Err(p)) => Err(p.clone()),
-                    None => Err(unsupported(lang, first)),
-                },
+                Scripts::Table(t, file) => {
+                    match t.get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf())) {
+                        Some(Ok(data)) => Ok((data.clone(), body)),
+                        Some(Err(p)) => Err(p.clone()),
+                        None => Err(unsupported(lang, first)),
+                    }
+                }
                 Scripts::Refuse => unreachable!(),
             };
         } else if matches!(scripts, Scripts::Skip) {

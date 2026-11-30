@@ -388,6 +388,7 @@ fn js_front_matter_declarations_become_data() {
     let d = ok(w.front_matter(
         "const title = \"T\";\nlet n = 2, [a, {b}] = [1, {b: 3}];\nfunction f() { return n; }\nvar v = await Promise.resolve(5);\n",
         &file,
+        "./a.md",
     ));
     let Value::Object(o) = &d.value else {
         panic!("{:?}", d.value)
@@ -401,10 +402,10 @@ fn js_front_matter_declarations_become_data() {
         "{:?}",
         o.get("f")
     );
-    let d = ok(w.front_matter("{ a: 1, b: [2] }", &file));
+    let d = ok(w.front_matter("{ a: 1, b: [2] }", &file, "./a.md"));
     let Value::Object(o) = &d.value else { panic!() };
     assert_eq!(o.get("a"), Some(&Value::Number(1.0)));
-    match w.front_matter("const = ;", &file) {
+    match w.front_matter("const = ;", &file, "./a.md") {
         JsResult::Thrown(_) => {}
         other => panic!("{other:?}"),
     }

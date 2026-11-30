@@ -484,7 +484,8 @@ fn load_js_templates(
             if !is_js {
                 // Another language's layout names the next by its front matter.
                 if let Ok(text) = fs::read_to_string(&full)
-                    && let Ok((front, _)) = crate::frontmatter::split_front_matter_body(&text)
+                    && let Ok((front, _)) =
+                        crate::frontmatter::split_front_matter_js(&text, layouts.front_js(), &full)
                 {
                     names.extend(layout_name(&front));
                 }
@@ -1004,7 +1005,9 @@ fn load_page_inner(
     };
     let (mut front, body) = match js {
         Some(t) => (t.data.clone(), ""),
-        None => split_front_matter_js(&text, shared.front_js).map_err(|p| p.with_path(&shown))?,
+        None => {
+            split_front_matter_js(&text, shared.front_js, &full).map_err(|p| p.with_path(&shown))?
+        }
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
@@ -2981,13 +2984,13 @@ fn build_once(
             let Some(code) = crate::frontmatter::front_matter_script(&text) else {
                 continue;
             };
-            if front_js.contains_key(code) {
-                continue;
-            }
             let shown = crate::options::root_relative(&root, &full);
-            match js.front_matter(code, &full, &shown) {
+            // 11ty's own form of the path: relative to where it runs, `./` first.
+            let input_path = format!("./{}", slash_path(&shown));
+            let key = full.canonicalize().unwrap_or_else(|_| full.clone());
+            match js.front_matter(code, &full, &shown, &input_path) {
                 Some(r) => {
-                    front_js.insert(code.to_string(), r);
+                    front_js.insert(key, r);
                 }
                 None => break,
             }
@@ -3021,9 +3024,13 @@ fn build_once(
                 let front = match virtuals.get(rel) {
                     Some(f) => layout_name(&f.data),
                     None => fs::read_to_string(input.join(rel)).ok().and_then(|text| {
-                        crate::frontmatter::split_front_matter_body(&text)
-                            .ok()
-                            .and_then(|(front, _)| layout_name(&front))
+                        crate::frontmatter::split_front_matter_js(
+                            &text,
+                            layouts.front_js(),
+                            &input.join(rel),
+                        )
+                        .ok()
+                        .and_then(|(front, _)| layout_name(&front))
                     }),
                 };
                 names.extend(front.or(fallback));
