@@ -258,7 +258,7 @@ fn what_brrrty_cannot_follow_is_refused_by_page() {
         ("brrrty.config.rhai", ON),
         (
             "src/slug.11ty.js",
-            "module.exports = function () { return this.getCollectionItem([]); };\n",
+            "module.exports = function () { return this.getBundle('css'); };\n",
         ),
         ("src/raw.njk", "{{ collections.all | length }}"),
         (
@@ -275,7 +275,7 @@ fn what_brrrty_cannot_follow_is_refused_by_page() {
     let o = build(t.path(), &[]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("calls `this.getCollectionItem`"), "{out}");
+    assert!(out.contains("calls `this.getBundle`"), "{out}");
     assert!(out.contains("`rawInput`"), "{out}");
     assert!(
         out.contains("reads `this.page` in a JavaScript layout"),
@@ -1431,7 +1431,10 @@ fn collection_item_filters_find_the_neighbours_of_the_current_page() {
         ("src/a.liquid", &liquid("2024-01-01")),
         ("src/b.njk", &njk),
         ("src/c.liquid", &liquid("2024-01-03")),
-        ("src/other.liquid", "[{{ collections.post | getNextCollectionItem }}|{{ collections.post | getCollectionItemIndex }}]"),
+        (
+            "src/other.liquid",
+            "[{{ collections.post | getNextCollectionItem }}|{{ collections.post | getCollectionItemIndex }}]",
+        ),
     ]);
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
