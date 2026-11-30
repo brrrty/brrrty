@@ -3449,7 +3449,13 @@ fn build_once(
     // a tag a trap when the site's config may add collections.
     let _open = collections_value
         .as_ref()
-        .filter(|_| has_config || !poisoned.is_empty() || !broken.is_empty())
+        .filter(|_| {
+            // A config that ran in Node adds its collections where Brrrty
+            // sees them (one it can't run refuses every page).
+            (has_config && opts.config.js_started.is_none())
+                || !poisoned.is_empty()
+                || !broken.is_empty()
+        })
         .map(|c| OpenGuard::new(brrrty_js::traps::object_id(c)));
     // With the order unknown, listing the names traps.
     let _unordered = collections_value

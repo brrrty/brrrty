@@ -2889,11 +2889,44 @@ function filterFunctions(inst) {
       };
       continue;
     }
+    const modifier = COLLECTION_ITEM_FILTERS[name];
+    if (modifier !== undefined) {
+      // 11ty's own, run here: the items stay the worker's objects (the
+      // same one each call returns, nothing sent to Brrrty and back).
+      out[name] = function (collection, page) {
+        const ctx = this || {};
+        if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
+        const at = collectionItemIndex(collection, page || ctx.page);
+        if (modifier === null) return at;
+        if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
+          return collection[at + modifier];
+        }
+      };
+      continue;
+    }
     out[name] = function (...args) {
       return askFilter(name, args);
     };
   }
   return out;
+}
+
+// 11ty's `getCollectionItem` filters (src/Filters/GetCollectionItem.js,
+// GetCollectionItemIndex.js): the offset from the page's own item, `null`
+// for the index itself.
+const COLLECTION_ITEM_FILTERS = {
+  getCollectionItemIndex: null,
+  getCollectionItem: 0,
+  getPreviousCollectionItem: -1,
+  getNextCollectionItem: 1,
+};
+
+function collectionItemIndex(collection, page) {
+  let j = 0;
+  for (const item of collection) {
+    if (item.inputPath === page.inputPath && (item.outputPath === page.outputPath || item.url === page.url)) return j;
+    j++;
+  }
 }
 
 const LAYOUT_PAGE =

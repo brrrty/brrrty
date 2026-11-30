@@ -1275,7 +1275,7 @@ impl Worker {
                     if i > 0 {
                         text.push(',');
                     }
-                    self.table.argument(a, false, &mut text, &mut added)?;
+                    self.table.argument(a, true, &mut text, &mut added)?;
                 }
                 text.push(']');
                 // Whose template is calling: the worker finds that page's

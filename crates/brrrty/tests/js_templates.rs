@@ -1443,3 +1443,25 @@ fn collection_item_filters_find_the_neighbours_of_the_current_page() {
     assert_eq!(read(t.path(), "c/index.html"), "[/b/||/c/|2]");
     assert_eq!(read(t.path(), "other/index.html"), "[|]");
 }
+
+/// The built-in collection-item filters, called from a JavaScript template
+/// (`this.getNextCollectionItem(data.collections.post)`), need only an
+/// item's `inputPath`, `outputPath` and `url`, so they run.
+#[test]
+fn collection_item_filters_work_from_a_javascript_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a.md", "---\ntags: post\ndate: 2024-01-01\n---\na\n"),
+        (
+            "src/b.11ty.js",
+            "module.exports = { data: { tags: 'post', date: '2024-01-02' }, render(data) { const l = data.collections.post; const n = this.getNextCollectionItem(l); const p = this.getPreviousCollectionItem(l); return `[${p && p.url}|${n && n.url}|${this.getCollectionItemIndex(l)}]`; } };\n",
+        ),
+        ("src/c.md", "---\ntags: post\ndate: 2024-01-03\n---\nc\n"),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "b/index.html"), "[/a/|/c/|1]");
+}
