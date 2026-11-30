@@ -2932,3 +2932,57 @@ module.exports = function (eleventyConfig) {
     let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(a, "first,again,true,true");
 }
+
+/// A function that returns collection items gives back the items Brrrty
+/// handed it, by id: it does not write each item's whole merged data out
+/// again. Items carry the site's global data, so a filter that returns the
+/// whole collection used to write it once per item, and a site with
+/// thousands of pages ran the build out of memory (#199).
+#[test]
+fn js_returning_collection_items_does_not_resend_their_data() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addGlobalData("big", "x".repeat(100000));
+  eleventyConfig.addFilter("keep", (items) => items.filter(() => true));
+  return { dir: { input: "src" } };
+};
+"#;
+    let mut files = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config),
+        (
+            "src/a.njk",
+            "{% for i in collections.all | keep %}{{ i.url }}{% endfor %}",
+        ),
+    ];
+    let names: Vec<String> = (0..40).map(|n| format!("src/p{n}.md")).collect();
+    for n in &names {
+        files.push((n, "---\ntags: post\n---\nx\n"));
+    }
+    let t = site(&files);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert!(a.contains("/p0/") && a.contains("/p39/"), "{a}");
+    let mb: f64 = out
+        .lines()
+        .filter_map(|l| {
+            l.split(" MB of replies")
+                .next()?
+                .rsplit(' ')
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .fold(0.0, f64::max);
+    assert!(mb < 1.0, "replies were {mb} MB:\n{out}");
+}
