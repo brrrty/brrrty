@@ -3306,69 +3306,31 @@ function declaredNames(node, out) {
   }
 }
 
-// Resolves a bare specifier the way Node's ESM loader does from the project root: the nearest
-// `node_modules/<package>`, its `exports` with the `import`/`node`/`default` conditions, else `main`.
-function resolveBareFromRoot(specifier) {
-  if (specifier.startsWith("node:") || nodeModule.builtinModules.includes(specifier)) return specifier;
-  const m = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(specifier);
-  const fail = () => new Error(`Cannot find package '${specifier}' imported from ${root}`);
-  if (!m) throw fail();
-  const subpath = m[2] ? "." + m[2] : ".";
-  const pick = (target) => {
-    if (typeof target === "string") return target;
-    if (Array.isArray(target)) {
-      for (const t of target) {
-        const r = pick(t);
-        if (r !== null) return r;
-      }
-      return null;
-    }
-    if (target && typeof target === "object") {
-      for (const [k, v] of Object.entries(target)) {
-        if (k === "import" || k === "node" || k === "default" || k === "module-sync") {
-          const r = pick(v);
-          if (r !== null) return r;
-        }
-      }
-    }
-    return null;
-  };
-  for (let dir = root; ; dir = path.dirname(dir)) {
-    const pkgDir = path.join(dir, "node_modules", m[1]);
-    if (fs.existsSync(path.join(pkgDir, "package.json"))) {
-      const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-      let rel = null;
-      if (pkg.exports !== undefined && pkg.exports !== null) {
-        let map = pkg.exports;
-        const isMap = typeof map === "object" && !Array.isArray(map) && Object.keys(map).some((k) => k.startsWith("."));
-        if (!isMap) map = { ".": map };
-        if (Object.prototype.hasOwnProperty.call(map, subpath)) rel = pick(map[subpath]);
-        else {
-          for (const [k, v] of Object.entries(map)) {
-            const star = k.indexOf("*");
-            if (star < 0) continue;
-            const pre = k.slice(0, star);
-            const post = k.slice(star + 1);
-            if (subpath.startsWith(pre) && subpath.endsWith(post) && subpath.length >= k.length) {
-              const t = pick(v);
-              if (t !== null) rel = t.replaceAll("*", subpath.slice(pre.length, subpath.length - post.length));
-              break;
-            }
-          }
-        }
-        if (rel === null) {
-          throw new Error(`Package subpath '${subpath}' is not defined by "exports" in ${path.join(pkgDir, "package.json")}`);
-        }
-      } else if (subpath === ".") {
-        rel = pkg.main || "index.js";
-        if (!fs.existsSync(path.join(pkgDir, rel)) && fs.existsSync(path.join(pkgDir, rel + ".js"))) rel += ".js";
-        else if (fs.existsSync(path.join(pkgDir, rel)) && fs.statSync(path.join(pkgDir, rel)).isDirectory()) rel = path.join(rel, "index.js");
-      } else rel = subpath;
-      return pathToFileURL(path.join(pkgDir, rel)).href;
-    }
-    if (path.dirname(dir) === dir) break;
+// A dynamic `import()` compiled as if it lived in a file at the project root (what
+// node-retrieve-globals does for 11ty), so Node's own loader resolves bare names, `exports`,
+// `imports`, self-references, absolute paths and URL schemes exactly as 11ty sees them.
+let rootImporter = null;
+function importFromRoot(specifier) {
+  if (!rootImporter) {
+    const file = path.join(root, "__brrrty-front-matter.cjs");
+    const m = new nodeModule(file);
+    m.filename = file;
+    m.paths = nodeModule._nodeModulePaths(root);
+    m._compile("module.exports = (s) => import(s);", file);
+    rootImporter = m.exports;
   }
-  throw fail();
+  return rootImporter(specifier);
+}
+
+// Runs the import and, when it fails, points the error at the import's own line in the block
+// (Node's loader errors carry no frame inside the function Brrrty wraps the block in).
+async function importAt(specifier, line) {
+  try {
+    return await importFromRoot(specifier);
+  } catch (e) {
+    if (e && typeof e === "object") e.stack = `${e.name}: ${e.message}\n    at <anonymous>:${line + 2}:1`;
+    throw e;
+  }
 }
 
 // Rewrites top-level `import`s as dynamic imports (as node-retrieve-globals does) so the block
@@ -3378,7 +3340,7 @@ function importsAsDynamic(code, tree, names) {
     const s = String(src.value);
     return s.startsWith(".")
       ? JSON.stringify(pathToFileURL(path.resolve(root, s)).href)
-      : `__brrrtyResolve(${JSON.stringify(s)})`;
+      : JSON.stringify(s);
   };
   let out = "";
   let at = 0;
@@ -3387,7 +3349,7 @@ function importsAsDynamic(code, tree, names) {
     if (node.type !== "ImportDeclaration") continue;
     const lines = code.slice(node.start, node.end).split("\n").length - 1;
     const tmp = `__brrrtyImport${n++}`;
-    const parts = [`const ${tmp} = await import(${spec(node.source)});`];
+    const parts = [`const ${tmp} = await __brrrtyDynamicImport(${spec(node.source)}, ${code.slice(0, node.start).split("\n").length});`];
     for (const sp of node.specifiers) {
       names.push(sp.local.name);
       if (sp.type === "ImportDefaultSpecifier") parts.push(`const ${sp.local.name} = ${tmp}.default;`);
@@ -3451,8 +3413,8 @@ async function runFrontMatter(code, file, inputPath) {
   }
   const unique = [...new Set(names)];
   try {
-    const fn = new AsyncFunction("page", "__brrrtyResolve", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
-    return await fn(page, resolveBareFromRoot);
+    const fn = new AsyncFunction("page", "__brrrtyDynamicImport", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
+    return await fn(page, importAt);
   } catch (e) {
     throw placeFrontMatterError(e, file, 2);
   }
