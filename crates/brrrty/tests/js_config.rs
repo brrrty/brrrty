@@ -2175,3 +2175,38 @@ export const config = { templateFormats: ["md"] };
     assert!(t.path().join("_site/src/a/index.html").exists());
     assert!(!t.path().join("_site/a/index.html").exists());
 }
+
+/// A config function handed the whole `collections` object (11ty hands it
+/// over as is): it reads one collection, lists the names, and gets the same
+/// collection item object on every call.
+#[test]
+fn config_filters_are_handed_the_collections_object() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("names", (c) => Object.keys(c).sort().join(","));
+  eleventyConfig.addFilter("count", (c, name) => c[name].length);
+  eleventyConfig.addFilter("firstUrl", (list) => list[0].url);
+  const seen = [];
+  eleventyConfig.addFilter("same", (list) => { seen.push(list[0]); return seen.every((x) => x === seen[0]); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/p2.md", "---\ntags: post\n---\ntwo\n"),
+            (
+                "src/a.njk",
+                "{{ collections | names }}|{{ collections | count('post') }}|{{ collections.post | firstUrl }}|{{ collections.post | same }}|{{ collections.post | same }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "all,post|2|/p1/|true|true");
+}
