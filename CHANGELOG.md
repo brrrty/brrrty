@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.51 - 2026-11-30
+
+- Front matter whose opening line names a language (`---js`, `---json`, anything but `---yaml`/`---yml`) is now refused with `front-matter-unsupported`, naming the file and the language, and doctor counts those pages as blocked. Before this, the block was written into the page as body text and the template saw none of its data, with no error. `---yaml` front matter is parsed as YAML, as in 11ty. Running `---js` and parsing `---json` are still to come.
+- With `set_js_config("node")`, `eleventyConfig.addCollection` now runs, with 11ty's collection API: `getAll`, `getAllSorted`, `getFilteredByTag`, `getFilteredByTags`, `getFilteredByGlob` (a glob or an array, from the project root: `*`, `?` and `**`; other glob syntax is refused by name) and `getSortedByDate`. When two pages from different templates share a date and 11ty's add order depends on file-read timing, `getSortedByDate` refuses. A duplicate collection name stops the build with 11ty's error. Before this, every page of a config with `addCollection` was refused.
+- With `set_js_config("node")`, a config function may return a collection item's data, as eleventy-navigation's `findNavigationEntries` does. Before this, it was refused with "returns something that reads `collections`".
+- Sites using `@11ty/eleventy-img`'s transform plugin now build and match 11ty 3.1.8 byte for byte. A plugin that loads a native addon no longer makes every page fail with `js-data-impure`, and `--input`/`--output` now reach `eleventyConfig.directories`, where they override the config as in 11ty. A rerun whose config registers its functions in a different order stops the build instead of calling the wrong function.
+- Clearer errors: a page that reads a failed JS-config collection through a filter such as `join` names the collection instead of failing with a `TypeError`, and reading `templateContent` of an item a function returned now says what was read.
+
 ## 0.1.50 - 2026-11-30
 
 - With `set_js_config("node")`, a filter or shortcode from the JS config can be handed the whole `collections` object, as in 11ty. Reading one collection, listing the names, and reading a name that isn't a collection (`undefined`, as in 11ty) all work. The same collection item is the same object on every call. A config that adds a collection with `addCollection` still refuses every page. Before this, such a call was refused with "passes the whole `collections` object to a function, which Brrrty doesn't do yet".
