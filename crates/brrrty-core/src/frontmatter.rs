@@ -394,6 +394,33 @@ mod tests {
     }
 
     #[test]
+    fn json_front_matter_is_parsed() {
+        let (m, body) =
+            split_front_matter("---json\n{\"title\": \"T\", \"n\": 2}\n---\n# x\n").unwrap();
+        assert_eq!(m.get("title"), Some(&Value::String("T".into())));
+        assert_eq!(m.len(), 2);
+        assert_eq!(body, "# x\n");
+        // A space after the dashes still names the language.
+        let (m, _) = split_front_matter("--- json\n{\"a\": 1}\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        let p = split_front_matter("---json\n{oops\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
+    }
+
+    #[test]
+    fn unclosed_and_spaced_language_openers_are_front_matter() {
+        // gray-matter: an unclosed block runs to the end of the file.
+        let p = split_front_matter("---js\nconst a = 1;\n").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        let p = split_front_matter("--- js\nconst a = 1;\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        assert!(p.message.contains("`js`"), "{}", p.message);
+        let (m, body) = split_front_matter("--- yaml\na: 1\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "x");
+    }
+
+    #[test]
     fn unclosed_front_matter_is_an_error() {
         let p = split_front_matter("---\ntitle: x\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
