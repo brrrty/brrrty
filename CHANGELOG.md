@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.54 - 2026-11-30
+
+- With `set_js_data("node")`, `import` in `---js` front matter now resolves the way 11ty does, using Node's own loader from the project root. Packages imported by name from the project's `node_modules` (`import { DateTime } from "luxon"`) now work, including `exports` (conditions, subpaths and patterns), `main`, CommonJS packages, `#imports` from the root `package.json`, self-reference by the project's own package name, absolute paths and `file:` URLs. A missing package now stops the build at the page's own file and the import's line. Before this, a by-name import failed with an error that named a temporary worker file.
+
 ## 0.1.53 - 2026-11-30
 
 - With `set_js_data("node")`, `---js` front matter now runs, as in 11ty 3.1.8. Top-level `var`, `let`, `const`, `function` and `class` declarations become the page's data (destructuring and top-level `await` work), and a block that starts with `{` is read as one object literal. `page.inputPath` is available, as in 11ty. Top-level `import` works, and a relative specifier resolves from the project root, as in 11ty. `---javascript` is read too. Layouts can use `---js` front matter, and a layout named only inside a `---js` block is found. An error thrown in the block names the file and its own line. `export` is refused with a plain error. With JS data off, these pages are still refused, and the help now names the switch. Importing a package by name (`import { DateTime } from "luxon"`) doesn't resolve yet.
