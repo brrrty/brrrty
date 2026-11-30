@@ -3639,7 +3639,7 @@ fn build_once(
         Layout(Problem),
         /// A JavaScript template gave `undefined`: 11ty writes nothing, and
         /// says nothing. The warning says so.
-        Empty(usize, Problem),
+        Empty(usize, Option<Problem>),
     }
     impl From<(Problem, Option<usize>)> for Refused {
         fn from((p, other): (Problem, Option<usize>)) -> Refused {
@@ -3751,13 +3751,24 @@ fn build_once(
             // What a JavaScript template or layout gave, when it isn't text.
             if let Some(value) = &rendered.js {
                 if matches!(value, Value::Undefined) {
+                    // A custom template whose `compile` returned `undefined` is skipped on
+                    // purpose (the documented way to leave Sass partials out): no warning.
+                    let input_path = &prepared[i].source.input_path;
+                    if opts
+                        .config
+                        .custom_extensions
+                        .iter()
+                        .any(|c| rel_has_extension(input_path, &c.name))
+                    {
+                        return Err(Refused::Empty(i, None));
+                    }
                     let p = Problem::warning(
                         codes::JS_TEMPLATE_EMPTY,
                         "this template's `render` gave `undefined`, so no file is written for it, as in 11ty (which says nothing)",
                     )
                     .with_path(shown)
                     .with_help("Return a string, or set `permalink: false` to keep the page out of the output on purpose.");
-                    return Err(Refused::Empty(i, p));
+                    return Err(Refused::Empty(i, Some(p)));
                 }
                 let p = Problem::error(
                     codes::JS_TEMPLATE_VALUE,
@@ -4102,7 +4113,9 @@ fn build_once(
             Err(Refused::Layout(p)) => from_layouts.push(p),
             Err(Refused::Empty(i, p)) => {
                 empty_pages.insert(i);
-                report_problem(&mut report, p);
+                if let Some(p) = p {
+                    report_problem(&mut report, p);
+                }
             }
         }
     }

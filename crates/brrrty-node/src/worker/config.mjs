@@ -324,7 +324,7 @@ function configRecorder() {
   // recorded as `{ name, output }`; an option Brrrty does not model is noted, not ignored.
   methods.addExtension = (fileExtension, options = {}) => {
     for (const extension of Array.isArray(fileExtension) ? fileExtension : [fileExtension]) {
-      if (customExtensions.has(extension)) {
+      if (customExtensions.has(String(extension).toLowerCase())) {
         throw new Error(`An attempt was made to override the "${extension}" template syntax twice (via the \`addExtension\` configuration API). A maximum of one override is currently supported.`);
       }
       const entry = Object.assign({ key: extension, extension }, options);
@@ -333,7 +333,7 @@ function configRecorder() {
       else if (["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"].includes(name)) notedAt(`addExtension ("${name}", a built-in format)`);
       else if (typeof entry.compile !== "function") notedAt("addExtension (without `compile`)");
       else {
-        customExtensions.set(extension, entry);
+        customExtensions.set(name, entry);
         (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });
         const permalink = entry.compileOptions?.permalink;
         for (const [key, why] of [["getData", entry.getData !== undefined && entry.getData !== false], ["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
