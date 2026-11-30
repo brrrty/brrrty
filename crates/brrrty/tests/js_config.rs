@@ -2738,6 +2738,44 @@ fn js_add_collection_get_sorted_by_date_unordered() {
     );
 }
 
+/// Pages of one paginated template that share a date don't depend on file-read
+/// timing (11ty adds them together): `getSortedByDate` keeps them in page
+/// order even when a `.11ty.js` template makes the add order unknown.
+#[test]
+fn js_add_collection_get_sorted_by_date_ties_within_a_template() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = "module.exports = { data: { permalink: \"t/\", date: \"2017-01-01\" }, render() { return \"t\"; } };\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/t.11ty.js", page),
+            (
+                "src/p.md",
+                "---\nitems: [1, 2]\npagination:\n  data: items\n  size: 1\n  addAllPagesToCollections: true\npermalink: \"p/{{ pagination.pageNumber }}/\"\ndate: 2019-01-01\n---\np\n",
+            ),
+            (
+                "src/x.njk",
+                "---\ndate: 2018-01-01\n---\n{% for p in collections.bydate %}{{ p.url }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let x = fs::read_to_string(t.path().join("_site/x/index.html"));
+    assert!(
+        x.as_deref()
+            .is_ok_and(|x| x.contains("/t/,/x/,/p/0/,/p/1/,")),
+        "{x:?} {}",
+        text(&o)
+    );
+}
+
 /// A refusal inside an `addCollection` callback names the user's callback in
 /// `eleventy.config.js` (not the worker's wrapper), is not a determinism
 /// failure, and the pages that don't read the collection are still written.

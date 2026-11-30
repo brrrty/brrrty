@@ -543,9 +543,15 @@ fn collection_input(
             order
         },
         tied_dates: {
-            let mut dates: Vec<i64> = added.iter().map(|p| p.date_ms).collect();
+            // Pages of one template are added together, so a tie between
+            // them doesn't depend on the order templates were added in.
+            let mut dates: Vec<(i64, &str)> = added
+                .iter()
+                .map(|p| (p.date_ms, p.input_path.as_str()))
+                .collect();
             dates.sort_unstable();
-            dates.windows(2).any(|w| w[0] == w[1])
+            dates.dedup();
+            dates.windows(2).any(|w| w[0].0 == w[1].0)
         },
         undated: undated.to_vec(),
         unordered: None,
