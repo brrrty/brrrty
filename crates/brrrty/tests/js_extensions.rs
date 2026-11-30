@@ -145,3 +145,87 @@ fn an_option_brrrty_does_not_model_is_refused_not_ignored() {
     let o = build(t.path());
     assert!(text(&o).contains("useLayouts"), "{}", text(&o));
 }
+
+fn txt2(compile: &str, extra: &str) -> String {
+    format!(
+        "{extra}module.exports = function (eleventyConfig) {{\n  eleventyConfig.addTemplateFormats(\"txt2\");\n  eleventyConfig.addExtension(\"txt2\", {compile});\n}};\n"
+    )
+}
+
+#[test]
+fn a_compile_that_returns_no_function_stops_the_build_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let config = txt2("{ compile: () => \"not a fn\" }", "");
+    let t = site(&[("eleventy.config.js", &config), ("src/a.txt2", "a")]);
+    let o = build(t.path());
+    assert!(
+        text(&o).contains("did not return a function"),
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
+
+#[test]
+fn init_runs_once_per_extension_not_once_per_file() {
+    if !has_node() {
+        return;
+    }
+    let config = txt2(
+        "{ init() { n++; }, compile: () => () => \"init=\" + n }",
+        "let n = 0;\n",
+    );
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.txt2", "a"),
+        ("src/b.txt2", "b"),
+        ("src/c.txt2", "c"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    for f in ["a", "b", "c"] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{f}/index.html"))).unwrap();
+        assert_eq!(got, "init=1", "{f}: {}", text(&o));
+    }
+}
+
+#[test]
+fn reading_a_config_value_brrrty_does_not_model_is_refused_not_undefined() {
+    if !has_node() {
+        return;
+    }
+    let config = txt2(
+        "{ compile() { return () => String(this.config.templateFormats); } }",
+        "",
+    );
+    let t = site(&[("eleventy.config.js", &config), ("src/a.txt2", "a")]);
+    let o = build(t.path());
+    assert!(text(&o).contains("templateFormats"), "{}", text(&o));
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
+
+#[test]
+fn an_uppercase_extension_is_found_and_a_skipped_file_does_not_warn() {
+    if !has_node() {
+        return;
+    }
+    let config = txt2(
+        "{ compile: (s, p) => p.includes(\"_\") ? undefined : () => s }",
+        "",
+    )
+    .replace("\"txt2\"", "\"TXT2\"");
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.txt2", "a"),
+        ("src/_b.txt2", "b"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "a"
+    );
+    assert!(!text(&o).contains("render"), "{}", text(&o));
+}
