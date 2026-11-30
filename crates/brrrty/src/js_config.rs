@@ -635,6 +635,31 @@ fn add_filters(
                 }
                 continue;
             }
+            Some("collection") => {
+                if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn"))
+                {
+                    if name.is_empty()
+                        || name == "all"
+                        || (name.starts_with('[') && name.ends_with(']'))
+                    {
+                        config.problems.push(
+                            Problem::error(
+                                codes::CONFIG_INVALID,
+                                format!(
+                                    "addCollection(\"{name}\", ...): 11ty uses this name itself, or never reads it as a collection; pick another name"
+                                ),
+                            )
+                            .with_path(shown.to_path_buf()),
+                        );
+                    } else {
+                        config.collections.push(brrrty_core::ConfigCollection {
+                            name: name.clone(),
+                            run: js_collection(*h, &name, shown),
+                        });
+                    }
+                }
+                continue;
+            }
             Some("posthtmlRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     posthtml_runner = Some(*h);
@@ -806,6 +831,80 @@ fn add_filters(
     config
         .js_transforms
         .extend(transforms.into_iter().map(|(_, t)| t));
+}
+
+/// A collection a JS config added: the function runs in Node over the items
+/// of the pages added so far (see `addCollection` in the worker's config).
+fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_core::CollectionFn {
+    use brrrty_core::{CollectionError, codes};
+    use brrrty_js::functions::{Settle, This};
+    let (name, shown) = (name.to_string(), shown.to_path_buf());
+    #[allow(clippy::result_large_err)]
+    let run = move |input: &brrrty_core::CollectionInput| {
+        let failed = |why: String| {
+            CollectionError::Failed(
+                Problem::error(
+                    codes::CONFIG_ERROR,
+                    format!("collection `{name}` failed: {why}"),
+                )
+                .with_path(shown.clone())
+                .with_help("pages that read this collection were not written"),
+            )
+        };
+        // A page Brrrty can't date might belong in the result, and where it goes is unknowable.
+        if let Some(u) = input.undated.first() {
+            return Err(CollectionError::Undated(u.input_path.clone()));
+        }
+        let Some(caller) = brrrty_js::functions::installed() else {
+            return Err(failed("Node isn't running".to_string()));
+        };
+        let list = |it: Vec<Value>| Value::Array(std::sync::Arc::new(it));
+        let items = list(input.pages.iter().map(|p| p.item.clone()).collect());
+        let sorted = list(
+            input
+                .sorted
+                .iter()
+                .map(|&i| Value::Number(i as f64))
+                .collect(),
+        );
+        let tags = list(
+            input
+                .pages
+                .iter()
+                .map(|p| {
+                    list(
+                        p.tags
+                            .iter()
+                            .map(|t| Value::String(t.as_str().into()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        let unordered = input
+            .unordered
+            .as_ref()
+            .map_or(Value::Undefined, |w| Value::String(w.as_str().into()));
+        let this = Value::Undefined;
+        caller
+            .call(
+                h,
+                This::Value(&this),
+                &[items, sorted, tags, unordered],
+                Settle::Await,
+            )
+            .map_err(|why| {
+                let why = why
+                    .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
+                    .replace(
+                        "a function from JavaScript data threw",
+                        "the callback threw",
+                    )
+                    .replace("; 11ty stops the whole build here", "");
+                failed(why)
+            })
+    };
+    std::sync::Arc::new(run)
 }
 
 /// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with

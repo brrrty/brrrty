@@ -1056,7 +1056,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
-            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.addCollection(\"x\", () => []);\n};\n",
+            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.addLayoutAlias(\"x\", \"y.njk\");\n};\n",
         ),
         (
             "index.njk",
@@ -1069,7 +1069,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
     assert!(s.contains("eleventy.config.js"), "{s}");
     assert!(s.contains("filter shout"), "{s}");
     assert!(
-        s.contains("eleventyConfig.addCollection") && s.contains("eleventy.config.js:5"),
+        s.contains("eleventyConfig.addLayoutAlias") && s.contains("eleventy.config.js:5"),
         "{s}"
     );
     let json: serde_json::Value =
@@ -1095,7 +1095,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
             .any(|f| f["kind"] == "shortcode" && f["name"] == "hi")
     );
     let un = js["unsupported"].as_array().unwrap();
-    assert_eq!(un[0]["method"], "addCollection", "{json}");
+    assert_eq!(un[0]["method"], "addLayoutAlias", "{json}");
     assert_eq!(un[0]["file"], "eleventy.config.js", "{json}");
     assert_eq!(un[0]["line"], 5, "{json}");
 }
@@ -2480,4 +2480,113 @@ fn reading_template_content_of_returned_item_is_worded_for_the_template() {
         "{}",
         text(&o)
     );
+}
+
+/// `addCollection` in a JS config: the function gets 11ty's collection API
+/// over the pages added so far, and its result is `collections.<name>`.
+#[test]
+fn js_add_collection_runs_with_the_collection_api() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("newest", (api) => api.getFilteredByTag("post").reverse().slice(0, 2));
+  eleventyConfig.addCollection("both", (api) => api.getFilteredByTags("post", "pinned"));
+  eleventyConfig.addCollection("count", (api) => [api.getAll().length, api.getAllSorted().length]);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            (
+                "src/p1.md",
+                "---\ntags: post\ndate: 2020-01-01\ntitle: One\n---\none\n",
+            ),
+            (
+                "src/p2.md",
+                "---\ntags: [post, pinned]\ndate: 2021-01-01\ntitle: Two\n---\ntwo\n",
+            ),
+            (
+                "src/p3.md",
+                "---\ntags: post\ndate: 2022-01-01\ntitle: Three\n---\nthree\n",
+            ),
+            (
+                "src/a.njk",
+                "{% for p in collections.newest %}{{ p.data.title }},{% endfor %}|{% for p in collections.both %}{{ p.data.title }},{% endfor %}|{{ collections.count | join('/') }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "Three,Two,|Two,|4/4");
+}
+
+/// A JS `addCollection` that throws, or asks for what Brrrty can't give yet,
+/// stops the pages that read it with a named reason.
+#[test]
+fn js_add_collection_failures_are_named() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("boom", (api) => { throw new Error("no luck"); });
+  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.boom | length }}"),
+            ("src/b.njk", "{{ collections.globbed | length }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("collection `boom` failed") && out.contains("no luck"),
+        "{out}"
+    );
+    assert!(
+        out.contains("getFilteredByGlob is not supported by Brrrty yet"),
+        "{out}"
+    );
+}
+
+/// A refusal inside an `addCollection` callback names the user's callback in
+/// `eleventy.config.js` (not the worker's wrapper), is not a determinism
+/// failure, and the pages that don't read the collection are still written.
+#[test]
+fn js_add_collection_refusal_names_the_callback() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("x", (api) => api.getAll().map((i) => Object.keys(i.data.collections).length));
+  c.addCollection("mut", (api) => { api.getAll().forEach((i) => { i.data.m = 1; }); return []; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.x | dump }}"),
+            ("src/b.njk", "{{ collections.mut | dump }}"),
+            ("src/c.njk", "plain"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("eleventy.config.js"), "{out}");
+    assert!(!out.contains("brrrty-worker"), "{out}");
+    assert!(!out.contains("js-data-impure"), "{out}");
+    assert!(t.path().join("_site/c/index.html").exists(), "{out}");
 }

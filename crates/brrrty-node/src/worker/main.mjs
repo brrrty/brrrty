@@ -3161,6 +3161,8 @@ function fnPlace(fn) {
 const described = new WeakMap();
 
 function describeFn(fn) {
+  // A wrapper the config made names the function the user wrote.
+  if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
   let text = described.get(fn);
   if (text === undefined) {
     const name = fn && fn.name ? ` \`${toWellFormed(String(fn.name))}\`` : "";
