@@ -2533,7 +2533,7 @@ fn js_add_collection_failures_are_named() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("boom", (api) => { throw new Error("no luck"); });
-  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/*.md"));
+  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/{a,b}.md"));
   return { dir: { input: "src" } };
 };
 "#;
@@ -2554,7 +2554,7 @@ fn js_add_collection_failures_are_named() {
         "{out}"
     );
     assert!(
-        out.contains("getFilteredByGlob is not supported by Brrrty yet"),
+        out.contains("the glob `src/{a,b}.md`") && out.contains("doesn't support"),
         "{out}"
     );
 }
@@ -2586,6 +2586,51 @@ fn js_failed_collection_read_by_join_is_named() {
         "{out}"
     );
     assert!(!out.contains("TypeError"), "{out}");
+}
+
+/// `getFilteredByGlob` in a JS `addCollection`: globs are read from the
+/// project root, case-insensitively, a string or an array, in `getAllSorted`
+/// order (11ty 3.1.8, picomatch).
+#[test]
+fn js_add_collection_get_filtered_by_glob() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  const t = (items) => items.map((i) => i.data.title).join(",");
+  eleventyConfig.addCollection("probe", (api) => [
+    t(api.getFilteredByGlob("./src/posts/**/*.md")),
+    t(api.getFilteredByGlob("src/posts/*.md")),
+    t(api.getFilteredByGlob("posts/**/*.md")),
+    t(api.getFilteredByGlob("./SRC/Posts/*/*.MD")),
+    t(api.getFilteredByGlob(["src/extra.md", "./src/posts/2024/*.md"])),
+  ].map((s) => ({ data: { title: s } })));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            (
+                "src/posts/a.md",
+                "---\ndate: 2022-01-01\ntitle: A\n---\na\n",
+            ),
+            (
+                "src/posts/2024/b.md",
+                "---\ndate: 2020-01-01\ntitle: B\n---\nb\n",
+            ),
+            ("src/extra.md", "---\ndate: 2021-01-01\ntitle: X\n---\nx\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.probe %}[{{ p.data.title }}]{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let x = fs::read_to_string(t.path().join("_site/x/index.html")).unwrap();
+    assert!(x.starts_with("[B,A][A][][B][B,X]"), "{x}");
 }
 
 /// `getFilteredByGlobs` gets its own named error (not the wrong method's name).
