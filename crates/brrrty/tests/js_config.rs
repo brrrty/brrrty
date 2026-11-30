@@ -2312,3 +2312,83 @@ fn config_filter_returns_entries_holding_collection_items() {
         "<a href=\"/a/\">A/A//a//a/</a><a href=\"/b/\">B/B//b//b/</a>"
     );
 }
+
+/// The shape eleventy-navigation returns: copies of each item's
+/// `eleventyNavigation` data plus its `page.url`, nested by `parent`.
+#[test]
+fn config_filter_returns_navigation_entries() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  function find(nodes, key = "") {
+    const pages = [];
+    for (const entry of nodes) {
+      if (entry.data && entry.data.eleventyNavigation) {
+        const nav = entry.data.eleventyNavigation;
+        if ((!key && !nav.parent) || nav.parent === key) {
+          pages.push(Object.assign({}, nav, {
+            pluginType: "eleventy-navigation",
+            url: nav.url || entry.data.page.url,
+            title: nav.title || nav.key,
+          }, key ? { parentKey: key } : {}));
+        }
+      }
+    }
+    return pages.sort((a, b) => (a.order || 0) - (b.order || 0)).map((e) => {
+      if (e.key) e.children = find(nodes, e.key);
+      return e;
+    });
+  }
+  eleventyConfig.addFilter("nav", (all) => find(all));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/b.md", "---\neleventyNavigation:\n  key: Beta\n  parent: Alpha\n---\nb\n"),
+            ("src/a.md", "---\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/nav.njk",
+                "{% for e in collections.all | nav %}{{ e.title }}{{ e.url }}{% for c in e.children %}[{{ c.title }}{{ c.url }}{{ c.parentKey }}]{% endfor %}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
+    assert_eq!(a, "Alpha/a/[Beta/b/Alpha]");
+}
+
+/// eleventy-navigation's entries hold the item's whole `data` (`{ data, ...nav }`),
+/// including its `collections`, which a template may leave unread.
+#[test]
+fn config_filter_returns_entries_holding_item_data() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("nav", (all) => all
+    .filter((i) => i.data && i.data.eleventyNavigation)
+    .map((i) => Object.assign({ data: i.data }, i.data.eleventyNavigation, { url: i.data.page.url })));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ntitle: Aa\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/nav.njk",
+                "{% for e in collections.all | nav %}{{ e.key }}{{ e.url }}{{ e.data.title }}{{ e.data.page.url }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
+    assert_eq!(a, "Alpha/a/Aa/a/");
+}
