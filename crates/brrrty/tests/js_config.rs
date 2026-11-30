@@ -2448,3 +2448,36 @@ fn reading_collections_of_returned_item_data_is_refused() {
         text(&o)
     );
 }
+
+/// A template that reads `templateContent` of an item a config function
+/// returned is told the item's content isn't available to a function yet,
+/// not that a permalink or computed value read it.
+#[test]
+fn reading_template_content_of_returned_item_is_worded_for_the_template() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("first", (all) => ({ item: all[0] }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.md", "a\n"),
+            (
+                "src/nav.njk",
+                "{% set e = collections.all | first %}{{ e.item.templateContent | safe }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        !text(&o).contains("a permalink or computed value"),
+        "{}",
+        text(&o)
+    );
+}
