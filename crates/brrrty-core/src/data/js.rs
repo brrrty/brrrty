@@ -852,7 +852,12 @@ fn stack_help(e: &JsError, root: &Path) -> String {
         .stack
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with("at ") && !l.contains("node:") && !l.contains("[eval") && !l.contains("brrrty-worker-source.mjs"))
+        .filter(|l| {
+            l.starts_with("at ")
+                && !l.contains("node:")
+                && !l.contains("[eval")
+                && !l.contains("brrrty-worker-source.mjs")
+        })
         .take(5)
         .map(|l| l.replace(&url_prefix, "").replace(&prefix, ""))
         .collect();
@@ -1163,7 +1168,12 @@ pub(crate) fn thrown_problem(e: &JsError, shown: &Path, root: &Path) -> Problem 
         .stack
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with("at ") && !l.contains("node:") && !l.contains("[eval") && !l.contains("brrrty-worker-source.mjs"))
+        .filter(|l| {
+            l.starts_with("at ")
+                && !l.contains("node:")
+                && !l.contains("[eval")
+                && !l.contains("brrrty-worker-source.mjs")
+        })
         .take(5)
         .map(|l| l.replace(&url_prefix, "").replace(&prefix, ""))
         .collect();
