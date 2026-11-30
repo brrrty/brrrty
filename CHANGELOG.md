@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.46 - 2026-11-29
+
+- With `set_js_config("node")`, a Nunjucks async filter (`eleventyConfig.addNunjucksAsyncFilter(name, fn)`, or `addNunjucksFilter(name, fn, true)`) now gets a Node-style `callback(err, result)` as its last argument, as in 11ty, and the page gets `result`. A filter that also returns a promise still waits for its callback when it takes one. `callback(err)` stops the build naming the filter and the message. Before this, such a filter got no callback and the build stopped with `TypeError: callback is not a function` (`js-worker-failed`).
+
 ## 0.1.45 - 2026-11-29
 
 - A JS config that adds `@11ty/eleventy-plugin-syntaxhighlight` or an `@11ty/eleventy-plugin-rss` feed, together with the `brrrty.config.rhai` that `brrrty init` ported from it, loads again. The JS config's call replaces the ported Rhai one, so the options 11ty reads are the ones used. Before this, such a config was refused with `addPlugin(syntaxhighlight, ...) is called twice` or `Virtual template conflict`. Two identical feeds in the JS config are still refused with `Virtual template conflict`, as in 11ty.
