@@ -1,0 +1,60 @@
+name: Fixtures refresh
+
+# Build one fixture's expected output with real 11ty 3.1.8 (and its packages,
+# e.g. @11ty/eleventy-img) in Docker, the way `cargo xtask fixtures-refresh
+# --docker <name>` does on a laptop, and upload the result as an artifact.
+# Nothing is committed: download `fixture-<name>` and copy it into
+# tests/fixtures/<name>/.
+#
+# `lock: true` first resolves the fixture's site/package.json into a
+# site/package-lock.json (resolution only, no install scripts run), for a
+# fixture that has no lock file yet. The artifact then carries it too.
+
+on:
+  workflow_dispatch:
+    inputs:
+      fixture:
+        description: "Fixture name under tests/fixtures/"
+        required: true
+        type: string
+      lock:
+        description: "Resolve site/package-lock.json first"
+        required: false
+        default: false
+        type: boolean
+      ref:
+        description: "Branch or commit to take the fixture and xtask from"
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Resolve the lock file
+        if: ${{ inputs.lock }}
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+        run: |
+          case "$FIXTURE" in */*|.|..|"") echo "bad fixture name"; exit 1;; esac
+          cd "tests/fixtures/$FIXTURE/site"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Refresh with real 11ty
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+        run: cargo xtask fixtures-refresh --docker "$FIXTURE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fixture-${{ inputs.fixture }}
+          path: |
+            tests/fixtures/${{ inputs.fixture }}/expected
+            tests/fixtures/${{ inputs.fixture }}/site/package-lock.json
+          if-no-files-found: error
