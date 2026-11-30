@@ -867,6 +867,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .map(|&i| Value::Number(i as f64))
                 .collect(),
         );
+        let by_date = list(
+            input
+                .by_date
+                .iter()
+                .map(|&i| Value::Number(i as f64))
+                .collect(),
+        );
         let tags = list(
             input
                 .pages
@@ -890,7 +897,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .call(
                 h,
                 This::Value(&this),
-                &[items, sorted, tags, unordered],
+                &[items, sorted, tags, unordered, by_date],
                 Settle::Await,
             )
             .map_err(|why| {

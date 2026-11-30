@@ -332,7 +332,7 @@ function configRecorder() {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
     collectionNames.add(String(name));
-    const run = function (items, sorted, tags, unordered) {
+    const run = function (items, sorted, tags, unordered, byDate) {
       const pick = (isSorted, keep) => {
         if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
@@ -350,7 +350,8 @@ function configRecorder() {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
-          throw new Error("getSortedByDate is not supported by Brrrty yet in a JavaScript config's addCollection");
+          if (unordered) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
+          return byDate.map((i) => items[i]);
         },
       };
       return fn(api);

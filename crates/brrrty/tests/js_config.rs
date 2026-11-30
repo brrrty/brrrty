@@ -2559,8 +2559,7 @@ fn js_add_collection_failures_are_named() {
     );
 }
 
-/// `getFilteredByGlobs` and `getSortedByDate` get their own named errors
-/// (not the wrong method's name, not "is not a function").
+/// `getFilteredByGlobs` gets its own named error (not the wrong method's name).
 #[test]
 fn js_add_collection_unsupported_calls_name_themselves() {
     if !has_node() {
@@ -2568,7 +2567,6 @@ fn js_add_collection_unsupported_calls_name_themselves() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("globs", (api) => api.getFilteredByGlobs("src/*.md", "x/*.md"));
-  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
   return { dir: { input: "src" } };
 };
 "#;
@@ -2577,7 +2575,6 @@ fn js_add_collection_unsupported_calls_name_themselves() {
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
             ("src/a.njk", "{{ collections.globs | length }}"),
-            ("src/b.njk", "{{ collections.bydate | length }}"),
         ],
         &[],
     );
@@ -2587,10 +2584,37 @@ fn js_add_collection_unsupported_calls_name_themselves() {
         out.contains("getFilteredByGlobs is not supported by Brrrty yet"),
         "{out}"
     );
-    assert!(
-        out.contains("getSortedByDate is not supported by Brrrty yet"),
-        "{out}"
+}
+
+/// `getSortedByDate` sorts by date alone: pages with the same date stay in the
+/// order 11ty added them (unlike `getAllSorted`, which then sorts by input path).
+#[test]
+fn js_add_collection_get_sorted_by_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ndate: 2022-01-01\ntitle: A\n---\na\n"),
+            ("src/b.md", "---\ndate: 2020-01-01\ntitle: B\n---\nb\n"),
+            ("src/c.md", "---\ndate: 2021-01-01\ntitle: C\n---\nc\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.bydate %}{{ p.data.title }},{% endfor %}",
+            ),
+        ],
+        &[],
     );
+    assert!(o.status.success(), "{}", text(&o));
+    let x = fs::read_to_string(t.path().join("_site/x/index.html")).unwrap();
+    assert!(x.starts_with("B,C,A,"), "{x}");
 }
 
 /// A refusal inside an `addCollection` callback names the user's callback in
