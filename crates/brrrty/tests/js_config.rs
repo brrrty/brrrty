@@ -2232,8 +2232,14 @@ fn config_filter_walks_collections_all_item_data() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/b.md", "---\neleventyNavigation:\n  key: Beta\n---\nb\n"),
-            ("src/a.md", "---\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/b.md",
+                "---\neleventyNavigation:\n  key: Beta\n---\nb\n",
+            ),
+            (
+                "src/a.md",
+                "---\neleventyNavigation:\n  key: Alpha\n---\na\n",
+            ),
             ("src/c.md", "no nav\n"),
             ("src/nav.njk", "{{ collections.all | nav }}"),
         ],
@@ -2273,7 +2279,10 @@ fn config_filter_reads_more_collection_item_fields() {
     );
     assert!(o.status.success(), "{}", text(&o));
     let a = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
-    assert_eq!(a, "a|/a/|A|/a/|a|true|true|undefined|0;nav|/nav/||/nav/|nav|true|true|undefined|0");
+    assert_eq!(
+        a,
+        "a|/a/|A|/a/|a|true|true|undefined|0;nav|/nav/||/nav/|nav|true|true|undefined|0"
+    );
 }
 
 /// A config function returns what holds collection items (eleventy-navigation
@@ -2296,8 +2305,14 @@ fn config_filter_returns_entries_holding_collection_items() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/b.md", "---\ntitle: B\neleventyNavigation:\n  key: Beta\n---\nb\n"),
-            ("src/a.md", "---\ntitle: A\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/b.md",
+                "---\ntitle: B\neleventyNavigation:\n  key: Beta\n---\nb\n",
+            ),
+            (
+                "src/a.md",
+                "---\ntitle: A\neleventyNavigation:\n  key: Alpha\n---\na\n",
+            ),
             (
                 "src/nav.njk",
                 "{% for e in collections.all | entries %}<a href=\"{{ e.url }}\">{{ e.title }}/{{ e.data.title }}/{{ e.item.url }}/{{ e.data.page.url }}</a>{% endfor %}",
@@ -2309,7 +2324,7 @@ fn config_filter_returns_entries_holding_collection_items() {
     let a = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
     assert_eq!(
         a,
-        "<a href=\"/a/\">A/A//a//a/</a><a href=\"/b/\">B/B//b//b/</a>"
+        "<a href=\"/a/\">A/A//a///a/</a><a href=\"/b/\">B/B//b///b/</a>"
     );
 }
 
@@ -2348,8 +2363,14 @@ fn config_filter_returns_navigation_entries() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/b.md", "---\neleventyNavigation:\n  key: Beta\n  parent: Alpha\n---\nb\n"),
-            ("src/a.md", "---\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/b.md",
+                "---\neleventyNavigation:\n  key: Beta\n  parent: Alpha\n---\nb\n",
+            ),
+            (
+                "src/a.md",
+                "---\neleventyNavigation:\n  key: Alpha\n---\na\n",
+            ),
             (
                 "src/nav.njk",
                 "{% for e in collections.all | nav %}{{ e.title }}{{ e.url }}{% for c in e.children %}[{{ c.title }}{{ c.url }}{{ c.parentKey }}]{% endfor %}{% endfor %}",
@@ -2380,7 +2401,10 @@ fn config_filter_returns_entries_holding_item_data() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/a.md", "---\ntitle: Aa\neleventyNavigation:\n  key: Alpha\n---\na\n"),
+            (
+                "src/a.md",
+                "---\ntitle: Aa\neleventyNavigation:\n  key: Alpha\n---\na\n",
+            ),
             (
                 "src/nav.njk",
                 "{% for e in collections.all | nav %}{{ e.key }}{{ e.url }}{{ e.data.title }}{{ e.data.page.url }}{% endfor %}",
@@ -2391,4 +2415,36 @@ fn config_filter_returns_entries_holding_item_data() {
     assert!(o.status.success(), "{}", text(&o));
     let a = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
     assert_eq!(a, "Alpha/a/Aa/a/");
+}
+
+/// An entry that holds an item's `data` still refuses a template that reads
+/// the item's `collections`, rather than printing a wrong value.
+#[test]
+fn reading_collections_of_returned_item_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("firstData", (all) => ({ data: all[0].data }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.md", "a\n"),
+            (
+                "src/nav.njk",
+                "{% set e = collections.all | firstData %}{{ e.data.collections | length }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("`data.collections` of a collection item"),
+        "{}",
+        text(&o)
+    );
 }
