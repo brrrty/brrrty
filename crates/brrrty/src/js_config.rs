@@ -897,7 +897,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .call(
                 h,
                 This::Value(&this),
-                &[items, sorted, tags, unordered, by_date],
+                &[
+                    items,
+                    sorted,
+                    tags,
+                    unordered,
+                    by_date,
+                    Value::Bool(input.tied_dates),
+                ],
                 Settle::Await,
             )
             .map_err(|why| {

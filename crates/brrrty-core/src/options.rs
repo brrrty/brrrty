@@ -759,6 +759,9 @@ pub struct CollectionInput {
     /// Indexes into `pages` sorted by date alone, ties in the order the pages
     /// were added (`getSortedByDate`).
     pub by_date: Vec<usize>,
+    /// Two pages have the same date: `by_date` then depends on the order
+    /// they were added in.
+    pub tied_dates: bool,
     /// Pages 11ty has added that Brrrty can't place (no date it can read):
     /// a result that holds one can't be given.
     pub undated: Vec<UndatedPage>,

@@ -542,6 +542,11 @@ fn collection_input(
             order.sort_by_key(|i| added[*i].date_ms);
             order
         },
+        tied_dates: {
+            let mut dates: Vec<i64> = added.iter().map(|p| p.date_ms).collect();
+            dates.sort_unstable();
+            dates.windows(2).any(|w| w[0] == w[1])
+        },
         undated: undated.to_vec(),
         unordered: None,
     }
