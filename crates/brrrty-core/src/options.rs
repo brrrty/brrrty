@@ -248,6 +248,9 @@ pub struct ConfigOptions {
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
     pub js_config_file: Option<String>,
+    /// What names each function the JS config's first load made (see `function_signature`); a
+    /// rerun's load has to give the same.
+    pub js_config_functions: Vec<String>,
     /// Every function the JS config added, with its call count and time.
     pub js_functions: Vec<std::sync::Arc<JsFunctionStats>>,
     /// Methods the JS config called that Brrrty doesn't support yet.

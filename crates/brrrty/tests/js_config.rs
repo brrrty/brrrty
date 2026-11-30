@@ -1845,13 +1845,14 @@ module.exports = (c) => {
     let (_t, o) = build_with(
         &with_stub(&[
             ("eleventy.config.js", cfg),
-            ("index.njk", "{{ 'x' | a }}{{ 'x' | b }}"),
+            ("_data/d.js", "module.exports = { x: 1 };\n"),
+            ("index.njk", "{{ d.x }}{{ 'x' | a }}{{ 'x' | b }}"),
         ]),
         &["--no-order-check"],
     );
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(s.contains("different functions"), "{s}");
+    assert!(s.contains("different numbers"), "{s}");
 }
 
 /// `--output` and `--input` win over the config, and plugins read the winner from

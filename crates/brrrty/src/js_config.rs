@@ -129,6 +129,7 @@ pub fn apply(
     };
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
+    config.js_config_functions = function_signature(&loaded);
     add_filters(v, &shown, root, run_mode, config);
     let values = get(v, "values");
     let val = |k: &str| values.and_then(|x| get(x, k));
@@ -1090,4 +1091,36 @@ fn preprocess_run(
             })
         },
     )
+}
+
+/// For each function a config load made: its handle, its path, and the text properties of the
+/// object holding it (a filter's name, a shortcode's name). A second load of the same config
+/// has to give the same lines, or the handles pages call would name other functions.
+pub fn function_signature(d: &brrrty_js::runtime::Decoded) -> Vec<String> {
+    use brrrty_js::runtime::{PathPart, path_text};
+    fn at<'a>(v: &'a Value, path: &[PathPart]) -> Option<&'a Value> {
+        let mut cur = v;
+        for step in path {
+            cur = match (cur, step) {
+                (Value::Object(o), PathPart::Key(k)) => o.get(k)?,
+                (Value::Array(a), PathPart::Index(i)) => a.get(*i)?,
+                _ => return None,
+            };
+        }
+        Some(cur)
+    }
+    d.functions
+        .iter()
+        .map(|(path, h)| {
+            let mut line = format!("{} {}", h.0, path_text(path));
+            if let Some(Value::Object(o)) = path.split_last().and_then(|(_, up)| at(&d.value, up)) {
+                for (k, v) in o.iter() {
+                    if let Value::String(s) = v {
+                        line.push_str(&format!(" {k}={s}"));
+                    }
+                }
+            }
+            line
+        })
+        .collect()
 }
