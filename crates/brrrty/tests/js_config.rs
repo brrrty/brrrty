@@ -2559,6 +2559,40 @@ fn js_add_collection_failures_are_named() {
     );
 }
 
+/// `getFilteredByGlobs` and `getSortedByDate` get their own named errors
+/// (not the wrong method's name, not "is not a function").
+#[test]
+fn js_add_collection_unsupported_calls_name_themselves() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("globs", (api) => api.getFilteredByGlobs("src/*.md", "x/*.md"));
+  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.njk", "{{ collections.globs | length }}"),
+            ("src/b.njk", "{{ collections.bydate | length }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("getFilteredByGlobs is not supported by Brrrty yet"),
+        "{out}"
+    );
+    assert!(
+        out.contains("getSortedByDate is not supported by Brrrty yet"),
+        "{out}"
+    );
+}
+
 /// A refusal inside an `addCollection` callback names the user's callback in
 /// `eleventy.config.js` (not the worker's wrapper), is not a determinism
 /// failure, and the pages that don't read the collection are still written.
