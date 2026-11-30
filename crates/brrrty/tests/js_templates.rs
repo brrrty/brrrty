@@ -1454,18 +1454,12 @@ fn collection_item_filters_work_from_a_javascript_template() {
     }
     let t = site(&[
         ("brrrty.config.rhai", ON),
-        (
-            "src/a.md",
-            "---\ntags: post\ndate: 2024-01-01\n---\na\n",
-        ),
+        ("src/a.md", "---\ntags: post\ndate: 2024-01-01\n---\na\n"),
         (
             "src/b.11ty.js",
             "module.exports = { data: { tags: 'post', date: '2024-01-02' }, render(data) { const l = data.collections.post; const n = this.getNextCollectionItem(l); const p = this.getPreviousCollectionItem(l); return `[${p && p.url}|${n && n.url}|${this.getCollectionItemIndex(l)}]`; } };\n",
         ),
-        (
-            "src/c.md",
-            "---\ntags: post\ndate: 2024-01-03\n---\nc\n",
-        ),
+        ("src/c.md", "---\ntags: post\ndate: 2024-01-03\n---\nc\n"),
     ]);
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
