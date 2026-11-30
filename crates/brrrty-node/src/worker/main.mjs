@@ -3306,12 +3306,41 @@ function declaredNames(node, out) {
   }
 }
 
+// A dynamic `import()` compiled as if it lived in a file at the project root (what
+// node-retrieve-globals does for 11ty), so Node's own loader resolves bare names, `exports`,
+// `imports`, self-references, absolute paths and URL schemes exactly as 11ty sees them.
+let rootImporter = null;
+function importFromRoot(specifier) {
+  if (!rootImporter) {
+    const file = path.join(root, "__brrrty-front-matter.cjs");
+    const m = new nodeModule(file);
+    m.filename = file;
+    m.paths = nodeModule._nodeModulePaths(root);
+    m._compile("module.exports = (s) => import(s);", file);
+    rootImporter = m.exports;
+  }
+  return rootImporter(specifier);
+}
+
+// Runs the import and, when it fails, points the error at the import's own line in the block
+// (Node's loader errors carry no frame inside the function Brrrty wraps the block in).
+async function importAt(specifier, line) {
+  try {
+    return await importFromRoot(specifier);
+  } catch (e) {
+    if (e && typeof e === "object") e.stack = `${e.name}: ${e.message}\n    at <anonymous>:${line + 2}:1`;
+    throw e;
+  }
+}
+
 // Rewrites top-level `import`s as dynamic imports (as node-retrieve-globals does) so the block
 // can run as a function body. Line breaks inside an import stay, so lines keep their numbers.
 function importsAsDynamic(code, tree, names) {
   const spec = (src) => {
     const s = String(src.value);
-    return JSON.stringify(s.startsWith(".") ? pathToFileURL(path.resolve(root, s)).href : s);
+    return s.startsWith(".")
+      ? JSON.stringify(pathToFileURL(path.resolve(root, s)).href)
+      : JSON.stringify(s);
   };
   let out = "";
   let at = 0;
@@ -3320,7 +3349,7 @@ function importsAsDynamic(code, tree, names) {
     if (node.type !== "ImportDeclaration") continue;
     const lines = code.slice(node.start, node.end).split("\n").length - 1;
     const tmp = `__brrrtyImport${n++}`;
-    const parts = [`const ${tmp} = await import(${spec(node.source)});`];
+    const parts = [`const ${tmp} = await __brrrtyDynamicImport(${spec(node.source)}, ${code.slice(0, node.start).split("\n").length});`];
     for (const sp of node.specifiers) {
       names.push(sp.local.name);
       if (sp.type === "ImportDefaultSpecifier") parts.push(`const ${sp.local.name} = ${tmp}.default;`);
@@ -3384,8 +3413,8 @@ async function runFrontMatter(code, file, inputPath) {
   }
   const unique = [...new Set(names)];
   try {
-    const fn = new AsyncFunction("page", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
-    return await fn(page);
+    const fn = new AsyncFunction("page", "__brrrtyDynamicImport", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
+    return await fn(page, importAt);
   } catch (e) {
     throw placeFrontMatterError(e, file, 2);
   }
