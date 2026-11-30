@@ -15,14 +15,12 @@ readme = false
 brrrty-js = { path = "../brrrty-js", version = "0.1.47" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "alloc"] }
 indexmap = "2"
+tempfile = "3.27.0"
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "unbounded_depth"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
-
-[dev-dependencies]
-tempfile = "3.27.0"
 
 [[bench]]
 name = "hundred"

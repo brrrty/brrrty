@@ -65,7 +65,7 @@ function configPlace() {
   const lines = asWritten(String(new Error().stack)).split("\n").slice(1);
   for (const line of lines) {
     const m = /(?:\(|at )((?:file:\/\/)?\/[^()]*?):(\d+):\d+\)?$/.exec(line);
-    if (!m || m[1].endsWith("[eval1]")) continue;
+    if (!m || m[1].endsWith("[eval1]") || m[1].endsWith("brrrty-worker-source.mjs")) continue;
     const file = m[1].startsWith("file://") ? fileURLToPath(m[1]) : m[1];
     return `${relFile(file)}:${m[2]}`;
   }

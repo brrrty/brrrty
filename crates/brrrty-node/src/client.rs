@@ -24,7 +24,7 @@ use crate::find::NodeInfo;
 use crate::wire::{Added, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
-/// protocol. Passed with `--eval`; nothing is written to disk.
+/// protocol. Written to a temporary file Node runs.
 const WORKER_SOURCE: &str = concat!(
     include_str!("worker/encode.mjs"),
     "\n",
@@ -35,10 +35,13 @@ const WORKER_SOURCE: &str = concat!(
     include_str!("worker/main.mjs"),
 );
 
-/// The worker's source as Node is handed it: without its comment lines.
-/// Linux takes no single argument longer than 128 KiB (`MAX_ARG_STRLEN`),
-/// and the comments are a quarter of the file. Each one leaves its line
-/// behind, empty, so a line number in a stack trace is the file's.
+/// The file name of the worker's source. Stack frames in it are the
+/// worker's own, not the site's: `[eval` in older Node, this now.
+pub const SOURCE_FILE: &str = "brrrty-worker-source.mjs";
+
+/// The worker's source as Node is handed it: without its comment lines,
+/// which are a quarter of the file. Each one leaves its line behind,
+/// empty, so a line number in a stack trace is the file's.
 fn worker_source() -> std::borrow::Cow<'static, str> {
     #[cfg(test)]
     {
@@ -497,6 +500,8 @@ impl Pending for Ticket {
 /// A running worker. Dropping it closes Node's stdin, waits up to 2 s for
 /// it to exit, then kills it.
 pub struct Worker {
+    /// Holds the file Node runs; removed when the worker is dropped.
+    _source_dir: tempfile::TempDir,
     mux: Arc<Mux>,
     pid: u32,
     /// The replay check's answers, as the first run gave them, in order.
@@ -664,8 +669,19 @@ impl Worker {
             Some(loads) => loads.walk.clone(),
             None => walk_roots().starting(root),
         };
+        // Linux takes no single argument of 128 KiB or more, so Node reads
+        // the source from a file in a folder of its own, removed with the
+        // worker.
+        let cannot =
+            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
+        let source_dir = tempfile::Builder::new()
+            .prefix("brrrty-worker-")
+            .tempdir()
+            .map_err(cannot)?;
+        let source_file = source_dir.path().join(SOURCE_FILE);
+        std::fs::write(&source_file, worker_source().as_bytes()).map_err(cannot)?;
         let mut cmd = Command::new(&node.path);
-        cmd.args(["--input-type=module", "--eval", &worker_source()])
+        cmd.arg(&source_file)
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
@@ -681,8 +697,6 @@ impl Worker {
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
         }
-        let cannot =
-            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
         live(pid, true);
@@ -716,6 +730,7 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         Ok(Worker {
+            _source_dir: source_dir,
             mux,
             pid,
             answers_feed: None,
@@ -2709,17 +2724,11 @@ pub fn encode(v: &Value) -> Json {
 
 #[cfg(test)]
 mod source {
-    /// Linux refuses an argument of 128 KiB or more ("Argument list too
-    /// long"), on any machine, whatever else is on the command line.
-    /// macOS doesn't, so this is where a worker grown too long shows.
+    /// The comments are left out of what Node runs, each leaving its
+    /// line behind, so a line number in a stack trace is the file's.
     #[test]
-    fn the_worker_fits_in_one_argument_with_room_to_grow() {
+    fn the_worker_source_keeps_the_files_line_numbers() {
         let source = super::worker_source();
-        assert!(
-            source.len() < 127 * 1024 + 512,
-            "the worker's source is {} bytes without its comments",
-            source.len()
-        );
         // Line numbers are the file's.
         assert_eq!(source.lines().count(), super::WORKER_SOURCE.lines().count());
         assert!(!source.lines().any(|l| l.trim_start().starts_with("//")));
