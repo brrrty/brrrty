@@ -477,3 +477,39 @@ fn get_filter_returns_added_and_built_in_filters() {
     assert_eq!(get(data, "shout"), &s("HI"));
     assert_eq!(get(data, "none"), &Value::Bool(true));
 }
+
+/// The JS glob matcher of `getFilteredByGlob` (worker/config.mjs) must agree with the Rust
+/// one on every row of the picomatch table in `brrrty-config` (each row is what 11ty's
+/// picomatch gave).
+#[test]
+fn js_glob_matcher_agrees_with_the_picomatch_table() {
+    let Some(node) = node() else { return };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = fs::read_to_string(root.join("src/worker/config.mjs")).unwrap();
+    let start = src.find("function compileGlob(").expect("compileGlob");
+    let end = start + src[start..].find("\n}\n").expect("end of compileGlob") + 3;
+    let rows = fs::read_to_string(root.join("../brrrty-config/src/glob_rows.tsv")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        "{}\nconst fs = require('fs');\nlet bad = [];\nlet n = 0;\nfor (const line of fs.readFileSync(process.argv[2], 'utf8').split('\\n')) {{\n  if (!line) continue;\n  const [p, g, want] = line.split('\\t');\n  n++;\n  let got;\n  try {{ got = compileGlob(g)(p); }} catch (e) {{ got = 'threw: ' + e.message; }}\n  if (got !== (want === 'true')) bad.push(p + ' ' + g + ' -> ' + got);\n}}\nconsole.log(JSON.stringify({{ n, bad }}));\n",
+        &src[start..end]
+    );
+    let script_path = dir.path().join("glob.cjs");
+    fs::write(&script_path, script).unwrap();
+    let rows_path = dir.path().join("rows.tsv");
+    fs::write(&rows_path, &rows).unwrap();
+    let out = std::process::Command::new(&node.path)
+        .arg(&script_path)
+        .arg(&rows_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let want_rows = rows.lines().filter(|l| !l.is_empty()).count();
+    assert!(text.contains(&format!("\"n\":{want_rows}")), "{text}");
+    assert!(text.contains("\"bad\":[]"), "JS matcher disagrees: {text}");
+}
