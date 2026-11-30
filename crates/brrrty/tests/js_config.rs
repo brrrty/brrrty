@@ -2691,6 +2691,53 @@ fn js_add_collection_get_sorted_by_date() {
     assert!(x.starts_with("B,C,A,"), "{x}");
 }
 
+/// When 11ty's add order is unknown (a `.11ty.js` template), `getSortedByDate`
+/// still works if no two pages share a date, and refuses when two do.
+#[test]
+fn js_add_collection_get_sorted_by_date_unordered() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = "module.exports = { data: { permalink: \"t/\", date: \"2019-01-01\" }, render() { return \"t\"; } };\n";
+    let run = |second: &str| {
+        build_with(
+            &[
+                ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+                ("eleventy.config.js", config),
+                ("src/t.11ty.js", page),
+                ("src/a.md", "---\ndate: 2022-01-01\ntitle: A\n---\na\n"),
+                (
+                    "src/b.md",
+                    &format!("---\ndate: {second}\ntitle: B\n---\nb\n"),
+                ),
+                (
+                    "src/x.njk",
+                    "---\ndate: 2018-01-01\n---\n{% for p in collections.bydate %}{{ p.data.title }},{% endfor %}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let (t, o) = run("2020-01-01");
+    let x = fs::read_to_string(t.path().join("_site/x/index.html"));
+    assert!(
+        x.as_deref().is_ok_and(|x| x.contains("B,A,")),
+        "{x:?} {}",
+        text(&o)
+    );
+    let (_t, o) = run("2022-01-01");
+    let out = text(&o);
+    assert!(
+        out.contains("getSortedByDate() keeps pages with the same date"),
+        "{out}"
+    );
+}
+
 /// A refusal inside an `addCollection` callback names the user's callback in
 /// `eleventy.config.js` (not the worker's wrapper), is not a determinism
 /// failure, and the pages that don't read the collection are still written.
