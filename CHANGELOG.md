@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.52 - 2026-11-30
+
+- `---json` front matter is now parsed, as in 11ty 3. Invalid JSON stops the build with `front-matter-invalid` at its line. A front matter block whose opening line names a language now counts as front matter even with a space after the dashes (`--- js`) or with no closing `---`, which makes it run to the end of the file, as gray-matter does. Before this, `---json` was refused, and those two forms were written into the page as body text. `---js` is still refused.
+
 ## 0.1.51 - 2026-11-30
 
 - Front matter whose opening line names a language (`---js`, `---json`, anything but `---yaml`/`---yml`) is now refused with `front-matter-unsupported`, naming the file and the language, and doctor counts those pages as blocked. Before this, the block was written into the page as body text and the template saw none of its data, with no error. `---yaml` front matter is parsed as YAML, as in 11ty. Running `---js` and parsing `---json` are still to come.
