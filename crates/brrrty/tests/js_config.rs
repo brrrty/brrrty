@@ -2593,6 +2593,37 @@ fn js_add_collection_unsupported_calls_name_themselves() {
     );
 }
 
+/// `getSortedByDate` sorts by date alone: pages with the same date stay in the
+/// order 11ty added them (unlike `getAllSorted`, which then sorts by input path).
+#[test]
+fn js_add_collection_get_sorted_by_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ndate: 2022-01-01\ntitle: A\n---\na\n"),
+            ("src/b.md", "---\ndate: 2020-01-01\ntitle: B\n---\nb\n"),
+            ("src/c.md", "---\ndate: 2021-01-01\ntitle: C\n---\nc\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.bydate %}{{ p.data.title }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let x = fs::read_to_string(t.path().join("_site/x/index.html")).unwrap();
+    assert!(x.starts_with("B,C,A,"), "{x}");
+}
+
 /// A refusal inside an `addCollection` callback names the user's callback in
 /// `eleventy.config.js` (not the worker's wrapper), is not a determinism
 /// failure, and the pages that don't read the collection are still written.
