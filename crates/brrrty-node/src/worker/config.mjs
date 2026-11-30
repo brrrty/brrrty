@@ -485,12 +485,13 @@ function configRecorder() {
     };
   }
   // 11ty's userspace `directories` (ProjectDirectories): normalized `./x/` paths, read live.
-  // Precedence: defaults, the exported `config.dir`, the set-directory calls, the returned `dir`.
-  const dirSources = { exported: {}, returned: {} };
+  // Precedence: defaults, the exported `config.dir`, the set-directory calls, the returned `dir`,
+  // the command line.
+  const dirSources = { exported: {}, returned: {}, cli: {} };
   // Like 11ty's `setViaConfigObject`: an `undefined` key, or a falsy `input`, is skipped.
   const dirValue = (key) => {
     let out;
-    for (const src of [dirSources.exported, values.dir, dirSources.returned]) {
+    for (const src of [dirSources.exported, values.dir, dirSources.returned, dirSources.cli]) {
       const v = src?.[key];
       if (v !== undefined && (key !== "input" || v)) out = v;
     }
@@ -540,6 +541,10 @@ function configRecorder() {
   return {
     proxy,
     values,
+    // The command line's `--input` and `--output` win over every other source.
+    setCli(cli) {
+      dirSources.cli = cli || {};
+    },
     setDirSources(exported, returned) {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
@@ -627,7 +632,7 @@ function deepMerge(target, source) {
   return mergeItem(target, source);
 }
 
-async function loadConfig(file) {
+async function loadConfig(file, cli) {
   let fn;
   let exported;
   try {
@@ -646,6 +651,7 @@ async function loadConfig(file) {
   const rec = configRecorder();
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
+  rec.setCli(cli);
   let returned = await fn(rec.proxy);
   if (isPlain(exported)) {
     returned = deepMerge(returned || {}, exported);

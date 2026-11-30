@@ -1795,6 +1795,61 @@ module.exports = (c) => {
     assert_eq!(html, "<p>hi</p>\n[high][a][b][low]", "{s}");
 }
 
+/// A plugin that loads a native addon (eleventy-img does, through sharp) on its first call makes
+/// the worker ask for the build to run again. The new worker has to hold the config's functions
+/// too, with the numbers the pages' calls name them by.
+#[test]
+fn a_posthtml_plugin_still_runs_when_the_build_runs_again() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", () => (tree) => {
+    try { process.dlopen({ exports: {} }, "/nonexistent.node"); } catch (e) {}
+    tree[0] += "<!--ran-->";
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("index.md", "hi\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html, "<p>hi</p>\n<!--ran-->", "{s}");
+}
+
+/// `--output` and `--input` win over the config, and plugins read the winner from
+/// `eleventyConfig.directories` as they register (eleventy-img writes its files there).
+#[test]
+fn the_flags_set_the_directories_plugins_see() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addGlobalData("dirs", c.directories.input + "|" + c.directories.output);
+  return { dir: { input: "src", output: "out" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", cfg),
+        ("pages/index.njk", "{{ dirs }}"),
+    ]);
+    let o = run(
+        t.path(),
+        "build",
+        &["--input", "pages", "--output", "/tmp/brrrty-flag-out-test"],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let got = fs::read_to_string("/tmp/brrrty-flag-out-test/index.html").expect(&s);
+    let _ = fs::remove_dir_all("/tmp/brrrty-flag-out-test");
+    assert_eq!(got, "./pages/|/tmp/brrrty-flag-out-test/", "{s}");
+}
+
 /// A plugin that throws stops the build at the page, naming the plugin's file and line.
 #[test]
 fn a_posthtml_plugin_that_throws_is_reported_at_the_page() {

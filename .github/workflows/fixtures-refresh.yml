@@ -7,7 +7,8 @@ name: Fixtures refresh
 # tests/fixtures/<name>/.
 #
 # `lock: true` first resolves the fixture's site/package.json into a
-# site/package-lock.json (resolution only, no install scripts run), for a
+# site/package-lock.json (an install with scripts off: a lock made by
+# `--package-lock-only` marks fsevents as required, and `npm ci` then fails on Linux), for a
 # fixture that has no lock file yet. The artifact then carries it too.
 
 on:
@@ -46,7 +47,7 @@ jobs:
         run: |
           case "$FIXTURE" in */*|.|..|"") echo "bad fixture name"; exit 1;; esac
           cd "tests/fixtures/$FIXTURE/site"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm install --ignore-scripts --no-audit --no-fund
       - name: Refresh with real 11ty
         env:
           FIXTURE: ${{ inputs.fixture }}

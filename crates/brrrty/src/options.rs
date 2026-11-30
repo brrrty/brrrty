@@ -44,11 +44,27 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
         brrrty_node::RunMode::Build
     };
     let order_check = flags.order_check.or(config.order_check).unwrap_or(true);
+    let cli_dirs = (
+        flags
+            .input
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        flags
+            .output
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+    );
     if js_config == Some(JsData::Node) {
         match brrrty_node::find_node(std::env::var_os("BRRRTY_NODE").as_deref()) {
-            Ok(node) => {
-                crate::js_config::apply(root, &node, &mut config, &mut dir, run_mode, order_check)?
-            }
+            Ok(node) => crate::js_config::apply(
+                root,
+                &node,
+                &mut config,
+                &mut dir,
+                run_mode,
+                order_check,
+                cli_dirs.clone(),
+            )?,
             Err(missing) => {
                 return Err(vec![Problem::error(
                     brrrty_core::codes::CONFIG_ERROR,
@@ -77,7 +93,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
         root: root.to_path_buf(),
         passthrough: flags.passthrough.clone(),
         strict: flags.strict,
-        js: js_options(root, &config, flags.js_data, flags.order_check),
+        js: js_options(root, &config, flags.js_data, flags.order_check, cli_dirs),
         config,
         ..BuildOptions::default()
     })
@@ -90,6 +106,7 @@ fn js_options(
     config: &ConfigOptions,
     flag: Option<JsData>,
     order_check: Option<bool>,
+    cli_dirs: (Option<String>, Option<String>),
 ) -> JsOptions {
     let order_check = order_check.or(config.order_check).unwrap_or(true);
     let (mode, source) = match (flag, config.js_data) {
@@ -107,6 +124,7 @@ fn js_options(
     // With no say from the flag or the config, the Node that loaded the 11ty config runs the
     // build's JavaScript, data files included (11ty runs them too); an explicit `off` stays off.
     let started = config.js_started.clone();
+    let config_file = config.js_config_file.clone();
     let mut js = JsOptions {
         order_check,
         mode,
@@ -137,9 +155,26 @@ fn js_options(
                     RunMode::Build => brrrty_node::RunMode::Build,
                     RunMode::Serve => brrrty_node::RunMode::Serve,
                 };
-                brrrty_node::Worker::start_with(&info, &root, mode, order_check)
-                    .map(|w| Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
-                    .map_err(|e| e.to_string())
+                let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
+                    .map_err(|e| e.to_string())?;
+                // The build runs again (the worker asked for it): the config's functions are
+                // named by the numbers the first worker gave them, and loading the same config
+                // in a new worker gives the same ones.
+                if started.is_some()
+                    && let Some(file) = &config_file
+                {
+                    use brrrty_js::runtime::{JsResult, JsRuntime};
+                    w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+                    match JsRuntime::load_config(&mut w, &root.join(file)) {
+                        JsResult::Ok(_) => {}
+                        _ => {
+                            return Err(format!(
+                                "{file} did not load again for the second run of the build"
+                            ));
+                        }
+                    }
+                }
+                Ok(Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
             }));
         }
         Err(missing) => {

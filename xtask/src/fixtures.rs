@@ -233,9 +233,12 @@ pub fn refresh_docker(root: &Path, name: &str, images: &[String]) -> Result<bool
                 "npm",
                 "ci",
                 "--ignore-scripts",
+                // 11ty's file watcher needs fsevents, a macOS-only package that a lock made on
+                // another system can list without marking it optional: skip the platform check.
+                "--force",
                 "--no-audit",
                 "--no-fund",
-                "--silent",
+                "--loglevel=error",
             ])?;
         }
         let out = scratch.path().join(format!("out{i}"));
