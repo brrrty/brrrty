@@ -472,12 +472,16 @@ function mergeItem(target, source) {
   return source;
 }
 function deepMerge(target, source) {
-  // `Merge` also strips the prefix from the root target's own keys.
-  const root = {};
-  for (const key of Object.keys(target)) {
-    root[key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key] = target[key];
+  // `Merge` strips the prefix from the root target's own keys, only when the target is plain.
+  // A non-plain target (class instance, array) falls through `mergeItem` to the source.
+  if (isPlain(target)) {
+    const root = {};
+    for (const key in target) {
+      root[key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key] = target[key];
+    }
+    target = root;
   }
-  return mergeItem(root, source);
+  return mergeItem(target, source);
 }
 
 async function loadConfig(file) {
@@ -501,7 +505,7 @@ async function loadConfig(file) {
   rec.setDirSources(plainDir(exported), {});
   let returned = await fn(rec.proxy);
   if (isPlain(exported)) {
-    returned = deepMerge(returned && typeof returned === "object" ? returned : {}, exported);
+    returned = deepMerge(returned || {}, exported);
   }
   // 11ty's `processPlugins` runs after the config merged, with `userConfig.pathPrefix` set to
   // the merged value (default "/"); plugins such as HtmlBasePlugin read it.
