@@ -2612,8 +2612,14 @@ fn js_add_collection_get_filtered_by_glob() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/posts/a.md", "---\ndate: 2022-01-01\ntitle: A\n---\na\n"),
-            ("src/posts/2024/b.md", "---\ndate: 2020-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/posts/a.md",
+                "---\ndate: 2022-01-01\ntitle: A\n---\na\n",
+            ),
+            (
+                "src/posts/2024/b.md",
+                "---\ndate: 2020-01-01\ntitle: B\n---\nb\n",
+            ),
             ("src/extra.md", "---\ndate: 2021-01-01\ntitle: X\n---\nx\n"),
             (
                 "src/x.njk",

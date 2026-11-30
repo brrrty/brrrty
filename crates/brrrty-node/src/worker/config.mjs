@@ -104,6 +104,76 @@ function holdsFunction(v, seen = new Set()) {
   return Object.values(v).some((x) => holdsFunction(x, seen));
 }
 
+// The globs of `getFilteredByGlob`, as 11ty 3.1.8 matches them (picomatch 4, `dot` and `nocase`),
+// read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
+// folder name and literal ASCII text; anything else is refused rather than guessed.
+function compileGlob(glob) {
+  const refuse = (why) => {
+    throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\` and literal ASCII text in globs, read from the project root. It doesn't support anything else yet`);
+  };
+  if (glob === "." || glob === "..") refuse("names a folder, which matches no page");
+  if (glob.startsWith("/")) refuse("is absolute, which matches no page");
+  if (glob.startsWith("../")) refuse("starts with `../`, which matches no page");
+  const rest = glob.startsWith("./") ? glob.slice(2) : glob;
+  if (rest === "") refuse("matches no page");
+  let segments = [];
+  for (const part of rest.split("/")) {
+    if (part === "") refuse("has an empty folder name (`//`, or a `/` at the end)");
+    if (part === "." || part === "..") refuse("has a `.` or `..` folder name");
+    if (part === "**") {
+      segments.push("**");
+      continue;
+    }
+    if (part.includes("**")) refuse("has `**` inside a name, not as a whole folder name");
+    const tokens = [];
+    for (const c of part) {
+      if (c === "*") tokens.push("*");
+      else if (c === "?") tokens.push("?");
+      else if (/^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(c)) tokens.push(c.toLowerCase());
+      else if (c.charCodeAt(0) > 127) refuse("has a non-ASCII character, which picomatch matches its own way");
+      else refuse(`uses \`${c}\`, which Brrrty doesn't support`);
+    }
+    segments.push(tokens);
+  }
+  let run = 0;
+  while (run < segments.length && segments[segments.length - 1 - run] === "**") run++;
+  const before = segments.length - run;
+  if (run > 0 && before > 0 && Array.isArray(segments[before - 1]) && segments[before - 1].includes("*")) {
+    segments = segments.slice(0, before);
+    segments.push("**+");
+  }
+  // One name against its tokens, by UTF-16 unit; `?` is one unit, letters match in any ASCII case.
+  const nameMatches = (tokens, name) => {
+    let t = 0, n = 0, star = null;
+    const unit = (tok, u) => tok === "?" || (u < 128 && String.fromCharCode(u).toLowerCase() === tok);
+    while (n < name.length) {
+      if (t < tokens.length && tokens[t] !== "*" && unit(tokens[t], name.charCodeAt(n))) {
+        t++;
+        n++;
+      } else if (t < tokens.length && tokens[t] === "*") {
+        star = [t, n];
+        t++;
+      } else if (star) {
+        t = star[0] + 1;
+        n = star[1] + 1;
+        star = [star[0], star[1] + 1];
+      } else return false;
+    }
+    return tokens.slice(t).every((x) => x === "*");
+  };
+  const walk = (si, parts, pi) => {
+    if (si === segments.length) return pi === parts.length;
+    const seg = segments[si];
+    if (seg === "**") {
+      for (let skip = pi; skip <= parts.length; skip++) if (walk(si + 1, parts, skip)) return true;
+      return false;
+    }
+    if (seg === "**+") return pi < parts.length;
+    return pi < parts.length && nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
+  };
+  return (inputPath) => walk(0, String(inputPath).replace(/^\.\//, "").split("/"), 0);
+}
+
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
@@ -333,18 +403,22 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     const run = function (items, sorted, tags, unordered, byDate) {
-      const pick = (isSorted, keep) => {
+      const pick = (isSorted, keep, keepItem = () => true) => {
         if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
-        return order.filter((i) => keep(tags[i])).map((i) => items[i]);
+        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };
       const api = {
         getAll: () => pick(false, () => true),
         getAllSorted: () => pick(true, () => true),
         getFilteredByTag: (tag) => pick(true, (have) => !tag || have.includes(tag)),
         getFilteredByTags: (...want) => pick(true, (have) => want.every((t) => have.includes(t))),
-        getFilteredByGlob: () => {
-          throw new Error("getFilteredByGlob is not supported by Brrrty yet in a JavaScript config's addCollection");
+        getFilteredByGlob: (globs) => {
+          const list = (Array.isArray(globs) ? globs : [globs]).map((g) => {
+            if (typeof g !== "string") throw new Error(`getFilteredByGlob takes a glob or an array of globs, not a ${g === null ? "null" : typeof g}`);
+            return compileGlob(g);
+          });
+          return pick(true, () => true, (item) => list.some((g) => g(item.inputPath)));
         },
         getFilteredByGlobs: () => {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
