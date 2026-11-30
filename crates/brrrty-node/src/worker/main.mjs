@@ -2731,13 +2731,13 @@ async function loadTemplate(req) {
 // `compile(content, inputPath)` makes the render function (once), which the page's data goes
 // to. `undefined` from `compile` skips the page. `init` runs before the first compile.
 // The config a custom extension's `compile` and `init` see as `this.config`. 11ty gives the
-// resolved config; Brrrty models `directories`, and refuses to read the rest
+// resolved config; Brrrty models `directories`, `dir` and `pathPrefix`, and refuses to read the rest
 // rather than hand back `undefined` where 11ty has a value.
 function customThisConfig() {
   return new Proxy(customConfig, {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
-      if (key === "directories" || key === "ignores" || key === "htmlTransformer") return t[key];
+      if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
       throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
     },
   });
