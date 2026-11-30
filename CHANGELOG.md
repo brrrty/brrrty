@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.55 - 2026-11-30
+
+- A page that lists the names in `collections` (`collections | getKeys`, or `{% for c in collections %}`) now builds when the site's `.11tydata.js` files form one chain: a single file, or files that nest (a directory's file and one in a folder inside it, or a template's own file inside a directory that has one). The names come out in the same order as in 11ty 3.1.8. Before this, any `.11tydata.js` file made Brrrty refuse such a page. Two `.11tydata.js` files that cover different templates are still refused, because 11ty's order then changes from build to build. The error now names both files and says how to fix it.
+
 ## 0.1.54 - 2026-11-30
 
 - With `set_js_data("node")`, `import` in `---js` front matter now resolves the way 11ty does, using Node's own loader from the project root. Packages imported by name from the project's `node_modules` (`import { DateTime } from "luxon"`) now work, including `exports` (conditions, subpaths and patterns), `main`, CommonJS packages, `#imports` from the root `package.json`, self-reference by the project's own package name, absolute paths and `file:` URLs. A missing package now stops the build at the page's own file and the import's line. Before this, a by-name import failed with an error that named a temporary worker file.
