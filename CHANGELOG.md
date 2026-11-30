@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.50 - 2026-11-30
+
+- With `set_js_config("node")`, a filter or shortcode from the JS config can be handed the whole `collections` object, as in 11ty. Reading one collection, listing the names, and reading a name that isn't a collection (`undefined`, as in 11ty) all work. The same collection item is the same object on every call. A config that adds a collection with `addCollection` still refuses every page. Before this, such a call was refused with "passes the whole `collections` object to a function, which Brrrty doesn't do yet".
+- 11ty's `getCollectionItem`, `getPreviousCollectionItem`, `getNextCollectionItem` and `getCollectionItemIndex`, called from a JavaScript template as `this.getNextCollectionItem(collection)`, now run, as in 11ty 3.1.8. Before this, they were refused with "reads `template` of a collection item".
+
 ## 0.1.49 - 2026-11-29
 
 - 11ty's built-in `getCollectionItem`, `getPreviousCollectionItem`, `getNextCollectionItem` and `getCollectionItemIndex` filters now work in Liquid and Nunjucks, as in 11ty 3.1.8. The current page is the collection item with the same `inputPath` and the same `outputPath` or `url`, so paginated pages are told apart. A page passed as the argument is used instead. At either end of the collection, or for a page not in it, the result is `undefined`. Before this, pages using these filters were refused with `filter not found`. JavaScript templates that pass a collection to them are still refused.
