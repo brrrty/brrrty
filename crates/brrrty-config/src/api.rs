@@ -963,6 +963,16 @@ pub(crate) fn template_formats(what: &str, v: Dynamic) -> Result<Option<Vec<Stri
 
 /// Trim, lowercase and check template format names, as 11ty reads them.
 pub fn normalize_template_formats(what: &str, names: Vec<String>) -> Result<Vec<String>, String> {
+    normalize_template_formats_with(what, names, &[])
+}
+
+/// [`normalize_template_formats`], where `extra` are the custom extensions the config added
+/// (`addExtension`), which are formats too.
+pub fn normalize_template_formats_with(
+    what: &str,
+    names: Vec<String>,
+    extra: &[String],
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for n in names {
         // 11ty trims and lowercases the names.
@@ -976,7 +986,7 @@ pub fn normalize_template_formats(what: &str, names: Vec<String>) -> Result<Vec<
                 n.trim_start_matches('.')
             ));
         }
-        if !KNOWN_FORMATS.contains(&n.as_str()) {
+        if !KNOWN_FORMATS.contains(&n.as_str()) && !extra.contains(&n) {
             return Err(format!(
                 "{what}: `{n}` is not a template format Brrrty builds; it builds liquid, md, njk, html and 11ty.js"
             ));

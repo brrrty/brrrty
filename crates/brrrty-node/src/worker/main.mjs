@@ -2703,6 +2703,14 @@ function invalidTemplate(message) {
 // (`Object.assign({}, extraData)`).
 async function loadTemplate(req) {
   let made;
+  if (req.custom) {
+    const inst = customInstance(req.custom.ext, req.path, req.custom.content);
+    const root = {};
+    loadedRoots.set(root, req.path);
+    loadRecords.set(root, completeRecord(root, false));
+    templates.push({ inst, file: req.path, layout: false, pageSet: false });
+    return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+  }
   const early = preloaded.get(req.path);
   if (early) {
     preloaded.delete(req.path);
@@ -2717,6 +2725,50 @@ async function loadTemplate(req) {
   loadRecords.set(root, completeRecord(root, false));
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+}
+
+// A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
+// `compile(content, inputPath)` makes the render function (once), which the page's data goes
+// to. `undefined` from `compile` skips the page. `init` runs before the first compile.
+// The config a custom extension's `compile` and `init` see as `this.config`. 11ty gives the
+// resolved config; Brrrty models `directories`, `dir` and `pathPrefix`, and refuses to read the rest
+// rather than hand back `undefined` where 11ty has a value.
+function customThisConfig() {
+  return new Proxy(customConfig, {
+    get(t, key) {
+      if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
+      if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
+      throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
+    },
+  });
+}
+
+// One `init` per extension (11ty's `Custom._runningInit`), awaited by every file of it.
+const customInits = new Map();
+
+function customInstance(ext, inputPath, content) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  let compiled;
+  return {
+    async render(data) {
+      if (!compiled) {
+        if (typeof entry.init === "function") {
+          if (!customInits.has(entry)) {
+            customInits.set(entry, Promise.resolve(entry.init.call({ config: customThisConfig(), bench: { get: () => ({ before() {}, after() {} }) } })));
+          }
+          await customInits.get(entry);
+        }
+        const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer: undefined };
+        compiled = Promise.resolve(entry.compile.call(self, content, inputPath)).then((fn) => {
+          if (fn === undefined) return fn;
+          if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
+          return fn.bind({ defaultRenderer: undefined });
+        });
+      }
+      const fn = await compiled;
+      return fn === undefined ? fn : fn(data);
+    },
+  };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3439,7 +3491,9 @@ async function handle(req) {
         clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
         const before = clockFeed.length;
         try {
-          if (item.kind === "template") {
+          if (item.kind === "template" && customExtensions.has(path.extname(item.path).slice(1).toLowerCase())) {
+            // A custom template's file is not a module: its load makes it.
+          } else if (item.kind === "template") {
             try {
               preloaded.set(item.path, { made: await makeTemplate(item.path) });
             } catch (e) {

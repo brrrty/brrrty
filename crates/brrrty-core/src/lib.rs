@@ -47,12 +47,13 @@ pub use frontmatter::split_front_matter;
 pub use js::js_truthy;
 pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionPage, ConfigCollection,
-    ConfigFilter, ConfigOptions, DataFn, DataRequest, DataRunner, FileReads, FilterEngine,
-    FrontMatterExcerpt, JsBundle, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsData,
-    JsDataSource, JsFunctionStats, JsLiquidShortcode, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
-    JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownRules,
-    PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode, SERVE_STAGING_DIR,
-    StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
+    ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest, DataRunner, FileReads,
+    FilterEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter, JsConfigShortcode,
+    JsConfigTransform, JsData, JsDataSource, JsFunctionStats, JsLiquidShortcode, JsNode,
+    JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter,
+    JsUnsupported, LateProblems, MarkdownRules, PassthroughEntry, PosthtmlFn, PreprocessFn,
+    Preprocessed, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage,
+    UndatedPage,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use passthrough::copy_passthrough;

@@ -113,7 +113,10 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             })?
             .to_path_buf();
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
+        if opts.config.custom_extension(Path::new(&name)).is_some() {
+            // A custom extension (`addExtension`) runs in Node, as a JavaScript template does.
+            found.unsupported.push(rel);
+        } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
             found.plugin_only.push(rel);
         } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
             // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
