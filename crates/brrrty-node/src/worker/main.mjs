@@ -3066,10 +3066,12 @@ function refuse(why) {
 }
 
 function trapKey(o, k, why) {
+  const get = () => {
+    throw refuse(why);
+  };
+  trapGetters.add(get);
   Object.defineProperty(o, k, {
-    get() {
-      throw refuse(why);
-    },
+    get,
     set(v) {
       Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
     },

@@ -116,6 +116,12 @@ function pathTextRaw(path) {
 // the worker sets it.
 let unwrapHook = (v) => v;
 
+// The getters `trapKey` made, and the keys a trap of Brrrty's own may
+// stand for: a value that holds one crosses with that key `undefined`,
+// which Brrrty traps when a template reads it, as in a page of its own.
+const trapGetters = new WeakSet();
+const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
+
 // Set when an encoding read a getter or met a Proxy: the value may read
 // differently next time.
 let encodedLive = false;
@@ -214,7 +220,9 @@ function encodeValue(value, register) {
           item = { $x: "a key with a lone surrogate" };
         } else {
           const desc = ownDescriptor(v, key);
-          if (desc && desc.get) {
+          if (desc && desc.get && trapGetters.has(desc.get) && TRAP_KEYS.has(key)) {
+            item = { $u: 1 };
+          } else if (desc && desc.get) {
             encodedLive = true;
             // 11ty reads a getter as many times as it copies the data, so
             // one that changes between reads has no single value.
