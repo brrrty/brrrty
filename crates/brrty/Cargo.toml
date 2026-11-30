@@ -1,6 +1,6 @@
 [package]
 name = "brrty"
-version = "0.1.55"
+version = "0.1.56"
 description = "Did you mean brrrty? (three Rs, like \"go brrr\")"
 edition.workspace = true
 rust-version.workspace = true
