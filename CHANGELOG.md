@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.53 - 2026-11-30
+
+- With `set_js_data("node")`, `---js` front matter now runs, as in 11ty 3.1.8. Top-level `var`, `let`, `const`, `function` and `class` declarations become the page's data (destructuring and top-level `await` work), and a block that starts with `{` is read as one object literal. `page.inputPath` is available, as in 11ty. Top-level `import` works, and a relative specifier resolves from the project root, as in 11ty. `---javascript` is read too. Layouts can use `---js` front matter, and a layout named only inside a `---js` block is found. An error thrown in the block names the file and its own line. `export` is refused with a plain error. With JS data off, these pages are still refused, and the help now names the switch. Importing a package by name (`import { DateTime } from "luxon"`) doesn't resolve yet.
+
 ## 0.1.52 - 2026-11-30
 
 - `---json` front matter is now parsed, as in 11ty 3. Invalid JSON stops the build with `front-matter-invalid` at its line. A front matter block whose opening line names a language now counts as front matter even with a space after the dashes (`--- js`) or with no closing `---`, which makes it run to the end of the file, as gray-matter does. Before this, `---json` was refused, and those two forms were written into the page as body text. `---js` is still refused.
