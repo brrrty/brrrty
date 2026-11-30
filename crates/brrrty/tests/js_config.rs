@@ -1821,6 +1821,39 @@ fn a_posthtml_plugin_still_runs_when_the_build_runs_again() {
     assert_eq!(html, "<p>hi</p>\n<!--ran-->", "{s}");
 }
 
+/// The rerun trusts that loading the config again numbers its functions as the first load did.
+/// A config that registers them in another order the second time would have pages call the wrong
+/// function, so the build stops and says so.
+#[test]
+fn a_config_that_numbers_its_functions_differently_on_the_rerun_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"const fs = require("fs");
+module.exports = (c) => {
+  const seen = __dirname + "/.seen";
+  const second = fs.existsSync(seen);
+  fs.writeFileSync(seen, "1");
+  const fa = ["a", () => "A"], fb = ["b", () => "B"];
+  for (const [n, f] of second ? [fb, fa] : [fa, fb]) c.addFilter(n, f);
+  c.htmlTransformer.addPosthtmlPlugin("html", () => (tree) => {
+    try { process.dlopen({ exports: {} }, "/nonexistent.node"); } catch (e) {}
+  });
+  return {};
+};
+"#;
+    let (_t, o) = build_with(
+        &with_stub(&[
+            ("eleventy.config.js", cfg),
+            ("index.njk", "{{ 'x' | a }}{{ 'x' | b }}"),
+        ]),
+        &["--no-order-check"],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("different functions"), "{s}");
+}
+
 /// `--output` and `--input` win over the config, and plugins read the winner from
 /// `eleventyConfig.directories` as they register (eleventy-img writes its files there).
 #[test]
