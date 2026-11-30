@@ -1795,6 +1795,32 @@ module.exports = (c) => {
     assert_eq!(html, "<p>hi</p>\n[high][a][b][low]", "{s}");
 }
 
+/// A plugin that loads a native addon (eleventy-img does, through sharp) on its first call makes
+/// the worker ask for the build to run again. The new worker has to hold the config's functions
+/// too, with the numbers the pages' calls name them by.
+#[test]
+fn a_posthtml_plugin_still_runs_when_the_build_runs_again() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", () => (tree) => {
+    try { process.dlopen({ exports: {} }, "/nonexistent.node"); } catch (e) {}
+    tree[0] += "<!--ran-->";
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("index.md", "hi\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html, "<p>hi</p>\n<!--ran-->", "{s}");
+}
+
 /// A plugin that throws stops the build at the page, naming the plugin's file and line.
 #[test]
 fn a_posthtml_plugin_that_throws_is_reported_at_the_page() {
