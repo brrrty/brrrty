@@ -756,6 +756,9 @@ pub struct CollectionInput {
     pub pages: Vec<CollectionPage>,
     /// Indexes into `pages` sorted by date, then input path (`getAllSorted`).
     pub sorted: Vec<usize>,
+    /// Indexes into `pages` sorted by date alone, ties in the order the pages
+    /// were added (`getSortedByDate`).
+    pub by_date: Vec<usize>,
     /// Pages 11ty has added that Brrrty can't place (no date it can read):
     /// a result that holds one can't be given.
     pub undated: Vec<UndatedPage>,

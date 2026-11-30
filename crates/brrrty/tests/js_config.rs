@@ -2559,8 +2559,7 @@ fn js_add_collection_failures_are_named() {
     );
 }
 
-/// `getFilteredByGlobs` and `getSortedByDate` get their own named errors
-/// (not the wrong method's name, not "is not a function").
+/// `getFilteredByGlobs` gets its own named error (not the wrong method's name).
 #[test]
 fn js_add_collection_unsupported_calls_name_themselves() {
     if !has_node() {
@@ -2568,7 +2567,6 @@ fn js_add_collection_unsupported_calls_name_themselves() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("globs", (api) => api.getFilteredByGlobs("src/*.md", "x/*.md"));
-  eleventyConfig.addCollection("bydate", (api) => api.getSortedByDate());
   return { dir: { input: "src" } };
 };
 "#;
@@ -2577,7 +2575,6 @@ fn js_add_collection_unsupported_calls_name_themselves() {
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
             ("src/a.njk", "{{ collections.globs | length }}"),
-            ("src/b.njk", "{{ collections.bydate | length }}"),
         ],
         &[],
     );
@@ -2585,10 +2582,6 @@ fn js_add_collection_unsupported_calls_name_themselves() {
     assert!(!o.status.success(), "{out}");
     assert!(
         out.contains("getFilteredByGlobs is not supported by Brrrty yet"),
-        "{out}"
-    );
-    assert!(
-        out.contains("getSortedByDate is not supported by Brrrty yet"),
         "{out}"
     );
 }

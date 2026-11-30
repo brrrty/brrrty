@@ -537,6 +537,11 @@ fn collection_input(
             })
             .collect(),
         sorted: sorted.clone(),
+        by_date: {
+            let mut order: Vec<usize> = (0..added.len()).collect();
+            order.sort_by_key(|i| added[*i].date_ms);
+            order
+        },
         undated: undated.to_vec(),
         unordered: None,
     }
