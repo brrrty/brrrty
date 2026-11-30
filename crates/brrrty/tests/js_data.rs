@@ -2271,3 +2271,46 @@ fn js_front_matter_input_path_matches_pages_with_input_outside_the_root() {
     let got = fs::read_to_string(t.path().join("proj/_site/b/index.html")).unwrap();
     assert_eq!(got, "<p>../x/b.md / ../x/b.md</p>\n");
 }
+
+#[test]
+fn js_front_matter_bare_import_resolves_from_the_projects_node_modules() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "node_modules/fakepkg/package.json",
+            "{\"name\":\"fakepkg\",\"type\":\"module\",\"exports\":{\".\":{\"import\":\"./index.js\"},\"./sub\":\"./sub.js\"}}",
+        ),
+        ("node_modules/fakepkg/index.js", "export default \"pkg-ok\";\nexport const n = 2;\n"),
+        ("node_modules/fakepkg/sub.js", "export default \"sub-ok\";\n"),
+        (
+            "src/posts/a.md",
+            "---js\nimport v, { n } from \"fakepkg\";\nimport s from \"fakepkg/sub\";\nconst all = v + n + s;\n---\n{{ all }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap();
+    assert_eq!(got, "<p>pkg-ok2sub-ok</p>\n");
+}
+
+#[test]
+fn js_front_matter_missing_package_names_the_file_and_line() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/a.md",
+            "---js\nconst a = 1;\nimport v from \"nopkg-here\";\n---\nx\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a.md:3") && out.contains("nopkg-here"), "{out}");
+    assert!(!out.contains("brrrty-worker-source"), "{out}");
+}
