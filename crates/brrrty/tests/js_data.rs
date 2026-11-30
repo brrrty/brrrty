@@ -2283,8 +2283,14 @@ fn js_front_matter_bare_import_resolves_from_the_projects_node_modules() {
             "node_modules/fakepkg/package.json",
             "{\"name\":\"fakepkg\",\"type\":\"module\",\"exports\":{\".\":{\"import\":\"./index.js\"},\"./sub\":\"./sub.js\"}}",
         ),
-        ("node_modules/fakepkg/index.js", "export default \"pkg-ok\";\nexport const n = 2;\n"),
-        ("node_modules/fakepkg/sub.js", "export default \"sub-ok\";\n"),
+        (
+            "node_modules/fakepkg/index.js",
+            "export default \"pkg-ok\";\nexport const n = 2;\n",
+        ),
+        (
+            "node_modules/fakepkg/sub.js",
+            "export default \"sub-ok\";\n",
+        ),
         (
             "src/posts/a.md",
             "---js\nimport v, { n } from \"fakepkg\";\nimport s from \"fakepkg/sub\";\nconst all = v + n + s;\n---\n{{ all }}\n",
@@ -2311,6 +2317,9 @@ fn js_front_matter_missing_package_names_the_file_and_line() {
     let o = build(t.path(), &[], &[]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("a.md:3") && out.contains("nopkg-here"), "{out}");
+    assert!(
+        out.contains("a.md:3") && out.contains("nopkg-here"),
+        "{out}"
+    );
     assert!(!out.contains("brrrty-worker-source"), "{out}");
 }
