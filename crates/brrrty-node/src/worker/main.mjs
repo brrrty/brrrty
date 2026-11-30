@@ -3782,6 +3782,7 @@ async function handleRequest(line) {
       await settled();
       process.exit(0);
     }
+    if (globalThis.__opc) globalThis.__opc[req.op] = (globalThis.__opc[req.op] || 0) + 1;
     if (req.op === "def") {
       define(req);
       return;
@@ -3886,4 +3887,13 @@ async function handleRequest(line) {
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));
   });
   process.stdin.on("end", () => settled().then(() => process.exit(0)));
+}
+
+if (process.env.BRRRTY_MEMLOG) {
+  const opCounts = {};
+  globalThis.__opc = opCounts;
+  setInterval(() => {
+    const m = process.memoryUsage();
+    fs.appendFileSync(process.env.BRRRTY_MEMLOG, `W${process.pid} rss=${m.rss >> 20} heap=${m.heapUsed >> 20} ext=${m.external >> 20} ab=${m.arrayBuffers >> 20} objects=${objects.length} pageObjects=${pageObjects.size} pages=${pages.size} ops=${JSON.stringify(opCounts)}\n`);
+  }, 3000).unref();
 }
