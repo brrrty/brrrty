@@ -200,14 +200,42 @@ struct Templ {
     order: OrderTemplate,
     /// The layouts its data names, by the names they are named with.
     order_layouts: Vec<(String, OrderLayout)>,
-    /// A JavaScript data file applies to it.
-    js_data: bool,
+    /// The JavaScript data files that apply to it, as 11ty finds them
+    /// (relative to the input folder).
+    js_data: Vec<PathBuf>,
     /// A JavaScript data file that didn't run applies to it.
     js_data_unrun: bool,
     pages: Pages,
     /// Why Brrrty can't date its pages. It has none, and the collections it
     /// is in are refused.
     date_problem: Option<Problem>,
+}
+
+/// Two JavaScript data files that cover different templates, neither
+/// covering all the other's: 11ty adds each one's templates when its file
+/// has loaded, so the order of their templates changes from build to build.
+/// Files that nest (a directory's and one inside it, or a template's and its
+/// directory's) and one lone file load in the same order every time.
+fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
+    let mut sets: Vec<&Vec<PathBuf>> = Vec::new();
+    for t in templates {
+        if !t.js_data.is_empty() && !sets.contains(&&t.js_data) {
+            sets.push(&t.js_data);
+        }
+    }
+    let shown = |p: &PathBuf| slash_path(p);
+    for (i, a) in sets.iter().enumerate() {
+        for b in &sets[i + 1..] {
+            let a_in_b = a.iter().all(|f| b.contains(f));
+            let b_in_a = b.iter().all(|f| a.contains(f));
+            if !a_in_b && !b_in_a {
+                let first = a.iter().find(|f| !b.contains(f))?;
+                let second = b.iter().find(|f| !a.contains(f))?;
+                return Some((shown(first), shown(second)));
+            }
+        }
+    }
+    None
 }
 
 /// The pages of a template: made, or waiting for the collections they
@@ -1413,7 +1441,7 @@ fn load_page_inner(
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
-    let js_data = js_files().next().is_some();
+    let js_data: Vec<PathBuf> = js_files().cloned().collect();
     // One that didn't run may set `tags` or `date`: the collections can't
     // be known at all.
     let js_data_unrun = js_files().any(|f| !shared.dir_data.ran(f));
@@ -3216,7 +3244,7 @@ fn build_once(
         }
     }
     let order_inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
-    let js_data = templates.iter().filter(|t| t.js_data).count();
+    let js_data_clash = js_data_clash(&templates);
     let js_data_unrun = templates.iter().filter(|t| t.js_data_unrun).count();
     let js_pages = templates.iter().filter(|t| t.order.js).count();
     // 11ty adds a template whose data waits on `import()` (a JavaScript
@@ -3226,8 +3254,10 @@ fn build_once(
     // don't depend on it, and refuses the reads that do.
     let order_unknown: Option<String> = if js_pages > 0 {
         Some("whose order 11ty decides by file-read timing on this site: it adds a JavaScript template (.11ty.js) to its template map when the file has loaded".to_string())
-    } else if js_data > 0 {
-        Some("whose order 11ty decides by file-read timing on this site: it adds a template with a JavaScript data file (.11tydata.js) to its template map when that file has loaded".to_string())
+    } else if let Some((a, b)) = &js_data_clash {
+        Some(format!(
+            "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"
+        ))
     } else {
         None
     };

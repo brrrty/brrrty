@@ -720,7 +720,7 @@ fn a_thrown_non_error_is_reported_at_the_data_file() {
 }
 
 #[test]
-fn collections_with_local_javascript_data_build_and_their_order_is_refused() {
+fn collections_with_unrelated_javascript_data_files_build_and_their_order_is_refused() {
     if !has_node() {
         return;
     }
@@ -730,6 +730,14 @@ fn collections_with_local_javascript_data_build_and_their_order_is_refused() {
             "src/posts/posts.11tydata.js",
             "module.exports = { tags: \"post\" };",
         ),
+        // A second file that covers other templates: 11ty adds the two
+        // directories' templates in the order the files load, which changes
+        // from build to build.
+        (
+            "src/notes/notes.11tydata.js",
+            "module.exports = { tags: \"note\" };",
+        ),
+        ("src/notes/n.md", "---\ndate: 2024-01-03\n---\nn"),
         ("src/posts/a.md", "---\ndate: 2024-01-01\n---\na"),
         ("src/posts/b.md", "---\ndate: 2024-01-02\n---\nb"),
         (
@@ -745,6 +753,10 @@ fn collections_with_local_javascript_data_build_and_their_order_is_refused() {
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("by file-read timing"), "{out}");
+    assert!(
+        out.contains("posts.11tydata.js") && out.contains("notes.11tydata.js"),
+        "{out}"
+    );
     assert_eq!(
         written(&t, "list/index.html").as_deref(),
         Some("/posts/a//posts/b/")

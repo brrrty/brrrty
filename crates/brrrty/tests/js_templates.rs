@@ -510,6 +510,11 @@ fn local_javascript_data_that_ran_keeps_collections_readable() {
             "src/posts/posts.11tydata.js",
             "module.exports = () => ({ tags: ['post'] });\n",
         ),
+        (
+            "src/notes/notes.11tydata.js",
+            "module.exports = () => ({ tags: ['note'] });\n",
+        ),
+        ("src/notes/n.md", "---\ndate: 2024-01-03\n---\nn\n"),
         ("src/posts/a.md", "---\ndate: 2024-01-01\n---\na\n"),
         ("src/posts/b.md", "---\ndate: 2024-01-02\n---\nb\n"),
         (
@@ -525,7 +530,10 @@ fn local_javascript_data_that_ran_keeps_collections_readable() {
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert_eq!(read(t.path(), "list/index.html"), "/posts/a/;/posts/b/;");
-    assert!(out.contains("JavaScript data file (.11tydata.js)"), "{out}");
+    assert!(
+        out.contains("src/notes/notes.11tydata.js and src/posts/posts.11tydata.js"),
+        "{out}"
+    );
     assert!(!t.path().join("_site/keys/index.html").exists(), "{out}");
 }
 
