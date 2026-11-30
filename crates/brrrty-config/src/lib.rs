@@ -284,6 +284,7 @@ impl SiteConfig {
             js_bundles: Vec::new(),
             js_started: None,
             js_config_file: None,
+            js_config_functions: Vec::new(),
             js_functions: Vec::new(),
             js_unsupported: Vec::new(),
             order_check: self.order_check,

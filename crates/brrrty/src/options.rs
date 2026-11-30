@@ -125,6 +125,7 @@ fn js_options(
     // build's JavaScript, data files included (11ty runs them too); an explicit `off` stays off.
     let started = config.js_started.clone();
     let config_file = config.js_config_file.clone();
+    let config_functions = config.js_config_functions.clone();
     let mut js = JsOptions {
         order_check,
         mode,
@@ -166,7 +167,13 @@ fn js_options(
                     use brrrty_js::runtime::{JsResult, JsRuntime};
                     w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
                     match JsRuntime::load_config(&mut w, &root.join(file)) {
-                        JsResult::Ok(_) => {}
+                        JsResult::Ok(d) => {
+                            if crate::js_config::function_signature(&d) != config_functions {
+                                return Err(format!(
+                                    "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
+                                ));
+                            }
+                        }
                         _ => {
                             return Err(format!(
                                 "{file} did not load again for the second run of the build"
