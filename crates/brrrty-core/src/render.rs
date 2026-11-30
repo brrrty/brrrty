@@ -399,8 +399,20 @@ fn highlight_problem(
 impl Pipeline<'_> {
     /// The page's content without its layouts: what 11ty calls
     /// `templateContent`, and what a collection item's `content` holds.
-    pub fn content(&self, job: &Job<'_>) -> Result<Output, Problem> {
+    /// `content`, and when it fails, what the page read that nothing
+    /// defined before it did: a read of a collection Brrrty can't give is
+    /// the reason the page failed, not the error it caused.
+    pub fn content(&self, job: &Job<'_>) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
+        self.content_into(job, &mut undefined)
+            .map_err(|p| (p, undefined))
+    }
+
+    fn content_into(
+        &self,
+        job: &Job<'_>,
+        undefined: &mut BTreeSet<String>,
+    ) -> Result<Output, Problem> {
         let page = |lang: Lang, undefined: &mut BTreeSet<String>| -> Result<String, Problem> {
             // Without its delimiters, a body renders as written.
             if !has_tags(lang, job.body) {
@@ -432,20 +444,20 @@ impl Pipeline<'_> {
                 return match js_render(id, &data, job.first, &js_traps(job), job.shown)? {
                     Value::String(s) => Ok(Output {
                         html: s.to_string(),
-                        undefined,
+                        undefined: std::mem::take(undefined),
                         js: None,
                     }),
                     other => Ok(Output {
                         html: String::new(),
-                        undefined,
+                        undefined: std::mem::take(undefined),
                         js: Some(other),
                     }),
                 };
             }
             Engines::Raw => job.body.to_string(),
-            Engines::Template(lang) => page(lang, &mut undefined)?,
+            Engines::Template(lang) => page(lang, undefined)?,
             Engines::Markdown { pre: Some(lang) } => {
-                let source = page(lang, &mut undefined)?;
+                let source = page(lang, undefined)?;
                 // A line in the page is only known when the template
                 // language changed nothing.
                 let line = (source == job.body).then_some(job.body_line);
@@ -457,7 +469,7 @@ impl Pipeline<'_> {
         };
         Ok(Output {
             html,
-            undefined,
+            undefined: std::mem::take(undefined),
             js: None,
         })
     }
@@ -602,10 +614,10 @@ impl Pipeline<'_> {
         undefined: &mut BTreeSet<String>,
         job: &Job<'_>,
     ) -> Result<String, Problem> {
-        let r = self
-            .langs
-            .render(t, data)
-            .map_err(|e| self.problem(&e, job))?;
+        let r = self.langs.render(t, data).map_err(|e| {
+            undefined.extend(e.undefined().iter().cloned());
+            self.problem(&e, job)
+        })?;
         undefined.extend(r.undefined);
         Ok(r.output)
     }

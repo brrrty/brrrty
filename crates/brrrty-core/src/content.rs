@@ -225,7 +225,10 @@ impl Run<'_, '_> {
 
         let state = match (refused, result) {
             (Some(j), _) => State::Needs(j),
-            (None, Err(p)) => State::Failed(p),
+            (None, Err((p, undefined))) => match (self.check)(i, &undefined) {
+                Some(named) => State::Failed(named),
+                None => State::Failed(p),
+            },
             (
                 None,
                 Ok(Output {

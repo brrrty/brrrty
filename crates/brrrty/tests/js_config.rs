@@ -2559,6 +2559,35 @@ fn js_add_collection_failures_are_named() {
     );
 }
 
+/// A filter that errors on a failed collection (`join` on what is not an
+/// array) still gets the named "which failed" refusal, not its TypeError.
+#[test]
+fn js_failed_collection_read_by_join_is_named() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("boom", (api) => { throw new Error("no luck"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/a.njk", "{{ collections.boom | join }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("this page reads `collections.boom`, which failed"),
+        "{out}"
+    );
+    assert!(!out.contains("TypeError"), "{out}");
+}
+
 /// `getFilteredByGlobs` gets its own named error (not the wrong method's name).
 #[test]
 fn js_add_collection_unsupported_calls_name_themselves() {

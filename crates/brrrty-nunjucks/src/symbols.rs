@@ -244,6 +244,7 @@ pub fn symbols(source: &str) -> Result<Vec<String>, NunjucksError> {
                                 line: None,
                                 column: None,
                                 help: None,
+                                undefined: None,
                             });
                         }
                         _ => None,
