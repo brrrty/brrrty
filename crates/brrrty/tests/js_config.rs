@@ -2807,3 +2807,39 @@ fn js_add_collection_refusal_names_the_callback() {
     assert!(!out.contains("js-data-impure"), "{out}");
     assert!(t.path().join("_site/c/index.html").exists(), "{out}");
 }
+
+/// A collection item is one JS object across calls, as in 11ty: a filter
+/// that keys a cache on the item (a `WeakMap`, as plugins do) sees the same
+/// item again.
+#[test]
+fn js_collection_item_is_the_same_object_across_calls() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const seen = new WeakMap();
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("mark", (item) => {
+    if (seen.has(item)) return "again";
+    seen.set(item, true);
+    return "first";
+  });
+  eleventyConfig.addFilter("same", (a, b) => a === b);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\ndate: 2020-01-01\n---\none\n"),
+            (
+                "src/a.njk",
+                "{{ collections.post[0] | mark }},{{ collections.post[0] | mark }},{{ collections.post[0] | same(collections.post[0]) }},{{ collections.post[0] | same(collections.all[0]) }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "first,again,true,true");
+}
