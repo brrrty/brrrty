@@ -319,6 +319,41 @@ function configRecorder() {
     preprocessors++;
     functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
+  // `addCollection(name, callback)`: the callback runs once per build with 11ty's
+  // `TemplateCollection` API over the items Brrrty hands it (`items` in the order they
+  // were added, `sorted` indexes by date then input path, `tags` of each item). Only
+  // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
+  const collectionNames = new Set();
+  methods.addCollection = (name, fn) => {
+    if (typeof fn !== "function") {
+      throw new Error(`Unable to add collection "${name}": the callback must be a function (\`addCollection\`)`);
+    }
+    if (collectionNames.has(String(name))) {
+      throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
+    }
+    collectionNames.add(String(name));
+    const run = function (items, sorted, tags, unordered) {
+      const pick = (isSorted, keep) => {
+        if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        const order = isSorted ? sorted : items.map((_, i) => i);
+        return order.filter((i) => keep(tags[i])).map((i) => items[i]);
+      };
+      const api = {
+        getAll: () => pick(false, () => true),
+        getAllSorted: () => pick(true, () => true),
+        getFilteredByTag: (tag) => pick(true, (have) => !tag || have.includes(tag)),
+        getFilteredByTags: (...want) => pick(true, (have) => want.every((t) => have.includes(t))),
+        getFilteredByGlob: () => {
+          throw new Error("getFilteredByGlob is not supported by Brrrty yet in a JavaScript config's addCollection");
+        },
+        getFilteredByGlobs: () => {
+          throw new Error("getFilteredByGlob is not supported by Brrrty yet in a JavaScript config's addCollection");
+        },
+      };
+      return fn(api);
+    };
+    functions.push({ kind: "collection", name: String(name), fn: run });
+  };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
   // template; `compile(content, inputPath)` makes its render function. The extension is
   // recorded as `{ name, output }`; an option Brrrty does not model is noted, not ignored.

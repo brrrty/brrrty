@@ -1056,7 +1056,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
-            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.addCollection(\"x\", () => []);\n};\n",
+            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.addLayoutAlias(\"x\", \"y.njk\");\n};\n",
         ),
         (
             "index.njk",
@@ -1069,7 +1069,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
     assert!(s.contains("eleventy.config.js"), "{s}");
     assert!(s.contains("filter shout"), "{s}");
     assert!(
-        s.contains("eleventyConfig.addCollection") && s.contains("eleventy.config.js:5"),
+        s.contains("eleventyConfig.addLayoutAlias") && s.contains("eleventy.config.js:5"),
         "{s}"
     );
     let json: serde_json::Value =
@@ -1095,7 +1095,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
             .any(|f| f["kind"] == "shortcode" && f["name"] == "hi")
     );
     let un = js["unsupported"].as_array().unwrap();
-    assert_eq!(un[0]["method"], "addCollection", "{json}");
+    assert_eq!(un[0]["method"], "addLayoutAlias", "{json}");
     assert_eq!(un[0]["file"], "eleventy.config.js", "{json}");
     assert_eq!(un[0]["line"], 5, "{json}");
 }
@@ -2500,9 +2500,18 @@ fn js_add_collection_runs_with_the_collection_api() {
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/p1.md", "---\ntags: post\ndate: 2020-01-01\ntitle: One\n---\none\n"),
-            ("src/p2.md", "---\ntags: [post, pinned]\ndate: 2021-01-01\ntitle: Two\n---\ntwo\n"),
-            ("src/p3.md", "---\ntags: post\ndate: 2022-01-01\ntitle: Three\n---\nthree\n"),
+            (
+                "src/p1.md",
+                "---\ntags: post\ndate: 2020-01-01\ntitle: One\n---\none\n",
+            ),
+            (
+                "src/p2.md",
+                "---\ntags: [post, pinned]\ndate: 2021-01-01\ntitle: Two\n---\ntwo\n",
+            ),
+            (
+                "src/p3.md",
+                "---\ntags: post\ndate: 2022-01-01\ntitle: Three\n---\nthree\n",
+            ),
             (
                 "src/a.njk",
                 "{% for p in collections.newest %}{{ p.data.title }},{% endfor %}|{% for p in collections.both %}{{ p.data.title }},{% endfor %}|{{ collections.count | join('/') }}",
@@ -2512,5 +2521,40 @@ fn js_add_collection_runs_with_the_collection_api() {
     );
     assert!(o.status.success(), "{}", text(&o));
     let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
-    assert_eq!(a, "Three,Two,|Two,|3/3");
+    assert_eq!(a, "Three,Two,|Two,|4/4");
+}
+
+/// A JS `addCollection` that throws, or asks for what Brrrty can't give yet,
+/// stops the pages that read it with a named reason.
+#[test]
+fn js_add_collection_failures_are_named() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("boom", (api) => { throw new Error("no luck"); });
+  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.boom | length }}"),
+            ("src/b.njk", "{{ collections.globbed | length }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("collection `boom` failed") && out.contains("no luck"),
+        "{out}"
+    );
+    assert!(
+        out.contains("getFilteredByGlob is not supported by Brrrty yet"),
+        "{out}"
+    );
 }
