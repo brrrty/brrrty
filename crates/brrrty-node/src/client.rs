@@ -39,7 +39,26 @@ const WORKER_SOURCE: &str = concat!(
 /// Linux takes no single argument longer than 128 KiB (`MAX_ARG_STRLEN`),
 /// and the comments are a quarter of the file. Each one leaves its line
 /// behind, empty, so a line number in a stack trace is the file's.
-fn worker_source() -> &'static str {
+fn worker_source() -> std::borrow::Cow<'static, str> {
+    #[cfg(test)]
+    {
+        let pad = tests_pad::PAD.with(|p| p.get());
+        if pad > 0 {
+            return format!("{}\n//{}\n", base_source(), "x".repeat(pad)).into();
+        }
+    }
+    std::borrow::Cow::Borrowed(base_source())
+}
+
+#[cfg(test)]
+mod tests_pad {
+    thread_local! {
+        /// Extra comment bytes a test adds to the worker's source.
+        pub(super) static PAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+}
+
+fn base_source() -> &'static str {
     static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let mut out = String::with_capacity(WORKER_SOURCE.len());
         for line in WORKER_SOURCE.split('\n') {
@@ -646,7 +665,7 @@ impl Worker {
             None => walk_roots().starting(root),
         };
         let mut cmd = Command::new(&node.path);
-        cmd.args(["--input-type=module", "--eval", worker_source()])
+        cmd.args(["--input-type=module", "--eval", &worker_source()])
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
@@ -2704,6 +2723,31 @@ mod source {
         // Line numbers are the file's.
         assert_eq!(source.lines().count(), super::WORKER_SOURCE.lines().count());
         assert!(!source.lines().any(|l| l.trim_start().starts_with("//")));
+    }
+}
+
+#[cfg(test)]
+mod source_size {
+    use super::*;
+
+    /// A worker whose source is past 128 KiB starts: Linux refuses one
+    /// command-line argument that long, so the source goes by file.
+    #[test]
+    fn a_worker_larger_than_one_argument_starts() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        tests_pad::PAD.with(|p| p.set(200 * 1024));
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("h.js");
+        std::fs::write(&file, "module.exports = { a() { return 'ok'; } };").unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        assert!(matches!(w.load(&file, true), JsResult::Ok(_)));
     }
 }
 
