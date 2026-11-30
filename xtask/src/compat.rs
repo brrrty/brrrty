@@ -7,7 +7,9 @@ use std::process::Command;
 use brrrty_compat::{AllowList, Counts, compare_dirs};
 use sha2::{Digest, Sha256};
 
-use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, SHIM, pin_env, shim_path};
+use crate::clock::{
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, SHIM, brrrty_build, pin_env, shim_path,
+};
 use crate::settings::SiteSettings;
 
 struct SiteRun {
@@ -258,11 +260,8 @@ fn run_site(
     }
     // A panicking brrrty may create nothing; the comparison still needs a folder.
     fs::create_dir_all(&actual).map_err(|e| format!("cannot create {}: {e}", actual.display()))?;
-    let mut cmd = Command::new(root.join("target").join("release").join("brrrty"));
-    pin_env(&mut cmd);
-    cmd.args(["build", "--output"])
-        .arg(&actual)
-        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string());
+    let mut cmd = brrrty_build(&root.join("target").join("release").join("brrrty"), root);
+    cmd.args(["build", "--output"]).arg(&actual);
     cmd.args(brrrty_folder_args(&settings, has_brrrty_config(&site_dir)));
     let status = cmd
         .current_dir(&site_dir)

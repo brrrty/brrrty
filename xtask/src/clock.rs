@@ -33,7 +33,9 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 /// the preloaded shim freezes its clock the way 11ty's is.
 pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(brrrty);
-    pin_env(&mut c).env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string());
+    pin_env(&mut c)
+        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+        .env("NODE_OPTIONS", node_options(root));
     c
 }
 

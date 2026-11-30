@@ -40,7 +40,7 @@ use brrrty_compat::{AllowList, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, pin_env, shim_path};
+use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build, pin_env, shim_path};
 
 /// Label on every container and volume the harness makes, for cleanup.
 const LABEL: &str = "brrrty-corpus=1";
@@ -1161,11 +1161,9 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let actual = d.outs.join("_brrrty");
     let _ = fs::remove_dir_all(&actual);
     let _ = fs::create_dir_all(&actual);
-    let mut c = Command::new(&ctx.brrrty);
-    pin_env(&mut c)
-        .args(["build", "--quiet", "--output"])
+    let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+    c.args(["build", "--quiet", "--output"])
         .arg(&actual)
-        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
         .current_dir(&host);
     let step = run(&mut c, left(deadline), None, &d.logs.join("build.log"));
     let built = step.ok;
@@ -1241,11 +1239,9 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = Command::new(&ctx.brrrty);
-        pin_env(&mut c)
-            .args(["build", "--quiet", "--output"])
+        let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+        c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
-            .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
             .current_dir(&host);
         let step = run(
             &mut c,
