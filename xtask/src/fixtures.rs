@@ -235,7 +235,7 @@ pub fn refresh_docker(root: &Path, name: &str, images: &[String]) -> Result<bool
                 "--ignore-scripts",
                 "--no-audit",
                 "--no-fund",
-                "--silent",
+                "--loglevel=error",
             ])?;
         }
         let out = scratch.path().join(format!("out{i}"));

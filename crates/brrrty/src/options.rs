@@ -107,6 +107,7 @@ fn js_options(
     // With no say from the flag or the config, the Node that loaded the 11ty config runs the
     // build's JavaScript, data files included (11ty runs them too); an explicit `off` stays off.
     let started = config.js_started.clone();
+    let config_file = config.js_config_file.clone();
     let mut js = JsOptions {
         order_check,
         mode,
@@ -137,9 +138,25 @@ fn js_options(
                     RunMode::Build => brrrty_node::RunMode::Build,
                     RunMode::Serve => brrrty_node::RunMode::Serve,
                 };
-                brrrty_node::Worker::start_with(&info, &root, mode, order_check)
-                    .map(|w| Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
-                    .map_err(|e| e.to_string())
+                let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
+                    .map_err(|e| e.to_string())?;
+                // The build runs again (the worker asked for it): the config's functions are
+                // named by the numbers the first worker gave them, and loading the same config
+                // in a new worker gives the same ones.
+                if started.is_some()
+                    && let Some(file) = &config_file
+                {
+                    use brrrty_js::runtime::{JsResult, JsRuntime};
+                    match JsRuntime::load_config(&mut w, &root.join(file)) {
+                        JsResult::Ok(_) => {}
+                        _ => {
+                            return Err(format!(
+                                "{file} did not load again for the second run of the build"
+                            ));
+                        }
+                    }
+                }
+                Ok(Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
             }));
         }
         Err(missing) => {
