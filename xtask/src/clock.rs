@@ -28,6 +28,17 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
     cmd.env("TZ", COMPAT_TZ).env("LC_ALL", COMPAT_LOCALE)
 }
 
+/// The command for a Brrrty build on the host: the zone, locale and clock
+/// pinned. The Node worker that runs config JS inherits `NODE_OPTIONS`, so
+/// the preloaded shim freezes its clock the way 11ty's is.
+pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(brrrty);
+    pin_env(&mut c)
+        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+        .env("NODE_OPTIONS", node_options(root));
+    c
+}
+
 /// The preload script's path in the repo.
 pub fn shim_path(root: &Path) -> PathBuf {
     root.join("xtask").join("src").join("freeze-time.cjs")
@@ -49,6 +60,16 @@ mod tests {
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("TZ".as_ref(), Some(COMPAT_TZ.as_ref()))));
         assert!(envs.contains(&("LC_ALL".as_ref(), Some(COMPAT_LOCALE.as_ref()))));
+    }
+
+    #[test]
+    fn brrrty_builds_freeze_the_node_workers_clock() {
+        let root = Path::new("/repo");
+        let cmd = brrrty_build(Path::new("brrrty"), root);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        let opts = node_options(root);
+        assert!(envs.contains(&("NODE_OPTIONS".as_ref(), Some(opts.as_ref()))));
+        assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
     }
 
     #[test]
