@@ -3321,7 +3321,7 @@ async function handle(req) {
       return { okText: text, ...fixed };
     }
     case "configLoad": {
-      const reply = await loadConfig(req.path);
+      const reply = await loadConfig(req.path, req.cli);
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(reply, register)) };
     }

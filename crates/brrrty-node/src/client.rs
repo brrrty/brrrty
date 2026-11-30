@@ -551,6 +551,8 @@ pub struct Worker {
     calls_begun: bool,
     /// How many function handles the data files' values made.
     load_handles: u64,
+    /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
+    cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers, started as soon as there is
     /// something for them to check.
     replays: Option<[crate::replay::Handle; 2]>,
@@ -642,6 +644,12 @@ impl Worker {
         replay: Option<&crate::replay::Loads>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true)
+    }
+
+    /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
+    /// command line wins over the config for it.
+    pub fn set_cli_dirs(&mut self, input: Option<String>, output: Option<String>) {
+        self.cli_dirs = (input, output);
     }
 
     /// [`Worker::start`], with or without the replay check: without it
@@ -758,6 +766,7 @@ impl Worker {
             dropped: false,
             calls_begun: false,
             load_handles: 0,
+            cli_dirs: (None, None),
             replays: None,
             order_check,
             slowest: Duration::ZERO,
@@ -1898,9 +1907,24 @@ impl JsRuntime for Worker {
 
     fn load_config(&mut self, file: &Path) -> JsResult<Decoded> {
         let what = self.shown(file);
+        let cli = self.cli_dirs.clone();
         let text = op_text("configLoad", |t| {
             t.push_str(",\"path\":");
             crate::wire::string(t, &file.to_string_lossy());
+            t.push_str(",\"cli\":{");
+            let mut first = true;
+            for (key, v) in [("input", &cli.0), ("output", &cli.1)] {
+                if let Some(v) = v {
+                    if !first {
+                        t.push(',');
+                    }
+                    first = false;
+                    crate::wire::string(t, key);
+                    t.push(':');
+                    crate::wire::string(t, v);
+                }
+            }
+            t.push('}');
         });
         self.earlier = None;
         self.request(

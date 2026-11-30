@@ -70,6 +70,7 @@ pub fn apply(
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
     order_check: bool,
+    cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
     let Some(file) = CONFIG_FILES
         .iter()
@@ -97,6 +98,7 @@ pub fn apply(
                 None,
             )]
         })?;
+    worker.set_cli_dirs(cli_dirs.0, cli_dirs.1);
     let loaded = match worker.load_config(&file) {
         JsResult::Ok(d) => d,
         JsResult::Thrown(e) => {
