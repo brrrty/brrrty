@@ -23,19 +23,39 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
         return Ok((Data::new(), source));
     };
     let mut yaml_opener = is_delimiter(first);
+    let mut json_opener = false;
     if !yaml_opener && let Some(lang) = language_opener(first) {
         if lang.eq_ignore_ascii_case("yaml") || lang.eq_ignore_ascii_case("yml") {
             yaml_opener = true;
-        } else if rest.lines().any(|l| is_delimiter(l.trim_end_matches('\r'))) {
-            // gray-matter reads these (`---js`, `---json`); 11ty 3 does too. Writing the
-            // block as page text would be a silent mismatch.
+        } else if lang.eq_ignore_ascii_case("json") {
+            json_opener = true;
+        } else {
+            // gray-matter reads these (`---js`); 11ty 3 does too, and an unclosed block runs
+            // to the end of the file. Writing the block as page text would be a silent
+            // mismatch.
             return Err(Problem::error(
                 codes::FRONT_MATTER_UNSUPPORTED,
-                format!("front matter in `{lang}` (opening line `---{lang}`) is not supported yet"),
+                format!("front matter in `{lang}` (opening line `{first}`) is not supported yet"),
             )
             .at(1, 1)
             .with_help("write the front matter as YAML, between plain `---` lines"));
         }
+    }
+    if json_opener {
+        let mut offset = 0;
+        let mut remaining = rest;
+        let (json, body) = loop {
+            match next_line(remaining) {
+                Some((line, after)) if is_delimiter(line) => break (&rest[..offset], after),
+                Some((_, after)) => {
+                    offset += remaining.len() - after.len();
+                    remaining = after;
+                }
+                // Unclosed: front matter to the end of the file.
+                None => break (rest, ""),
+            }
+        };
+        return Ok((parse_json(json)?, body));
     }
     if !yaml_opener {
         return Ok((Data::new(), source));
@@ -99,7 +119,7 @@ fn next_line(text: &str) -> Option<(&str, &str)> {
 
 /// The language named on an opening line such as `---js`.
 fn language_opener(line: &str) -> Option<&str> {
-    let lang = line.strip_prefix("---")?.trim_end();
+    let lang = line.strip_prefix("---")?.trim();
     let mut chars = lang.chars();
     (chars.next()?.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .then_some(lang)
@@ -108,6 +128,30 @@ fn language_opener(line: &str) -> Option<&str> {
 fn is_delimiter(line: &str) -> bool {
     line.strip_prefix("---")
         .is_some_and(|tail| tail.chars().all(char::is_whitespace))
+}
+
+/// Parses `---json` front matter. Like a JSON data file, a blank block is `{}`; a list or a
+/// scalar is not data.
+fn parse_json(text: &str) -> Result<Data, Problem> {
+    if text.trim().is_empty() {
+        return Ok(Data::new());
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) => match Value::from_json(&v) {
+            Value::Object(map) => Ok(Arc::unwrap_or_clone(map)),
+            _ => Ok(Data::new()),
+        },
+        Err(e) => Err(Problem::error(
+            codes::FRONT_MATTER_INVALID,
+            format!(
+                "invalid JSON front matter: {}",
+                e.to_string()
+                    .rsplit_once(" at line ")
+                    .map_or_else(|| e.to_string(), |(m, _)| m.to_string())
+            ),
+        )
+        .at(e.line() + 1, e.column().max(1))),
+    }
 }
 
 /// Parses front matter YAML as js-yaml does (see [`crate::yaml`]), so scalars such as
@@ -374,11 +418,11 @@ mod tests {
         assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
         assert_eq!(p.line, Some(1));
         assert!(p.message.contains("`js`"), "{}", p.message);
-        let p = split_front_matter("---json\n{}\n---\nx").unwrap_err();
+        let p = split_front_matter("---toml\na = 1\n---\nx").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
         // Not front matter: no closing line, or not a language name.
         assert!(
-            split_front_matter("---js\nno close\n")
+            split_front_matter("---js-x y\nno close\n")
                 .unwrap()
                 .0
                 .is_empty()
@@ -389,6 +433,33 @@ mod tests {
         );
         // yaml is parsed.
         let (m, body) = split_front_matter("---yaml\na: 1\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "x");
+    }
+
+    #[test]
+    fn json_front_matter_is_parsed() {
+        let (m, body) =
+            split_front_matter("---json\n{\"title\": \"T\", \"n\": 2}\n---\n# x\n").unwrap();
+        assert_eq!(m.get("title"), Some(&Value::String("T".into())));
+        assert_eq!(m.len(), 2);
+        assert_eq!(body, "# x\n");
+        // A space after the dashes still names the language.
+        let (m, _) = split_front_matter("--- json\n{\"a\": 1}\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        let p = split_front_matter("---json\n{oops\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
+    }
+
+    #[test]
+    fn unclosed_and_spaced_language_openers_are_front_matter() {
+        // gray-matter: an unclosed block runs to the end of the file.
+        let p = split_front_matter("---js\nconst a = 1;\n").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        let p = split_front_matter("--- js\nconst a = 1;\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        assert!(p.message.contains("`js`"), "{}", p.message);
+        let (m, body) = split_front_matter("--- yaml\na: 1\n---\nx").unwrap();
         assert_eq!(m.len(), 1);
         assert_eq!(body, "x");
     }
