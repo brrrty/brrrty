@@ -31,6 +31,22 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its
+// last argument, and Nunjucks waits for that callback whatever the filter
+// returns. Wrap it as a promise-returning function. A rejected promise from the
+// filter still rejects; a fulfilled one only gives the result when the filter
+// takes no callback parameter (an `async function (v, cb)` resolves `undefined`
+// long before its callback fires).
+function withCallback(fn) {
+  const wrapped = function (...args) {
+    return new Promise((resolve, reject) => {
+      const r = fn.call(this, ...args, (err, v) => (err ? reject(err) : resolve(v)));
+      if (r && r.then) r.then(fn.length <= args.length ? resolve : () => {}, reject);
+    });
+  };
+  return Object.defineProperty(wrapped, "name", { value: fn.name });
+}
+
 // Directory setters, by the `dir` key they set.
 const CONFIG_DIRS = {
   setInputDirectory: "input",
@@ -232,7 +248,7 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn });
+      functions.push({ kind, name: String(name), engine, async: isAsync, fn: method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
