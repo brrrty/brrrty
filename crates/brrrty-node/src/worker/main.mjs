@@ -3281,6 +3281,116 @@ function filtersThis(computed) {
   return out;
 }
 
+
+// --- `---js` front matter. ---
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+function declaredNames(node, out) {
+  switch (node.type) {
+    case "Identifier":
+      out.push(node.name);
+      break;
+    case "ArrayPattern":
+      for (const e of node.elements) if (e) declaredNames(e, out);
+      break;
+    case "ObjectPattern":
+      for (const p of node.properties) declaredNames(p.type === "Property" ? p.value : p, out);
+      break;
+    case "AssignmentPattern":
+      declaredNames(node.left, out);
+      break;
+    case "RestElement":
+      declaredNames(node.argument, out);
+      break;
+  }
+}
+
+// Rewrites top-level `import`s as dynamic imports (as node-retrieve-globals does) so the block
+// can run as a function body. Line breaks inside an import stay, so lines keep their numbers.
+function importsAsDynamic(code, tree, names) {
+  const spec = (src) => {
+    const s = String(src.value);
+    return JSON.stringify(s.startsWith(".") ? pathToFileURL(path.resolve(root, s)).href : s);
+  };
+  let out = "";
+  let at = 0;
+  let n = 0;
+  for (const node of tree.body) {
+    if (node.type !== "ImportDeclaration") continue;
+    const lines = code.slice(node.start, node.end).split("\n").length - 1;
+    const tmp = `__brrrtyImport${n++}`;
+    const parts = [`const ${tmp} = await import(${spec(node.source)});`];
+    for (const sp of node.specifiers) {
+      names.push(sp.local.name);
+      if (sp.type === "ImportDefaultSpecifier") parts.push(`const ${sp.local.name} = ${tmp}.default;`);
+      else if (sp.type === "ImportNamespaceSpecifier") parts.push(`const ${sp.local.name} = ${tmp};`);
+      else {
+        const imported = sp.imported.type === "Literal" ? sp.imported.value : sp.imported.name;
+        parts.push(`const ${sp.local.name} = ${tmp}[${JSON.stringify(imported)}];`);
+      }
+    }
+    out += code.slice(at, node.start) + parts.join(" ") + "\n".repeat(lines);
+    at = node.end;
+  }
+  return out + code.slice(at);
+}
+
+// Puts the block's own line and column on an error thrown inside the function Brrrty wraps it in.
+function placeFrontMatterError(e, file, header) {
+  if (e && typeof e === "object" && typeof e.stack === "string") {
+    const m = /<anonymous>:(\d+):(\d+)/.exec(e.stack);
+    if (m) {
+      const line = Number(m[1]) - header + 1;
+      e.stack = `${e.name}: ${e.message}\n    at ${file}:${line}:${m[2]}`;
+    }
+  }
+  return e;
+}
+
+async function runFrontMatter(code, file, inputPath) {
+  const page = { inputPath };
+  if (code.trimStart().startsWith("{")) {
+    // gray-matter's own JavaScript engine: the block is one expression.
+    try {
+      const value = new RawFunction("page", `return (\n${code}\n);`)(page);
+      return value !== null && typeof value === "object" ? value : {};
+    } catch (e) {
+      throw placeFrontMatterError(e, file, 3);
+    }
+  }
+  const acorn = acornParser();
+  if (acorn === null) throw new Error("Brrrty: cannot read the front matter's declarations (no parser in this Node)");
+  const opts = { ecmaVersion: "latest", allowAwaitOutsideFunction: true };
+  let tree;
+  let body = code;
+  const names = [];
+  try {
+    tree = acorn.parse(code, { ...opts, sourceType: "script" });
+  } catch (e) {
+    if (!/'import' and 'export'/.test(String(e && e.message))) throw e;
+    tree = acorn.parse(code, { ...opts, sourceType: "module" });
+    if (tree.body.some((n) => n.type.startsWith("Export"))) {
+      throw new Error("`export` isn't allowed in front matter (11ty fails on it too)");
+    }
+    body = importsAsDynamic(code, tree, names);
+  }
+  for (const node of tree.body) {
+    if (node.type === "VariableDeclaration") {
+      for (const d of node.declarations) declaredNames(d.id, names);
+    } else if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+      names.push(node.id.name);
+    }
+  }
+  const unique = [...new Set(names)];
+  try {
+    const fn = new AsyncFunction("page", `${body}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};`);
+    return await fn(page);
+  } catch (e) {
+    throw placeFrontMatterError(e, file, 2);
+  }
+}
+
 // --- The request loop. ---
 
 async function handle(req) {
@@ -3319,6 +3429,15 @@ async function handle(req) {
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
       return { okText: text, ...fixed };
+    }
+    case "frontMatter": {
+      // `---js` front matter, as 11ty 3 reads it: a block starting with `{`
+      // is an object literal; any other is a script whose top-level
+      // declarations (var, let, const, function, class) become the data.
+      cantVouch("front matter ran as JavaScript");
+      const value = await runFrontMatter(String(req.code), req.path, String(req.inputPath));
+      encodedLive = false;
+      return { okText: JSON.stringify(encodeValue(value, register)) };
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);

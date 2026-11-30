@@ -2119,3 +2119,155 @@ fn a_data_schema_that_throws_names_the_page_and_carries_the_message() {
     assert!(out.contains("eleventyDataSchema"), "{out}");
     assert!(!out.contains("can't cross"), "{out}");
 }
+
+#[test]
+fn js_front_matter_runs_in_node_for_pages_and_layouts() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_includes/base.njk",
+            "---js\nconst tag = \"L\";\n---\n[{{ tag }}|{{ title }}] {{ content | safe }}",
+        ),
+        (
+            "src/a.md",
+            "---js\nconst title = \"T\";\nconst layout = \"base.njk\";\nfunction twice(n) { return n * 2; }\nconst n = twice(21);\n---\n# {{ title }} {{ n }}\n",
+        ),
+        (
+            "src/b.md",
+            "---js\n{ title: \"Obj\", permalink: \"/b.html\" }\n---\nb {{ title }}\n",
+        ),
+        (
+            "src/draft.md",
+            "---js\nconst permalink = false;\n---\nnever\n",
+        ),
+        (
+            "src/c.md",
+            "--- javascript\nconst title = \"C\";\n---\n{{ title }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "[L|T] <h1>T 42</h1>\n");
+    assert_eq!(read("b.html"), "<p>b Obj</p>\n");
+    assert_eq!(read("c/index.html"), "<p>C</p>\n");
+    assert!(!t.path().join("_site/draft").exists());
+}
+
+#[test]
+fn js_front_matter_that_throws_names_the_file() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a.md", "---js\nthrow new Error(\"boom\");\n---\nx\n"),
+        ("src/ok.md", "ok\n"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a.md") && out.contains("boom"), "{out}");
+    assert!(t.path().join("_site/ok/index.html").exists());
+}
+
+#[test]
+fn js_front_matter_is_per_file_with_11tys_input_path_and_imports() {
+    if !has_node() {
+        return;
+    }
+    let same = "---js\nconst where = page.inputPath;\n---\n{{ where }}\n";
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a.md", same),
+        ("src/b.md", same),
+        (
+            "src/i.md",
+            "---js\nimport path from \"node:path\";\nimport { sep as s } from \"node:path\";\nconst base = path.basename(\"x/y.txt\") + s;\n---\n{{ base }}\n",
+        ),
+        (
+            "src/lay.md",
+            "---js\nconst layout = \"base.11ty.js\";\n---\nbody\n",
+        ),
+        (
+            "src/_includes/base.11ty.js",
+            "module.exports = (d) => `[JS ${d.content}]`;\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "<p>./src/a.md</p>\n");
+    assert_eq!(read("b/index.html"), "<p>./src/b.md</p>\n");
+    assert_eq!(read("i/index.html"), "<p>y.txt/</p>\n");
+    assert!(
+        read("lay/index.html").contains("[JS "),
+        "{}",
+        read("lay/index.html")
+    );
+}
+
+#[test]
+fn js_front_matter_error_line_is_the_files_line() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/a.md",
+            "---js\nconst a = 1;\nthrow new Error(\"boom\");\n---\nx\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a.md:3"), "{out}");
+}
+
+#[test]
+fn js_front_matter_relative_import_resolves_from_the_project_root() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("v.mjs", "export default \"root\";\n"),
+        ("src/posts/v.mjs", "export default \"page-dir\";\n"),
+        (
+            "src/posts/a.md",
+            "---js\nimport v from \"./v.mjs\";\n---\n{{ v }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap();
+    assert_eq!(got, "<p>root</p>\n");
+}
+
+#[test]
+fn js_front_matter_input_path_matches_pages_with_input_outside_the_root() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("proj/brrrty.config.rhai", ON),
+        (
+            "x/b.md",
+            "---js\nconst w = page.inputPath;\n---\n{{ w }} / {{ page.inputPath }}\n",
+        ),
+    ]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    let o = cmd
+        .current_dir(t.path().join("proj"))
+        .args(["build", "--input", "../x"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("proj/_site/b/index.html")).unwrap();
+    assert_eq!(got, "<p>../x/b.md / ../x/b.md</p>\n");
+}

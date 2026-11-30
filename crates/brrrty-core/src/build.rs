@@ -22,7 +22,7 @@ use crate::data::{
     js_object, key_line, load_global, merge, page_data, reserved_keys, reserved_problem,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
-use crate::frontmatter::{Data, split_front_matter};
+use crate::frontmatter::{Data, FrontJs, split_front_matter, split_front_matter_js};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines};
@@ -265,6 +265,8 @@ struct Shared<'a> {
     /// JavaScript templates loaded in Node, by path in the input folder,
     /// or why one can't be used.
     js_templates: &'a HashMap<PathBuf, Result<JsTemplate, Problem>>,
+    /// `---js` front matter, evaluated.
+    front_js: &'a FrontJs,
     /// Warnings found while pages are placed, for the report.
     warnings: Mutex<Vec<Problem>>,
     /// The custom extensions (`addExtension`) from the JS config.
@@ -482,7 +484,8 @@ fn load_js_templates(
             if !is_js {
                 // Another language's layout names the next by its front matter.
                 if let Ok(text) = fs::read_to_string(&full)
-                    && let Ok((front, _)) = split_front_matter(&text)
+                    && let Ok((front, _)) =
+                        crate::frontmatter::split_front_matter_js(&text, layouts.front_js(), &full)
                 {
                     names.extend(layout_name(&front));
                 }
@@ -1002,7 +1005,9 @@ fn load_page_inner(
     };
     let (mut front, body) = match js {
         Some(t) => (t.data.clone(), ""),
-        None => split_front_matter(&text).map_err(|p| p.with_path(&shown))?,
+        None => {
+            split_front_matter_js(&text, shared.front_js, &full).map_err(|p| p.with_path(&shown))?
+        }
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
@@ -2963,6 +2968,47 @@ fn build_once(
         report.problems.push(p);
         return finish(report, strict, start);
     }
+    // `---js` front matter runs now, in file order, in the one session: the pages read what it
+    // made.
+    let mut front_js = FrontJs::new();
+    if js_wanted {
+        let pages = loadable
+            .iter()
+            .filter(|rel| !virtuals.contains_key(*rel) && !is_js_template(rel))
+            .map(|rel| input.join(rel));
+        let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
+        for full in files {
+            let Some(text) = read_if_script_front_matter(&full) else {
+                continue;
+            };
+            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
+                continue;
+            };
+            let shown = crate::options::root_relative(&root, &full);
+            // 11ty's own form of the path, built as `page.inputPath` is: the input folder as
+            // spelled, then the file below it. Files outside it (a layouts folder elsewhere)
+            // are relative to where 11ty runs, `./` first.
+            let input_path = match full.strip_prefix(&input) {
+                Ok(below) => format!("{}{}", dot_dir(&input_rel), slash_path(below)),
+                Err(_) => {
+                    let s = slash_path(&shown);
+                    if shown.is_absolute() || s.starts_with("../") {
+                        s
+                    } else {
+                        format!("./{s}")
+                    }
+                }
+            };
+            let key = full.canonicalize().unwrap_or_else(|_| full.clone());
+            match js.front_matter(code, &full, &shown, &input_path) {
+                Some(r) => {
+                    front_js.insert(key, r);
+                }
+                None => break,
+            }
+        }
+    }
+    layouts.set_front_js(front_js.clone());
     // JavaScript templates and layouts load now, with the data: their
     // instances stay in Node for the renders.
     let js_loaded = if js_wanted {
@@ -2990,9 +3036,13 @@ fn build_once(
                 let front = match virtuals.get(rel) {
                     Some(f) => layout_name(&f.data),
                     None => fs::read_to_string(input.join(rel)).ok().and_then(|text| {
-                        split_front_matter(&text)
-                            .ok()
-                            .and_then(|(front, _)| layout_name(&front))
+                        crate::frontmatter::split_front_matter_js(
+                            &text,
+                            layouts.front_js(),
+                            &input.join(rel),
+                        )
+                        .ok()
+                        .and_then(|(front, _)| layout_name(&front))
                     }),
                 };
                 names.extend(front.or(fallback));
@@ -3097,6 +3147,7 @@ fn build_once(
         survey: log,
         items_withheld: Mutex::new(ItemsWithheld::default()),
         js_templates: &js_templates,
+        front_js: &front_js,
         warnings: Mutex::new(Vec::new()),
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
@@ -5000,4 +5051,23 @@ fn posthtml_steps(
         }
     }
     Ok(steps)
+}
+
+/// The text of `file` when it opens with `---` and a letter (a front matter language), read
+/// without the cost of reading every file whole.
+fn read_if_script_front_matter(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let mut f = fs::File::open(file).ok()?;
+    let n = f.read(&mut head).ok()?;
+    let head = &head[..n];
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(head);
+    if !(head.starts_with(b"---")
+        && head
+            .get(3)
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b' '))
+    {
+        return None;
+    }
+    fs::read_to_string(file).ok()
 }

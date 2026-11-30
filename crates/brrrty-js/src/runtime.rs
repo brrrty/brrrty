@@ -260,6 +260,14 @@ pub trait JsRuntime: Send {
     /// Import `file` (absolute) as 11ty does; when `call` and the export is
     /// a function, call it with the argument and await it.
     fn load(&mut self, file: &Path, call: bool) -> JsResult<Decoded>;
+    /// Evaluate the `---js` front matter `code` of `file` as 11ty 3 does: top-level
+    /// declarations become the data (a block starting with `{` is an object literal).
+    fn front_matter(&mut self, _code: &str, _file: &Path, _input_path: &str) -> JsResult<Decoded> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't evaluate front matter".to_string(),
+        ))
+    }
+
     /// Import the site's 11ty config file (absolute) as 11ty does and call
     /// its export with a recording `eleventyConfig`. The value is
     /// `{ returned, values, functions, unsupported }`.
