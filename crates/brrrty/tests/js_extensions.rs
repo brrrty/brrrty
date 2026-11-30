@@ -229,3 +229,28 @@ fn an_uppercase_extension_is_found_and_a_skipped_file_does_not_warn() {
     );
     assert!(!text(&o).contains("render"), "{}", text(&o));
 }
+
+#[test]
+fn this_config_dir_and_path_prefix_are_the_resolved_values() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    compile() {
+      const out = this.config.dir.includes + "|" + this.config.dir.output + "|" + this.config.pathPrefix;
+      return () => out;
+    },
+  });
+  return { dir: { input: "src", includes: "inc" }, pathPrefix: "/sub/" };
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/a.txt2", "a")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "inc|_site|/sub/"
+    );
+}
