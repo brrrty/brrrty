@@ -22,7 +22,22 @@ pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
     let Some((first, rest)) = next_line(source) else {
         return Ok((Data::new(), source));
     };
-    if !is_delimiter(first) {
+    let mut yaml_opener = is_delimiter(first);
+    if !yaml_opener && let Some(lang) = language_opener(first) {
+        if lang.eq_ignore_ascii_case("yaml") || lang.eq_ignore_ascii_case("yml") {
+            yaml_opener = true;
+        } else if rest.lines().any(|l| is_delimiter(l.trim_end_matches('\r'))) {
+            // gray-matter reads these (`---js`, `---json`); 11ty 3 does too. Writing the
+            // block as page text would be a silent mismatch.
+            return Err(Problem::error(
+                codes::FRONT_MATTER_UNSUPPORTED,
+                format!("front matter in `{lang}` (opening line `---{lang}`) is not supported yet"),
+            )
+            .at(1, 1)
+            .with_help("write the front matter as YAML, between plain `---` lines"));
+        }
+    }
+    if !yaml_opener {
         return Ok((Data::new(), source));
     }
 
@@ -80,6 +95,14 @@ fn next_line(text: &str) -> Option<(&str, &str)> {
         Some(i) => Some((text[..i].trim_end_matches('\r'), &text[i + 1..])),
         None => Some((text, "")),
     }
+}
+
+/// The language named on an opening line such as `---js`.
+fn language_opener(line: &str) -> Option<&str> {
+    let lang = line.strip_prefix("---")?.trim_end();
+    let mut chars = lang.chars();
+    (chars.next()?.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then_some(lang)
 }
 
 fn is_delimiter(line: &str) -> bool {
@@ -341,6 +364,32 @@ mod tests {
     fn empty_front_matter_and_trailing_whitespace_delimiter() {
         let (m, body) = split_front_matter("---  \n---\nx").unwrap();
         assert!(m.is_empty());
+        assert_eq!(body, "x");
+    }
+
+    #[test]
+    fn language_front_matter_is_refused_not_rendered() {
+        let p =
+            split_front_matter("---js\nconst title = \"T\";\n---\n# {{ title }}\n").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        assert_eq!(p.line, Some(1));
+        assert!(p.message.contains("`js`"), "{}", p.message);
+        let p = split_front_matter("---json\n{}\n---\nx").unwrap_err();
+        assert_eq!(p.code, codes::FRONT_MATTER_UNSUPPORTED);
+        // Not front matter: no closing line, or not a language name.
+        assert!(
+            split_front_matter("---js\nno close\n")
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            split_front_matter("-----\na\n---\nx").unwrap().1,
+            "-----\na\n---\nx"
+        );
+        // yaml is parsed.
+        let (m, body) = split_front_matter("---yaml\na: 1\n---\nx").unwrap();
+        assert_eq!(m.len(), 1);
         assert_eq!(body, "x");
     }
 
