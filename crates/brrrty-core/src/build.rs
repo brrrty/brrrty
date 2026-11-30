@@ -317,7 +317,7 @@ fn plugin_filters(rss: bool, html_base: bool) -> Vec<(&'static str, brrrty_liqui
 /// Brrrty's filters by name, as a JavaScript template calls them on `this`:
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
-/// others (`getCollectionItem`, `getBundle`, ...) refuse the render.
+/// others (`getBundle`, ...) refuse the render.
 fn js_filters(
     config: &[crate::options::ConfigFilter],
     rss: bool,
@@ -332,6 +332,11 @@ fn js_filters(
         table.insert(name.to_string(), run);
     }
     // 11ty's own comes first, so the config's filter of the same name wins.
+    for (name, f) in crate::plugins::collection_item::filters() {
+        let run: Run =
+            Arc::new(move |input, args| f(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local)));
+        table.insert(name.to_string(), run);
+    }
     table.insert(
         "inputPathToUrl".to_string(),
         Arc::new(move |input, args| {
@@ -2654,6 +2659,9 @@ fn build_once(
         "inputPathToUrl",
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
     );
+    for (name, f) in crate::plugins::collection_item::filters() {
+        engine.register_args_filter(name, f);
+    }
     for f in &opts.config.js_filters {
         if f.engine != crate::options::FilterEngine::Nunjucks {
             engine.register_args_filter(&f.name, f.run.clone());
@@ -2740,6 +2748,9 @@ fn build_once(
             crate::plugins::input_path_to_url::filter(shared_map.clone()),
         ),
     );
+    for (name, f) in crate::plugins::collection_item::filters() {
+        nunjucks.register_filter(name, crate::filters::shared(name, f));
+    }
     crate::filters::register_nunjucks_filters(
         &mut nunjucks,
         &opts.config.js_filters,

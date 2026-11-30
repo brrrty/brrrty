@@ -258,7 +258,7 @@ fn what_brrrty_cannot_follow_is_refused_by_page() {
         ("brrrty.config.rhai", ON),
         (
             "src/slug.11ty.js",
-            "module.exports = function () { return this.getCollectionItem([]); };\n",
+            "module.exports = function () { return this.getBundle('css'); };\n",
         ),
         ("src/raw.njk", "{{ collections.all | length }}"),
         (
@@ -275,7 +275,7 @@ fn what_brrrty_cannot_follow_is_refused_by_page() {
     let o = build(t.path(), &[]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("calls `this.getCollectionItem`"), "{out}");
+    assert!(out.contains("calls `this.getBundle`"), "{out}");
     assert!(out.contains("`rawInput`"), "{out}");
     assert!(
         out.contains("reads `this.page` in a JavaScript layout"),
@@ -1409,4 +1409,37 @@ fn paginating_all_collections_is_refused_with_the_order_unknown() {
         "{out}"
     );
     assert!(!t.path().join("_site/tags").exists(), "{out}");
+}
+
+/// 11ty's `getPreviousCollectionItem` / `getNextCollectionItem` /
+/// `getCollectionItem` / `getCollectionItemIndex` filters, built in: the
+/// current page is found in the collection, `undefined` (empty) at the ends.
+#[test]
+fn collection_item_filters_find_the_neighbours_of_the_current_page() {
+    let fm = |d: &str| format!("---\ntags: post\ndate: {d}\n---\n");
+    let liquid = |d: &str| {
+        format!(
+            "{}{{% assign p = collections.post | getPreviousCollectionItem %}}{{% assign n = collections.post | getNextCollectionItem %}}{{% assign c = collections.post | getCollectionItem %}}[{{{{ p.url }}}}|{{{{ n.url }}}}|{{{{ c.url }}}}|{{{{ collections.post | getCollectionItemIndex }}}}]",
+            fm(d)
+        )
+    };
+    let njk = format!(
+        "{}[{{{{ (collections.post | getPreviousCollectionItem).url }}}}|{{{{ (collections.post | getNextCollectionItem).url }}}}|{{{{ collections.post | getCollectionItemIndex }}}}|{{{{ (collections.post | getNextCollectionItem(collections.post[0])).url }}}}|{{{{ (collections.post | getNextCollectionItem(collections.post[1])).url }}}}|{{{{ collections.post | getCollectionItemIndex(collections.post[2]) }}}}]",
+        fm("2024-01-02")
+    );
+    let t = site(&[
+        ("src/a.liquid", &liquid("2024-01-01")),
+        ("src/b.njk", &njk),
+        ("src/c.liquid", &liquid("2024-01-03")),
+        (
+            "src/other.liquid",
+            "[{{ collections.post | getNextCollectionItem }}|{{ collections.post | getCollectionItemIndex }}]",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "a/index.html"), "[|/b/|/a/|0]");
+    assert_eq!(read(t.path(), "b/index.html"), "[/a/|/c/|1|/b/|/c/|2]");
+    assert_eq!(read(t.path(), "c/index.html"), "[/b/||/c/|2]");
+    assert_eq!(read(t.path(), "other/index.html"), "[|]");
 }
