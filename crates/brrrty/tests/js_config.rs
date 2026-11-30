@@ -2538,11 +2538,11 @@ fn reading_collections_of_returned_item_data_is_refused() {
     );
 }
 
-/// A template that reads `templateContent` of an item a config function
-/// returned is told the item's content isn't available to a function yet,
-/// not that a permalink or computed value read it.
+/// An item a config function returns is the collection's own item (it goes
+/// back by id), so a template that reads its `templateContent` gets the
+/// rendered content, as in 11ty.
 #[test]
-fn reading_template_content_of_returned_item_is_worded_for_the_template() {
+fn reading_template_content_of_returned_item_gives_its_content() {
     if !has_node() {
         return;
     }
@@ -2551,24 +2551,21 @@ fn reading_template_content_of_returned_item_is_worded_for_the_template() {
   return { dir: { input: "src" } };
 };
 "#;
-    let (_t, o) = build_with(
+    let (t, o) = build_with(
         &[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
             ("src/a.md", "a\n"),
             (
                 "src/nav.njk",
-                "{% set e = collections.all | first %}{{ e.item.templateContent | safe }}",
+                "{% set e = collections.all | first %}[{{ e.item.templateContent | safe }}]",
             ),
         ],
         &[],
     );
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("an item a config function returned"),
-        "{}",
-        text(&o)
-    );
+    assert!(o.status.success(), "{}", text(&o));
+    let nav = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
+    assert_eq!(nav, "[<p>a</p>\n]");
 }
 
 /// `addCollection` in a JS config: the function gets 11ty's collection API

@@ -125,10 +125,16 @@ pub(crate) struct Added {
     pub made: bool,
 }
 
+/// The values the worker was defined, by id (see [`Table::refs`]).
+pub(crate) type Refs = std::sync::Arc<std::sync::RwLock<Vec<Value>>>;
+
 /// The lists and objects the workers have, by address. Each is held, so
 /// its address stays its own.
 #[derive(Default)]
 pub(crate) struct Table {
+    /// Every list and object a definition numbered, by id: what a reply's
+    /// `{"$R": id}` stands for. Shared with the thread reading replies.
+    pub refs: Refs,
     ids: PtrMap<u32>,
     /// The root of each definition, held.
     holds: Vec<Value>,
@@ -167,6 +173,14 @@ struct Writer<'t> {
 }
 
 impl Table {
+    /// A table whose definitions are also recorded in `refs`.
+    pub fn with_refs(refs: Refs) -> Table {
+        Table {
+            refs,
+            ..Table::default()
+        }
+    }
+
     /// Forget every value: a call changed one in the worker. Ids go on
     /// rising, so none is reused.
     pub fn forget(&mut self) {
@@ -225,6 +239,10 @@ impl Table {
     pub fn made_by_call(&self, h: u32) -> bool {
         self.load_handles.is_some_and(|n| h >= n)
     }
+}
+
+fn refs(r: &Refs) -> std::sync::RwLockWriteGuard<'_, Vec<Value>> {
+    r.write().unwrap_or_else(|e| e.into_inner())
 }
 
 fn is_trap(k: &str, x: &Value) -> bool {
@@ -359,6 +377,7 @@ impl Writer<'_> {
                 }
                 self.table.flags.truncate(start);
                 self.table.roots.truncate(start);
+                refs(&self.table.refs).truncate(start);
                 return Err(why);
             }
         };
@@ -388,6 +407,7 @@ impl Writer<'_> {
         self.numbered.push(p);
         self.table.flags.push(0);
         self.table.roots.push(self.root.unwrap_or(id));
+        refs(&self.table.refs).push(v.clone());
         let flags = match v {
             Value::Array(a) => self.array(a, Place::Definition, out)?,
             Value::Object(o) => self.object(o, Place::Definition, out, false)?,

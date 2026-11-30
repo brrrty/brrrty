@@ -116,6 +116,12 @@ function pathTextRaw(path) {
 // the worker sets it.
 let unwrapHook = (v) => v;
 
+// The id Brrrty gave a list or object it defined for the worker, or -1:
+// such a value crosses back as its id, not its contents (a collection
+// item holds all the data of its page, and a function may return them
+// all); the worker sets it.
+let refHook = () => -1;
+
 // The getters `trapKey` made, and the keys a trap of Brrrty's own may
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
@@ -168,6 +174,8 @@ function encodeValue(value, register) {
       encodedLive = true;
       return { $x: "a Proxy" };
     }
+    const rid = refHook(v);
+    if (rid >= 0) return { $R: rid };
     const at = stack.indexOf(v);
     if (at !== -1) {
       return { $x: `a circular reference to ${pathText(stackPaths[at])}` };

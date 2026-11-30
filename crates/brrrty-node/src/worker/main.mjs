@@ -790,6 +790,13 @@ let mentionedMade = false;
 // however many pages hold it.
 let objects = [];
 let nextObject = 0;
+// The id of each list and object among them, so a reply gives one back by
+// id (see `refHook`).
+let idOf = new WeakMap();
+refHook = (v) => {
+  const id = idOf.get(v);
+  return id !== undefined && objects[id] !== undefined ? id : -1;
+};
 // The plain objects among them: a computed key set inside one copies it
 // for that page first (see `ownPath`).
 let keptObjects = new WeakSet();
@@ -1161,6 +1168,7 @@ function takeWrote() {
 // again, under new ids.
 function dropPersistent() {
   objects = [];
+  idOf = new WeakMap();
   keptObjects = new WeakSet();
   pageObjects.clear();
 }
@@ -2403,7 +2411,7 @@ const HOLE = new Trap("a hole");
 function fromWire(w, def = false) {
   if (w === null || typeof w !== "object") return w;
   if (Array.isArray(w)) {
-    if (def) objects[nextObject++] = w;
+    if (def) idOf.set(w, nextObject), (objects[nextObject++] = w);
     for (let i = 0; i < w.length; i++) {
       const x = w[i];
       if (x === null || typeof x !== "object") continue;
@@ -2416,6 +2424,7 @@ function fromWire(w, def = false) {
   const keys = Object.keys(w);
   if (keys.length !== 0 && keys[0].charCodeAt(0) === 36) return fromMarker(w, keys[0], def);
   if (def) {
+    idOf.set(w, nextObject);
     objects[nextObject++] = w;
     keptObjects.add(w);
   }
@@ -2453,7 +2462,10 @@ function fromMarker(w, tag, def) {
     case "$o": {
       const o = {};
       const id = def ? nextObject++ : -1;
-      if (def) keptObjects.add(o);
+      if (def) {
+        keptObjects.add(o);
+        idOf.set(o, id);
+      }
       for (const [k, x] of w.$o) {
         const v = fromWire(x, def);
         if (v instanceof Trap) {

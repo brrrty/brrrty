@@ -19,9 +19,9 @@ use brrrty_js::runtime::{
 };
 use serde_json::{Value as Json, json};
 
-use crate::decode::decode;
+use crate::decode::decode_with;
 use crate::find::NodeInfo;
-use crate::wire::{Added, Table};
+use crate::wire::{Added, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
 /// protocol. Written to a temporary file Node runs.
@@ -711,6 +711,8 @@ impl Worker {
         let (tx, replies) = mpsc::channel();
         let decode = Arc::new(AtomicBool::new(true));
         let decoding = decode.clone();
+        let refs = Refs::default();
+        let reader_refs = refs.clone();
         let stdin = child.stdin.take();
         let mux = Arc::new(Mux {
             child: Mutex::new(child),
@@ -727,7 +729,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("brrrty-node-replies".into())
             .stack_size(REPLY_STACK)
-            .spawn(move || read_frames(frames, tx, decoding, &routing))
+            .spawn(move || read_frames(frames, tx, decoding, reader_refs, &routing))
             .map_err(|e| {
                 let mut child = locked(&mux.child);
                 let _ = child.kill();
@@ -756,7 +758,7 @@ impl Worker {
             fixed: std::collections::HashSet::new(),
             last_fixed: false,
             last_seq: 0,
-            table: Table::default(),
+            table: Table::with_refs(refs),
             node: node.clone(),
             run_mode,
             decode,
@@ -2601,8 +2603,14 @@ fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`
 /// frames until Node closes its output. Anything else is a protocol error,
 /// sent once.
-fn read_frames(stdout: impl Read, tx: mpsc::Sender<Reply>, decoding: Arc<AtomicBool>, mux: &Mux) {
-    read_frames_to(stdout, &tx, decoding, mux);
+fn read_frames(
+    stdout: impl Read,
+    tx: mpsc::Sender<Reply>,
+    decoding: Arc<AtomicBool>,
+    refs: Refs,
+    mux: &Mux,
+) {
+    read_frames_to(stdout, &tx, decoding, &refs, mux);
     // No more frames: whoever waits for one learns so.
     locked(&mux.routes).clear();
 }
@@ -2611,6 +2619,7 @@ fn read_frames_to(
     stdout: impl Read,
     tx: &mpsc::Sender<Reply>,
     decoding: Arc<AtomicBool>,
+    refs: &Refs,
     mux: &Mux,
 ) {
     let mut r = BufReader::with_capacity(1 << 16, stdout);
@@ -2665,7 +2674,9 @@ fn read_frames_to(
         let parsed = parse_reply(body.as_bytes()).map(|mut head| {
             let value = head.as_object_mut().and_then(|o| o.remove("ok"));
             let ok = if decode_ok || kind == "q" {
-                value.as_ref().map(decode)
+                value
+                    .as_ref()
+                    .map(|v| decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner())))
             } else {
                 None
             };

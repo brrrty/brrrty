@@ -10,13 +10,19 @@ use serde_json::Value as Json;
 
 /// Decode one encoded value.
 pub fn decode(json: &Json) -> Result<Decoded, String> {
+    decode_with(json, &[])
+}
+
+/// Decode one encoded value; `{"$R": id}` is `refs[id]`, a list or object
+/// Brrrty defined for the worker, which the worker gives back by id.
+pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String> {
     let mut d = Decoded {
         value: Value::Undefined,
         functions: Vec::new(),
         refused: Vec::new(),
     };
     let mut path = Vec::new();
-    d.value = value(json, &mut path, &mut d, false)?;
+    d.value = value(json, &mut path, &mut d, false, refs)?;
     Ok(d)
 }
 
@@ -25,6 +31,7 @@ fn value(
     path: &mut Vec<PathPart>,
     d: &mut Decoded,
     in_array: bool,
+    refs: &[Value],
 ) -> Result<Value, String> {
     Ok(match json {
         Json::Null => Value::Null,
@@ -38,7 +45,7 @@ fn value(
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 path.push(PathPart::Index(i));
-                out.push(value(item, path, d, true)?);
+                out.push(value(item, path, d, true, refs)?);
                 path.pop();
             }
             Value::Array(Arc::new(out))
@@ -56,12 +63,17 @@ fn value(
                             return Err(format!("not an object entry: {entry}"));
                         };
                         path.push(PathPart::Key(k.clone()));
-                        let v = value(v, path, d, false)?;
+                        let v = value(v, path, d, false, refs)?;
                         path.pop();
                         out.insert(k.clone(), v);
                     }
                     Value::Object(Arc::new(out))
                 }
+                ("$R", Json::Number(id)) => id
+                    .as_u64()
+                    .and_then(|id| refs.get(usize::try_from(id).ok()?))
+                    .cloned()
+                    .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
                 ("$u", _) => Value::Undefined,
                 ("$hole", _) if in_array => Value::Undefined,
                 ("$n", Json::String(s)) => Value::Number(match s.as_str() {
