@@ -347,7 +347,10 @@ function configRecorder() {
           throw new Error("getFilteredByGlob is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getFilteredByGlobs: () => {
-          throw new Error("getFilteredByGlob is not supported by Brrrty yet in a JavaScript config's addCollection");
+          throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
+        },
+        getSortedByDate: () => {
+          throw new Error("getSortedByDate is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
       };
       return fn(api);
