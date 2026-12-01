@@ -2773,3 +2773,71 @@ fn every_nunjucks_test_given_a_map_matches_11ty_or_refuses() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// A Map's contents are held by reference, as an array's items are: 11ty's
+/// merge hands them over untouched, so a non-enumerable property survives.
+#[test]
+fn a_map_holds_its_values_by_reference() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/meta.js",
+            "const inner = { a: 1 };\nObject.defineProperty(inner, \"hid\", { value: \"H\", enumerable: false });\nmodule.exports = { deep: new Map([[\"o\", inner]]) };\n",
+        ),
+        ("src/index.njk", "{{ meta.deep.get(\"o\").hid }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "H"
+    );
+}
+
+/// Directory data returning a Map that holds a function is the same data
+/// for every template, as the same data in a plain object is.
+#[test]
+fn directory_data_with_a_function_in_a_map_is_pure() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/posts/posts.11tydata.js",
+            "module.exports = () => ({ m: new Map([[\"f\", (x) => x + \"!\"]]) });\n",
+        ),
+        ("src/posts/a.njk", "A{{ m.get(\"f\")(\"a\") }}"),
+        ("src/posts/b.njk", "B{{ m.get(\"f\")(\"b\") }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |n: &str| fs::read_to_string(t.path().join(n)).unwrap();
+    assert_eq!(read("_site/posts/a/index.html"), "Aa!");
+    assert_eq!(read("_site/posts/b/index.html"), "Bb!");
+}
+
+/// A Map refused by a filter gate is named as a Map, not as a function.
+#[test]
+fn a_map_refused_by_a_filter_is_not_called_a_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/meta.js",
+            "module.exports = { list: [new Map([[\"k\", 1]])] };\n",
+        ),
+        ("src/index.njk", "{{ meta.list | string }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(!out.contains("js-data-function"), "{out}");
+    assert!(out.contains("Object.fromEntries"), "{out}");
+}
