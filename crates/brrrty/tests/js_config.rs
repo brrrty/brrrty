@@ -1186,6 +1186,27 @@ fn a_harmless_unsupported_method_only_warns() {
     assert!(t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// `setDataDeepMerge(true)` is 11ty 3's default, so it changes nothing; `false` does.
+#[test]
+fn set_data_deep_merge_true_builds_and_false_refuses() {
+    if !has_node() {
+        return;
+    }
+    let cfg = |arg: &str| {
+        format!(
+            "module.exports = function (eleventyConfig) {{\n  eleventyConfig.setDataDeepMerge({arg});\n  return {{ dir: {{ input: \".\", output: \"_site\" }} }};\n}};\n"
+        )
+    };
+    let (t, o) = build_with(&[(".eleventy.js", &cfg("true")), ("a.md", "hi\n")], &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/a/index.html").exists(), "{s}");
+    let (_t, o) = build_with(&[(".eleventy.js", &cfg("false")), ("a.md", "hi\n")], &[]);
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("setDataDeepMerge"), "{s}");
+}
+
 /// A config that throws still gives doctor a report, with the error as the blocker.
 #[test]
 fn doctor_json_reports_a_config_that_throws() {

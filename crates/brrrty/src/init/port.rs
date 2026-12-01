@@ -5933,6 +5933,15 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn data_deep_merge_true_is_left_out_and_false_keeps_the_todo() {
+        let on = port("module.exports = (c) => { c.setDataDeepMerge(true); };", "e.js");
+        assert_eq!(on.todos, 0, "{}", on.text);
+        assert!(!on.text.contains("TODO(brrrty"), "{}", on.text);
+        let off = port("module.exports = (c) => { c.setDataDeepMerge(false); };", "e.js");
+        assert_eq!(off.todos, 1, "{}", off.text);
+    }
+
+    #[test]
     fn js_mode_is_off_when_nothing_needed_it() {
         let p = port_js(
             "module.exports = (c) => { c.addPassthroughCopy('a'); };",
