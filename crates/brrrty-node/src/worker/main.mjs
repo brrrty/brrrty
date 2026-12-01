@@ -938,12 +938,14 @@ const ownedMembrane = {
   preventExtensions: (t) => Reflect.preventExtensions(t),
 };
 
-function ownedCopy(v) {
-  if (!Array.isArray(v) && !isPlainObject11ty(v)) return null;
-  if (targetOf.has(v) || utilTypes.isProxy(v)) return null;
-  const copy = Array.isArray(v) ? v.slice() : Object.defineProperties({}, ownDescriptors(v));
-  const p = new Proxy(copy, ownedMembrane);
-  targetOf.set(p, copy);
+// The list or object the last call returned and no one else held, as that call's own value.
+let lastFresh = null;
+
+// The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
+// so a list the earlier function also kept sees the same change.
+function ownedView(v) {
+  const p = new Proxy(v, ownedMembrane);
+  targetOf.set(p, v);
   return p;
 }
 
@@ -3295,6 +3297,9 @@ function describeFn(fn) {
 // be used exactly.
 async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned = false) {
   refusedInCall = null;
+  // What the last call returned and no one else held, if this call is handed it as its input.
+  const ownedObj = owned && page === null && args.length > 0 ? lastFresh : null;
+  lastFresh = null;
   const late = lateWrite();
   if (late) return late;
   let value;
@@ -3306,8 +3311,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
     const handed = page !== null ? [page.view] : args.map(pageObject);
     if (owned && page === null && args.length > 0) {
-      const mine = ownedCopy(args[0]);
-      if (mine !== null) handed[0] = mine;
+      if (ownedObj !== null) handed[0] = ownedView(ownedObj);
     }
     if (own !== null) {
       own.args = new Map();
@@ -3345,9 +3349,12 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned
   // A list or object the call made, which it didn't get or keep: no one else holds it.
   let fresh = false;
   if (result !== null && typeof result === "object" && (Array.isArray(result) || isPlainObject11ty(result))) {
-    fresh = !returnedBefore.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result);
+    fresh =
+      result === ownedObj ||
+      (!returnedBefore.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result));
     returnedBefore.add(result);
   }
+  lastFresh = fresh ? result : null;
   return { okText: text, value: result, fresh };
 }
 
