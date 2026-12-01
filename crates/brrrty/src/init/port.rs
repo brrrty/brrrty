@@ -55,6 +55,7 @@ const JS_RUNS: &[&str] = &[
     "addJavaScriptFilter",
     "addTransform",
     "addGlobalData",
+    "addLayoutAlias",
     "addPassthroughCopy",
     "addBundle",
     "ignores",
