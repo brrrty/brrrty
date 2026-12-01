@@ -540,3 +540,33 @@ fn a_to_file_directory_with_a_leading_slash_is_refused_by_name() {
     assert!(all.contains("leading slash"), "{all}");
     assert!(!t.path().join("_site/index.html").exists(), "{all}");
 }
+
+#[test]
+fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });",
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n",
+        ),
+        ("package.json", "{}"),
+        ("eleventy.config.js", &cfg),
+        (
+            "p.md",
+            "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\n<style>p { color: red }</style>\n\nbody",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    // 11ty plucks the element out of the entry; Brrrty must not write it silently.
+    assert!(
+        !o.status.success() && text(&o).contains("bundleHtmlContentFromSelector"),
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/feed.xml").exists());
+}
