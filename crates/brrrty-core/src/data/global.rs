@@ -81,6 +81,7 @@ pub(crate) fn load_global(
     };
     let data_dir = input.join(data_folder);
     let mut files = Vec::new();
+    let order = format_order(custom);
     let start = data_dir.canonicalize().unwrap_or_else(|_| data_dir.clone());
     collect(
         &data_dir,
@@ -88,10 +89,10 @@ pub(crate) fn load_global(
         &mut vec![start],
         &mut files,
         &mut out.problems,
-        custom,
+        &order,
     );
     // `Vec::sort_by_key` is stable, like the sort 11ty does.
-    files.sort_by_key(|f| priority(f));
+    files.sort_by_key(|f| priority(f, &order));
     // Which file wins when two formats share a key is not checked against 11ty for a custom
     // extension, so such a pair is refused rather than guessed.
     let is_custom = |f: &Path| {
@@ -230,7 +231,14 @@ pub(crate) fn load_global(
                         format!("no data parser for {}", shown.display()),
                     )
                     .with_path(&shown)
-                    .with_help("11ty stops the whole build on this file. Use a lowercase `.json`, `.js`, `.cjs`, `.mjs` or `.rhai` extension."),
+                    .with_help(format!(
+                        "11ty stops the whole build on this file. Use one of these extensions, in exactly this case: {}.",
+                        order
+                            .iter()
+                            .map(|e| format!("`.{e}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
                 );
                 out.unavailable.insert(root_key);
                 continue;
@@ -339,7 +347,7 @@ fn collect(
     ancestors: &mut Vec<PathBuf>,
     found: &mut Vec<PathBuf>,
     warnings: &mut Vec<Problem>,
-    custom: &[String],
+    order: &[String],
 ) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
@@ -359,7 +367,7 @@ fn collect(
         };
         if meta.is_dir() {
             dirs.push(path);
-        } else if meta.is_file() && matches_glob(&entry.file_name().to_string_lossy(), custom) {
+        } else if meta.is_file() && matches_glob(&entry.file_name().to_string_lossy(), order) {
             found.push(path);
         }
     }
@@ -370,19 +378,29 @@ fn collect(
             continue;
         }
         ancestors.push(canonical);
-        collect(&d, root, ancestors, found, warnings, custom);
+        collect(&d, root, ancestors, found, warnings, order);
         ancestors.pop();
     }
 }
 
-/// 11ty's glob is `**/*.{json,mjs,cjs,js}`, matched without regard to case.
-fn matches_glob(name: &str, custom: &[String]) -> bool {
-    let lower = name.to_lowercase();
-    EXTENSIONS
+/// The data formats in the order 11ty loads them, the one list the glob, the sort and the
+/// dispatch all use: the `addDataExtension` extensions in reverse order of adding (as
+/// `getUserDataExtensions` gives them), then the built-ins. Names keep their case.
+fn format_order(custom: &[String]) -> Vec<String> {
+    custom
         .iter()
-        .copied()
-        .chain(custom.iter().map(String::as_str))
-        .any(|e| lower.ends_with(&format!(".{e}")))
+        .rev()
+        .cloned()
+        .chain(EXTENSIONS.iter().map(|e| e.to_string()))
+        .collect()
+}
+
+/// 11ty's glob is `**/*.{ext,...}`, matched without regard to case.
+fn matches_glob(name: &str, order: &[String]) -> bool {
+    let lower = name.to_lowercase();
+    order
+        .iter()
+        .any(|e| lower.ends_with(&format!(".{}", e.to_lowercase())))
 }
 
 fn is_js_ext(file: &Path) -> bool {
@@ -409,12 +427,12 @@ fn key_root(data_dir: &Path, file: &Path) -> String {
     }
 }
 
-fn priority(path: &Path) -> usize {
-    let name = path.to_string_lossy();
-    EXTENSIONS
+fn priority(path: &Path, order: &[String]) -> usize {
+    let ext = path.extension().map(|e| e.to_string_lossy());
+    order
         .iter()
-        .position(|e| name.ends_with(e))
-        .unwrap_or(EXTENSIONS.len())
+        .position(|e| ext.as_deref() == Some(e.as_str()))
+        .unwrap_or(order.len())
 }
 
 /// A JSON data file as 11ty reads it: a leading byte order mark is dropped

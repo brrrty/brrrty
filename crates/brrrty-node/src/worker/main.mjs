@@ -2621,8 +2621,15 @@ async function getDataValue(absolutePath, call, state) {
   // `TemplateData.getDataValue` for a non-JavaScript file).
   const custom = dataExtensions.get(path.extname(absolutePath).slice(1));
   if (custom) {
-    if (!custom.read) return await custom.parser(absolutePath);
-    return await custom.parser(fs.readFileSync(absolutePath, custom.encoding), absolutePath);
+    // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
+    // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
+    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
+    let contents = fs.readFileSync(absolutePath, custom.encoding);
+    if (typeof contents === "string") {
+      contents = contents.trim();
+      if (!contents) return {};
+    }
+    return await custom.parser(contents, absolutePath);
   }
   let value = await dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
   if (call && typeof value === "function") {

@@ -481,14 +481,18 @@ function configRecorder() {
     const options = typeof parser === "function" ? { parser } : parser;
     if (typeof options?.parser !== "function") return notedAt("addDataExtension (without a parser function)");
     for (const raw of String(extensions).split(",")) {
-      const name = raw.trim().toLowerCase();
+      const name = raw.trim();
       if (!name) continue;
       if (["json", "js", "cjs", "mjs", "rhai"].includes(name)) {
         notedAt(`addDataExtension ("${name}", a built-in format)`);
         continue;
       }
       if (!dataExtensions.has(name)) (values.dataExtensions ||= []).push(name);
-      dataExtensions.set(name, { parser: options.parser, read: options.read !== false, encoding: options.encoding ?? "utf8" });
+      // As 11ty's `UserConfig.addDataExtension`: `read` only when absent or `=== true`; the
+      // encoding is the given one when truthy or `null`, else utf8.
+      const read = !("read" in options) || options.read === true;
+      const encoding = options.encoding || options.encoding === null ? options.encoding : "utf8";
+      dataExtensions.set(name, { parser: options.parser, read, encoding });
     }
   };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.
