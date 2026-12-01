@@ -63,6 +63,7 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
             no_own_conversion_data(Some(o))?;
             Value::String("[object Object]".into())
         }
+        Val::V(Value::Map(_)) => Value::String("[object Map]".into()),
         Val::V(Value::Date(d)) => {
             let ms = d.timestamp_millis() as f64;
             if hint == Hint::Number {
@@ -664,6 +665,7 @@ fn proto_function(v: &Val, name: &str) -> bool {
         Val::V(Value::Bool(_)) => BOOLEAN_PROTO,
         Val::V(Value::Array(_)) | Val::Arr(_) => ARRAY_PROTO,
         Val::V(Value::Date(_)) => DATE_PROTO,
+        Val::V(Value::Map(_)) => MAP_PROTO,
         Val::Re(_) => REGEXP_PROTO,
         _ => &[],
     };
@@ -691,6 +693,7 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             }
         }
         Val::V(Value::Object(o)) => brrrty_js::traps::read(o, key, o.get(key).cloned()).map(Val::V),
+        Val::V(Value::Map(m)) if key == "size" => Some(Val::num(m.len() as f64)),
         // A function's own `name` and `length`: JavaScript's to say.
         Val::V(Value::Function(_)) => {
             brrrty_js::functions::used_as_value("reads a property of");
@@ -778,7 +781,7 @@ pub(crate) fn raw_index(obj: &Val, key: &Val, ops: Ops) -> R<Val> {
                 " (reading '#<Object>')".to_string()
             }
             Val::Obj(_)
-            | Val::V(Value::Object(_) | Value::Array(_) | Value::Date(_))
+            | Val::V(Value::Object(_) | Value::Array(_) | Value::Date(_) | Value::Map(_))
             | Val::Arr(_)
             | Val::Safe(_) => String::new(),
             _ => format!(" (reading '{}')", property_key(key, ops)?),
@@ -845,6 +848,9 @@ pub(crate) fn has_own(obj: &Val, key: &str) -> R<bool> {
 }
 
 /// The methods on `RegExp.prototype`.
+/// The methods of a `Map` Brrrty runs. `keys()`, `values()`, `entries()`
+/// and `forEach()` are left out: they give iterators or take functions.
+const MAP_PROTO: &[&str] = &["get", "has"];
 const REGEXP_PROTO: &[&str] = &["exec", "test", "toString", "compile"];
 
 /// A regular expression's `lastIndex`, and the accessors on its prototype.
@@ -948,6 +954,7 @@ fn no_method(this: &Val, name: &str) -> RenderErr {
         Val::V(Value::Bool(_)) => "a boolean",
         Val::V(Value::Array(_)) | Val::Arr(_) => "an array",
         Val::V(Value::Date(_)) => "a date",
+        Val::V(Value::Map(_)) => "a Map",
         _ => "an object",
     };
     unsupported(format!(
@@ -973,6 +980,24 @@ pub(crate) fn call_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<V
         },
         Val::V(Value::Array(_)) | Val::Arr(_) => array_method(this, name, args, ops),
         Val::V(Value::Date(d)) => date_method(this, d.timestamp_millis() as f64, name, ops),
+        Val::V(Value::Map(m)) => match name {
+            "get" | "has" => {
+                let key = arg(args, 0);
+                let mut found = None;
+                for (k, v) in m.iter() {
+                    if same_value_zero(&Val::V(k.clone()), &key)? {
+                        found = Some(v);
+                        break;
+                    }
+                }
+                Ok(match (name, found) {
+                    ("has", f) => Val::bool(f.is_some()),
+                    (_, Some(v)) => Val::V(v.clone()),
+                    (_, None) => Val::undef(),
+                })
+            }
+            _ => object_method(this, name, args, ops),
+        },
         Val::Re(r) => match name {
             "toString" | "test" | "exec" | "compile" => regex_method(r, name, args, ops),
             _ => object_method(this, name, args, ops),

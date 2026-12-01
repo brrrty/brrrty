@@ -313,6 +313,7 @@ pub(crate) fn json_text(v: &Value) -> String {
             Value::String(s) => J::String(s.to_string()),
             Value::Array(a) => J::Array(a.iter().map(to_json).collect()),
             Value::Object(o) => J::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
+            Value::Map(_) => J::Object(serde_json::Map::new()),
             Value::Date(d) => J::String(
                 d.with_timezone(&chrono::Utc)
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),

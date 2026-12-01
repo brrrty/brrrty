@@ -6,6 +6,7 @@
 //   array hole     {"$hole": 1}
 //   -0, NaN, +-Inf {"$n": "-0" | "NaN" | "Infinity" | "-Infinity"}
 //   Date           {"$d": <ms since 1970>}
+//   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -186,6 +187,23 @@ function encodeValue(value, register) {
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
       const ms = Date.prototype.getTime.call(v);
       return Number.isNaN(ms) ? { $x: "an invalid Date" } : { $d: ms };
+    }
+    if (proto === Map.prototype && !Object.keys(v).length && !unseen(v, false).length) {
+      if (stack.length >= MAX_DEPTH) {
+        return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
+      }
+      stack.push(v);
+      stackPaths.push(path.slice());
+      const entries = [];
+      let i = 0;
+      for (const [k, x] of Map.prototype.entries.call(v)) {
+        path.push(i++);
+        entries.push([enc(k, false), enc(x, false)]);
+        path.pop();
+      }
+      stack.pop();
+      stackPaths.pop();
+      return { $m: entries };
     }
     if (stack.length >= MAX_DEPTH) {
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };

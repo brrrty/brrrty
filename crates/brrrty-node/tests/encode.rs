@@ -141,7 +141,7 @@ fn values_that_cannot_cross_are_refused_with_their_path() {
     let Some(d) = through_node(
         r#"{
             bad: new Date("x"),
-            m: new Map(),
+            m: new Set(),
             foo: new (class Foo {})(),
             big: 10n,
             sym: Symbol("s"),
@@ -163,7 +163,7 @@ fn values_that_cannot_cross_are_refused_with_their_path() {
         refused,
         vec![
             (vec![key("bad")], "an invalid Date"),
-            (vec![key("m")], "a Map object"),
+            (vec![key("m")], "a Set object"),
             (vec![key("foo")], "a Foo object"),
             (vec![key("big")], "a BigInt"),
             (vec![key("sym")], "a Symbol"),

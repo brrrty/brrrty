@@ -134,6 +134,8 @@ impl Writer<'_> {
                 newline(indent, depth, self.out);
                 self.out.push(']');
             }
+            // JSON.stringify gives a Map no own enumerable properties.
+            Value::Map(_) => self.out.push_str("{}"),
             Value::Object(o) => {
                 let entries = Value::js_entries_or_trap(o).ok_or(Stop::Trap)?;
                 let mut wrote_any = false;

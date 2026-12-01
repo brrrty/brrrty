@@ -290,6 +290,24 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 impl Writer<'_> {
     /// Write `v`; what it holds, as [`GUARDED`] and [`DYNAMIC`].
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
+        if let Value::Map(entries) = v {
+            // A Map is rebuilt by the worker from its entries, each
+            // written as any other value is.
+            let mut flags = 0;
+            out.push_str("{\"$m\":[");
+            for (i, (k, x)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                flags |= self.value(k, place, out)?;
+                out.push(',');
+                flags |= self.value(x, place, out)?;
+                out.push(']');
+            }
+            out.push_str("]}");
+            return Ok(flags);
+        }
         let Some(p) = ptr_of(v) else {
             if let Value::Function(h) = v
                 && self.table.made_by_call(h.0)
@@ -509,7 +527,7 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Function(h) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
-        Value::Array(_) | Value::Object(_) => out.push_str("null"),
+        Value::Array(_) | Value::Object(_) | Value::Map(_) => out.push_str("null"),
     }
 }
 

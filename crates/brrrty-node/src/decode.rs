@@ -69,6 +69,20 @@ fn value(
                     }
                     Value::Object(Arc::new(out))
                 }
+                ("$m", Json::Array(entries)) => {
+                    let mut out: Vec<(Value, Value)> = Vec::with_capacity(entries.len());
+                    for (i, entry) in entries.iter().enumerate() {
+                        let Some([k, v]) = entry.as_array().map(Vec::as_slice) else {
+                            return Err(format!("not a Map entry: {entry}"));
+                        };
+                        path.push(PathPart::Index(i));
+                        let k = value(k, path, d, false, refs)?;
+                        let v = value(v, path, d, false, refs)?;
+                        path.pop();
+                        out.push((k, v));
+                    }
+                    Value::Map(Arc::new(out))
+                }
                 ("$R", Json::Number(id)) => id
                     .as_u64()
                     .and_then(|id| refs.get(usize::try_from(id).ok()?))

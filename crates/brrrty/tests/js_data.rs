@@ -172,7 +172,7 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/stuff.js",
-            "module.exports = { posts: [{ title: \"a\" }, { when: new Map() }] };",
+            "module.exports = { posts: [{ title: \"a\" }, { when: new Set() }] };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
         ("src/reads.njk", "{{ stuff.posts[0].title }}"),
@@ -182,7 +182,7 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("data.posts[1].when is a Map object"), "{out}");
+    assert!(out.contains("data.posts[1].when is a Set object"), "{out}");
     assert!(!t.path().join("_site/reads/index.html").exists());
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
@@ -396,7 +396,7 @@ fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
         ("brrrty.config.rhai", config),
         (
             "src/_data/v.js",
-            "module.exports = { m: new Map(), t: \"x\" };",
+            "module.exports = { m: new Set(), t: \"x\" };",
         ),
         (
             "src/index.njk",
@@ -875,7 +875,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
     }
     let t = site(&[
         ("brrrty.config.rhai", ON),
-        ("src/_data/odd.js", "module.exports = { m: new Map() };"),
+        ("src/_data/odd.js", "module.exports = { m: new Set() };"),
         (
             "src/_data/f.js",
             "module.exports = { size: (d) => { try { return typeof d.odd; } catch { return 'caught'; } } };",
@@ -894,7 +894,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = text(&o);
     assert!(out.contains("reads `odd`"), "{out}");
-    assert!(out.contains("a Map object"), "{out}");
+    assert!(out.contains("a Set object"), "{out}");
     assert_eq!(written(&t, "p/page/index.html"), None);
 }
 

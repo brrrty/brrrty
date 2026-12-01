@@ -19,6 +19,9 @@ pub enum Value {
     Array(Arc<Vec<Value>>),
     Object(Arc<IndexMap<String, Value>>),
     Date(DateTime<FixedOffset>),
+    /// A JavaScript `Map` from data, as its entries in insertion order.
+    /// Keys are compared as `SameValueZero` does.
+    Map(Arc<Vec<(Value, Value)>>),
     /// A function from JavaScript data, still in the runtime that made it.
     /// Templates can call it; any other use of it is a trap (see
     /// [`crate::functions`]).
@@ -61,7 +64,11 @@ impl Value {
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::String(s) => !s.is_empty(),
-            Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Function(_) => true,
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_) => true,
         }
     }
 
@@ -91,6 +98,7 @@ impl Value {
                 .collect::<Vec<_>>()
                 .join(","),
             Value::Object(_) => "[object Object]".into(),
+            Value::Map(_) => "[object Map]".into(),
             Value::Date(d) => crate::tz::date_to_string(tz, d.timestamp_millis() as f64),
             // JavaScript prints the function's source text.
             Value::Function(_) => {
@@ -110,7 +118,9 @@ impl Value {
             Value::Bool(b) => f64::from(u8::from(*b)),
             Value::Number(n) => *n,
             Value::String(s) => js_string_to_number(s),
-            Value::Array(_) | Value::Object(_) => js_string_to_number(&self.to_js_string()),
+            Value::Array(_) | Value::Object(_) | Value::Map(_) => {
+                js_string_to_number(&self.to_js_string())
+            }
             Value::Date(d) => d.timestamp_millis() as f64,
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");

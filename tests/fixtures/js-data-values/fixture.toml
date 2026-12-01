@@ -6,7 +6,6 @@ tz = "America/Chicago"
 lang = "en_US.UTF-8"
 
 [refused]
-"src/map.liquid" = "map/index.html"
 "src/luxon.liquid" = "luxon/index.html"
 "src/bigint.liquid" = "bigint/index.html"
 "src/invalid.liquid" = "invalid/index.html"

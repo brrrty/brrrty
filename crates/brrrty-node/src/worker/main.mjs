@@ -2480,6 +2480,8 @@ function fromMarker(w, tag, def) {
       return Number(w.$n);
     case "$d":
       return new Date(w.$d);
+    case "$m":
+      return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
     case "$f":
       if (typeof handles[w.$f] !== "function") throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
