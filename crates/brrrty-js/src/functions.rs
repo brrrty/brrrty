@@ -62,6 +62,41 @@ thread_local! {
     static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
 }
 
+/// How two calls of one expression name the value one makes and the other takes (`a | f | g`):
+/// a token the engine makes, carried by the requests themselves, so a replay of the calls in
+/// another order, or in another worker, hands the same value to the same call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The call keeps its result under this token, if no one else holds it.
+    pub keep: Option<u64>,
+    /// The call's first argument is the result kept under this token.
+    pub owned: Option<u64>,
+}
+
+thread_local! {
+    static LINK: std::cell::Cell<Link> = const { std::cell::Cell::new(Link { keep: None, owned: None }) };
+}
+
+static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A token no other link has.
+pub fn new_link() -> u64 {
+    NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
+pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -> T {
+    LINK.with(|l| l.set(Link { keep, owned }));
+    let out = f();
+    LINK.with(|l| l.set(Link::default()));
+    out
+}
+
+/// The link of the call being made, taken: the call that asks carries it, no other.
+pub fn take_link() -> Link {
+    LINK.with(|l| l.take())
+}
+
 thread_local! {
     static OWN_PAGE: RefCell<Option<(crate::Value, Option<f64>)>> = const { RefCell::new(None) };
 }

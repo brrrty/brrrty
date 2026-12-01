@@ -129,6 +129,11 @@ let refHook = () => -1;
 const trapGetters = new WeakSet();
 const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
 
+// Every list and object any encoding has covered: Brrrty holds a copy of each, and the
+// worker's own code may hold the original (data a config added, a collection, a result), so
+// none is any call's own to change.
+const sentObjects = new WeakSet();
+
 // Set when an encoding read a getter or met a Proxy: the value may read
 // differently next time.
 let encodedLive = false;
@@ -177,6 +182,7 @@ function encodeValue(value, register) {
     }
     const rid = refHook(v);
     if (rid >= 0) return { $R: rid };
+    sentObjects.add(v);
     const at = stack.indexOf(v);
     if (at !== -1) {
       return { $x: `a circular reference to ${pathText(stackPaths[at])}` };

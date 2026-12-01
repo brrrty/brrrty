@@ -1295,6 +1295,13 @@ impl Worker {
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
                 text.push(']');
+                let link = brrrty_js::functions::take_link();
+                if let Some(t) = link.keep {
+                    let _ = write!(text, ",\"keep\":{t}");
+                }
+                if let Some(t) = link.owned {
+                    let _ = write!(text, ",\"owned\":{t}");
+                }
                 // Whose template is calling: the worker finds that page's
                 // own data among the collections' items by it.
                 if let Some((page, number)) = brrrty_js::functions::own_page() {

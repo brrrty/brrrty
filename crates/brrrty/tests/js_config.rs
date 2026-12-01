@@ -3250,3 +3250,222 @@ fn rhai_layout_alias_wins_over_the_js_config() {
     let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert!(page.contains("<section>"), "{page}");
 }
+
+const CHAIN_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("mk", () => [3, 1, 2]);
+  c.addFilter("same", (x) => x);
+  c.addFilter("sortIt", (a) => a.sort());
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// Expected from 11ty 3.1.8: a list one filter returned is the next filter's own to sort.
+#[test]
+fn a_filter_sorts_in_place_the_list_the_filter_before_it_returned() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", CHAIN_CFG),
+            ("src/p.njk", "{{ 0 | mk | sortIt | join2 }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+        "1,2,3"
+    );
+}
+
+// What a filter sorts must be nobody else's: page data, a list a filter handed back
+// unchanged, and a value kept in a variable are still refused.
+#[test]
+fn an_in_place_sort_of_anything_else_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    for (name, tpl, data) in [
+        ("data", "{{ list | sortIt | join2 }}", true),
+        ("passed on", "{{ list | same | sortIt | join2 }}", true),
+        (
+            "variable",
+            "{% set x = 0 | mk %}{{ x | sortIt | join2 }}{{ x | join2 }}",
+            false,
+        ),
+    ] {
+        let mut files = vec![("eleventy.config.js", CHAIN_CFG), ("src/p.njk", tpl)];
+        if data {
+            files.push(("src/_data/list.js", "module.exports = [3, 1, 2];\n"));
+        }
+        let (t, o) = build_with(&files, &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(
+            out.contains("changes the data it is given"),
+            "{name}: {out}"
+        );
+        assert!(!t.path().join("_site/p/index.html").exists(), "{name}");
+    }
+}
+
+const KEPT_CFG: &str = r#"module.exports = (c) => {
+  const cache = [3, 1, 2];
+  let last = null;
+  c.addFilter("mkc", () => cache);
+  c.addFilter("mkl", () => (last = [3, 1, 2]));
+  c.addFilter("peek", () => last.join(","));
+  c.addFilter("sortIt", (a) => a.sort());
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// Expected from 11ty 3.1.8 (the review's fixture): `.sort()` sorts the list itself, so a list
+// the filter also keeps is sorted too. Brrrty must match, or refuse; never sort a copy.
+#[test]
+fn a_list_the_filter_also_keeps_is_sorted_itself() {
+    if !has_node() {
+        return;
+    }
+    for (tpl, want) in [
+        (
+            "{{ 0 | mkc | sortIt | join2 }} {{ 0 | mkc | join2 }}",
+            "1,2,3 1,2,3",
+        ),
+        (
+            "{{ 0 | mkl | sortIt | join2 }} {{ 0 | peek }}",
+            "1,2,3 1,2,3",
+        ),
+    ] {
+        let (t, o) = build_with(&[("eleventy.config.js", KEPT_CFG), ("src/p.njk", tpl)], &[]);
+        let page = t.path().join("_site/p/index.html");
+        if o.status.success() {
+            assert_eq!(fs::read_to_string(page).unwrap(), want, "{tpl}");
+        } else {
+            assert!(text(&o).contains("changes the data it is given"), "{tpl}");
+        }
+    }
+}
+
+const REPLAY_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("getKeys", (o) => Object.keys(o));
+  c.addFilter("filterTagList", (t) => (t || []).filter((x) => !["all", "posts"].includes(x)));
+  c.addFilter("sortAlphabetically", (s) => (s || []).sort((a, b) => a.localeCompare(b)));
+  return { dir: { input: "src" } };
+};
+"#;
+
+const TAG_PAGES: &str = r#"---js
+const pagination = { data: "collections", size: 1, alias: "tag", filter: ["all", "posts"] };
+const eleventyExcludeFromCollections = true;
+const eleventyComputed = { permalink: function (data) { return `/tags/${this.slugify(data.tag)}/`; } };
+---
+{{ tag }}
+"#;
+
+// The review's fixture: the replay check runs the calls again in another order and must
+// give the same answers, so a chain builds beside a paginated page over the collections.
+#[test]
+fn a_chained_sort_builds_where_the_replay_check_runs() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", REPLAY_CFG),
+            ("src/a.md", "---\ntags: [zeta, alpha]\n---\n"),
+            ("src/b.md", "---\ntags: [beta]\n---\n"),
+            (
+                "src/t1.njk",
+                "{% for t in collections | getKeys | filterTagList | sortAlphabetically %}{{ t }} {% endfor %}",
+            ),
+            ("src/tp.njk", TAG_PAGES),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/t1/index.html")).unwrap(),
+        "alpha beta zeta "
+    );
+}
+
+const FAR_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("mkl", () => [3, 1, 2]);
+  c.addFilter("cp", (a) => a.slice());
+  c.addFilter("times10", (a) => a.map((x) => x * 10));
+  c.addFilter("sortIt", (a) => a.sort((x, y) => x - y));
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// The review's fixture: lists freed along a chain must not be taken for the one a later
+// filter is given. Expected `10,20,30` (what 11ty gives) or a refusal, never `1,2,3`.
+#[test]
+fn a_chain_of_new_lists_sorts_the_last_one() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", FAR_CFG),
+            ("src/p.njk", "{{ 0 | mkl | cp | times10 | sortIt | join2 }}"),
+        ],
+        &[],
+    );
+    if o.status.success() {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+            "10,20,30"
+        );
+    } else {
+        assert!(
+            text(&o).contains("changes the data it is given"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+// The review's fixtures: a list that data Brrrty holds also contains is the data, so sorting
+// it in place changes `g` in 11ty (`1,2,3 1,2,3`). Brrrty must match it or refuse.
+#[test]
+fn a_list_global_data_holds_is_not_the_filters_own() {
+    if !has_node() {
+        return;
+    }
+    for (data, mk, tpl) in [
+        (
+            r#"c.addGlobalData("g", shared);"#,
+            "() => shared",
+            "{{ 0 | mk | sortIt | join2 }} {{ g | join2 }}",
+        ),
+        (
+            r#"c.addGlobalData("g", { a: shared });"#,
+            "() => shared",
+            "{{ 0 | mk | sortIt | join2 }} {{ g.a | join2 }}",
+        ),
+    ] {
+        let cfg = format!(
+            "const shared = [3, 1, 2];\nmodule.exports = (c) => {{\n  {data}\n  c.addFilter(\"mk\", {mk});\n  c.addFilter(\"sortIt\", (a) => a.sort());\n  c.addFilter(\"join2\", (a) => a.join(\",\"));\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let (t, o) = build_with(&[("eleventy.config.js", &cfg), ("src/p.njk", tpl)], &[]);
+        if o.status.success() {
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+                "1,2,3 1,2,3",
+                "{tpl}"
+            );
+        } else {
+            assert!(
+                text(&o).contains("changes the data it is given"),
+                "{tpl}: {}",
+                text(&o)
+            );
+        }
+    }
+}

@@ -927,6 +927,36 @@ const membrane = {
   },
 };
 
+// What a call may change: the copy of a list or object that a filter in the same expression
+// returned. Writes to it aren't noted; what is inside it is watched as ever.
+const ownedMembrane = {
+  ...membrane,
+  set: (t, k, v) => Reflect.set(t, k, unwrapProxy(v)),
+  defineProperty: (t, k, d) => Reflect.defineProperty(t, k, "value" in d ? { ...d, value: unwrapProxy(d.value) } : d),
+  deleteProperty: (t, k) => Reflect.deleteProperty(t, k),
+  setPrototypeOf: (t, p) => Reflect.setPrototypeOf(t, p),
+  preventExtensions: (t) => Reflect.preventExtensions(t),
+};
+
+// What a call made that no one else holds, by the token its request gave it (`keep`): the
+// next call of the same expression takes it by the same token (`owned`). Taking it removes it.
+const keptResults = new Map();
+const KEPT_MAX = 1024;
+
+function takeKept(token) {
+  const v = keptResults.get(token);
+  keptResults.delete(token);
+  return v === undefined ? null : v;
+}
+
+// The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
+// so a list the earlier function also kept sees the same change.
+function ownedView(v) {
+  const p = new Proxy(v, ownedMembrane);
+  targetOf.set(p, v);
+  return p;
+}
+
 function watch(v) {
   if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) {
@@ -3270,8 +3300,10 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null) {
   refusedInCall = null;
+  // What the call before it in the expression made and no one else holds, as this call's input.
+  const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
   let value;
@@ -3282,6 +3314,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
     const handed = page !== null ? [page.view] : args.map(pageObject);
+    if (ownedObj !== null) handed[0] = ownedView(ownedObj);
     if (own !== null) {
       own.args = new Map();
       for (let i = 0; i < args.length; i++) {
@@ -3307,14 +3340,29 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
   liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
+  const result = unwrapProxy(value);
+  // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
+  // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
+  // the reply's own encoding covers it.
+  const keepIt =
+    link !== null &&
+    link.keep !== null &&
+    result !== null &&
+    typeof result === "object" &&
+    (Array.isArray(result) || isPlainObject11ty(result)) &&
+    (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
   let text;
   try {
-    text = JSON.stringify(encodeValue(unwrapProxy(value), register));
+    text = JSON.stringify(encodeValue(result, register));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
   }
-  return { okText: text, value: unwrapProxy(value) };
+  if (keepIt) {
+    if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
+    keptResults.set(link.keep, result);
+  }
+  return { okText: text, value: result };
 }
 
 // Why a call that just ran can't be used, if it can't.
@@ -3582,7 +3630,8 @@ async function handle(req) {
         const key = pageKeyOf(fromWire(req.own));
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own);
+      const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       return { okText: r.okText };
     }
