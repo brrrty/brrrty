@@ -736,6 +736,10 @@ fn reverse(val: Val, ops: Ops, limit: usize) -> R<Val> {
 
 fn length(val: Val, ops: Ops) -> R<Val> {
     let value = normalize(val, "");
+    // `value instanceof Map` gives `.size`.
+    if let Val::V(Value::Map(m)) = &value {
+        return Ok(Val::num(m.len() as f64));
+    }
     if is_object(&value) && !matches!(value, Val::Safe(_)) {
         let n = match &value {
             Val::Obj(o) => o.props.borrow().len(),

@@ -37,18 +37,7 @@ fn values_equal(l: &Value, r: &Value) -> bool {
 /// when they are the same moment. In LiquidJS two `Date` objects for the
 /// same moment are unequal.
 fn strict_equals(l: &Value, r: &Value) -> bool {
-    match (l, r) {
-        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a == b,
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
-        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
-        (Value::Date(a), Value::Date(b)) => a == b,
-        // One function from the data is one handle.
-        (Value::Function(a), Value::Function(b)) => a == b,
-        _ => false,
-    }
+    l.strict_equals(r)
 }
 
 /// `NullDrop`, `EmptyDrop` and `BlankDrop`'s `equals`.
@@ -80,6 +69,8 @@ fn empty_equals(other: &Val) -> bool {
         Value::String(s) => s.is_empty(),
         Value::Array(a) => a.is_empty(),
         Value::Object(o) => o.is_empty(),
+        // `Object.keys(map)` is empty.
+        Value::Map(_) => true,
         // `Object.keys(date)` is empty, and so is a function's.
         Value::Date(_) | Value::Function(_) => true,
         _ => false,
@@ -223,6 +214,11 @@ pub(crate) fn to_enumerable(v: &Val) -> Vec<Value> {
             .into_iter()
             .map(|(k, v)| Value::Array(Arc::new(vec![Value::String(k.as_str().into()), v.clone()])))
             .collect(),
+        // `Array.from(map)`: its `[key, value]` entries.
+        Value::Map(m) => m
+            .iter()
+            .map(|(k, v)| Value::Array(Arc::new(vec![k.clone(), v.clone()])))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -233,6 +229,7 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
         Value::Array(a) => a.len(),
         Value::String(s) if !s.is_empty() => 1,
         Value::Object(o) => o.len(),
+        Value::Map(m) => m.len(),
         _ => 0,
     }
 }
@@ -326,6 +323,7 @@ fn size_of(v: &Value) -> Value {
         Value::Array(a) => Value::Number(a.len() as f64),
         Value::String(s) => Value::Number(s.encode_utf16().count() as f64),
         Value::Object(o) => Value::Number(o.len() as f64),
+        Value::Map(m) => Value::Number(m.len() as f64),
         Value::Date(_) => Value::Number(0.0),
         _ => Value::Undefined,
     }

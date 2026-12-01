@@ -4552,6 +4552,7 @@ fn js_kind(v: &Value) -> String {
         Value::Array(_) => "an array".to_string(),
         Value::Object(_) => "an object".to_string(),
         Value::Date(_) => "a Date".to_string(),
+        Value::Map(_) => "a Map".to_string(),
         Value::Function(_) => "a function".to_string(),
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),

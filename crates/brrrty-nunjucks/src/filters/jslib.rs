@@ -377,6 +377,11 @@ fn json_value(
             json_quote(s, out);
             Ok(true)
         }
+        // JSON.stringify gives a Map no own enumerable properties.
+        Val::V(Value::Map(_)) => {
+            out.push_str("{}");
+            Ok(true)
+        }
         Val::V(Value::Date(_)) => {
             let iso = jsops::call_method(v, "toJSON", &[], ops)?;
             match iso.as_str() {

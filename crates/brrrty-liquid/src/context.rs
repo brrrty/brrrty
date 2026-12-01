@@ -211,6 +211,7 @@ pub fn json(v: &Value) -> Option<String> {
                 .collect();
             format!("[{}]", items.join(","))
         }
+        Value::Map(_) => "{}".into(),
         Value::Object(o) => {
             // A trap (a collection item) refuses the page: stop there.
             let items: Vec<String> = Value::js_entries_or_trap(o)?

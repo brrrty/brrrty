@@ -117,6 +117,12 @@ impl Renderer<'_> {
             Val::Safe(s) => Ok(Val::arr(
                 s.0.chars().map(|c| Val::str(c.to_string())).collect(),
             )),
+            // `Array.from(map)`: the entries, as [key, value] pairs.
+            Val::V(Value::Map(m)) => Ok(Val::arr(
+                m.iter()
+                    .map(|(k, v)| Val::arr(vec![Val::V(k.clone()), Val::V(v.clone())]))
+                    .collect(),
+            )),
             Val::Func(_) => Err(jsops::unsupported("Brrrty doesn't loop over a function")),
             Val::Re(_) => Err(jsops::unsupported(
                 "Brrrty doesn't loop over a regular expression",

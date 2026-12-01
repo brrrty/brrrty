@@ -172,7 +172,7 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/stuff.js",
-            "module.exports = { posts: [{ title: \"a\" }, { when: new Map() }] };",
+            "module.exports = { posts: [{ title: \"a\" }, { when: new Set() }] };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
         ("src/reads.njk", "{{ stuff.posts[0].title }}"),
@@ -182,7 +182,7 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("data.posts[1].when is a Map object"), "{out}");
+    assert!(out.contains("data.posts[1].when is a Set object"), "{out}");
     assert!(!t.path().join("_site/reads/index.html").exists());
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
@@ -396,7 +396,7 @@ fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
         ("brrrty.config.rhai", config),
         (
             "src/_data/v.js",
-            "module.exports = { m: new Map(), t: \"x\" };",
+            "module.exports = { m: new Set(), t: \"x\" };",
         ),
         (
             "src/index.njk",
@@ -875,7 +875,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
     }
     let t = site(&[
         ("brrrty.config.rhai", ON),
-        ("src/_data/odd.js", "module.exports = { m: new Map() };"),
+        ("src/_data/odd.js", "module.exports = { m: new Set() };"),
         (
             "src/_data/f.js",
             "module.exports = { size: (d) => { try { return typeof d.odd; } catch { return 'caught'; } } };",
@@ -894,7 +894,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = text(&o);
     assert!(out.contains("reads `odd`"), "{out}");
-    assert!(out.contains("a Map object"), "{out}");
+    assert!(out.contains("a Set object"), "{out}");
     assert_eq!(written(&t, "p/page/index.html"), None);
 }
 
@@ -2472,4 +2472,304 @@ fn a_change_between_walks_of_a_big_data_file_still_stops_the_build() {
     );
     assert!(out.contains("js-data-impure"), "{out}");
     assert_eq!(written(&t, "a/index.html"), None);
+}
+
+#[test]
+fn a_map_in_a_data_file_is_read_with_get_has_size_and_loops() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "src/_data/meta.js",
+            "export default { links: new Map([[\"a\", \"https://example.com/a\"], [\"b\", \"https://example.com/b\"]]) };",
+        ),
+        (
+            "src/index.njk",
+            "<p>{{ meta.links.get(\"a\") }}</p>|{{ meta.links.size }}|{% if meta.links.has(\"b\") %}yes{% endif %}|{% if not meta.links.has(\"z\") %}no{% endif %}|{{ meta.links.get(\"z\") }}|{% for k, v in meta.links %}{{ k }}={{ v }};{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>https://example.com/a</p>|2|yes|no||a=https://example.com/a;b=https://example.com/b;"
+    );
+}
+
+const MAP_DATA: &str = "export default { links: new Map([[\"a\", \"x1\"], [\"b\", \"x2\"]]) };";
+
+fn map_site(name: &str, template: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        ("src/_data/meta.js", MAP_DATA),
+        (name, template),
+    ])
+}
+
+#[test]
+fn liquid_reads_a_map_size_and_loops_over_its_entries() {
+    if !has_node() {
+        return;
+    }
+    let t = map_site(
+        "src/index.liquid",
+        "{{ meta.links.size }}|{% for x in meta.links %}[{{ x }}]{% endfor %}|{% if meta.links == empty %}e{% else %}n{% endif %}",
+    );
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "2|[ax1][bx2]|e"
+    );
+}
+
+#[test]
+fn nunjucks_length_of_a_map_is_its_size() {
+    if !has_node() {
+        return;
+    }
+    let t = map_site("src/index.njk", "{{ meta.links | length }}");
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "2"
+    );
+}
+
+/// A Map given to a filter Brrrty doesn't model must be refused, never
+/// printed as an empty or wrong value.
+#[test]
+fn every_filter_given_a_map_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // Filters whose result on a Map is checked against the engines' sources.
+    let nunjucks_ok = ["length", "dump", "first", "join", "list", "default", "d"];
+    let liquid_ok = ["size", "json", "jsonify", "default"];
+    let nunjucks = [
+        "abs",
+        "batch(2)",
+        "capitalize",
+        "center",
+        "dictsort",
+        "escape",
+        "e",
+        "safe",
+        "forceescape",
+        "groupby('a')",
+        "indent",
+        "last",
+        "lower",
+        "upper",
+        "nl2br",
+        "random",
+        "reject('x')",
+        "select('x')",
+        "rejectattr('x')",
+        "selectattr('x')",
+        "replace('a','b')",
+        "reverse",
+        "round",
+        "slice(2)",
+        "sort",
+        "string",
+        "striptags",
+        "sum",
+        "title",
+        "trim",
+        "truncate(3)",
+        "urlencode",
+        "urlize",
+        "wordcount",
+        "float",
+        "int",
+    ];
+    let liquid = [
+        "append: 'x'",
+        "capitalize",
+        "compact",
+        "concat: a",
+        "downcase",
+        "escape",
+        "first",
+        "join",
+        "last",
+        "map: 'a'",
+        "reverse",
+        "sort",
+        "sort_natural",
+        "split: 'a'",
+        "strip",
+        "sum",
+        "truncate: 3",
+        "uniq",
+        "upcase",
+        "where: 'a'",
+        "where: 'a', 'b'",
+        "slice: 0",
+        "url_encode",
+        "newline_to_br",
+        "strip_html",
+        "plus: 1",
+        "abs",
+        "at_least: 1",
+        "default: 'z'",
+        "jsonify",
+        "find: 'a', 'b'",
+        "has: 'a', 'b'",
+        "sample",
+        "shuffle",
+    ];
+    let cases = nunjucks
+        .iter()
+        .map(|f| (*f, "njk", format!("{{{{ meta.links | {f} }}}}")))
+        .chain(
+            liquid
+                .iter()
+                .map(|f| (*f, "liquid", format!("{{{{ meta.links | {f} }}}}"))),
+        );
+    let mut silent = Vec::new();
+    for (f, ext, tpl) in cases {
+        let name = f.split(['(', ':']).next().unwrap();
+        if (ext == "njk" && nunjucks_ok.contains(&name))
+            || (ext == "liquid" && liquid_ok.contains(&name))
+        {
+            continue;
+        }
+        let t = map_site(&format!("src/index.{ext}"), &tpl);
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            silent.push(format!("{ext}: {f}"));
+        }
+    }
+    assert!(silent.is_empty(), "built without refusing: {silent:?}");
+}
+
+const MAP_LIST_DATA: &str = "const m = new Map([[\"a\", \"x1\"], [\"b\", \"x2\"]]); export default { links: m, same: m, list: [new Map([[\"k\", 1]]), new Map([[\"k\", 1]])] };";
+
+fn map_list_site(name: &str, template: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        ("src/_data/meta.js", MAP_LIST_DATA),
+        (name, template),
+    ])
+}
+
+fn built(t: &tempfile::TempDir) -> String {
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+/// A Map is the same object as itself and as nothing else, in both engines
+/// and in every identity path (`==`, `===`, `includes`, `uniq`).
+#[test]
+fn a_map_is_identical_to_itself_and_to_no_other_map() {
+    if !has_node() {
+        return;
+    }
+    let t = map_list_site(
+        "src/index.njk",
+        "{{ meta.links == meta.links }}|{{ meta.list[0] === meta.list[1] }}|{{ meta.links !== meta.links }}|{{ meta.list | length }}",
+    );
+    assert_eq!(built(&t), "true|false|false|2");
+    let t = map_list_site(
+        "src/index.liquid",
+        "{% if meta.links == meta.links %}t{% else %}f{% endif %}|{% if meta.list[0] == meta.list[1] %}t{% else %}f{% endif %}",
+    );
+    assert_eq!(built(&t), "t|f");
+}
+
+/// A Map inside an array reaches filters too: it must give 11ty's result
+/// or be refused, never a merged or empty one.
+#[test]
+fn an_array_of_maps_given_to_liquid_filters_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // liquidjs: `uniq` is by identity (2 items); `where: "size", 1` finds
+    // `'size' in map` then reads `.size` (1, so both stay).
+    for (tpl, want) in [
+        ("{{ meta.list | uniq | size }}", "2"),
+        ("{{ meta.list | where: 'size', 1 | size }}", "2"),
+    ] {
+        let t = map_list_site("src/index.liquid", tpl);
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            assert_eq!(got, want, "{tpl}");
+        }
+    }
+    // Any other filter on the array must not build silently either.
+    let mut silent = Vec::new();
+    for f in [
+        "compact",
+        "concat: meta.list",
+        "first",
+        "join",
+        "last",
+        "map: 'k'",
+        "reverse",
+        "sort",
+        "sort_natural",
+        "sum",
+        "slice: 0",
+        "find: 'k', 1",
+        "has: 'k', 1",
+        "where: 'k'",
+        "sample",
+        "shuffle",
+    ] {
+        let t = map_list_site("src/index.liquid", &format!("{{{{ meta.list | {f} }}}}"));
+        if build(t.path(), &[], &[]).status.success() {
+            silent.push(f);
+        }
+    }
+    assert!(silent.is_empty(), "built without refusing: {silent:?}");
+}
+
+/// Every Nunjucks test (`is ...`) on a Map gives nunjucks 3.2.4's answer
+/// or is refused.
+#[test]
+fn every_nunjucks_test_given_a_map_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // nunjucks 3.2.4 `tests.js`, for a Map (an object with Symbol.iterator).
+    let want = [
+        ("callable", "false"),
+        ("defined", "true"),
+        ("escaped", "false"),
+        ("falsy", "false"),
+        ("truthy", "true"),
+        ("null", "false"),
+        ("undefined", "false"),
+        ("number", "false"),
+        ("string", "false"),
+        ("iterable", "true"),
+        ("mapping", "true"),
+        ("even", "false"),
+        ("odd", "false"),
+    ];
+    let mut wrong = Vec::new();
+    for (name, expect) in want {
+        let t = map_list_site(
+            "src/index.njk",
+            &format!("{{% if meta.links is {name} %}}true{{% else %}}false{{% endif %}}"),
+        );
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            if got != expect {
+                wrong.push(format!("{name}: {got} (want {expect})"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

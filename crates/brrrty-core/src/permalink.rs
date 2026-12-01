@@ -107,6 +107,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Object(_) => "a map",
         Value::Undefined => "undefined",
         Value::Date(_) => "a date",
+        Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
     }
 }

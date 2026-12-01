@@ -19,6 +19,9 @@ pub enum Value {
     Array(Arc<Vec<Value>>),
     Object(Arc<IndexMap<String, Value>>),
     Date(DateTime<FixedOffset>),
+    /// A JavaScript `Map` from data, as its entries in insertion order.
+    /// Keys are compared as `SameValueZero` does.
+    Map(Arc<Vec<(Value, Value)>>),
     /// A function from JavaScript data, still in the runtime that made it.
     /// Templates can call it; any other use of it is a trap (see
     /// [`crate::functions`]).
@@ -31,6 +34,39 @@ pub enum Value {
 pub struct FnHandle(pub u32);
 
 impl Value {
+    /// JavaScript's `===`, the one place object identity is decided.
+    /// Objects, arrays and Maps are equal only to themselves (the same
+    /// allocation); a function is its handle. Dates have no identity here,
+    /// so two are equal when they are the same moment: an engine that
+    /// treats dates as distinct objects checks for them first. The match
+    /// is exhaustive, so a new variant must say what its identity is.
+    pub fn strict_equals(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
+            (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
+            (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Function(a), Value::Function(b)) => a == b,
+            (
+                Value::Undefined
+                | Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_)
+                | Value::Map(_)
+                | Value::Date(_)
+                | Value::Function(_),
+                _,
+            ) => false,
+        }
+    }
+
     /// Converts JSON, keeping object key order (relies on `serde_json`'s `preserve_order`).
     pub fn from_json(v: &serde_json::Value) -> Value {
         match v {
@@ -61,7 +97,11 @@ impl Value {
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::String(s) => !s.is_empty(),
-            Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Function(_) => true,
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_) => true,
         }
     }
 
@@ -91,6 +131,7 @@ impl Value {
                 .collect::<Vec<_>>()
                 .join(","),
             Value::Object(_) => "[object Object]".into(),
+            Value::Map(_) => "[object Map]".into(),
             Value::Date(d) => crate::tz::date_to_string(tz, d.timestamp_millis() as f64),
             // JavaScript prints the function's source text.
             Value::Function(_) => {
@@ -110,7 +151,9 @@ impl Value {
             Value::Bool(b) => f64::from(u8::from(*b)),
             Value::Number(n) => *n,
             Value::String(s) => js_string_to_number(s),
-            Value::Array(_) | Value::Object(_) => js_string_to_number(&self.to_js_string()),
+            Value::Array(_) | Value::Object(_) | Value::Map(_) => {
+                js_string_to_number(&self.to_js_string())
+            }
             Value::Date(d) => d.timestamp_millis() as f64,
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
