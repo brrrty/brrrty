@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.59 - 2026-11-30
+
+- With `set_js_config("node")`, `eleventyConfig.addLayoutAlias` in the 11ty config now works as it does in 11ty 3.1.8: a page whose `layout` names the alias gets the aliased layout. Before this, the call was reported as unsupported and every page was refused. If the Rhai config sets an alias with the same name (`config.add_layout_alias`), the Rhai one wins. In js mode, `brrrty init` now leaves the call to the JS config instead of copying it into the Rhai file.
+
 ## 0.1.58 - 2026-11-30
 
 - With `set_js_config("node")`, preprocessors added with `eleventyConfig.addPreprocessor` now run on JavaScript (`.11ty.js`) templates too, as in 11ty 3.1.8. Before this, such a page was refused. A preprocessor gets the page's data and the template's instance as `content`. Returning `false` skips the page, data it sets is what `render` reads, and a string it returns becomes the page's whole output and its `page.rawInput`. If it returns any other value for a JavaScript template (an object, a function, a Buffer), the build stops with an error that names the preprocessor. Before this, that replacement would have been lost.
