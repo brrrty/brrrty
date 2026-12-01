@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.69 - 2026-12-01
+
+- A feed from the RSS plugin now runs each entry's content through the same transforms a written page gets, as 11ty's `renderTransforms` does: heading ids from `IdAttributePlugin`, links rewritten by `InputPathToUrlTransformPlugin`, posthtml plugins from a JS config (such as eleventy-img's `<picture>` rewrite), and the config's transforms. Each runs with the entry's own `page`, and the feed's base URL comes last. Before this, a feed on a site with config transforms was refused, and on other sites the entries missed the heading ids and other HTML changes. eleventy-base-blog's `feed.xml` is now byte-identical. Not covered yet: bundles added with `bundleHtmlContentFromSelector` (#252) (#248).
+
 ## 0.1.68 - 2026-12-01
 
 - With `set_js_config("node")`, a JS filter in Nunjucks can now change, in place, the list or object that the filter right before it returned (`collections | getKeys | filterTagList | sortAlphabetically`, where the last one calls `.sort()`). As in 11ty, the change lands on the object itself, so a list the earlier function also keeps sees it too. Before this, every such call was refused. A list or object that Brrrty also holds is still refused: page data, global data, collections, a value a filter passes through unchanged, a variable, or anything an earlier reply already sent. Liquid chains aren't covered yet (#247).
