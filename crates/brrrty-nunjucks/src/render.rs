@@ -214,6 +214,8 @@ struct Chunk {
     mode: ChunkMode,
     /// The chunk's array, by address; 0 when the data has no pagination.
     ptr: usize,
+    /// The render's data, to look for the chunk under a dotted alias.
+    root: Option<Value>,
     items_read: bool,
     other_read: bool,
     reversed: bool,
@@ -264,6 +266,7 @@ impl<'a> Renderer<'a> {
             && let Some(Value::Array(items)) = p.get("items")
         {
             self.chunk.ptr = Arc::as_ptr(items) as usize;
+            self.chunk.root = Some(base.clone());
         }
         let result = self.render_program(program, CtxVars::new(base), None);
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
@@ -656,6 +659,11 @@ impl<'a> Renderer<'a> {
                 if self.chunk.reversed {
                     return Err(chunk_refusal("the page reverses `pagination.items` twice"));
                 }
+                if self.chunk_under_other_name() {
+                    return Err(chunk_refusal(
+                        "the page has a `pagination.alias` that holds the same items, which would then show the old order",
+                    ));
+                }
                 if self.chunk.other_read {
                     return Err(chunk_refusal(
                         "the page also reads `pagination` or its alias, which would then show the old order",
@@ -847,6 +855,34 @@ impl<'a> Renderer<'a> {
     }
 
     /// `runtime.contextOrFrameLookup(context, frame, name)`.
+    /// Whether the chunk is also at a name other than `pagination.items`
+    /// (the alias, dotted or not): in objects only, which is where an
+    /// alias path goes. Too much data to check counts as yes.
+    fn chunk_under_other_name(&self) -> bool {
+        let Some(Value::Object(root)) = &self.chunk.root else {
+            return false;
+        };
+        let mut todo: Vec<&Value> = Vec::new();
+        for (k, v) in root.iter() {
+            if k != "pagination" {
+                todo.push(v);
+            }
+        }
+        let mut seen = 0usize;
+        while let Some(v) = todo.pop() {
+            seen += 1;
+            if seen > 50_000 {
+                return true;
+            }
+            match v {
+                Value::Array(a) if Arc::as_ptr(a) as usize == self.chunk.ptr => return true,
+                Value::Object(o) => todo.extend(o.values()),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Notes a read of `pagination`, or of an array that is the chunk under
     /// another name (the alias), for the rules of [`ChunkMode`].
     fn note_chunk_read(&mut self, name: &str, v: &Val) -> R<()> {

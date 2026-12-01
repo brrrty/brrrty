@@ -472,7 +472,7 @@ fn reverse_is_refused_when_the_page_also_reads_pages_or_the_alias() {
 
 #[test]
 fn reverse_is_refused_when_the_page_has_an_alias() {
-    for alias in ["chunk", "x.posts", "x[0]"] {
+    for alias in ["chunk", "x.posts", "x.y.posts"] {
         for body in [
             "{% set l = pagination.items.reverse() %}{{ chunk.length }}",
             "{% set l = pagination.items.reverse() %}x",
