@@ -974,9 +974,9 @@ fn a_throwing_transform_refuses_its_page_naming_the_transform() {
 }
 
 // The feed plugin's `renderTransforms` runs the site's transforms on every entry (11ty
-// 3.1.8 `@11ty/eleventy-plugin-rss`); Brrrty can't yet, so it refuses the feed, not the build.
+// 3.1.8 `defaultConfig.js` and `TransformsUtil.runAll`), with the entry's own `page`.
 #[test]
-fn a_feed_is_refused_while_the_config_has_transforms() {
+fn a_feed_runs_the_config_transforms_on_each_entry() {
     if !has_node() {
         return;
     }
@@ -993,9 +993,51 @@ fn a_feed_is_refused_while_the_config_has_transforms() {
         &[],
     );
     let s = text(&o);
-    assert!(s.contains("renderTransforms"), "{s}");
-    assert!(!t.path().join("_site/feed.xml").exists());
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("&lt;P&gt;HI&lt;/P&gt;"),
+        "the entry went through `shout`: {feed}"
+    );
+    assert!(
+        feed.contains("./_SITE/P/INDEX.HTML|./_SITE/P/INDEX.HTML|/P/|./SRC/P.MD|HTML--&gt;"),
+        "the entry's own page, not the feed's: {feed}"
+    );
     assert!(t.path().join("_site/ok/index.html").exists());
+}
+
+// The same pass runs the heading ids of IdAttributePlugin, and the feed's base URL goes last.
+#[test]
+fn a_feed_entry_gets_heading_ids_and_the_base_url() {
+    if !has_node() {
+        return;
+    }
+    let plugin = "const POSTHTML_PLUGIN_NAME = \"11ty/eleventy/id-attribute\";\nfunction IdAttributePlugin(c, options = {}) {\n  const sel = \"[id],h1,h2,h3,h4,h5,h6\", checkDuplicates = 1;\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => {}, { name: POSTHTML_PLUGIN_NAME });\n}\n";
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\" }, metadata: #{ title: \"T\", base: \"https://example.com/\" } });\n",
+            ),
+            (
+                "eleventy.config.js",
+                &format!(
+                    "{plugin}module.exports = (c) => {{ c.addPlugin(IdAttributePlugin); return {{}}; }};\n"
+                ),
+            ),
+            (
+                "p.md",
+                "---\ntags: posts\n---\n## Hi there\n\n![x](/a.png)\n",
+            ),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("&lt;h2 id=&quot;hi-there&quot;&gt;Hi there&lt;/h2&gt;"),
+        "{feed}"
+    );
+    assert!(feed.contains("src=&quot;https://example.com/a.png&quot;"), "{feed}");
 }
 
 // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin is a function (or `{ configFunction }`) called
