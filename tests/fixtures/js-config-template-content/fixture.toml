@@ -1,0 +1,7 @@
+# Built by 11ty 3.1.8 (fixtures-refresh): config filters read `templateContent` and
+# `content` of collection items from page bodies (before and after the items sort)
+# and from layouts (including a post's layout reading its own item).
+node = true
+input = "src"
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
