@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.61 - 2026-12-01
+
+- `dir.data` can now be a folder outside the input folder, like `../_data` next to an input folder of `content`, as in 11ty. Before this, the config was refused and no page built. A data folder that contains the input folder (`..`) is still refused, with its own message. `brrrty serve` doesn't yet rebuild when a file in such a folder changes (#226).
+
 ## 0.1.60 - 2026-12-01
 
 - With `set_js_config("node")`, `eleventyConfig.setDataDeepMerge(true)` in the 11ty config is now accepted. It's 11ty 3's default, and Brrrty's data cascade already deep-merges. Before this, the call was reported as unsupported and every page was refused. Any other argument still refuses, including no argument, which turns deep merge off in 11ty. `brrrty init` leaves out `setDataDeepMerge(true)` with a note instead of writing a TODO.
