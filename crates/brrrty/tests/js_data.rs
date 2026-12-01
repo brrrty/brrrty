@@ -2776,6 +2776,8 @@ fn every_nunjucks_test_given_a_map_matches_11ty_or_refuses() {
 
 /// A Map's contents are held by reference, as an array's items are: 11ty's
 /// merge hands them over untouched, so a non-enumerable property survives.
+/// Brrrty can't pass it on, so it must refuse (as for an array's items),
+/// never print nothing.
 #[test]
 fn a_map_holds_its_values_by_reference() {
     if !has_node() {
@@ -2790,11 +2792,10 @@ fn a_map_holds_its_values_by_reference() {
         ("src/index.njk", "{{ meta.deep.get(\"o\").hid }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "H"
-    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(out.contains("hid"), "{out}");
 }
 
 /// Directory data returning a Map that holds a function is the same data
