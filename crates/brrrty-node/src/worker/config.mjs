@@ -386,6 +386,10 @@ function configRecorder() {
     }
     return this;
   };
+  methods.addLayoutAlias = function (from, to) {
+    (values.layoutAliases ||= {})[String(from)] = String(to);
+    return this;
+  };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
     values.globalData[name] = data;

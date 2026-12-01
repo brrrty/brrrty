@@ -333,6 +333,15 @@ pub fn apply(
         }
     }
 
+    // A Rhai `add_layout_alias` of the same name wins; a later JS call replaces an earlier one.
+    if let Some(Value::Object(o)) = val("layoutAliases") {
+        for (k, x) in o.iter() {
+            if let Some(to) = text(Some(x)) {
+                config.layout_aliases.entry(k.clone()).or_insert(to);
+            }
+        }
+    }
+
     if let Some(Value::Object(o)) = val("globalData") {
         for (k, x) in o.iter() {
             config

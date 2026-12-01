@@ -1056,7 +1056,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
-            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.addLayoutAlias(\"x\", \"y.njk\");\n};\n",
+            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n  c.addFilter(\"idle\", (s) => s);\n  c.addShortcode(\"hi\", () => \"hi\");\n  c.setQuietMode(true);\n};\n",
         ),
         (
             "index.njk",
@@ -1069,7 +1069,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
     assert!(s.contains("eleventy.config.js"), "{s}");
     assert!(s.contains("filter shout"), "{s}");
     assert!(
-        s.contains("eleventyConfig.addLayoutAlias") && s.contains("eleventy.config.js:5"),
+        s.contains("eleventyConfig.setQuietMode") && s.contains("eleventy.config.js:5"),
         "{s}"
     );
     let json: serde_json::Value =
@@ -1095,7 +1095,7 @@ fn doctor_reports_the_js_config_functions_and_unsupported_methods() {
             .any(|f| f["kind"] == "shortcode" && f["name"] == "hi")
     );
     let un = js["unsupported"].as_array().unwrap();
-    assert_eq!(un[0]["method"], "addLayoutAlias", "{json}");
+    assert_eq!(un[0]["method"], "setQuietMode", "{json}");
     assert_eq!(un[0]["file"], "eleventy.config.js", "{json}");
     assert_eq!(un[0]["line"], 5, "{json}");
 }
@@ -3064,7 +3064,10 @@ const ALIAS_FILES: [(&str, &str); 3] = [
         ".eleventy.js",
         "module.exports = function (eleventyConfig) {\n  eleventyConfig.addLayoutAlias(\"post\", \"layouts/post.njk\");\n  return { dir: { input: \".\", output: \"_site\" } };\n};\n",
     ),
-    ("_includes/layouts/post.njk", "<main>{{ content | safe }}</main>"),
+    (
+        "_includes/layouts/post.njk",
+        "<main>{{ content | safe }}</main>",
+    ),
     ("a.md", "---\nlayout: post\n---\nhi\n"),
 ];
 
@@ -3086,7 +3089,10 @@ fn rhai_layout_alias_wins_over_the_js_config() {
         return;
     }
     let mut files = ALIAS_FILES.to_vec();
-    files.push(("_includes/other.njk", "<section>{{ content | safe }}</section>"));
+    files.push((
+        "_includes/other.njk",
+        "<section>{{ content | safe }}</section>",
+    ));
     files.push((
         "brrrty.config.rhai",
         "config.set_js_config(\"node\");\nconfig.add_layout_alias(\"post\", \"other.njk\");\n",
