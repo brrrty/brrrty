@@ -1271,3 +1271,35 @@ fn a_stopped_session_leaves_no_node_behind() {
         .success();
     assert!(!alive, "Node {pid} outlived the session");
 }
+
+/// `dir.data` and `dir.includes` outside the input folder are watched like the ones inside.
+#[test]
+fn data_and_includes_folders_outside_the_input_folder_rebuild() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "brrrty.config.rhai",
+        r#"#{ dir: #{ input: "content", data: "../_data", includes: "../_inc", output: "_site" } }"#,
+    );
+    write(root, "_data/site.json", r#"{"x":"one"}"#);
+    write(root, "_inc/i.njk", "inc1");
+    write(
+        root,
+        "content/index.njk",
+        r#"<p>{{ site.x }} {% include "i.njk" %}</p>"#,
+    );
+    let flags = Flags::default();
+    with_session_flags(root, flags, Duration::ZERO, |live| {
+        assert_eq!(live.page(), "<p>one inc1</p>");
+        live.settle();
+        write(live.root, "_data/site.json", r#"{"x":"two"}"#);
+        let r = live.next_rebuild();
+        assert!(r.ok);
+        assert_eq!(live.page(), "<p>two inc1</p>");
+        write(live.root, "_inc/i.njk", "inc2");
+        let r = live.next_rebuild();
+        assert!(r.ok);
+        assert_eq!(live.page(), "<p>two inc2</p>");
+    });
+}
