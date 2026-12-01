@@ -2498,3 +2498,94 @@ fn a_map_in_a_data_file_is_read_with_get_has_size_and_loops() {
         "<p>https://example.com/a</p>|2|yes|no||a=https://example.com/a;b=https://example.com/b;"
     );
 }
+
+const MAP_DATA: &str = "export default { links: new Map([[\"a\", \"x1\"], [\"b\", \"x2\"]]) };";
+
+fn map_site(name: &str, template: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        ("src/_data/meta.js", MAP_DATA),
+        (name, template),
+    ])
+}
+
+#[test]
+fn liquid_reads_a_map_size_and_loops_over_its_entries() {
+    if !has_node() {
+        return;
+    }
+    let t = map_site(
+        "src/index.liquid",
+        "{{ meta.links.size }}|{% for x in meta.links %}[{{ x }}]{% endfor %}|{% if meta.links == empty %}e{% else %}n{% endif %}",
+    );
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "2|[ax1][bx2]|e"
+    );
+}
+
+#[test]
+fn nunjucks_length_of_a_map_is_its_size() {
+    if !has_node() {
+        return;
+    }
+    let t = map_site("src/index.njk", "{{ meta.links | length }}");
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "2"
+    );
+}
+
+/// A Map given to a filter Brrrty doesn't model must be refused, never
+/// printed as an empty or wrong value.
+#[test]
+fn every_filter_given_a_map_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // Filters whose result on a Map is checked against the engines' sources.
+    let nunjucks_ok = ["length", "dump", "first", "join", "list", "default", "d"];
+    let liquid_ok = ["size", "json", "jsonify", "default"];
+    let nunjucks = [
+        "abs", "batch(2)", "capitalize", "center", "dictsort", "escape", "e", "safe", "forceescape",
+        "groupby('a')", "indent", "last", "lower", "upper", "nl2br", "random", "reject('x')",
+        "select('x')", "rejectattr('x')", "selectattr('x')", "replace('a','b')", "reverse",
+        "round", "slice(2)", "sort", "string", "striptags", "sum", "title", "trim", "truncate(3)",
+        "urlencode", "urlize", "wordcount", "float", "int",
+    ];
+    let liquid = [
+        "append: 'x'", "capitalize", "compact", "concat: a", "downcase", "escape", "first", "join",
+        "last", "map: 'a'", "reverse", "sort", "sort_natural", "split: 'a'", "strip", "sum",
+        "truncate: 3", "uniq", "upcase", "where: 'a'", "where: 'a', 'b'", "slice: 0", "url_encode",
+        "newline_to_br", "strip_html", "plus: 1", "abs", "at_least: 1", "default: 'z'",
+        "jsonify", "find: 'a', 'b'", "has: 'a', 'b'", "sample", "shuffle",
+    ];
+    let cases = nunjucks
+        .iter()
+        .map(|f| (*f, "njk", format!("{{{{ meta.links | {f} }}}}")))
+        .chain(
+            liquid
+                .iter()
+                .map(|f| (*f, "liquid", format!("{{{{ meta.links | {f} }}}}"))),
+        );
+    let mut silent = Vec::new();
+    for (f, ext, tpl) in cases {
+        let name = f.split(['(', ':']).next().unwrap();
+        if (ext == "njk" && nunjucks_ok.contains(&name))
+            || (ext == "liquid" && liquid_ok.contains(&name))
+        {
+            continue;
+        }
+        let t = map_site(&format!("src/index.{ext}"), &tpl);
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            silent.push(format!("{ext}: {f}"));
+        }
+    }
+    assert!(silent.is_empty(), "built without refusing: {silent:?}");
+}
