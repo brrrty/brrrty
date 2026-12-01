@@ -284,3 +284,33 @@ fn extension_names_keep_their_case() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(page_of(&t), "<p>up</p>\n");
 }
+
+#[test]
+fn the_format_added_last_loads_first() {
+    if !has_node() {
+        return;
+    }
+    // 11ty's priorities are the added formats in reverse order of adding, then the built-ins:
+    // yaml (added last) loads before toml. So `site/x.toml` is set inside `site.yaml`'s object,
+    // and `other.toml` replaces the object `other/y.yaml` was set in.
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('toml', (s) => ({ from: 'toml:' + s })); c.addDataExtension('yaml', (s) => ({ from: 'yaml:' + s })); };\n",
+        ),
+        ("src/_data/site.yaml", "a"),
+        ("src/_data/site/x.toml", "b"),
+        ("src/_data/other.toml", "c"),
+        ("src/_data/other/y.yaml", "d"),
+        (
+            "src/index.njk",
+            "<p>{{ site | dump | safe }}|{{ other | dump | safe }}</p>\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        page_of(&t),
+        "<p>{\"from\":\"yaml:a\",\"x\":{\"from\":\"toml:b\"}}|{\"from\":\"toml:c\"}</p>\n"
+    );
+}
