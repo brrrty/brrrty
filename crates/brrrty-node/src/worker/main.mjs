@@ -2025,10 +2025,25 @@ function relFile(file) {
   return path.relative(base, base === realRoot ? real : file).split(path.sep).join("/");
 }
 
+let calledCount = 0;
+let walkedCount = 0;
+// The walk costs as much as the data files hold, so a site with big data
+// files and many calls would spend all its time on it. Walks are limited to
+// this share of the time since the first call; the calls since the last walk
+// wait for the next one (or for the walk at the end of the build, which
+// stops the build the same way), and are all named if it finds a change.
+const WALK_SHARE = 0.2;
+const UNWALKED_NAMED = 20;
+let walkMs = 0;
+let callsSince = 0;
+let unwalked = [];
+let unwalkedMore = false;
+
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
 function checkAfterCall(labelOf) {
   if (quickRecords === null || exportChange !== null) return;
+  calledCount++;
   const complete = definedOnWatched;
   definedOnWatched = false;
   if (complete && exportsMode === "frozen") {
@@ -2040,13 +2055,26 @@ function checkAfterCall(labelOf) {
     exportChange = `${labelOf()} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
     return;
   }
+  const now = performance.now();
+  if (callsSince === 0) callsSince = now;
+  if (unwalked.length < UNWALKED_NAMED) unwalked.push(labelOf);
+  else unwalkedMore = true;
+  if (!complete && walkMs > WALK_SHARE * (now - callsSince)) return;
+  walkedCount++;
+  const named = unwalked;
+  const more = unwalkedMore;
+  unwalked = [];
+  unwalkedMore = false;
   for (const [v, rec] of quickRecords) {
     const changed = complete ? !sameList(completeRecord(v, false), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
-      exportChange = `${labelOf()} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
+      const names = [...new Set(named.map((f) => f()))];
+      const label = names.length === 1 && !more ? names[0] : `a function from the data (one of ${names.join(", ")}${more ? ", ..." : ""})`;
+      exportChange = `${label} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
       return;
     }
   }
+  walkMs += performance.now() - now;
 }
 
 // Mark a call that defines a property on a watched object.
@@ -3557,6 +3585,9 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue(out, register)) };
     }
     case "exportsFinal": {
+      if (process.env.BRRRTY_JS_TRACE && !replaying) {
+        process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+      }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
       if (watcher !== null && again === null && (exportsMode === "frozen" || strictified.size > 0)) {

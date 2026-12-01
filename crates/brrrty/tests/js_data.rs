@@ -2410,3 +2410,66 @@ fn js_front_matter_import_supports_package_imports_and_self_reference() {
     let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(got, "<p>hh</p>\n");
 }
+
+/// Data files with a lot in them: the walk that looks for a function
+/// changing them costs more with every value, and a page that calls a
+/// function hundreds of times used to pay it after every call (a site with
+/// 2200 pages and a 2200-entry data file took half an hour). The walks are
+/// now a share of the build's time, not one per call.
+const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 6000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { return i + 1; }, poke(i) { if (i === 350) rows[0].a = -1; return i; } };\n";
+const MANY_CALLS: &str = "{% for i in range(0, 400) %}{{ d.f(i) }}{% endfor %}";
+
+#[test]
+fn a_big_data_file_is_not_walked_after_every_call() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", BIG_DATA),
+        ("src/a.njk", MANY_CALLS),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("values were walked"))
+        .unwrap_or_else(|| panic!("no walk count in the trace:\n{out}"));
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (walked, calls) = (n[0], n[1]);
+    assert!(calls >= 400, "{line}");
+    assert!(
+        walked * 2 <= calls,
+        "walked {walked} times for {calls} calls: {line}"
+    );
+}
+
+/// A change the walk was not run for is still found: by a later walk, or at
+/// the end of the build, and the build stops either way.
+#[test]
+fn a_change_between_walks_of_a_big_data_file_still_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", BIG_DATA),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 400) %}{{ d.poke(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+    assert!(out.contains("js-data-impure"), "{out}");
+    assert_eq!(written(&t, "a/index.html"), None);
+}
