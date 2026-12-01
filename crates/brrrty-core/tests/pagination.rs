@@ -456,7 +456,6 @@ fn reverse_is_refused_when_the_page_also_reads_pages_or_the_alias() {
         "{% set p = pagination %}{% set l = pagination.items.reverse() %}",
         "{% set l = pagination.items.reverse() %}{{ pagination.items.length }}",
         "{% set a = pagination.items %}{% set l = pagination.items.reverse() %}",
-        "{% set a = pagination.items %}{% set l = a.reverse() %}",
     ] {
         let (_t, r) = reversing(body, &[]);
         refused_naming_reverse(&r);
@@ -492,6 +491,16 @@ fn reverse_is_refused_when_an_include_or_a_layout_reads_the_chunk() {
         "{{ pagination.items.length }}{{ content }}",
     );
     refused_naming_reverse(&run(t.path()));
+}
+
+#[test]
+fn reverse_of_the_chunk_under_another_name_is_refused() {
+    let (_t, r) = reversing(
+        "{% set a = pagination.items %}{% set l = a.reverse() %}",
+        &[],
+    );
+    let p = only_error(&r);
+    assert!(p.message.contains("reverse()"), "{}", p.message);
 }
 
 #[test]
