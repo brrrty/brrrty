@@ -2627,6 +2627,66 @@ fn config_filter_reads_template_content_of_collection_items() {
     assert_eq!(b, "/p1/,/p2/");
 }
 
+/// Two pages read item content through a function, each in its own request:
+/// both build, whichever reply comes back first.
+#[test]
+fn two_pages_reading_template_content_through_a_function_both_build() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.post | contents | safe }}"),
+            ("src/b.njk", "{{ collections.post | contents | safe }}"),
+            ("src/c.njk", "{{ collections.post | contents | safe }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["a", "b", "c"] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got, "<p>one</p>\n", "{page}");
+    }
+}
+
+/// A function read from the layout of a page outside the collection builds
+/// like the same read made by the template.
+#[test]
+fn config_function_reading_template_content_from_a_layout_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            (
+                "src/_includes/base.njk",
+                "{{ content | safe }}+{{ collections.post | contents | safe }}",
+            ),
+            ("src/index.md", "---\nlayout: base.njk\n---\nhome\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(got, "<p>home</p>\n+<p>one</p>\n");
+}
+
 /// A page whose own content a config function reads through a collection
 /// it is in is the circular read 11ty stops on: named, not a wrong value.
 #[test]
