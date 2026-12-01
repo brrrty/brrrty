@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.66 - 2026-12-01
+
+- `addDataExtension` in a JS config (`set_js_config("node")`) now works for files in the data folder. Each file with an added extension is parsed by the config's parser in Node, as 11ty does it: the text is trimmed, a blank file is `{}`, `read: false` hands the parser the file's path, async parsers are awaited, and the added formats load before `.json` and `.js` files (the format added last loads first). Before this, the whole config was refused. A directory or template data file in an added format, and a key that has files in an added format and in another format, are refused with `data-file-invalid` instead of being skipped. Adding a built-in format (`json`, `js`, `cjs`, `mjs`) is still unsupported (#231).
+
 ## 0.1.65 - 2026-12-01
 
 - `pagination.items.reverse()` in a Nunjucks page now works when nothing else reads the page's items. As in 11ty, the page gets its items in reverse order. Before this, every page that did this was refused. Because 11ty reverses the items in place, Brrrty still refuses (with `nunjucks-unsupported`, naming what breaks it) when anything else could see the change: the page reads `pagination` again (before or after the call), the page has a `pagination.alias`, a layout reads `pagination` or the items, or a layout isn't Nunjucks. A reverse in an include, a parent template or a macro counts too. `.reverse()` on shared data is still refused (#57).
