@@ -292,10 +292,7 @@ impl Val {
             (Val::Obj(a), Val::Obj(b)) => Rc::ptr_eq(a, b),
             (Val::Func(a), Val::Func(b)) => Rc::ptr_eq(a, b),
             (Val::Re(a), Val::Re(b)) => Rc::ptr_eq(a, b),
-            (Val::V(Value::Array(a)), Val::V(Value::Array(b))) => Arc::ptr_eq(a, b),
-            (Val::V(Value::Object(a)), Val::V(Value::Object(b))) => Arc::ptr_eq(a, b),
-            // One function from the data is one handle.
-            (Val::V(Value::Function(a)), Val::V(Value::Function(b))) => a == b,
+            (Val::V(a), Val::V(b)) => a.strict_equals(b),
             _ => false,
         }
     }

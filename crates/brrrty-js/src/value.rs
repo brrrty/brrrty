@@ -34,6 +34,39 @@ pub enum Value {
 pub struct FnHandle(pub u32);
 
 impl Value {
+    /// JavaScript's `===`, the one place object identity is decided.
+    /// Objects, arrays and Maps are equal only to themselves (the same
+    /// allocation); a function is its handle. Dates have no identity here,
+    /// so two are equal when they are the same moment: an engine that
+    /// treats dates as distinct objects checks for them first. The match
+    /// is exhaustive, so a new variant must say what its identity is.
+    pub fn strict_equals(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
+            (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
+            (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Function(a), Value::Function(b)) => a == b,
+            (
+                Value::Undefined
+                | Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_)
+                | Value::Map(_)
+                | Value::Date(_)
+                | Value::Function(_),
+                _,
+            ) => false,
+        }
+    }
+
     /// Converts JSON, keeping object key order (relies on `serde_json`'s `preserve_order`).
     pub fn from_json(v: &serde_json::Value) -> Value {
         match v {

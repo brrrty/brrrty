@@ -228,12 +228,8 @@ pub(crate) fn throw(message: impl Into<String>) -> crate::render::RenderErr {
 /// SameValueZero. Objects are the same only when they are the same object.
 pub(crate) fn same_value_zero(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x == y || (x.is_nan() && y.is_nan()),
-        (Value::Array(x), Value::Array(y)) => Arc::ptr_eq(x, y),
-        (Value::Object(x), Value::Object(y)) => Arc::ptr_eq(x, y),
-        (Value::Date(x), Value::Date(y)) => x == y,
-        (Value::Number(_), _) | (_, Value::Number(_)) => false,
-        _ => a == b,
+        (Value::Number(x), Value::Number(y)) if x.is_nan() && y.is_nan() => true,
+        _ => a.strict_equals(b),
     }
 }
 

@@ -136,7 +136,9 @@ pub(crate) fn run(test: Test, value: &Val, arg: Option<&Val>, ops: Ops) -> R<Val
             }
             _ => Val::bool(matches!(
                 value,
-                Val::V(Value::String(_) | Value::Array(_)) | Val::Safe(_) | Val::Arr(_)
+                Val::V(Value::String(_) | Value::Array(_) | Value::Map(_))
+                    | Val::Safe(_)
+                    | Val::Arr(_)
             )),
         },
         Test::Mapping => Val::bool(

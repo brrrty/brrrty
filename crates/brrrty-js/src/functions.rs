@@ -171,6 +171,32 @@ pub fn check_filter_args<'a>(name: &str, values: impl IntoIterator<Item = &'a Va
     check_filter_args_with(name, values, &[]);
 }
 
+/// Whether `v` is a Map or holds one anywhere inside it: a filter reads
+/// the items of an array, so a nested Map reaches it as well.
+fn holds_map(v: &Value) -> bool {
+    // Data can share parts (an array holding the same array ten times, nine
+    // levels deep), so each allocation is looked at once.
+    fn walk(v: &Value, seen: &mut std::collections::HashSet<usize>) -> bool {
+        match v {
+            Value::Map(_) => true,
+            Value::Array(a) => {
+                seen.insert(std::sync::Arc::as_ptr(a) as usize) && a.iter().any(|x| walk(x, seen))
+            }
+            Value::Object(o) => {
+                seen.insert(std::sync::Arc::as_ptr(o) as usize) && o.values().any(|x| walk(x, seen))
+            }
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_)
+            | Value::Function(_) => false,
+        }
+    }
+    walk(v, &mut Default::default())
+}
+
 /// Filters that give a Map's result as 11ty does, in every engine.
 const FILTERS_FOR_MAPS: &[&str] = &["dump", "json", "jsonify", "default", "d", "length", "size"];
 
@@ -187,7 +213,7 @@ pub fn check_filter_args_with<'a>(
     let mut map = false;
     for v in values {
         function |= matches!(v, Value::Function(_));
-        map |= matches!(v, Value::Map(_));
+        map |= holds_map(v);
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {
         crate::traps::record(format!(

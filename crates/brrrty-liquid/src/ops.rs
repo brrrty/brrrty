@@ -37,18 +37,7 @@ fn values_equal(l: &Value, r: &Value) -> bool {
 /// when they are the same moment. In LiquidJS two `Date` objects for the
 /// same moment are unequal.
 fn strict_equals(l: &Value, r: &Value) -> bool {
-    match (l, r) {
-        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a == b,
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
-        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
-        (Value::Date(a), Value::Date(b)) => a == b,
-        // One function from the data is one handle.
-        (Value::Function(a), Value::Function(b)) => a == b,
-        _ => false,
-    }
+    l.strict_equals(r)
 }
 
 /// `NullDrop`, `EmptyDrop` and `BlankDrop`'s `equals`.
