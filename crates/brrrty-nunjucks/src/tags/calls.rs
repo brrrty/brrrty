@@ -289,6 +289,20 @@ impl Renderer<'_> {
         kwargs: Option<&[(String, E)]>,
         scope: &Rc<Scope>,
     ) -> R<Val> {
+        self.filter_linked(name, args, kwargs, scope, None)
+    }
+
+    /// [`Self::filter`], where `keep` is the token the call's reply keeps its result
+    /// under: the filter after it in the same expression names it to take it over.
+    fn filter_linked(
+        &mut self,
+        name: &str,
+        args: &[E],
+        kwargs: Option<&[(String, E)]>,
+        scope: &Rc<Scope>,
+        keep: Option<u64>,
+    ) -> R<Val> {
+        use crate::filters::Filter;
         let filter = crate::filters::lookup(self.engine, name)?;
         // A paired shortcode's body is the first argument, but 11ty evaluates it last.
         let paired = name
@@ -299,22 +313,48 @@ impl Renderer<'_> {
                     Some(crate::parser::ShortcodeTag { end: Some(_), .. })
                 )
             });
+        // `a | f | g` with both filters from the JavaScript config: `g`'s input is the
+        // value `f` just made, which nothing else can see (the runtime checks that
+        // `f` did not keep it). The two calls name each other with a token.
+        let chain = match (&filter, args.first()) {
+            (
+                Filter::User(_),
+                Some(E::Filter {
+                    span,
+                    name: inner,
+                    args: iargs,
+                    kwargs: ikw,
+                }),
+            ) if matches!(
+                crate::filters::lookup(self.engine, inner),
+                Ok(Filter::User(_))
+            ) =>
+            {
+                Some((*span, inner, iargs, ikw))
+            }
+            _ => None,
+        };
+        let mut owned = None;
         let argv = if paired && !args.is_empty() {
             let mut argv = self.eval_args(&args[1..], kwargs, scope)?;
             argv.insert(0, self.eval(&args[0], scope)?);
             argv
+        } else if let Some((span, inner, iargs, ikw)) = chain {
+            let token = brrrty_js::functions::new_link();
+            let first = crate::render::grow(|| {
+                self.filter_linked(inner, iargs, ikw.as_deref(), scope, Some(token))
+            })
+            .map_err(|e| e.locate(Some(span), &scope.tpl.program.name))?;
+            let mut argv = self.eval_args(&args[1..], kwargs, scope)?;
+            argv.insert(0, first);
+            owned = Some(token);
+            argv
         } else {
             self.eval_args(args, kwargs, scope)?
         };
-        // A filter's input that another filter just returned is the value of no one else.
-        let chained = matches!(args.first(), Some(E::Filter { name: inner, .. })
-            if matches!(crate::filters::lookup(self.engine, inner), Ok(crate::filters::Filter::User(_))));
-        if let (true, Some(Val::V(v))) = (chained, argv.first()) {
-            brrrty_js::functions::set_chained(Some(v));
-        }
-        let out = crate::filters::run(self, &filter, name, &argv, scope);
-        brrrty_js::functions::set_chained(None);
-        out
+        brrrty_js::functions::linked(keep, owned, || {
+            crate::filters::run(self, &filter, name, &argv, scope)
+        })
     }
 }
 

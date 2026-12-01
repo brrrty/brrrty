@@ -938,8 +938,16 @@ const ownedMembrane = {
   preventExtensions: (t) => Reflect.preventExtensions(t),
 };
 
-// The list or object the last call returned and no one else held, as that call's own value.
-let lastFresh = null;
+// What a call made that no one else holds, by the token its request gave it (`keep`): the
+// next call of the same expression takes it by the same token (`owned`). Taking it removes it.
+const keptResults = new Map();
+const KEPT_MAX = 1024;
+
+function takeKept(token) {
+  const v = keptResults.get(token);
+  keptResults.delete(token);
+  return v === undefined ? null : v;
+}
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
 // so a list the earlier function also kept sees the same change.
@@ -948,9 +956,6 @@ function ownedView(v) {
   targetOf.set(p, v);
   return p;
 }
-
-// Lists and objects calls have returned: one returned twice is kept somewhere.
-const returnedBefore = new WeakSet();
 
 function watch(v) {
   if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
@@ -3295,11 +3300,10 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned = false) {
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null) {
   refusedInCall = null;
-  // What the last call returned and no one else held, if this call is handed it as its input.
-  const ownedObj = owned && page === null && args.length > 0 ? lastFresh : null;
-  lastFresh = null;
+  // What the call before it in the expression made and no one else holds, as this call's input.
+  const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
   let value;
@@ -3310,9 +3314,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
     const handed = page !== null ? [page.view] : args.map(pageObject);
-    if (owned && page === null && args.length > 0) {
-      if (ownedObj !== null) handed[0] = ownedView(ownedObj);
-    }
+    if (ownedObj !== null) handed[0] = ownedView(ownedObj);
     if (own !== null) {
       own.args = new Map();
       for (let i = 0; i < args.length; i++) {
@@ -3338,24 +3340,29 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned
   liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
+  const result = unwrapProxy(value);
+  // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
+  // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
+  // the reply's own encoding covers it.
+  const keepIt =
+    link !== null &&
+    link.keep !== null &&
+    result !== null &&
+    typeof result === "object" &&
+    (Array.isArray(result) || isPlainObject11ty(result)) &&
+    (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
   let text;
   try {
-    text = JSON.stringify(encodeValue(unwrapProxy(value), register));
+    text = JSON.stringify(encodeValue(result, register));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
   }
-  const result = unwrapProxy(value);
-  // A list or object the call made, which it didn't get or keep: no one else holds it.
-  let fresh = false;
-  if (result !== null && typeof result === "object" && (Array.isArray(result) || isPlainObject11ty(result))) {
-    fresh =
-      result === ownedObj ||
-      (!returnedBefore.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result));
-    returnedBefore.add(result);
+  if (keepIt) {
+    if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
+    keptResults.set(link.keep, result);
   }
-  lastFresh = fresh ? result : null;
-  return { okText: text, value: result, fresh };
+  return { okText: text, value: result };
 }
 
 // Why a call that just ran can't be used, if it can't.
@@ -3623,9 +3630,10 @@ async function handle(req) {
         const key = pageKeyOf(fromWire(req.own));
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, req.owned === true);
+      const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-      return r.fresh ? { okText: r.okText, fresh: true } : { okText: r.okText };
+      return { okText: r.okText };
     }
     case "callsBegin": {
       // The data files are loaded: from here on the clock marks a call.

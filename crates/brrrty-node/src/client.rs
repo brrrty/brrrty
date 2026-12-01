@@ -1295,8 +1295,12 @@ impl Worker {
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
                 text.push(']');
-                if args.first().is_some_and(brrrty_js::functions::is_owned) {
-                    text.push_str(",\"owned\":true");
+                let link = brrrty_js::functions::take_link();
+                if let Some(t) = link.keep {
+                    let _ = write!(text, ",\"keep\":{t}");
+                }
+                if let Some(t) = link.owned {
+                    let _ = write!(text, ",\"owned\":{t}");
                 }
                 // Whose template is calling: the worker finds that page's
                 // own data among the collections' items by it.
@@ -1646,11 +1650,7 @@ impl Worker {
             };
         }
         match ok {
-            Some(Ok(d)) => {
-                let fresh = reply.get("fresh").is_some();
-                brrrty_js::functions::note_reply(Some(&d.value), fresh);
-                JsResult::Ok(d)
-            }
+            Some(Ok(d)) => JsResult::Ok(d),
             Some(Err(e)) => JsResult::Failed(self.fail(&format!("a value Brrrty can't read: {e}"))),
             None => JsResult::Failed(self.fail(&format!("a reply with no value: {reply}"))),
         }

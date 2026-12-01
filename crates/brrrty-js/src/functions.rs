@@ -62,38 +62,39 @@ thread_local! {
     static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
 }
 
+/// How two calls of one expression name the value one makes and the other takes (`a | f | g`):
+/// a token the engine makes, carried by the requests themselves, so a replay of the calls in
+/// another order, or in another worker, hands the same value to the same call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The call keeps its result under this token, if no one else holds it.
+    pub keep: Option<u64>,
+    /// The call's first argument is the result kept under this token.
+    pub owned: Option<u64>,
+}
+
 thread_local! {
-    /// The list or object the last reply from the runtime said no one else holds.
-    static FRESH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// The input a filter is being called with when a filter of the same expression made it.
-    static CHAINED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static LINK: std::cell::Cell<Link> = const { std::cell::Cell::new(Link { keep: None, owned: None }) };
 }
 
-fn ptr_of(v: &Value) -> Option<usize> {
-    match v {
-        Value::Array(a) => Some(std::sync::Arc::as_ptr(a) as usize),
-        Value::Object(o) => Some(std::sync::Arc::as_ptr(o) as usize),
-        _ => None,
-    }
+static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A token no other link has.
+pub fn new_link() -> u64 {
+    NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The runtime's last reply: `v` is a list or object the call made and nothing else holds
-/// (`fresh`), or not. Every reply says, so a stale address is never taken for a fresh value.
-pub fn note_reply(v: Option<&Value>, fresh: bool) {
-    FRESH.with(|f| f.set(v.filter(|_| fresh).and_then(ptr_of)));
+/// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
+pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -> T {
+    LINK.with(|l| l.set(Link { keep, owned }));
+    let out = f();
+    LINK.with(|l| l.set(Link::default()));
+    out
 }
 
-/// While a filter is called with `input`, whether the expression made it with a filter call
-/// (`a | f | g`: `input` is `f`'s result); the engine says so around the call.
-pub fn set_chained(input: Option<&Value>) {
-    CHAINED.with(|c| c.set(input.and_then(ptr_of)));
-}
-
-/// Whether `v` is a value the filter call before this one made, in the same expression, and
-/// the runtime said no one else holds: the function may change it.
-pub fn is_owned(v: &Value) -> bool {
-    let Some(p) = ptr_of(v) else { return false };
-    CHAINED.with(|c| c.get()) == Some(p) && FRESH.with(|f| f.get()) == Some(p)
+/// The link of the call being made, taken: the call that asks carries it, no other.
+pub fn take_link() -> Link {
+    LINK.with(|l| l.take())
 }
 
 thread_local! {
