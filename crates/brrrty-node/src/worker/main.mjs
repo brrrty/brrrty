@@ -3740,9 +3740,19 @@ function handleLine(line) {
   queued += 1;
   queue = queue.then(async () => {
     queued -= 1;
+    const __t0 = process.env.BRRRTY_MEMLOG ? performance.now() : 0;
     try {
       await handleRequest(line);
     } finally {
+      if (__t0) {
+        const __t1 = performance.now();
+        const o = (/"op":"(\w+)"/.exec(line) || [])[1] || "?";
+        const st = (globalThis.__opstat ||= { idle: 0, last: __t0 });
+        st.idle += __t0 - st.last;
+        st.last = __t1;
+        const e = (st[o] ||= { n: 0, ms: 0, bytes: 0 });
+        e.n++; e.ms += __t1 - __t0; e.bytes += line.length;
+      }
       // Whatever this request left unsent (it had no reply, or threw).
       if (queued === 0 && held.length) out("");
     }
@@ -3894,6 +3904,6 @@ if (process.env.BRRRTY_MEMLOG) {
   globalThis.__opc = opCounts;
   setInterval(() => {
     const m = process.memoryUsage();
-    fs.appendFileSync(process.env.BRRRTY_MEMLOG, `W${process.pid} rss=${m.rss >> 20} heap=${m.heapUsed >> 20} ext=${m.external >> 20} ab=${m.arrayBuffers >> 20} objects=${objects.length} pageObjects=${pageObjects.size} pages=${pages.size} ops=${JSON.stringify(opCounts)}\n`);
+    fs.appendFileSync(process.env.BRRRTY_MEMLOG, `W${process.pid} rss=${m.rss >> 20} heap=${m.heapUsed >> 20} ext=${m.external >> 20} ab=${m.arrayBuffers >> 20} objects=${objects.length} pageObjects=${pageObjects.size} pages=${pages.size} ops=${JSON.stringify(opCounts)} stat=${JSON.stringify(globalThis.__opstat, (k, v) => typeof v === 'number' ? Math.round(v) : v)}\n`);
   }, 3000).unref();
 }
