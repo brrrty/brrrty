@@ -212,6 +212,9 @@ pub struct ConfigOptions {
     pub template_formats: Option<Vec<String>>,
     /// Template formats the JS config added with `addExtension`.
     pub custom_extensions: Vec<CustomExtension>,
+    /// Data file extensions the JS config added with `addDataExtension` (lowercase, no dot):
+    /// the config's parser reads a global data file with one, in Node.
+    pub data_extensions: Vec<String>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.

@@ -407,6 +407,36 @@ pub(crate) fn key_line(text: &str, key: &str) -> Option<usize> {
 /// template itself, each folder above it inside the input folder, and the
 /// input folder itself unless it is the project root.
 pub(crate) fn local_data_files(input: &Path, input_rel: &Path, rel: &Path) -> Vec<PathBuf> {
+    local_data_files_with(input, input_rel, rel, &[])
+}
+
+/// The data files of the formats `addDataExtension` added (`<name>.11tydata.<ext>` and
+/// `<name>.<ext>`), found where [`local_data_files`] looks.
+pub(crate) fn local_data_files_in(
+    input: &Path,
+    input_rel: &Path,
+    rel: &Path,
+    custom: &[String],
+) -> Vec<PathBuf> {
+    let extra: Vec<String> = custom
+        .iter()
+        .flat_map(|e| [format!(".11tydata.{e}"), format!(".{e}")])
+        .collect();
+    local_data_files_with(input, input_rel, rel, &extra)
+        .into_iter()
+        .filter(|p| {
+            let name = p.to_string_lossy();
+            extra.iter().any(|s| name.ends_with(s.as_str()))
+        })
+        .collect()
+}
+
+fn local_data_files_with(
+    input: &Path,
+    input_rel: &Path,
+    rel: &Path,
+    extra: &[String],
+) -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = Vec::new();
     let dir = rel.parent().unwrap_or(Path::new(""));
     // `removeTemplateExtension`: `c.11ty.js` is `c`, not `c.11ty`.
@@ -428,14 +458,19 @@ pub(crate) fn local_data_files(input: &Path, input_rel: &Path, rel: &Path) -> Ve
     let mut found = Vec::new();
     let in_root = input_rel.file_name().map(|last| (input_rel, last));
     let mut check = |base_full: PathBuf, shown: PathBuf| {
-        for suffix in [
+        let builtin = [
             ".11tydata.rhai",
             ".11tydata.js",
             ".11tydata.cjs",
             ".11tydata.mjs",
             ".11tydata.json",
             ".json",
-        ] {
+        ];
+        for suffix in builtin
+            .iter()
+            .copied()
+            .chain(extra.iter().map(String::as_str))
+        {
             let mut full = base_full.clone().into_os_string();
             full.push(suffix);
             if Path::new(&full).is_file() {

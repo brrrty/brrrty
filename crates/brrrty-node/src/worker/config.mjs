@@ -277,6 +277,9 @@ async function runPreprocessors(entries, given, content, inputPath, template) {
 // The `addExtension` entries by extension, as 11ty's `extensionMap` has them; the worker
 // compiles a custom template's file with its entry's `compile` (see `customInstance`).
 const customExtensions = new Map();
+// The `addDataExtension` entries by extension (lowercase, no dot): `{ parser, read, encoding }`.
+// The worker parses a global data file of the extension with its entry (see `getDataValue`).
+const dataExtensions = new Map();
 let customConfig;
 
 function configRecorder() {
@@ -469,6 +472,23 @@ function configRecorder() {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }
       }
+    }
+  };
+  // `addDataExtension(extensions, parser)`: global data files with the extension are parsed in
+  // Node. `parser` is a function or `{ parser, read, encoding }`; `read: false` hands the parser
+  // the file's path instead of its contents.
+  methods.addDataExtension = (extensions, parser) => {
+    const options = typeof parser === "function" ? { parser } : parser;
+    if (typeof options?.parser !== "function") return notedAt("addDataExtension (without a parser function)");
+    for (const raw of String(extensions).split(",")) {
+      const name = raw.trim().toLowerCase();
+      if (!name) continue;
+      if (["json", "js", "cjs", "mjs", "rhai"].includes(name)) {
+        notedAt(`addDataExtension ("${name}", a built-in format)`);
+        continue;
+      }
+      if (!dataExtensions.has(name)) (values.dataExtensions ||= []).push(name);
+      dataExtensions.set(name, { parser: options.parser, read: options.read !== false, encoding: options.encoding ?? "utf8" });
     }
   };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.

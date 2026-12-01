@@ -69,6 +69,7 @@ pub(crate) fn load_global(
     runner: Option<&DataRunner>,
     initial: &Data,
     js: &mut JsSession<'_>,
+    custom: &[String],
 ) -> GlobalData {
     let mut out = GlobalData {
         value: Value::Object(Default::default()),
@@ -87,9 +88,53 @@ pub(crate) fn load_global(
         &mut vec![start],
         &mut files,
         &mut out.problems,
+        custom,
     );
     // `Vec::sort_by_key` is stable, like the sort 11ty does.
     files.sort_by_key(|f| priority(f));
+    // Which file wins when two formats share a key is not checked against 11ty for a custom
+    // extension, so such a pair is refused rather than guessed.
+    let is_custom = |f: &Path| {
+        f.extension()
+            .is_some_and(|e| custom.iter().any(|c| e.to_string_lossy() == c.as_str()))
+    };
+    let mut clashes: Vec<Vec<PathBuf>> = Vec::new();
+    for f in files.iter().filter(|f| is_custom(f)) {
+        let rel = f.strip_prefix(&data_dir).unwrap_or(f);
+        let key = rel.with_extension("");
+        let same: Vec<PathBuf> = files
+            .iter()
+            .filter(|g| *g != f && g.strip_prefix(&data_dir).unwrap_or(g).with_extension("") == key)
+            .cloned()
+            .collect();
+        if !same.is_empty() && !clashes.iter().any(|g| g.contains(f)) {
+            let mut all = vec![f.clone()];
+            all.extend(same);
+            clashes.push(all);
+        }
+    }
+    for group in &clashes {
+        let shown: Vec<String> = group
+            .iter()
+            .map(|f| f.strip_prefix(root).unwrap_or(f).display().to_string())
+            .collect();
+        out.problems.push(
+            Problem::error(
+                codes::DATA_FILE_INVALID,
+                format!(
+                    "{} are data files for the same key, and one is of an `addDataExtension` format",
+                    shown.join(" and ")
+                ),
+            )
+            .with_path(group[0].strip_prefix(root).unwrap_or(&group[0]))
+            .with_help("Brrrty doesn't know yet which of them 11ty lets win. Keep one of them."),
+        );
+        for f in group {
+            let top = key_root(&data_dir, f);
+            out.unavailable.insert(top);
+        }
+    }
+    files.retain(|f| !clashes.iter().any(|g| g.contains(f)));
 
     let key_path = |file: &Path| -> Vec<String> {
         let rel = file.strip_prefix(&data_dir).unwrap_or(file);
@@ -139,7 +184,7 @@ pub(crate) fn load_global(
                 }
             }),
             Some("rhai") => rhai::run(runner, &file, &shown, initial),
-            Some("js" | "cjs" | "mjs") => {
+            Some(_) if is_js_ext(&file) || is_custom(&file) => {
                 if ported.contains(&path) {
                     out.notes.push(rhai::shadowed(&shown));
                     ported_files.push((file.clone(), shown.clone(), path.clone()));
@@ -294,6 +339,7 @@ fn collect(
     ancestors: &mut Vec<PathBuf>,
     found: &mut Vec<PathBuf>,
     warnings: &mut Vec<Problem>,
+    custom: &[String],
 ) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
@@ -313,7 +359,7 @@ fn collect(
         };
         if meta.is_dir() {
             dirs.push(path);
-        } else if meta.is_file() && matches_glob(&entry.file_name().to_string_lossy()) {
+        } else if meta.is_file() && matches_glob(&entry.file_name().to_string_lossy(), custom) {
             found.push(path);
         }
     }
@@ -324,15 +370,43 @@ fn collect(
             continue;
         }
         ancestors.push(canonical);
-        collect(&d, root, ancestors, found, warnings);
+        collect(&d, root, ancestors, found, warnings, custom);
         ancestors.pop();
     }
 }
 
 /// 11ty's glob is `**/*.{json,mjs,cjs,js}`, matched without regard to case.
-fn matches_glob(name: &str) -> bool {
+fn matches_glob(name: &str, custom: &[String]) -> bool {
     let lower = name.to_lowercase();
-    EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}")))
+    EXTENSIONS
+        .iter()
+        .copied()
+        .chain(custom.iter().map(String::as_str))
+        .any(|e| lower.ends_with(&format!(".{e}")))
+}
+
+fn is_js_ext(file: &Path) -> bool {
+    matches!(
+        file.extension().and_then(|e| e.to_str()),
+        Some("js" | "cjs" | "mjs")
+    )
+}
+
+/// The first key of the data file `file`: its first folder or its name.
+fn key_root(data_dir: &Path, file: &Path) -> String {
+    let rel = file.strip_prefix(data_dir).unwrap_or(file);
+    let first = rel.components().next().map(|c| c.as_os_str().to_owned());
+    match (
+        first,
+        rel.parent().is_some_and(|p| p.as_os_str().is_empty()),
+    ) {
+        (Some(c), true) => Path::new(&c)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        (Some(c), false) => c.to_string_lossy().into_owned(),
+        _ => String::new(),
+    }
 }
 
 fn priority(path: &Path) -> usize {
@@ -442,6 +516,7 @@ mod tests {
             None,
             &Data::new(),
             &mut js,
+            &[],
         )
     }
 

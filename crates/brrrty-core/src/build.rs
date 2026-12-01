@@ -535,6 +535,41 @@ fn load_js_templates(
     Some((pages, found))
 }
 
+/// A directory or template data file of an `addDataExtension` format applies to a page, which
+/// Brrrty doesn't read yet: 11ty would, so each such file is an error, not silently skipped.
+fn custom_dir_data_problems(
+    input: &Path,
+    input_rel: &Path,
+    templates: &[PathBuf],
+    custom: &[String],
+) -> Vec<Problem> {
+    if custom.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for rel in templates {
+        for file in crate::data::local_data_files_in(input, input_rel, rel, custom) {
+            if seen.contains(&file) {
+                continue;
+            }
+            seen.push(file.clone());
+            out.push(
+                Problem::error(
+                    codes::DATA_FILE_INVALID,
+                    format!(
+                        "{} is a data file for a page, in a format added with `addDataExtension`, which Brrrty reads only in the data folder",
+                        file.display()
+                    ),
+                )
+                .with_path(&file)
+                .with_help("11ty reads it. Move its data to the data folder or a `.json` or `.js` file; until then the pages it applies to are not built."),
+            );
+        }
+    }
+    out
+}
+
 /// Read a file of a custom extension (`addExtension`), split its front matter off and load it
 /// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
 fn load_custom_page(
@@ -2938,6 +2973,7 @@ fn build_once(
         opts.config.data.as_ref(),
         &initial,
         &mut js,
+        &opts.config.data_extensions,
     );
     report.problems.extend(data_notes);
     report.problems.extend(data_problems);
@@ -3013,6 +3049,12 @@ fn build_once(
         &initial,
         &mut js,
     );
+    report.problems.extend(custom_dir_data_problems(
+        &input,
+        &input_rel,
+        &loadable,
+        &opts.config.data_extensions,
+    ));
     report.problems.extend(dir_data.notes.iter().cloned());
     report.problems.extend(dir_data.warnings.iter().cloned());
     if let Some(p) = js.failed.take() {

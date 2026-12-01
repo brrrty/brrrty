@@ -120,7 +120,7 @@ fn read_false_gives_the_parser_the_path_not_the_contents() {
 }
 
 #[test]
-fn a_file_of_an_extension_nobody_added_still_stops_the_build() {
+fn a_file_of_an_extension_nobody_added_is_not_data() {
     if !has_node() {
         return;
     }
@@ -153,7 +153,10 @@ fn a_parser_that_throws_is_a_problem_naming_the_file() {
     let o = build(t.path());
     assert!(!o.status.success(), "{}", text(&o));
     let all = text(&o);
-    assert!(all.contains("bad yaml here") && all.contains("site.yaml"), "{all}");
+    assert!(
+        all.contains("bad yaml here") && all.contains("site.yaml"),
+        "{all}"
+    );
 }
 
 #[test]
@@ -172,7 +175,10 @@ fn a_directory_data_file_of_the_extension_is_refused_not_ignored() {
     let o = build(t.path());
     let all = text(&o);
     assert!(!o.status.success(), "{all}");
-    assert!(all.contains("posts.11tydata.yaml") && all.contains("addDataExtension"), "{all}");
+    assert!(
+        all.contains("posts.11tydata.yaml") && all.contains("addDataExtension"),
+        "{all}"
+    );
 }
 
 #[test]
@@ -192,5 +198,8 @@ fn the_same_key_in_two_formats_is_refused_until_the_priority_is_checked() {
     let o = build(t.path());
     let all = text(&o);
     assert!(!o.status.success(), "{all}");
-    assert!(all.contains("site.yaml") && all.contains("site.json"), "{all}");
+    assert!(
+        all.contains("site.yaml") && all.contains("site.json"),
+        "{all}"
+    );
 }

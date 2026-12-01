@@ -2617,6 +2617,13 @@ function dataType(absolutePath) {
 // `changed` is set when a data function changed its argument.
 async function getDataValue(absolutePath, call, state) {
   if (!fs.existsSync(absolutePath)) return {};
+  // A file of an `addDataExtension` extension: the config's parser reads it (11ty's
+  // `TemplateData.getDataValue` for a non-JavaScript file).
+  const custom = dataExtensions.get(path.extname(absolutePath).slice(1));
+  if (custom) {
+    if (!custom.read) return await custom.parser(absolutePath);
+    return await custom.parser(fs.readFileSync(absolutePath, custom.encoding), absolutePath);
+  }
   let value = await dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
   if (call && typeof value === "function") {
     state.called = true;
