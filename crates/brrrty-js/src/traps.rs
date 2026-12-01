@@ -347,17 +347,15 @@ pub fn peek_content(id: usize) -> Option<Content> {
 
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
-/// the worker lacks reads as not rendered yet (`retry`: the page renders
-/// again, now that the worker is sent content); with `retry` false that
-/// read is left alone, so the call's own refusal stands.
-pub fn note_function_read(id: usize, filled: bool, retry: bool) {
+/// the worker lacks reads as not rendered yet: the page renders again, now
+/// that the worker is sent content.
+pub fn note_function_read(id: usize, filled: bool) {
     let Some(content) = peek_content(id) else {
         return;
     };
     let outcome = match content {
         Content::Ready(_) if filled => Outcome::Ready,
-        Content::Ready(_) if retry => Outcome::Pending,
-        Content::Ready(_) => return,
+        Content::Ready(_) => Outcome::Pending,
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };

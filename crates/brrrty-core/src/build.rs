@@ -3877,9 +3877,20 @@ fn build_once(
                     note(log, shown, p, *other);
                 }
             })?;
+            let mut tries = 0;
             let guard = traps::install(settled.clone());
-            let rendered = pipeline.layouts(&jobs[i].job, content, contents.reversed(i));
-            let reads = traps::take_item_reads();
+            // A function that reads an item's content the worker wasn't sent
+            // yet reads it as pending; every page has rendered by now, so the
+            // layouts run again, with the content sent this time.
+            let (rendered, reads) = loop {
+                let rendered = pipeline.layouts(&jobs[i].job, content, contents.reversed(i));
+                let reads = traps::take_item_reads();
+                if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
+                    tries += 1;
+                    continue;
+                }
+                break (rendered, reads);
+            };
             drop(guard);
             let mut drawn = draws.finish();
             // A JavaScript layout may read the collections, in Node.
