@@ -1037,7 +1037,10 @@ fn a_feed_entry_gets_heading_ids_and_the_base_url() {
         feed.contains("&lt;h2 id=&quot;hi-there&quot;&gt;Hi there&lt;/h2&gt;"),
         "{feed}"
     );
-    assert!(feed.contains("src=&quot;https://example.com/a.png&quot;"), "{feed}");
+    assert!(
+        feed.contains("src=&quot;https://example.com/a.png&quot;"),
+        "{feed}"
+    );
 }
 
 // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin is a function (or `{ configFunction }`) called
@@ -1798,6 +1801,38 @@ fn with_stub<'a>(files: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut all = STUB_POSTHTML.to_vec();
     all.extend_from_slice(files);
     all
+}
+
+/// A feed entry goes through the config's posthtml plugins too, with the entry's page.
+#[test]
+fn a_posthtml_plugin_from_the_config_runs_on_a_feed_entry() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function (ctx) {
+    return function (tree) { tree[0] = tree[0] + "<!--" + ctx.url + "-->"; };
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\" }, metadata: #{ title: \"T\", base: \"https://example.com/\" } });\n",
+            ),
+            ("eleventy.config.js", cfg),
+            ("p.md", "---\ntags: posts\n---\nhi\n"),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("&lt;p&gt;hi&lt;/p&gt;\n&lt;!--/p/--&gt;"),
+        "{feed}"
+    );
 }
 
 /// A posthtml plugin the config registers runs in Node, on each page whose output
