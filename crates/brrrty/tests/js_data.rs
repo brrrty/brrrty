@@ -2473,3 +2473,28 @@ fn a_change_between_walks_of_a_big_data_file_still_stops_the_build() {
     assert!(out.contains("js-data-impure"), "{out}");
     assert_eq!(written(&t, "a/index.html"), None);
 }
+
+#[test]
+fn a_map_in_a_data_file_is_read_with_get_has_size_and_loops() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "src/_data/meta.js",
+            "export default { links: new Map([[\"a\", \"https://example.com/a\"], [\"b\", \"https://example.com/b\"]]) };",
+        ),
+        (
+            "src/index.njk",
+            "<p>{{ meta.links.get(\"a\") }}</p>|{{ meta.links.size }}|{% if meta.links.has(\"b\") %}yes{% endif %}|{% if not meta.links.has(\"z\") %}no{% endif %}|{{ meta.links.get(\"z\") }}|{% for k, v in meta.links %}{{ k }}={{ v }};{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>https://example.com/a</p>|2|yes|no||a=https://example.com/a;b=https://example.com/b;"
+    );
+}
