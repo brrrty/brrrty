@@ -203,3 +203,84 @@ fn the_same_key_in_two_formats_is_refused_until_the_priority_is_checked() {
         "{all}"
     );
 }
+
+fn page_of(t: &tempfile::TempDir) -> String {
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+#[test]
+fn the_parser_gets_trimmed_text_and_an_empty_file_is_an_empty_object() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('txt', (s) => ({ body: JSON.stringify(s) })); };\n",
+        ),
+        ("src/_data/note.txt", "\n  hello\n\n"),
+        ("src/_data/empty.txt", "\n \n"),
+        (
+            "src/index.njk",
+            "<p>{{ note.body }}|{{ empty | dump | safe }}</p>\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page_of(&t), "<p>&quot;hello&quot;|{}</p>\n");
+}
+
+#[test]
+fn read_is_true_only_when_absent_or_true() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('txt', { read: undefined, parser: (a, b) => ({ same: a === b }) }); };\n",
+        ),
+        ("src/_data/x.txt", "hi"),
+        ("src/index.njk", "<p>{{ x.same }}</p>\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page_of(&t), "<p>true</p>\n");
+}
+
+#[test]
+fn an_added_format_loads_before_json_so_json_files_in_its_folder_are_kept() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => ({ a: 'yaml' })); };\n",
+        ),
+        ("src/_data/site.yaml", "x"),
+        ("src/_data/site/b.json", "{\"v\": 1}"),
+        ("src/index.njk", "<p>{{ site.a }}{{ site.b.v }}</p>\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page_of(&t), "<p>yaml1</p>\n");
+}
+
+#[test]
+fn extension_names_keep_their_case() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('YAML', () => ({ name: 'up' })); };\n",
+        ),
+        ("src/_data/site.YAML", "x"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page_of(&t), "<p>up</p>\n");
+}
