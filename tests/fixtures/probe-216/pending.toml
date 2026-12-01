@@ -1,0 +1,5 @@
+# Probe for PR #216 (preprocessors on .11ty.js templates). Not a real fixture.
+node = true
+input = "src"
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
