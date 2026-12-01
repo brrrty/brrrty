@@ -487,6 +487,39 @@ impl Bundles {
         }
     }
 
+    /// Whether [`pluck_tree`](Self::pluck_tree) would remove an element from `tree`, without
+    /// collecting anything.
+    pub fn would_pluck(&self, tree: &[Node]) -> bool {
+        fn walk(spec: &Spec, nodes: &[Node]) -> bool {
+            nodes.iter().any(|n| {
+                let Node::Element(e) = n else { return false };
+                if matches_selector(e, &spec.selectors) {
+                    if attr(e, "eleventy:ignore").is_some() {
+                        // Stays, minus the attribute; its content is not looked at.
+                    } else if !e.content.is_empty()
+                        && e.content.iter().all(|c| matches!(c, Node::Text(_)))
+                        && !e
+                            .content
+                            .iter()
+                            .any(|c| matches!(c, Node::Text(t) if t.contains(OPEN)))
+                    {
+                        return true;
+                    }
+                }
+                walk(spec, &e.content)
+            })
+        }
+        self.specs
+            .iter()
+            .filter(|s| s.delayed)
+            .any(|s| walk(s, tree))
+    }
+
+    /// Whether any bundle moves HTML content out of the page by a selector.
+    pub fn plucks_by_selector(&self) -> bool {
+        self.has_delayed()
+    }
+
     fn pluck_nodes(&self, url: &str, spec: &Spec, nodes: &mut Vec<Node>) {
         nodes.retain_mut(|n| {
             let Node::Element(e) = n else { return true };

@@ -546,9 +546,8 @@ fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
     if !has_node() {
         return;
     }
-    let cfg = config(
-        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });",
-    );
+    let cfg =
+        config("eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });");
     let t = site(&[
         (
             "brrrty.config.rhai",

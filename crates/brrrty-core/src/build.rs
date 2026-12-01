@@ -3728,6 +3728,14 @@ fn build_once(
             .input_path_to_url
             .then(|| shared_map.get())
             .flatten();
+        // 11ty's bundle plugin plucks a selector bundle's elements out of the entry; Brrrty's
+        // entry runs without bundles, so an entry that would lose one is refused.
+        if extension == "html"
+            && let Some(b) = bundles.as_ref().filter(|b| b.plucks_by_selector())
+            && crate::plugins::rss::posthtml::parse(html).is_ok_and(|t| b.would_pluck(&t))
+        {
+            return Err("an entry has an element that a bundle added with `bundleHtmlContentFromSelector` moves out of the page in 11ty, and Brrrty doesn't remove it from a feed's entry yet, so Brrrty can't match 11ty here".to_string());
+        }
         run_transforms(
             &opts.config,
             None,
@@ -3743,8 +3751,9 @@ fn build_once(
         (!opts.config.js_transforms.is_empty()
             || opts.config.js_posthtml.is_some()
             || opts.config.id_attribute
-            || opts.config.input_path_to_url)
-            .then_some(&entry_fn);
+            || opts.config.input_path_to_url
+            || bundles.as_ref().is_some_and(|b| b.plucks_by_selector()))
+        .then_some(&entry_fn);
     let pipeline = Pipeline {
         langs: &langs,
         markdown,
