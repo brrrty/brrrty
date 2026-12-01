@@ -3250,3 +3250,63 @@ fn rhai_layout_alias_wins_over_the_js_config() {
     let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert!(page.contains("<section>"), "{page}");
 }
+
+const CHAIN_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("mk", () => [3, 1, 2]);
+  c.addFilter("same", (x) => x);
+  c.addFilter("sortIt", (a) => a.sort());
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// Expected from 11ty 3.1.8: a list one filter returned is the next filter's own to sort.
+#[test]
+fn a_filter_sorts_in_place_the_list_the_filter_before_it_returned() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", CHAIN_CFG),
+            ("src/p.njk", "{{ 0 | mk | sortIt | join2 }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+        "1,2,3"
+    );
+}
+
+// What a filter sorts must be nobody else's: page data, a list a filter handed back
+// unchanged, and a value kept in a variable are still refused.
+#[test]
+fn an_in_place_sort_of_anything_else_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    for (name, tpl, data) in [
+        ("data", "{{ list | sortIt | join2 }}", true),
+        ("passed on", "{{ list | same | sortIt | join2 }}", true),
+        (
+            "variable",
+            "{% set x = 0 | mk %}{{ x | sortIt | join2 }}{{ x | join2 }}",
+            false,
+        ),
+    ] {
+        let mut files = vec![("eleventy.config.js", CHAIN_CFG), ("src/p.njk", tpl)];
+        if data {
+            files.push(("src/_data/list.js", "module.exports = [3, 1, 2];\n"));
+        }
+        let (t, o) = build_with(&files, &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(
+            out.contains("changes the data it is given"),
+            "{name}: {out}"
+        );
+        assert!(!t.path().join("_site/p/index.html").exists(), "{name}");
+    }
+}
