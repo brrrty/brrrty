@@ -123,6 +123,17 @@ pub(crate) struct Added {
     pub dynamic: Vec<u32>,
     /// The request itself holds a function a call made.
     pub made: bool,
+    /// The roots of the definitions the request refers to.
+    roots: Vec<u32>,
+}
+
+/// A collection item the worker was defined, whose content it doesn't have
+/// yet.
+struct Item {
+    /// The item's own id.
+    id: u32,
+    /// The address of the item's object (its [`brrrty_js::traps::object_id`]).
+    ptr: usize,
 }
 
 /// The values the worker was defined, by id (see [`Table::refs`]).
@@ -148,6 +159,11 @@ pub(crate) struct Table {
     /// Every definition's line, in order, and whether it is dynamic: a
     /// worker that must make its values afresh is sent them again.
     pub lines: Vec<(Arc<str>, bool)>,
+    /// The items defined without their content, by the root they are in.
+    items: HashMap<u32, Vec<Item>>,
+    /// A function read the content of an item: from now on, a request that
+    /// refers to items sends the content the pages rendered so far have.
+    pub wants_content: bool,
 }
 
 /// Where a value is being written.
@@ -210,10 +226,12 @@ impl Table {
             needs: Vec::new(),
             numbered: Vec::new(),
         };
-        match data {
+        let r = match data {
             Value::Object(o) => w.object(o, Place::Request, out, guard).map(|_| ()),
             other => w.value(other, Place::Request, out).map(|_| ()),
-        }
+        };
+        self.send_content(added);
+        r
     }
 
     /// A value handed to a call.
@@ -232,7 +250,44 @@ impl Table {
             needs: Vec::new(),
             numbered: Vec::new(),
         };
-        w.value(v, Place::Request, out).map(|_| ())
+        let r = w.value(v, Place::Request, out).map(|_| ());
+        self.send_content(added);
+        r
+    }
+
+    /// Add, before the request, the content of the items it refers to that
+    /// pages have rendered (see [`Table::wants_content`]).
+    fn send_content(&mut self, added: &mut Added) {
+        let roots = std::mem::take(&mut added.roots);
+        if !self.wants_content || !brrrty_js::traps::has_source() {
+            return;
+        }
+        for root in roots {
+            let Some(mut items) = self.items.remove(&root) else {
+                continue;
+            };
+            items.retain(|it| {
+                let Some(brrrty_js::traps::Content::Ready(v)) =
+                    brrrty_js::traps::peek_content(it.ptr)
+                else {
+                    return true;
+                };
+                let mut text = String::new();
+                let _ = write!(text, "{{\"op\":\"content\",\"id\":{},\"v\":", it.id);
+                scalar(&mut text, &v);
+                text.push('}');
+                let line: Arc<str> = Arc::from(text);
+                self.lines.push((line.clone(), false));
+                added.lines.push((line, false));
+                false
+            });
+            self.items.insert(root, items);
+        }
+    }
+
+    /// The object a worker's id stands for.
+    pub fn object_at(&self, id: u32) -> Option<Value> {
+        refs(&self.refs).get(id as usize).cloned()
     }
 
     /// Whether `h` is a function a call made.
@@ -342,6 +397,12 @@ impl Writer<'_> {
         let flags = self.table.flags[id as usize];
         if flags & GUARDED != 0 && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
+        }
+        if self.table.wants_content {
+            let root = self.table.roots[id as usize];
+            if !self.added.roots.contains(&root) {
+                self.added.roots.push(root);
+            }
         }
         if flags & DYNAMIC != 0 {
             let root = self.table.roots[id as usize];
@@ -458,6 +519,19 @@ impl Writer<'_> {
         out: &mut String,
         top: bool,
     ) -> Result<u8, String> {
+        if place == Place::Definition
+            && !top
+            && brrrty_js::traps::CONTENT_KEYS
+                .iter()
+                .any(|k| matches!(o.get(*k), Some(Value::Undefined)))
+        {
+            let id = (self.table.flags.len() - 1) as u32;
+            let root = self.root.unwrap_or(id);
+            self.table.items.entry(root).or_default().push(Item {
+                id,
+                ptr: brrrty_js::traps::object_id(o),
+            });
+        }
         let guard = guard_of(o);
         if guard.is_some() && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());

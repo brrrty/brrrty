@@ -3121,8 +3121,47 @@ function refuse(why) {
   return e;
 }
 
+// The ids of the collection items whose content the running call read:
+// with the content Brrrty sent (`filled`), or with none (`unfilled`). The
+// reply says which, so Brrrty can record them as reads of the page.
+const itemReadIds = new Set();
+const itemTrapIds = new Set();
+const CONTENT_KEY_NAMES = new Set(["templateContent", "content"]);
+
+// A definition's content for an item, sent once the item's page rendered:
+// the item reads it from then on, and says so.
+function fillContent(req) {
+  const o = objects[req.id];
+  if (o === undefined || o === null || typeof o !== "object") return;
+  const v = fromWire(req.v);
+  const id = req.id;
+  for (const k of CONTENT_KEY_NAMES) {
+    const get = () => {
+      itemReadIds.add(id);
+      return v;
+    };
+    trapGetters.add(get);
+    try {
+      Object.defineProperty(o, k, {
+        get,
+        set(x) {
+          Object.defineProperty(o, k, { value: x, writable: true, enumerable: true, configurable: true });
+        },
+        enumerable: true,
+        configurable: true,
+      });
+    } catch {
+      // Frozen: it keeps refusing the read.
+    }
+  }
+}
+
 function trapKey(o, k, why) {
   const get = () => {
+    if (CONTENT_KEY_NAMES.has(k)) {
+      const id = idOf.get(o);
+      if (id !== undefined) itemTrapIds.add(id);
+    }
     throw refuse(why);
   };
   trapGetters.add(get);
@@ -3833,6 +3872,10 @@ async function handleRequest(line) {
       define(req);
       return;
     }
+    if (req.op === "content") {
+      fillContent(req);
+      return;
+    }
     if (req.op === "pageClose") {
       // Nothing to say: Brrrty doesn't wait for it.
       pages.delete(req.page);
@@ -3902,6 +3945,12 @@ async function handleRequest(line) {
       if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
     }
     activeRequest = null;
+    if (itemReadIds.size || itemTrapIds.size) {
+      if (itemReadIds.size) reply.itemReads = [...itemReadIds];
+      if (itemTrapIds.size) reply.itemTraps = [...itemTrapIds];
+      itemReadIds.clear();
+      itemTrapIds.clear();
+    }
     frame(mentionedMade ? "f" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
