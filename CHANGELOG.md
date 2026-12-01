@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.62 - 2026-12-01
+
+- `brrrty serve` now rebuilds when a file changes in the data, includes or layouts folder when it lies outside the input folder (`dir.data: "../_data"`, `dir.includes: "../_inc"`). Before this, the first build was right but later edits there were never picked up (#226).
+
 ## 0.1.61 - 2026-12-01
 
 - `dir.data` can now be a folder outside the input folder, like `../_data` next to an input folder of `content`, as in 11ty. Before this, the config was refused and no page built. A data folder that contains the input folder (`..`) is still refused, with its own message. `brrrty serve` doesn't yet rebuild when a file in such a folder changes (#226).
