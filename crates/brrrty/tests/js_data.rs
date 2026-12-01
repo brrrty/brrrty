@@ -2649,3 +2649,127 @@ fn every_filter_given_a_map_matches_11ty_or_refuses() {
     }
     assert!(silent.is_empty(), "built without refusing: {silent:?}");
 }
+
+const MAP_LIST_DATA: &str = "const m = new Map([[\"a\", \"x1\"], [\"b\", \"x2\"]]); export default { links: m, same: m, list: [new Map([[\"k\", 1]]), new Map([[\"k\", 1]])] };";
+
+fn map_list_site(name: &str, template: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", ON),
+        ("package.json", "{\"type\":\"module\"}"),
+        ("src/_data/meta.js", MAP_LIST_DATA),
+        (name, template),
+    ])
+}
+
+fn built(t: &tempfile::TempDir) -> String {
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+/// A Map is the same object as itself and as nothing else, in both engines
+/// and in every identity path (`==`, `===`, `includes`, `uniq`).
+#[test]
+fn a_map_is_identical_to_itself_and_to_no_other_map() {
+    if !has_node() {
+        return;
+    }
+    let t = map_list_site(
+        "src/index.njk",
+        "{{ meta.links == meta.links }}|{{ meta.list[0] === meta.list[1] }}|{{ meta.links !== meta.links }}|{{ meta.list | length }}",
+    );
+    assert_eq!(built(&t), "true|false|false|2");
+    let t = map_list_site(
+        "src/index.liquid",
+        "{% if meta.links == meta.links %}t{% else %}f{% endif %}|{% if meta.list[0] == meta.list[1] %}t{% else %}f{% endif %}",
+    );
+    assert_eq!(built(&t), "t|f");
+}
+
+/// A Map inside an array reaches filters too: it must give 11ty's result
+/// or be refused, never a merged or empty one.
+#[test]
+fn an_array_of_maps_given_to_liquid_filters_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // liquidjs: `uniq` is by identity (2 items); `where: "size", 1` finds
+    // `'size' in map` then reads `.size` (1, so both stay).
+    for (tpl, want) in [
+        ("{{ meta.list | uniq | size }}", "2"),
+        ("{{ meta.list | where: 'size', 1 | size }}", "2"),
+    ] {
+        let t = map_list_site("src/index.liquid", tpl);
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            assert_eq!(got, want, "{tpl}");
+        }
+    }
+    // Any other filter on the array must not build silently either.
+    let mut silent = Vec::new();
+    for f in [
+        "compact",
+        "concat: meta.list",
+        "first",
+        "join",
+        "last",
+        "map: 'k'",
+        "reverse",
+        "sort",
+        "sort_natural",
+        "sum",
+        "slice: 0",
+        "find: 'k', 1",
+        "has: 'k', 1",
+        "where: 'k'",
+        "sample",
+        "shuffle",
+    ] {
+        let t = map_list_site("src/index.liquid", &format!("{{{{ meta.list | {f} }}}}"));
+        if build(t.path(), &[], &[]).status.success() {
+            silent.push(f);
+        }
+    }
+    assert!(silent.is_empty(), "built without refusing: {silent:?}");
+}
+
+/// Every Nunjucks test (`is ...`) on a Map gives nunjucks 3.2.4's answer
+/// or is refused.
+#[test]
+fn every_nunjucks_test_given_a_map_matches_11ty_or_refuses() {
+    if !has_node() {
+        return;
+    }
+    // nunjucks 3.2.4 `tests.js`, for a Map (an object with Symbol.iterator).
+    let want = [
+        ("callable", "false"),
+        ("defined", "true"),
+        ("escaped", "false"),
+        ("falsy", "false"),
+        ("truthy", "true"),
+        ("null", "false"),
+        ("undefined", "false"),
+        ("number", "false"),
+        ("string", "false"),
+        ("iterable", "true"),
+        ("mapping", "true"),
+        ("even", "false"),
+        ("odd", "false"),
+    ];
+    let mut wrong = Vec::new();
+    for (name, expect) in want {
+        let t = map_list_site(
+            "src/index.njk",
+            &format!("{{% if meta.links is {name} %}}true{{% else %}}false{{% endif %}}"),
+        );
+        let o = build(t.path(), &[], &[]);
+        if o.status.success() {
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            if got != expect {
+                wrong.push(format!("{name}: {got} (want {expect})"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
