@@ -173,6 +173,9 @@ impl Gc {
 pub struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// The render reversed the page's `pagination.items` in place, so what
+    /// renders after it (its layouts) sees the new order.
+    pub reversed: bool,
 }
 
 pub(crate) struct Renderer<'a> {
@@ -280,6 +283,7 @@ impl<'a> Renderer<'a> {
                 Ok(Rendered {
                     output,
                     undefined: undefined.into_iter().collect(),
+                    reversed: self.chunk.reversed,
                 })
             }
             Err(e) => {
@@ -854,7 +858,6 @@ impl<'a> Renderer<'a> {
         Ok(out)
     }
 
-    /// `runtime.contextOrFrameLookup(context, frame, name)`.
     /// Whether the chunk is also at a name other than `pagination.items`
     /// (the alias, dotted or not): in objects only, which is where an
     /// alias path goes. Too much data to check counts as yes.
@@ -906,6 +909,7 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
+    /// `runtime.contextOrFrameLookup(context, frame, name)`.
     pub fn lookup(&mut self, name: &str, scope: &Rc<Scope>) -> R<Val> {
         let tpl = &scope.tpl;
         let v = tpl.frame().lookup(name);

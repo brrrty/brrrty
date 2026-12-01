@@ -40,8 +40,6 @@ pub(crate) struct Program {
     pub path: Option<String>,
     pub root: FnBody,
     pub blocks: Vec<BlockDef>,
-    /// Whether it writes `pagination.items.reverse()`.
-    pub reverses_chunk: bool,
 }
 
 pub(crate) struct FnBody {
@@ -300,7 +298,6 @@ struct Compiler {
     open: Vec<(u32, ScopeKind)>,
     next_scope: u32,
     in_block: bool,
-    reverses_chunk: bool,
 }
 
 pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Program> {
@@ -311,7 +308,6 @@ pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Pr
         open: Vec::new(),
         next_scope: 0,
         in_block: false,
-        reverses_chunk: false,
     };
     let mut blocks = Vec::new();
     collect_blocks(nodes, false, &mut blocks);
@@ -351,7 +347,6 @@ pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Pr
         path: path.map(str::to_string),
         root,
         blocks: defs,
-        reverses_chunk: c.reverses_chunk,
     })
 }
 
@@ -1296,7 +1291,6 @@ impl Compiler {
                     kwargs,
                 };
                 if self.is_chunk_reverse(e) {
-                    self.reverses_chunk = true;
                     v = E::ChunkReverse {
                         generic: Box::new(v),
                     };

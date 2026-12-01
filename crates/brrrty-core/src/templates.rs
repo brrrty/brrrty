@@ -38,13 +38,6 @@ pub(crate) enum Compiled {
     Nunjucks(brrrty_nunjucks::Compiled),
 }
 
-impl Compiled {
-    /// Whether it is Nunjucks and writes `pagination.items.reverse()`.
-    pub(crate) fn reverses_chunk(&self) -> bool {
-        matches!(self, Compiled::Nunjucks(c) if c.reverses_chunk())
-    }
-}
-
 impl std::fmt::Debug for Compiled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -91,6 +84,8 @@ impl TplError {
 pub(crate) struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// It reversed the page's `pagination.items` in place (Nunjucks).
+    pub reversed: bool,
 }
 
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
@@ -165,6 +160,7 @@ impl Langs<'_> {
                 .map(|r| Rendered {
                     output: r.output,
                     undefined: r.undefined,
+                    reversed: false,
                 })
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
@@ -176,6 +172,7 @@ impl Langs<'_> {
                     Ok(Ok(r)) => Ok(Rendered {
                         output: r.output,
                         undefined: r.undefined,
+                        reversed: r.reversed,
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),

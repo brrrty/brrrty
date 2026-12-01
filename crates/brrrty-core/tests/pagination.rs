@@ -548,7 +548,8 @@ fn reverse_on_shared_data_is_still_refused() {
 #[test]
 fn reverse_outside_the_page_body_is_refused_when_a_layout_reads_the_chunk() {
     let reverse = "{% set l = pagination.items.reverse() %}{{ l|join(\"\") }}";
-    let cases: [(&str, &str, &[(&str, &str)], &str); 4] = [
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case; 4] = [
         (
             "A include",
             "{% include \"r.njk\" %}",

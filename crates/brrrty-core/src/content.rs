@@ -54,6 +54,9 @@ impl ContentPage<'_> {
 enum State {
     Done {
         content: Value,
+        /// Its render reversed the page's `pagination.items` in place, so
+        /// its layouts must see the new order.
+        reversed: bool,
         /// The pages whose content it read, in the order it read them.
         reads: Vec<usize>,
         /// What its syntax highlighting needs from the pages 11ty renders
@@ -235,12 +238,14 @@ impl Run<'_, '_> {
                     html,
                     undefined,
                     js,
+                    reversed,
                 }),
             ) => match (self.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
                 None => State::Done {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
+                    reversed,
                     reads: ready,
                     highlight,
                     drawn,
@@ -500,6 +505,11 @@ impl Contents {
     /// The page an item is, by its [`traps::object_id`].
     pub fn page_of(&self, item: usize) -> Option<usize> {
         self.ids.get(&item).copied()
+    }
+
+    /// Whether page `i`'s render reversed its chunk in place.
+    pub fn reversed(&self, i: usize) -> bool {
+        matches!(self.states[i], State::Done { reversed: true, .. })
     }
 
     /// Whether 11ty renders page `i` at all.

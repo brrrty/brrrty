@@ -51,11 +51,6 @@ impl Compiled {
     pub fn name(&self) -> &str {
         &self.program.name
     }
-
-    /// Whether it writes `pagination.items.reverse()`.
-    pub fn reverses_chunk(&self) -> bool {
-        self.program.reverses_chunk
-    }
 }
 
 pub struct Engine {
