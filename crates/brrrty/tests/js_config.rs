@@ -3023,3 +3023,38 @@ fn a_preprocessor_runs_on_a_javascript_template() {
     assert!(!t.path().join("_site/d").exists());
     assert_eq!(read("_site/q/index.html"), "<p>hi</p>\n");
 }
+
+// 11ty 3.1.8 renders a string a preprocessor returns for a `.11ty.js` template as its whole
+// output (see the `js-preprocess-js-templates` fixture); an object or function it returns
+// would be taken as a new template instance, which Brrrty doesn't model: it refuses, loudly,
+// instead of ignoring the replacement.
+#[test]
+fn a_preprocessor_replacing_a_javascript_template_with_an_object_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("swap", "*", () => ({ render: () => "other" }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("package.json", "{\"type\":\"commonjs\"}"),
+            (
+                "src/p.11ty.js",
+                "module.exports = { render() { return \"<p>x</p>\"; } };\n",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains(
+            "the preprocessor `swap` replaced this JavaScript template's content with an object"
+        ),
+        "{out}"
+    );
+}
