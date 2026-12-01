@@ -604,7 +604,8 @@ impl std::fmt::Debug for JsConfigTransform {
 pub struct JsPreprocessors {
     /// Each one's name and the extensions it names (`.md`, or `*` for every page).
     pub entries: Vec<(String, Vec<String>)>,
-    /// `run(input_path, data, content, picked)`: the preprocessors at those indexes, in order.
+    /// `run(input_path, data, content, template, picked)`: the preprocessors at those indexes,
+    /// in order. For a JavaScript template `content` is its instance, which `template` names.
     pub run: PreprocessFn,
 }
 
@@ -613,16 +614,30 @@ pub struct Preprocessed {
     /// One returned an explicit `false`: the page is not built.
     pub skipped: bool,
     pub content: String,
+    /// For a JavaScript template: what the preprocessors made of its instance.
+    pub js_content: JsContent,
     /// The page's data, with what the preprocessors changed.
     pub data: indexmap::IndexMap<String, brrrty_js::Value>,
 }
 
-/// `(input path, data, content, preprocessor indexes) -> the page after them`.
+/// What the preprocessors did to a JavaScript template's content (its instance object).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsContent {
+    /// Left alone, or the page isn't a JavaScript template.
+    Same,
+    /// A string was returned: 11ty renders it as the page's whole output.
+    Text(String),
+    /// Anything else truthy (an object, a function, a Buffer): named for the message.
+    Other(String),
+}
+
+/// `(input path, data, content, template, preprocessor indexes) -> the page after them`.
 pub type PreprocessFn = std::sync::Arc<
     dyn Fn(
             &str,
             &indexmap::IndexMap<String, brrrty_js::Value>,
             &str,
+            Option<brrrty_js::runtime::TemplateId>,
             &[usize],
         ) -> Result<Preprocessed, String>
         + Send

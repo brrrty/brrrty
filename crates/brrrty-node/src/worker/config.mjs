@@ -245,7 +245,12 @@ async function runPosthtml(html, context, entries) {
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
 // Returns what the page now is, with the `data` the preprocessors changed.
-async function runPreprocessors(entries, given, content, inputPath) {
+// On a JavaScript template (`template` is its id) `content` is its instance object, as in 11ty's
+// `TemplateContent.getInputContent`; a returned string replaces the page's output (`replaced`),
+// any other truthy value is named in `other` for Brrrty to refuse.
+async function runPreprocessors(entries, given, content, inputPath, template) {
+  const instance = typeof template === "number" ? templates[template]?.inst : undefined;
+  if (instance !== undefined) content = instance;
   // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
   // inside a value shared with other pages is still caught (11ty would keep it for them).
   const data = { ...given };
@@ -259,6 +264,12 @@ async function runPreprocessors(entries, given, content, inputPath) {
     }
     if (ret === false) skipped = true;
     else if (ret) content = ret;
+  }
+  if (instance !== undefined) {
+    if (content === instance) return { skipped, content: "", data };
+    if (typeof content === "string") return { skipped, content, replaced: true, data };
+    const other = Buffer.isBuffer(content) ? "a Buffer" : typeof content === "function" ? "a function" : typeof content === "object" ? "an object" : `a ${typeof content}`;
+    return { skipped, content: "", other, data };
   }
   return { skipped, content, data };
 }
