@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.60 - 2026-12-01
+
+- With `set_js_config("node")`, `eleventyConfig.setDataDeepMerge(true)` in the 11ty config is now accepted. It's 11ty 3's default, and Brrrty's data cascade already deep-merges. Before this, the call was reported as unsupported and every page was refused. Any other argument still refuses, including no argument, which turns deep merge off in 11ty. `brrrty init` leaves out `setDataDeepMerge(true)` with a note instead of writing a TODO.
+
 ## 0.1.59 - 2026-11-30
 
 - With `set_js_config("node")`, `eleventyConfig.addLayoutAlias` in the 11ty config now works as it does in 11ty 3.1.8: a page whose `layout` names the alias gets the aliased layout. Before this, the call was reported as unsupported and every page was refused. If the Rhai config sets an alias with the same name (`config.add_layout_alias`), the Rhai one wins. In js mode, `brrrty init` now leaves the call to the JS config instead of copying it into the Rhai file.
