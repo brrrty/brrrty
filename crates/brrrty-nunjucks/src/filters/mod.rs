@@ -132,12 +132,15 @@ pub(crate) fn run(
     args: &[Val],
     scope: &Rc<Scope>,
 ) -> R<Val> {
-    brrrty_js::functions::check_filter_args(
+    brrrty_js::functions::check_filter_args_with(
         name,
         args.iter().filter_map(|a| match a {
             Val::V(v) => Some(v),
             _ => None,
         }),
+        // Checked against nunjucks 3.2.4: an empty Map's `first`, `list`
+        // and `join` give what `runtime.fromIterator` makes of it.
+        &["first", "list", "join"],
     );
     match filter {
         Filter::Builtin(n) => builtin::run(r, n, args),

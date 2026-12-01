@@ -80,6 +80,8 @@ fn empty_equals(other: &Val) -> bool {
         Value::String(s) => s.is_empty(),
         Value::Array(a) => a.is_empty(),
         Value::Object(o) => o.is_empty(),
+        // `Object.keys(map)` is empty.
+        Value::Map(_) => true,
         // `Object.keys(date)` is empty, and so is a function's.
         Value::Date(_) | Value::Function(_) => true,
         _ => false,
@@ -223,6 +225,11 @@ pub(crate) fn to_enumerable(v: &Val) -> Vec<Value> {
             .into_iter()
             .map(|(k, v)| Value::Array(Arc::new(vec![Value::String(k.as_str().into()), v.clone()])))
             .collect(),
+        // `Array.from(map)`: its `[key, value]` entries.
+        Value::Map(m) => m
+            .iter()
+            .map(|(k, v)| Value::Array(Arc::new(vec![k.clone(), v.clone()])))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -233,6 +240,7 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
         Value::Array(a) => a.len(),
         Value::String(s) if !s.is_empty() => 1,
         Value::Object(o) => o.len(),
+        Value::Map(m) => m.len(),
         _ => 0,
     }
 }
@@ -326,6 +334,7 @@ fn size_of(v: &Value) -> Value {
         Value::Array(a) => Value::Number(a.len() as f64),
         Value::String(s) => Value::Number(s.encode_utf16().count() as f64),
         Value::Object(o) => Value::Number(o.len() as f64),
+        Value::Map(m) => Value::Number(m.len() as f64),
         Value::Date(_) => Value::Number(0.0),
         _ => Value::Undefined,
     }

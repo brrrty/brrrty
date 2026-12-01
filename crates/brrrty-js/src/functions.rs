@@ -168,12 +168,35 @@ const FILTERS_FOR_FUNCTIONS: &[&str] = &["dump", "json", "default", "d"];
 /// JavaScript data as its input or an argument: each filter would need its
 /// own probe against 11ty to say what it does with one.
 pub fn check_filter_args<'a>(name: &str, values: impl IntoIterator<Item = &'a Value>) {
-    if FILTERS_FOR_FUNCTIONS.contains(&name) {
-        return;
+    check_filter_args_with(name, values, &[]);
+}
+
+/// Filters that give a Map's result as 11ty does, in every engine.
+const FILTERS_FOR_MAPS: &[&str] = &["dump", "json", "jsonify", "default", "d", "length", "size"];
+
+/// [`check_filter_args`], where the engine adds `map_ok`: filters of its
+/// own that give a Map's result as 11ty does. A Map reaching any other
+/// filter is a trap: each would need its own probe against 11ty, and a
+/// filter that doesn't know a Map prints an empty or wrong value.
+pub fn check_filter_args_with<'a>(
+    name: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+    map_ok: &[&str],
+) {
+    let mut function = false;
+    let mut map = false;
+    for v in values {
+        function |= matches!(v, Value::Function(_));
+        map |= matches!(v, Value::Map(_));
     }
-    if values.into_iter().any(|v| matches!(v, Value::Function(_))) {
+    if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {
         crate::traps::record(format!(
             "{FUNCTION_PREFIX}this page passes a function from JavaScript data to the `{name}` filter, which Brrrty can't follow"
+        ));
+    }
+    if map && !FILTERS_FOR_MAPS.contains(&name) && !map_ok.contains(&name) {
+        crate::traps::record(format!(
+            "{FUNCTION_PREFIX}this page passes a Map from JavaScript data to the `{name}` filter, which Brrrty can't follow"
         ));
     }
 }
