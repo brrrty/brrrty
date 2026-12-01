@@ -17,6 +17,7 @@ use crate::layout::{Kind, LayoutFile};
 use crate::options::TemplateEngines;
 use crate::problem::{Problem, codes};
 use crate::templates::{Compiled, Lang, Langs, TplError, has_tags};
+use brrrty_nunjucks::ChunkMode;
 
 /// What runs on a page's body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,7 +425,7 @@ impl Pipeline<'_> {
                 .compile(lang, &name, job.real, job.body)
                 .map_err(|e| self.problem(&e, job))?;
             let data = Value::Object(Arc::new(job.data.clone()));
-            self.render(&t, &data, undefined, job)
+            self.render(&t, &data, undefined, job, ChunkMode::Reverse)
         };
         if let Some(feed) = job.feed {
             let r = crate::plugins::rss::feed::render(feed, job.data).map_err(|why| {
@@ -480,7 +481,27 @@ impl Pipeline<'_> {
     pub fn layouts(&self, job: &Job<'_>, content: &Value) -> Result<Output, Problem> {
         let mut undefined = BTreeSet::new();
         let mut content = content.clone();
+        let mode = if self.page_reverses_chunk(job) {
+            ChunkMode::Frozen
+        } else {
+            ChunkMode::Free
+        };
         for layout in job.layouts {
+            if mode == ChunkMode::Frozen
+                && !matches!(
+                    &layout.kind,
+                    Kind::Template(Compiled::Nunjucks(_))
+                        | Kind::Markdown(Some(Compiled::Nunjucks(_)))
+                )
+                && !matches!(&layout.kind, Kind::Raw | Kind::Unrenderable(_))
+            {
+                return Err(Problem::error(
+                    codes::NUNJUCKS_UNSUPPORTED,
+                    "this page reverses `pagination.items` in place (11ty), and this layout could read the chunk in its old order",
+                )
+                .with_path(&layout.shown)
+                .with_help("Brrrty matches only when the page's layouts are Nunjucks templates that don't read `pagination` or its alias; copy the items first with `.slice()` in the page"));
+            }
             // 11ty renders a layout with `{ content, ...data }`.
             let mut with_content = IndexMap::with_capacity(job.data.len() + 1);
             with_content.insert("content".to_string(), content);
@@ -490,10 +511,12 @@ impl Pipeline<'_> {
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
             content = match &layout.kind {
-                Kind::Template(t) => text(self.render(t, &layout_data, &mut undefined, job)?),
+                Kind::Template(t) => {
+                    text(self.render(t, &layout_data, &mut undefined, job, mode)?)
+                }
                 Kind::Markdown(pre) => {
                     let out = match pre {
-                        Some(t) => self.render(t, &layout_data, &mut undefined, job)?,
+                        Some(t) => self.render(t, &layout_data, &mut undefined, job, mode)?,
                         None => layout.body.clone(),
                     };
                     text(self.render_markdown(&out, &layout.shown, None)?)
@@ -613,13 +636,34 @@ impl Pipeline<'_> {
         data: &Value,
         undefined: &mut BTreeSet<String>,
         job: &Job<'_>,
+        mode: ChunkMode,
     ) -> Result<String, Problem> {
-        let r = self.langs.render(t, data).map_err(|e| {
+        let r = self.langs.render_chunked(t, data, mode).map_err(|e| {
             undefined.extend(e.undefined().iter().cloned());
             self.problem(&e, job)
         })?;
         undefined.extend(r.undefined);
         Ok(r.output)
+    }
+
+    /// Whether the page's own template writes `pagination.items.reverse()`,
+    /// which reverses the chunk in place in 11ty, so its layouts (which
+    /// render after it) see the new order.
+    fn page_reverses_chunk(&self, job: &Job<'_>) -> bool {
+        let lang = match job.engines {
+            Engines::Template(l) | Engines::Markdown { pre: Some(l) } => l,
+            _ => return false,
+        };
+        if lang != Lang::Nunjucks
+            || !job.data.contains_key("pagination")
+            || !job.body.contains("reverse")
+        {
+            return false;
+        }
+        let name = job.shown.display().to_string();
+        self.langs
+            .compile(lang, &name, job.real, job.body)
+            .is_ok_and(|t| t.reverses_chunk())
     }
 
     /// Where an error came from: the page, one of its layouts, or a

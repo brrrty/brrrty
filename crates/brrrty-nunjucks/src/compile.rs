@@ -40,6 +40,8 @@ pub(crate) struct Program {
     pub path: Option<String>,
     pub root: FnBody,
     pub blocks: Vec<BlockDef>,
+    /// Whether it writes `pagination.items.reverse()`.
+    pub reverses_chunk: bool,
 }
 
 pub(crate) struct FnBody {
@@ -186,6 +188,14 @@ pub(crate) enum E {
     Var(VarRef),
     /// `runtime.contextOrFrameLookup(context, frame, name)`.
     Lookup(String),
+    /// `pagination.items`, written out. `generic` is the plain member read.
+    ChunkItems {
+        generic: Box<E>,
+    },
+    /// `pagination.items.reverse()`, written out. `generic` is the plain call.
+    ChunkReverse {
+        generic: Box<E>,
+    },
     /// A JavaScript variable read where it is out of scope.
     OutOfScope(String),
     /// `(a, b)`.
@@ -290,6 +300,7 @@ struct Compiler {
     open: Vec<(u32, ScopeKind)>,
     next_scope: u32,
     in_block: bool,
+    reverses_chunk: bool,
 }
 
 pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Program> {
@@ -300,6 +311,7 @@ pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Pr
         open: Vec::new(),
         next_scope: 0,
         in_block: false,
+        reverses_chunk: false,
     };
     let mut blocks = Vec::new();
     collect_blocks(nodes, false, &mut blocks);
@@ -339,6 +351,7 @@ pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Pr
         path: path.map(str::to_string),
         root,
         blocks: defs,
+        reverses_chunk: c.reverses_chunk,
     })
 }
 
@@ -1248,11 +1261,16 @@ impl Compiler {
                 {
                     return Err(null_typename());
                 }
-                let v = E::Member {
+                let mut v = E::Member {
                     span: *span,
                     target: self.boxed(target)?,
                     key: self.boxed(key)?,
                 };
+                if self.is_chunk_items(e) {
+                    v = E::ChunkItems {
+                        generic: Box::new(v),
+                    };
+                }
                 self.atom(v, out)
             }
             Expr::Call { span, callee, args } => {
@@ -1270,16 +1288,20 @@ impl Compiler {
                 let name = node_name(callee)?;
                 let callee = self.boxed(callee)?;
                 let (args, kwargs) = self.args(args)?;
-                self.atom(
-                    E::Call {
-                        span: *span,
-                        callee,
-                        name,
-                        args,
-                        kwargs,
-                    },
-                    out,
-                )
+                let mut v = E::Call {
+                    span: *span,
+                    callee,
+                    name,
+                    args,
+                    kwargs,
+                };
+                if self.is_chunk_reverse(e) {
+                    self.reverses_chunk = true;
+                    v = E::ChunkReverse {
+                        generic: Box::new(v),
+                    };
+                }
+                self.atom(v, out)
             }
             Expr::Filter { span, name, args } => {
                 let (args, kwargs) = self.args(args)?;
@@ -1432,6 +1454,31 @@ impl Compiler {
             }
             Expr::Missing { .. } => Err(null_typename()),
         }
+    }
+
+    /// `pagination.items` (or `pagination["items"]`), `pagination` being
+    /// the data's own and not a variable the template made.
+    fn is_chunk_items(&self, e: &Expr) -> bool {
+        let Expr::Lookup { target, key, .. } = e else {
+            return false;
+        };
+        matches!(&**target, Expr::Symbol { name, .. } if name == "pagination")
+            && self.lookup("pagination").is_none()
+            && matches!(&**key, Expr::Literal { value: Literal::String(k), .. } if k == "items")
+    }
+
+    /// `pagination.items.reverse()`.
+    fn is_chunk_reverse(&self, e: &Expr) -> bool {
+        let Expr::Call { callee, args, .. } = e else {
+            return false;
+        };
+        let Expr::Lookup { target, key, .. } = &**callee else {
+            return false;
+        };
+        args.positional.is_empty()
+            && args.keyword.is_empty()
+            && matches!(&**key, Expr::Literal { value: Literal::String(k), .. } if k == "reverse")
+            && self.is_chunk_items(target)
     }
 
     fn symbol(&self, name: &str) -> E {

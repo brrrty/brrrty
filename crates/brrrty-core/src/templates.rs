@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use brrrty_js::{Loader, Value};
 use brrrty_liquid::LiquidError;
-use brrrty_nunjucks::NunjucksError;
+use brrrty_nunjucks::{ChunkMode, NunjucksError};
 
 use crate::loader::FsLoader;
 pub(crate) use crate::options::TemplateLanguage as Lang;
@@ -36,6 +36,13 @@ pub(crate) struct Langs<'a> {
 pub(crate) enum Compiled {
     Liquid(brrrty_liquid::Template),
     Nunjucks(brrrty_nunjucks::Compiled),
+}
+
+impl Compiled {
+    /// Whether it is Nunjucks and writes `pagination.items.reverse()`.
+    pub(crate) fn reverses_chunk(&self) -> bool {
+        matches!(self, Compiled::Nunjucks(c) if c.reverses_chunk())
+    }
 }
 
 impl std::fmt::Debug for Compiled {
@@ -140,6 +147,17 @@ impl Langs<'_> {
 
     /// Renders `t` with `data`.
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
+        self.render_chunked(t, data, ChunkMode::Free)
+    }
+
+    /// Renders `t` with `data`, treating the page's pagination chunk as
+    /// `mode` says (Nunjucks only; Liquid has no such rule).
+    pub fn render_chunked(
+        &self,
+        t: &Compiled,
+        data: &Value,
+        mode: ChunkMode,
+    ) -> Result<Rendered, TplError> {
         match t {
             Compiled::Liquid(t) => self
                 .liquid
@@ -151,7 +169,8 @@ impl Langs<'_> {
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
                 let r = crate::contain::catch(|| {
-                    self.nunjucks.render_tracked(c, data, self.nunjucks_loader)
+                    self.nunjucks
+                        .render_chunked(c, data, self.nunjucks_loader, mode)
                 });
                 match r {
                     Ok(Ok(r)) => Ok(Rendered {
