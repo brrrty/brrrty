@@ -471,6 +471,11 @@ function configRecorder() {
       }
     }
   };
+  // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.
+  // `false` (or anything else) would change the merge, so it stays recorded as unsupported.
+  methods.setDataDeepMerge = (v) => {
+    if (v !== true) notedAt("setDataDeepMerge");
+  };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
   };

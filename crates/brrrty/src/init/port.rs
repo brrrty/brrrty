@@ -3582,6 +3582,25 @@ impl<'o, 'l> Reader<'o, 'l> {
                     }
                 }
             }
+            "setDataDeepMerge" => {
+                // 11ty 3 deep-merges data by default, as Brrrty's cascade does.
+                if matches!(args, [one] if matches!(self.lit(scope, *one), Some(Lit::Bool(true)))) {
+                    self.left_out(
+                        a,
+                        b,
+                        "11ty 3 deep-merges data by default, as Brrrty does, so `true` changes nothing",
+                        format!("{DOCS}#the-config-object"),
+                    );
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "Brrrty always deep-merges data as 11ty 3 does by default; `false` changes what 11ty writes, so port what depends on it",
+                        PORTING,
+                    );
+                }
+                false
+            }
             "setQuietMode"
             | "setWatchThrottleWaitTime"
             | "setServerOptions"
@@ -5934,10 +5953,16 @@ module.exports = function (eleventyConfig) {
 
     #[test]
     fn data_deep_merge_true_is_left_out_and_false_keeps_the_todo() {
-        let on = port("module.exports = (c) => { c.setDataDeepMerge(true); };", "e.js");
+        let on = port(
+            "module.exports = (c) => { c.setDataDeepMerge(true); };",
+            "e.js",
+        );
         assert_eq!(on.todos, 0, "{}", on.text);
         assert!(!on.text.contains("TODO(brrrty"), "{}", on.text);
-        let off = port("module.exports = (c) => { c.setDataDeepMerge(false); };", "e.js");
+        let off = port(
+            "module.exports = (c) => { c.setDataDeepMerge(false); };",
+            "e.js",
+        );
         assert_eq!(off.todos, 1, "{}", off.text);
     }
 
