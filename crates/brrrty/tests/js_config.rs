@@ -3349,3 +3349,123 @@ fn a_list_the_filter_also_keeps_is_sorted_itself() {
         }
     }
 }
+
+const REPLAY_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("getKeys", (o) => Object.keys(o));
+  c.addFilter("filterTagList", (t) => (t || []).filter((x) => !["all", "posts"].includes(x)));
+  c.addFilter("sortAlphabetically", (s) => (s || []).sort((a, b) => a.localeCompare(b)));
+  return { dir: { input: "src" } };
+};
+"#;
+
+const TAG_PAGES: &str = r#"---js
+const pagination = { data: "collections", size: 1, alias: "tag", filter: ["all", "posts"] };
+const eleventyExcludeFromCollections = true;
+const eleventyComputed = { permalink: function (data) { return `/tags/${this.slugify(data.tag)}/`; } };
+---
+{{ tag }}
+"#;
+
+// The review's fixture: the replay check runs the calls again in another order and must
+// give the same answers, so a chain builds beside a paginated page over the collections.
+#[test]
+fn a_chained_sort_builds_where_the_replay_check_runs() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", REPLAY_CFG),
+            ("src/a.md", "---\ntags: [zeta, alpha]\n---\n"),
+            ("src/b.md", "---\ntags: [beta]\n---\n"),
+            (
+                "src/t1.njk",
+                "{% for t in collections | getKeys | filterTagList | sortAlphabetically %}{{ t }} {% endfor %}",
+            ),
+            ("src/tp.njk", TAG_PAGES),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/t1/index.html")).unwrap(),
+        "alpha beta zeta "
+    );
+}
+
+const FAR_CFG: &str = r#"module.exports = (c) => {
+  c.addFilter("mkl", () => [3, 1, 2]);
+  c.addFilter("cp", (a) => a.slice());
+  c.addFilter("times10", (a) => a.map((x) => x * 10));
+  c.addFilter("sortIt", (a) => a.sort((x, y) => x - y));
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// The review's fixture: lists freed along a chain must not be taken for the one a later
+// filter is given. Expected `10,20,30` (what 11ty gives) or a refusal, never `1,2,3`.
+#[test]
+fn a_chain_of_new_lists_sorts_the_last_one() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", FAR_CFG),
+            ("src/p.njk", "{{ 0 | mkl | cp | times10 | sortIt | join2 }}"),
+        ],
+        &[],
+    );
+    if o.status.success() {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+            "10,20,30"
+        );
+    } else {
+        assert!(
+            text(&o).contains("changes the data it is given"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+// The review's fixtures: a list that data Brrrty holds also contains is the data, so sorting
+// it in place changes `g` in 11ty (`1,2,3 1,2,3`). Brrrty must match it or refuse.
+#[test]
+fn a_list_global_data_holds_is_not_the_filters_own() {
+    if !has_node() {
+        return;
+    }
+    for (data, mk, tpl) in [
+        (
+            r#"c.addGlobalData("g", shared);"#,
+            "() => shared",
+            "{{ 0 | mk | sortIt | join2 }} {{ g | join2 }}",
+        ),
+        (
+            r#"c.addGlobalData("g", { a: shared });"#,
+            "() => shared",
+            "{{ 0 | mk | sortIt | join2 }} {{ g.a | join2 }}",
+        ),
+    ] {
+        let cfg = format!(
+            "const shared = [3, 1, 2];\nmodule.exports = (c) => {{\n  {data}\n  c.addFilter(\"mk\", {mk});\n  c.addFilter(\"sortIt\", (a) => a.sort());\n  c.addFilter(\"join2\", (a) => a.join(\",\"));\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let (t, o) = build_with(&[("eleventy.config.js", &cfg), ("src/p.njk", tpl)], &[]);
+        if o.status.success() {
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+                "1,2,3 1,2,3",
+                "{tpl}"
+            );
+        } else {
+            assert!(
+                text(&o).contains("changes the data it is given"),
+                "{tpl}: {}",
+                text(&o)
+            );
+        }
+    }
+}
