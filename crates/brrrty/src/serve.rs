@@ -297,8 +297,8 @@ pub struct Session {
     last_entries: Vec<Entry>,
     retired: Vec<Retired>,
     passthrough: Vec<PathBuf>,
-    /// The includes and layouts folders, as the last build's config set them.
-    template_dirs: Vec<PathBuf>,
+    /// The includes, layouts and data folders, as the last build's config set them.
+    source_dirs: Vec<PathBuf>,
     /// What the last build's config and data scripts read, listed or checked, as real paths.
     reads: Vec<PathBuf>,
     rules: Option<IgnoreRules>,
@@ -411,7 +411,7 @@ impl Session {
             last_entries: Vec::new(),
             retired: Vec::new(),
             passthrough: Vec::new(),
-            template_dirs: Vec::new(),
+            source_dirs: Vec::new(),
             reads: Vec::new(),
             rules: None,
             watcher: Some(watcher),
@@ -649,7 +649,7 @@ impl Session {
             && changed.iter().all(|p| {
                 p.extension().is_some_and(|e| e == "css")
                     && !self
-                        .template_dirs
+                        .source_dirs
                         .iter()
                         .any(|d| self.root.join(p).starts_with(d))
             });
@@ -707,11 +707,12 @@ impl Session {
                 return failed(problems);
             }
         };
-        self.refresh(&opts);
-        self.template_dirs = vec![
+        self.source_dirs = vec![
             brrrty_core::options::normalize(&self.input.join(opts.config.includes_dir())),
             brrrty_core::options::normalize(&self.input.join(opts.config.layouts_dir())),
+            brrrty_core::options::normalize(&self.input.join(opts.config.data_dir())),
         ];
+        self.refresh(&opts);
         let now = stamps(&self.passthrough);
         let first = self.next_build == 0;
         let before = std::mem::replace(&mut self.copied, now);
@@ -800,13 +801,8 @@ impl Session {
         } else {
             self.sync_subfolders();
         }
-        // Passthrough folders outside the input folder need watches of their own.
-        let extra: Vec<PathBuf> = self
-            .passthrough
-            .iter()
-            .filter(|p| !p.starts_with(&self.input) && p.exists())
-            .cloned()
-            .collect();
+        // Source folders outside the input folder need watches of their own.
+        let extra = self.outside_sources();
         for p in extra {
             if !self.watched.contains(&p) && !self.skipped(&p) {
                 // A source that can't be watched still builds; its edits just aren't seen.
@@ -815,6 +811,26 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The folders that hold sources but lie outside the input folder: passthrough folders and
+    /// the includes, layouts and data folders. The one list every watch and check uses, so a
+    /// new `dir.*` key is added here only.
+    fn outside_sources(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self
+            .passthrough
+            .iter()
+            .cloned()
+            .chain(
+                self.source_dirs
+                    .iter()
+                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())),
+            )
+            .filter(|p| !p.starts_with(&self.input) && p.exists())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
     }
 
     /// Watch the input folder and the project folder. Each is watched without its
@@ -851,12 +867,7 @@ impl Session {
         }
         // The input folder may still be missing; try again before the next build.
         self.rewatch = self.watch_all().is_err();
-        let extra: Vec<PathBuf> = self
-            .passthrough
-            .iter()
-            .filter(|p| !p.starts_with(&self.input) && p.exists())
-            .cloned()
-            .collect();
+        let extra = self.outside_sources();
         for p in extra {
             self.watch_subfolder(&p);
         }
@@ -1121,8 +1132,12 @@ impl Session {
             && p.file_name()
                 .is_some_and(|n| ROOT_FILES.iter().any(|f| n == *f));
         let source = p.starts_with(&self.input) && p != self.input;
-        let passthrough = self.passthrough.iter().any(|t| p.starts_with(t));
-        if !(root_file || source || passthrough) {
+        let outside = self
+            .passthrough
+            .iter()
+            .chain(&self.source_dirs)
+            .any(|t| p.starts_with(t));
+        if !(root_file || source || outside) {
             return false;
         }
         !self.rules.as_ref().is_some_and(|r| r.is_ignored(p, false))
