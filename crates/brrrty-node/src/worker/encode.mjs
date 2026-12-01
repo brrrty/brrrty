@@ -198,7 +198,7 @@ function encodeValue(value, register) {
       let i = 0;
       for (const [k, x] of Map.prototype.entries.call(v)) {
         path.push(i++);
-        entries.push([enc(k, false), enc(x, false)]);
+        entries.push([enc(k, true), enc(x, true)]);
         path.pop();
       }
       stack.pop();

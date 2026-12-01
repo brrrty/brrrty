@@ -521,6 +521,7 @@ fn same_value(a: &brrrty_js::runtime::Decoded, b: &brrrty_js::runtime::Decoded) 
     let shared = match (&a.value, &b.value) {
         (Value::Object(x), Value::Object(y)) => std::sync::Arc::ptr_eq(x, y),
         (Value::Array(x), Value::Array(y)) => std::sync::Arc::ptr_eq(x, y),
+        (Value::Map(x), Value::Map(y)) => std::sync::Arc::ptr_eq(x, y),
         _ => false,
     };
     shared && a.functions == b.functions && a.refused == b.refused
@@ -543,7 +544,17 @@ fn anonymous(v: &Value) -> Value {
         Value::Object(o) => Value::Object(std::sync::Arc::new(
             o.iter().map(|(k, v)| (k.clone(), anonymous(v))).collect(),
         )),
-        other => other.clone(),
+        Value::Map(m) => Value::Map(std::sync::Arc::new(
+            m.iter()
+                .map(|(k, v)| (anonymous(k), anonymous(v)))
+                .collect(),
+        )),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => v.clone(),
     }
 }
 

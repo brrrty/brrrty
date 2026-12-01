@@ -17,6 +17,8 @@ use crate::value::FnHandle;
 /// Prefix of a trap recorded for a function a page couldn't use: the rest
 /// is the reason, to show as it is.
 pub const FUNCTION_PREFIX: &str = "function.";
+/// The trap prefix for a Map a filter can't follow (not a function).
+pub const MAP_PREFIX: &str = "map.";
 
 /// What `this` is inside a call.
 #[derive(Debug, Clone, Copy)]
@@ -222,7 +224,7 @@ pub fn check_filter_args_with<'a>(
     }
     if map && !FILTERS_FOR_MAPS.contains(&name) && !map_ok.contains(&name) {
         crate::traps::record(format!(
-            "{FUNCTION_PREFIX}this page passes a Map from JavaScript data to the `{name}` filter, which Brrrty can't follow"
+            "{MAP_PREFIX}this page passes a Map from JavaScript data to the `{name}` filter, which Brrrty can't follow"
         ));
     }
 }

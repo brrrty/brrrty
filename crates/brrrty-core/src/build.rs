@@ -2167,6 +2167,16 @@ fn missing_data_problem(
             ),
         );
     }
+    if let Some(why) = undefined
+        .iter()
+        .find_map(|n| n.strip_prefix(brrrty_js::functions::MAP_PREFIX))
+    {
+        return Some(
+            Problem::error(codes::JS_DATA_VALUE, why.to_string()).with_help(
+                "Brrrty can't follow a JavaScript Map through this filter. Convert it in the data file: `Object.fromEntries(map)` or `[...map]`.",
+            ),
+        );
+    }
     if let Some(p) = collections_problem(undefined, state) {
         return Some(p);
     }
