@@ -173,6 +173,9 @@ impl Gc {
 pub struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// The render reversed the page's `pagination.items` in place, so what
+    /// renders after it (its layouts) sees the new order.
+    pub reversed: bool,
 }
 
 pub(crate) struct Renderer<'a> {
@@ -186,9 +189,55 @@ pub(crate) struct Renderer<'a> {
     /// Loaded templates by the name they were loaded under.
     pub cache: HashMap<String, Arc<Program>>,
     undefined: BTreeSet<String>,
+    chunk: Chunk,
+}
+
+/// How a render treats a page's own pagination chunk, `pagination.items`.
+///
+/// 11ty's `pagination.items.reverse()` reverses the chunk in place, so
+/// everything else that reads it afterwards (the alias, `pagination.pages`,
+/// a layout) sees the new order. Brrrty reverses a copy, which matches only
+/// when nothing else reads the chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChunkMode {
+    /// Not a page's own content (a permalink, computed data, a partial
+    /// rendered alone): `.reverse()` of data is refused.
+    #[default]
+    Free,
+    /// The page's content: `pagination.items.reverse()` gives a reversed
+    /// copy when it is the only read of the chunk.
+    Reverse,
+    /// A layout of a page that reversed its chunk: any read of the chunk
+    /// is refused.
+    Frozen,
+}
+
+#[derive(Default)]
+struct Chunk {
+    mode: ChunkMode,
+    /// The chunk's array, by address; 0 when the data has no pagination.
+    ptr: usize,
+    /// The render's data, to look for the chunk under a dotted alias.
+    root: Option<Value>,
+    items_read: bool,
+    other_read: bool,
+    reversed: bool,
+}
+
+fn chunk_refusal(why: &str) -> RenderErr {
+    jsops::unsupported(format!(
+        "`pagination.items.reverse()` reverses the page's items in place in 11ty, and {why}"
+    ))
+    .with_help("Brrrty matches only when that call is the one read of `pagination` (and its alias) in the page, its includes and its layouts; copy the items first with `.slice()`, or remove the other read")
 }
 
 impl<'a> Renderer<'a> {
+    /// Sets how this render treats the page's pagination chunk.
+    pub fn chunked(mut self, mode: ChunkMode) -> Renderer<'a> {
+        self.chunk.mode = mode;
+        self
+    }
+
     pub fn new(engine: &'a Engine, loader: &'a dyn Loader) -> Renderer<'a> {
         Renderer {
             engine,
@@ -199,6 +248,7 @@ impl<'a> Renderer<'a> {
             steps: 0,
             cache: HashMap::new(),
             undefined: BTreeSet::new(),
+            chunk: Chunk::default(),
         }
     }
 
@@ -214,6 +264,13 @@ impl<'a> Renderer<'a> {
             Value::Object(_) => data.clone(),
             _ => Value::Object(Default::default()),
         };
+        if let Value::Object(o) = &base
+            && let Some(Value::Object(p)) = o.get("pagination")
+            && let Some(Value::Array(items)) = p.get("items")
+        {
+            self.chunk.ptr = Arc::as_ptr(items) as usize;
+            self.chunk.root = Some(base.clone());
+        }
         let result = self.render_program(program, CtxVars::new(base), None);
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
             gc.sweep();
@@ -226,6 +283,7 @@ impl<'a> Renderer<'a> {
                 Ok(Rendered {
                     output,
                     undefined: undefined.into_iter().collect(),
+                    reversed: self.chunk.reversed,
                 })
             }
             Err(e) => {
@@ -576,7 +634,66 @@ impl<'a> Renderer<'a> {
                 })),
             },
             E::Var(r) => scope.get(r.up, r.slot),
-            E::Lookup(name) => self.lookup(name, scope)?,
+            E::Lookup(name) => {
+                let v = self.lookup(name, scope)?;
+                self.note_chunk_read(name, &v)?;
+                v
+            }
+            E::ChunkItems { generic, .. } => {
+                if self.chunk.mode == ChunkMode::Free || self.chunk.ptr == 0 {
+                    return self.eval(generic, scope);
+                }
+                if self.chunk.mode == ChunkMode::Frozen {
+                    return Err(chunk_refusal("a layout reads `pagination.items`"));
+                }
+                if self.chunk.reversed {
+                    return Err(chunk_refusal("the page reads `pagination.items` again"));
+                }
+                self.chunk.items_read = true;
+                // Not another read of `pagination`.
+                let mode = std::mem::replace(&mut self.chunk.mode, ChunkMode::Free);
+                let v = self.eval(generic, scope);
+                self.chunk.mode = mode;
+                v?
+            }
+            E::ChunkReverse { generic, .. } => {
+                if self.chunk.mode != ChunkMode::Reverse || self.chunk.ptr == 0 {
+                    return self.eval(generic, scope);
+                }
+                if self.chunk.reversed {
+                    return Err(chunk_refusal("the page reverses `pagination.items` twice"));
+                }
+                if self.chunk_under_other_name() {
+                    return Err(chunk_refusal(
+                        "the page has a `pagination.alias` that holds the same items, which would then show the old order",
+                    ));
+                }
+                if self.chunk.other_read {
+                    return Err(chunk_refusal(
+                        "the page also reads `pagination` or its alias, which would then show the old order",
+                    ));
+                }
+                if self.chunk.items_read {
+                    return Err(chunk_refusal(
+                        "the page reads `pagination.items` before this, which would then show the old order",
+                    ));
+                }
+                let E::Call { callee, .. } = &**generic else {
+                    return self.eval(generic, scope);
+                };
+                let E::Member { target, .. } = &**callee else {
+                    return self.eval(generic, scope);
+                };
+                let items = self.eval(target, scope)?;
+                match (&items, items.array_items()) {
+                    (Val::V(Value::Array(_)), Some(mut v)) => {
+                        v.reverse();
+                        self.chunk.reversed = true;
+                        Val::arr(v)
+                    }
+                    _ => self.eval(generic, scope)?,
+                }
+            }
             E::OutOfScope(name) => {
                 // Nunjucks fails with `ReferenceError: t_N is not defined`,
                 // naming a variable of its generated code.
@@ -739,6 +856,57 @@ impl<'a> Renderer<'a> {
             out.push(jsops::new_object(pairs));
         }
         Ok(out)
+    }
+
+    /// Whether the chunk is also at a name other than `pagination.items`
+    /// (the alias, dotted or not): in objects only, which is where an
+    /// alias path goes. Too much data to check counts as yes.
+    fn chunk_under_other_name(&self) -> bool {
+        let Some(Value::Object(root)) = &self.chunk.root else {
+            return false;
+        };
+        let mut todo: Vec<&Value> = Vec::new();
+        for (k, v) in root.iter() {
+            if k != "pagination" {
+                todo.push(v);
+            }
+        }
+        let mut seen = 0usize;
+        while let Some(v) = todo.pop() {
+            seen += 1;
+            if seen > 50_000 {
+                return true;
+            }
+            match v {
+                Value::Array(a) if Arc::as_ptr(a) as usize == self.chunk.ptr => return true,
+                Value::Object(o) => todo.extend(o.values()),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Notes a read of `pagination`, or of an array that is the chunk under
+    /// another name (the alias), for the rules of [`ChunkMode`].
+    fn note_chunk_read(&mut self, name: &str, v: &Val) -> R<()> {
+        if self.chunk.mode == ChunkMode::Free || self.chunk.ptr == 0 {
+            return Ok(());
+        }
+        let is_chunk = name == "pagination"
+            || matches!(v, Val::V(Value::Array(a)) if Arc::as_ptr(a) as usize == self.chunk.ptr);
+        if !is_chunk {
+            return Ok(());
+        }
+        if self.chunk.mode == ChunkMode::Frozen {
+            return Err(chunk_refusal(&format!("a layout reads `{name}`")));
+        }
+        if self.chunk.reversed {
+            return Err(chunk_refusal(&format!(
+                "the page reads `{name}` after the reverse"
+            )));
+        }
+        self.chunk.other_read = true;
+        Ok(())
     }
 
     /// `runtime.contextOrFrameLookup(context, frame, name)`.

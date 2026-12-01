@@ -408,3 +408,220 @@ fn five_thousand_pages() {
         "<main>item-4999 4999/5000 </main>"
     );
 }
+
+// `pagination.items.reverse()` reverses the page's own chunk in 11ty, so
+// whatever else reads that chunk sees the new order. Brrrty reverses a
+// copy, which matches only when nothing else reads the chunk.
+
+fn reversing(page_body: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, BuildReport) {
+    reversing_aliased(page_body, extra, None)
+}
+
+fn reversing_aliased(
+    page_body: &str,
+    extra: &[(&str, &str)],
+    alias: Option<&str>,
+) -> (tempfile::TempDir, BuildReport) {
+    let alias = alias.map_or(String::new(), |a| format!("  alias: {a}\n"));
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "src/_data/items.json", r#"["a","b","c","d"]"#);
+    write(
+        t.path(),
+        "src/posts.njk",
+        &format!(
+            "---\npagination:\n  data: items\n  size: 2\n  reverse: true\n{alias}permalink: \"p{{{{ pagination.pageNumber }}}}/index.html\"\n---\n{page_body}"
+        ),
+    );
+    for (rel, body) in extra {
+        write(t.path(), rel, body);
+    }
+    let r = run(t.path());
+    (t, r)
+}
+
+fn refused_naming_reverse(r: &BuildReport) {
+    let p = only_error(r);
+    assert!(p.message.contains("reverse()"), "{}", p.message);
+    assert!(p.message.contains("pagination"), "{}", p.message);
+}
+
+#[test]
+fn reverse_of_a_pages_own_items_reverses_that_page() {
+    let (t, r) = reversing(
+        "{% set l = pagination.items.reverse() %}{% for i in l %}{{ i }},{% endfor %}",
+        &[],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "p0/index.html").trim(), "c,d,");
+    assert_eq!(read(t.path(), "p1/index.html").trim(), "a,b,");
+}
+
+#[test]
+fn reverse_is_refused_when_the_page_also_reads_pages_or_the_alias() {
+    for body in [
+        "{{ pagination.pages.length }}{% set l = pagination.items.reverse() %}",
+        "{% set l = pagination.items.reverse() %}{{ pagination.pages.length }}",
+        "{% set p = pagination %}{% set l = pagination.items.reverse() %}",
+        "{% set l = pagination.items.reverse() %}{{ pagination.items.length }}",
+        "{% set a = pagination.items %}{% set l = pagination.items.reverse() %}",
+    ] {
+        let (_t, r) = reversing(body, &[]);
+        refused_naming_reverse(&r);
+    }
+}
+
+#[test]
+fn reverse_is_refused_when_the_page_has_an_alias() {
+    for alias in ["chunk", "x.posts", "x.y.posts"] {
+        for body in [
+            "{% set l = pagination.items.reverse() %}{{ chunk.length }}",
+            "{% set l = pagination.items.reverse() %}x",
+        ] {
+            let (_t, r) = reversing_aliased(body, &[], Some(alias));
+            refused_naming_reverse(&r);
+            if body.ends_with("x") {
+                let p = only_error(&r);
+                assert!(p.message.contains("alias"), "{}: {}", alias, p.message);
+            }
+        }
+    }
+}
+
+#[test]
+fn reverse_is_refused_when_an_include_or_a_layout_reads_the_chunk() {
+    let (_t, r) = reversing(
+        "{% set l = pagination.items.reverse() %}{% include 'in.njk' %}",
+        &[("src/_includes/in.njk", "{{ pagination.items.length }}")],
+    );
+    refused_naming_reverse(&r);
+    let (_t, r) = reversing(
+        "{% set l = pagination.items.reverse() %}x",
+        &[(
+            "src/_includes/l.njk",
+            "{{ pagination.items.length }}{{ content }}",
+        )],
+    );
+    // No layout is set: the page builds.
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "src/_data/items.json", r#"["a","b","c","d"]"#);
+    write(
+        t.path(),
+        "src/posts.njk",
+        "---\nlayout: l.njk\npagination:\n  data: items\n  size: 2\n  reverse: true\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% set l = pagination.items.reverse() %}x",
+    );
+    write(
+        t.path(),
+        "src/_includes/l.njk",
+        "{{ pagination.items.length }}{{ content }}",
+    );
+    refused_naming_reverse(&run(t.path()));
+}
+
+#[test]
+fn reverse_of_the_chunk_under_another_name_is_refused() {
+    let (_t, r) = reversing(
+        "{% set a = pagination.items %}{% set l = a.reverse() %}",
+        &[],
+    );
+    let p = only_error(&r);
+    assert!(p.message.contains("reverse()"), "{}", p.message);
+}
+
+#[test]
+fn reverse_on_shared_data_is_still_refused() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "src/_data/items.json", r#"["a","b"]"#);
+    write(
+        t.path(),
+        "src/x.njk",
+        "{% set l = items.reverse() %}{{ l }}",
+    );
+    let r = run(t.path());
+    let p = only_error(&r);
+    assert!(p.message.contains("reverse()"), "{}", p.message);
+}
+
+// A reverse that runs anywhere in the page's own render (an include, a
+// parent template, a macro imported with context) reverses the chunk the
+// layouts then read. The page's render reports it; its layouts follow that.
+#[test]
+fn reverse_outside_the_page_body_is_refused_when_a_layout_reads_the_chunk() {
+    let reverse = "{% set l = pagination.items.reverse() %}{{ l|join(\"\") }}";
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case; 4] = [
+        (
+            "A include",
+            "{% include \"r.njk\" %}",
+            &[("src/_includes/r.njk", reverse)],
+            "l.njk",
+        ),
+        (
+            "D extends",
+            "{% extends \"base.njk\" %}",
+            &[("src/_includes/base.njk", reverse)],
+            "l.njk",
+        ),
+        (
+            "G liquid layout",
+            "{% include \"r.njk\" %}",
+            &[("src/_includes/r.njk", reverse)],
+            "l.liquid",
+        ),
+        (
+            "H macro with context",
+            "{% from \"m.njk\" import r with context %}{{ r() }}",
+            &[(
+                "src/_includes/m.njk",
+                "{% macro r() %}{% set l = pagination.items.reverse() %}{{ l|join(\"\") }}{% endmacro %}",
+            )],
+            "l.njk",
+        ),
+    ];
+    for (name, page, extra, layout) in cases {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "src/_data/items.json", r#"["a","b","c","d"]"#);
+        write(
+            t.path(),
+            "src/_includes/l.njk",
+            "{{ content|safe }}|{{ pagination.items|join(\"\") }}",
+        );
+        write(
+            t.path(),
+            "src/_includes/l.liquid",
+            "{{ content }}|{{ pagination.items | join: \"\" }}",
+        );
+        write(
+            t.path(),
+            "src/posts.njk",
+            &format!(
+                "---\nlayout: {layout}\npagination:\n  data: items\n  size: 2\npermalink: \"p{{{{ pagination.pageNumber }}}}/index.html\"\n---\n{page}"
+            ),
+        );
+        for (rel, body) in extra {
+            write(t.path(), rel, body);
+        }
+        let r = run(t.path());
+        let p = only_error(&r);
+        assert!(p.message.contains("reverse"), "{name}: {}", p.message);
+    }
+}
+
+#[test]
+fn a_reverse_in_a_branch_that_does_not_run_leaves_the_layout_free() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "src/_data/items.json", r#"["a","b","c","d"]"#);
+    write(
+        t.path(),
+        "src/_includes/l.njk",
+        "{{ content|safe }}|{{ pagination.items|join(\"\") }}",
+    );
+    write(
+        t.path(),
+        "src/posts.njk",
+        "---\nlayout: l.njk\npagination:\n  data: items\n  size: 2\npermalink: \"p{{ pagination.pageNumber }}/index.html\"\n---\n{% if false %}{% set l = pagination.items.reverse() %}{% endif %}x",
+    );
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "p0/index.html").trim(), "x|ab");
+}

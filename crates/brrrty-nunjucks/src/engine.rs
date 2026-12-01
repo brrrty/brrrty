@@ -8,7 +8,7 @@ use brrrty_js::{Loader, Tz, Value};
 
 use crate::compile::Program;
 use crate::error::NunjucksError;
-use crate::render::{Rendered, Renderer};
+use crate::render::{ChunkMode, Rendered, Renderer};
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
@@ -228,5 +228,19 @@ impl Engine {
         loader: &dyn Loader,
     ) -> Result<Rendered, NunjucksError> {
         Renderer::new(self, loader).render(&t.program, data)
+    }
+
+    /// Renders `t` like [`Engine::render_tracked`], treating the page's
+    /// pagination chunk as `mode` says.
+    pub fn render_chunked(
+        &self,
+        t: &Compiled,
+        data: &Value,
+        loader: &dyn Loader,
+        mode: ChunkMode,
+    ) -> Result<Rendered, NunjucksError> {
+        Renderer::new(self, loader)
+            .chunked(mode)
+            .render(&t.program, data)
     }
 }
