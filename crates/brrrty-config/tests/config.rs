@@ -127,20 +127,16 @@ fn includes_and_layouts_folders_are_read() {
     let c = ok(r#"#{ dir: #{ includes: "../src/_includes/", layouts: "../../x" } }"#);
     assert_eq!(c.build_options().includes_dir(), "../src/_includes");
     assert_eq!(c.build_options().layouts_dir(), "../../x");
-    let p = err(r#"#{ dir: #{ data: "../_data" } }"#);
-    assert!(
-        p.message.contains("inside the input folder"),
-        "{}",
-        p.message
-    );
+    let c = ok(r#"#{ dir: #{ data: "../_data" } }"#);
+    assert_eq!(c.build_options().data_dir(), "../_data");
     let p = err(r#"#{ dir: #{ includes: "../" } }"#);
     assert!(
         p.message.contains("contains the input folder"),
         "{}",
         p.message
     );
-    let p = err(r#"#{ dir: #{ data: "../_data" } }"#);
-    assert!(!p.help.unwrap_or_default().contains("../src"));
+    let p = err(r#"#{ dir: #{ data: "/abs" } }"#);
+    assert!(p.help.unwrap_or_default().contains("`_data`"));
     for (v, part) in [
         ("..", "contains the input folder"),
         ("../a/../b", "inside the input folder"),
@@ -587,7 +583,13 @@ fn data_folder_is_read() {
     assert_eq!(c.dir.data.as_deref(), Some("data"));
     assert_eq!(c.build_options().data_dir(), "data");
     assert_eq!(ok("").build_options().data_dir(), "_data");
-    let p = err(r#"#{ dir: #{ data: "../data" } }"#);
+    assert_eq!(
+        ok(r#"#{ dir: #{ data: "../data" } }"#)
+            .build_options()
+            .data_dir(),
+        "../data"
+    );
+    let p = err(r#"#{ dir: #{ data: ".." } }"#);
     assert_eq!(p.code, codes::CONFIG_UNSUPPORTED);
     assert!(p.message.contains("dir.data"), "{}", p.message);
 }
