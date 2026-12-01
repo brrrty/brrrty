@@ -365,6 +365,8 @@ pub(crate) struct Pipeline<'a> {
     pub highlight: Option<&'a crate::plugins::syntaxhighlight::SyntaxHighlight>,
     /// Renderer rules on 11ty's library (`amendLibrary("md", ...)`).
     pub rules: Option<&'a (dyn brrrty_markdown::RenderRules + Send + Sync)>,
+    /// A feed entry's `renderTransforms`, when the site has transforms of its own.
+    pub entry_transforms: Option<&'a crate::plugins::rss::feed::EntryTransforms<'a>>,
 }
 
 /// The help on a page whose code Brrrty can't highlight exactly.
@@ -435,7 +437,7 @@ impl Pipeline<'_> {
             Ok(text)
         };
         if let Some(feed) = job.feed {
-            let r = crate::plugins::rss::feed::render(feed, job.data).map_err(|why| {
+            let r = crate::plugins::rss::feed::render(feed, job.data, self.entry_transforms).map_err(|why| {
                 Problem::error(codes::FEED_FAILED, format!("this feed can't be built: {why}"))
                     .with_path(job.shown)
                     .with_help("11ty stops the whole build here. Fix the feed's options in brrrty.config.rhai, or the data it reads.")

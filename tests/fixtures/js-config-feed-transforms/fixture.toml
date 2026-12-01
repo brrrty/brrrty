@@ -1,0 +1,8 @@
+# A feed's entries go through the site's transforms in 11ty (the RSS plugin's `renderTransforms`
+# filter): heading ids from IdAttributePlugin, a posthtml plugin and a transform from the JS
+# config. Built by 11ty 3.1.8 with @11ty/eleventy-plugin-rss 3.1.0.
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"

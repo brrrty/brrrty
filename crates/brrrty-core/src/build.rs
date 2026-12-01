@@ -3711,11 +3711,46 @@ fn build_once(
 
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
+    // A feed's entries go through the same transforms as a written page (`renderTransforms`).
+    let entry_fn = |html: &str, page: &Value, base: &str| -> Result<String, String> {
+        let out = match page.get("outputPath") {
+            Value::String(s) => s.to_string(),
+            v if !v.js_truthy() => String::new(),
+            v => v.to_js_string(),
+        };
+        let extension = out.rsplit('.').next().unwrap_or("").to_string();
+        let url = match page.get("url") {
+            Value::String(s) => Some(s.to_string()),
+            _ => None,
+        };
+        let map = opts
+            .config
+            .input_path_to_url
+            .then(|| shared_map.get())
+            .flatten();
+        run_transforms(
+            &opts.config,
+            None,
+            map,
+            html.to_string(),
+            page,
+            &extension,
+            Some((base, url.as_deref())),
+        )
+        .map_err(|f| f.message)
+    };
+    let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
+        (!opts.config.js_transforms.is_empty()
+            || opts.config.js_posthtml.is_some()
+            || opts.config.id_attribute
+            || opts.config.input_path_to_url)
+            .then_some(&entry_fn);
     let pipeline = Pipeline {
         langs: &langs,
         markdown,
         highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
         rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
+        entry_transforms,
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
@@ -3845,19 +3880,6 @@ fn build_once(
             }
             let src = &p.source;
             let shown = &src.shown;
-            // 11ty's feed plugin runs the site's transforms on each entry's content too
-            // (`renderTransforms`); Brrrty only does its own `<base>` step there.
-            if src.feed.is_some() && !opts.config.js_transforms.is_empty() {
-                let problem = Problem::error(
-                    codes::JS_DATA_FUNCTION,
-                    "this feed's entries run through the transforms from the JS config in 11ty (`renderTransforms`), which Brrrty doesn't do yet",
-                )
-                .with_path(shown);
-                if let Some(log) = log {
-                    log.problem(shown, &problem);
-                }
-                return Err(Refused::Page(problem, None));
-            }
             let output_rel = p.output_rel.as_deref().unwrap_or(Path::new(""));
             let Some(dest) = contained_output_path(&out, output_rel) else {
                 return Err(Refused::Page(
@@ -3973,200 +3995,31 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem.clone(), None));
             }
-            // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
-            // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
-            // then the config's transforms, in order.
-            let mut html = rendered.html;
-            for t in opts.config.js_transforms.iter().filter(|t| t.early) {
-                if bundles.as_ref().is_some_and(|b| b.has_placeholder(&html)) {
-                    let problem = Problem::error(
-                        codes::JS_DATA_FUNCTION,
-                        format!(
-                            "the config transform `{}` runs before 11ty swaps in `getBundle` code and would see 11ty's `/*__EleventyBundle:get:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
-                            t.name
-                        ),
-                    )
-                    .with_path(shown)
-                    .with_help("This happens for an integer-named transform (like `addTransform(\"0\", ...)`) on a page, or a layout, that calls `getBundle`. Rename the transform to a non-numeric name to run it after the bundles are in.");
-                    if let Some(log) = log {
-                        log.problem(shown, &problem);
-                    }
-                    return Err(Refused::Page(problem, None));
-                }
-                let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-                match (t.run)(&html, &page) {
-                    Ok(out) => html = out,
-                    Err(why) => {
-                        let problem = Problem::error(
-                            codes::JS_DATA_FUNCTION,
-                            why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                                .unwrap_or(&why)
-                                .to_string(),
-                        )
-                        .with_path(shown);
-                        if let Some(log) = log {
-                            log.problem(shown, &problem);
-                        }
-                        return Err(Refused::Page(problem, None));
-                    }
-                }
-            }
-            let is_html = output_rel.extension().is_some_and(|e| e == "html");
-            if let Some(b) = &bundles {
-                let url = match p.data.get("page").map(|pg| pg.get("url")) {
-                    Some(Value::String(u)) => u.to_string(),
-                    _ => String::new(),
-                };
-                html = match b.resolve(&url, html) {
-                    Ok(h) => h,
-                    Err(why) => {
-                        let problem = Problem::error(codes::WRITE_FAILED, why).with_path(shown);
-                        if let Some(log) = log {
-                            log.problem(shown, &problem);
-                        }
-                        return Err(Refused::Page(problem, None));
-                    }
-                };
-            }
-            // 11ty runs every posthtml plugin in one pass, by descending priority, then the URL
-            // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
-            // files) run in Rust; the config's run in Node. Each contiguous run of one kind is a
-            // group.
-            let native = is_html
-                && (bundles.is_some() || opts.config.id_attribute || content_map.is_some());
+            // The transform pass 11ty runs on a written page: see `run_transforms`.
+            let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
             let extension = output_rel
                 .extension()
                 .map(|e| e.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let steps = match posthtml_steps(
-                opts.config.js_posthtml.as_ref(),
+            let html = run_transforms(
+                &opts.config,
+                bundles.as_deref(),
+                content_map,
+                rendered.html,
+                &page,
                 &extension,
-                (is_html && (bundles.is_some() || opts.config.id_attribute), bundles.is_some()),
-                is_html && content_map.is_some(),
-            ) {
-                Ok(s) => s,
-                Err(why) => {
-                    let problem = Problem::error(codes::PLUGIN_FAILED, why).with_path(shown);
-                    if let Some(log) = log {
-                        log.problem(shown, &problem);
-                    }
-                    return Err(Refused::Page(problem, None));
+                None,
+            )
+            .map_err(|f| {
+                let mut problem = Problem::error(f.code, f.message).with_path(shown);
+                if let Some(help) = f.help {
+                    problem = problem.with_help(help);
                 }
-            };
-            let split_urls = steps.contains(&PosthtmlStep::Urls);
-            for step in steps {
-                let pass: Result<String, String> = match step {
-                    PosthtmlStep::Node(picked) => {
-                        let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-                        match &opts.config.js_posthtml {
-                            Some(js) => (js.run)(&html, &page, &picked).map_err(|why| {
-                                why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                                    .unwrap_or(&why)
-                                    .to_string()
-                            }),
-                            None => Ok(html.clone()),
-                        }
-                    }
-                    PosthtmlStep::Native | PosthtmlStep::Urls if native => {
-                        let plugins = !matches!(step, PosthtmlStep::Urls);
-                        // Split around Node plugins, the URL callbacks have a step of their own.
-                        let urls = !plugins || !split_urls;
-                        let input_path = match p.data.get("page").map(|pg| pg.get("inputPath")) {
-                            Some(Value::String(u)) => u.to_string(),
-                            _ => String::new(),
-                        };
-                        crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
-                            if let Some(b) = bundles.as_ref().filter(|_| plugins) {
-                                crate::plugins::bundle::prune_tree(&mut tree);
-                                if is_html {
-                                    let url = match p.data.get("page").map(|pg| pg.get("url")) {
-                                        Some(Value::String(u)) => u.to_string(),
-                                        _ => String::new(),
-                                    };
-                                    b.pluck_tree(&url, &mut tree);
-                                }
-                            }
-                            if plugins && opts.config.id_attribute {
-                                crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
-                            }
-                            // The URL callbacks run after the posthtml plugins.
-                            if let Some(map) = content_map.filter(|_| urls) {
-                                crate::plugins::input_path_to_url::apply(
-                                    &mut tree,
-                                    map,
-                                    &input_path,
-                                )?;
-                            }
-                            Ok(crate::plugins::rss::posthtml::render(
-                                &tree,
-                                crate::plugins::rss::posthtml::Closing::Default,
-                            ))
-                        })
-                    }
-                    PosthtmlStep::Native | PosthtmlStep::Urls => continue,
-                };
-                html = match pass {
-                    Ok(h) => h,
-                    Err(why) => {
-                        let problem = Problem::error(codes::PLUGIN_FAILED, why).with_path(shown);
-                        if let Some(log) = log {
-                            log.problem(shown, &problem);
-                        }
-                        return Err(Refused::Page(problem, None));
-                    }
-                };
-            }
-            for t in opts.config.js_transforms.iter().filter(|t| !t.early) {
-                if bundles.as_ref().is_some_and(|b| b.has_delayed_placeholder(&html)) {
-                    let problem = Problem::error(
-                        codes::JS_DATA_FUNCTION,
-                        format!(
-                            "the config transform `{}` runs before 11ty swaps in the code of a bundle added with `bundleHtmlContentFromSelector` and would see 11ty's `/*__EleventyBundle:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
-                            t.name
-                        ),
-                    )
-                    .with_path(shown)
-                    .with_help("This happens on a page, or a layout, that calls `getBundle` or `getBundleFileUrl` for a bundle that moves HTML content into itself.");
-                    if let Some(log) = log {
-                        log.problem(shown, &problem);
-                    }
-                    return Err(Refused::Page(problem, None));
+                if let Some(log) = log {
+                    log.problem(shown, &problem);
                 }
-                let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-                match (t.run)(&html, &page) {
-                    Ok(out) => html = out,
-                    Err(why) => {
-                        let problem = Problem::error(
-                            codes::JS_DATA_FUNCTION,
-                            why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                                .unwrap_or(&why)
-                                .to_string(),
-                        )
-                        .with_path(shown);
-                        if let Some(log) = log {
-                            log.problem(shown, &problem);
-                        }
-                        return Err(Refused::Page(problem, None));
-                    }
-                }
-            }
-            // The bundles' last stage: the code of a bundle with a selector goes in.
-            if let Some(b) = &bundles {
-                let url = match p.data.get("page").map(|pg| pg.get("url")) {
-                    Some(Value::String(u)) => u.to_string(),
-                    _ => String::new(),
-                };
-                html = match b.finish(&url, html) {
-                    Ok(h) => h,
-                    Err(why) => {
-                        let problem = Problem::error(codes::WRITE_FAILED, why).with_path(shown);
-                        if let Some(log) = log {
-                            log.problem(shown, &problem);
-                        }
-                        return Err(Refused::Page(problem, None));
-                    }
-                };
-            }
+                Refused::Page(problem, None)
+            })?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })
         .collect();
@@ -5083,6 +4936,175 @@ mod tests {
             assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
         }
     }
+}
+
+/// Why the transform pass of a page (or of a feed's entry) stopped.
+pub(crate) struct TransformFail {
+    code: &'static str,
+    message: String,
+    help: Option<&'static str>,
+}
+
+impl TransformFail {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        TransformFail {
+            code,
+            message: message.into(),
+            help: None,
+        }
+    }
+}
+
+/// The transforms 11ty runs over a page's text, in its order: the config's integer-named
+/// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
+/// config's in Node, then the URL callbacks), then the rest of the config's transforms and the
+/// bundles' last stage. `page` is the page they are for (`this.page`), `extension` its output
+/// file's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
+/// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
+/// runs last of the URL callbacks.
+pub(crate) fn run_transforms(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    mut html: String,
+    page: &Value,
+    extension: &str,
+    base: Option<(&str, Option<&str>)>,
+) -> Result<String, TransformFail> {
+    let run_js = |t: &crate::options::JsConfigTransform, html: &str| {
+        (t.run)(html, page).map_err(|why| {
+            TransformFail::new(
+                codes::JS_DATA_FUNCTION,
+                why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                    .unwrap_or(&why)
+                    .to_string(),
+            )
+        })
+    };
+    let page_string = |key: &str| match page.get(key) {
+        Value::String(u) => u.to_string(),
+        _ => String::new(),
+    };
+    // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
+    // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
+    // then the config's transforms, in order.
+    for t in config.js_transforms.iter().filter(|t| t.early) {
+        if bundles.is_some_and(|b| b.has_placeholder(&html)) {
+            let mut f = TransformFail::new(
+                codes::JS_DATA_FUNCTION,
+                format!(
+                    "the config transform `{}` runs before 11ty swaps in `getBundle` code and would see 11ty's `/*__EleventyBundle:get:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
+                    t.name
+                ),
+            );
+            f.help = Some(
+                "This happens for an integer-named transform (like `addTransform(\"0\", ...)`) on a page, or a layout, that calls `getBundle`. Rename the transform to a non-numeric name to run it after the bundles are in.",
+            );
+            return Err(f);
+        }
+        html = run_js(t, &html)?;
+    }
+    let is_html = extension == "html";
+    if let Some(b) = bundles {
+        html = b
+            .resolve(&page_string("url"), html)
+            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    }
+    // 11ty runs every posthtml plugin in one pass, by descending priority, then the URL
+    // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
+    // files) run in Rust; the config's run in Node. Each contiguous run of one kind is a
+    // group.
+    let native = is_html && (bundles.is_some() || config.id_attribute || content_map.is_some());
+    let steps = posthtml_steps(
+        config.js_posthtml.as_ref(),
+        extension,
+        (
+            is_html && (bundles.is_some() || config.id_attribute),
+            bundles.is_some(),
+        ),
+        is_html && content_map.is_some(),
+    )
+    .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+    let split_urls = steps.contains(&PosthtmlStep::Urls);
+    for step in steps {
+        let pass: Result<String, String> = match step {
+            PosthtmlStep::Node(picked) => match &config.js_posthtml {
+                Some(js) => (js.run)(&html, page, &picked).map_err(|why| {
+                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                        .unwrap_or(&why)
+                        .to_string()
+                }),
+                None => Ok(html.clone()),
+            },
+            PosthtmlStep::Native | PosthtmlStep::Urls if native => {
+                let plugins = !matches!(step, PosthtmlStep::Urls);
+                // Split around Node plugins, the URL callbacks have a step of their own.
+                let urls = !plugins || !split_urls;
+                let input_path = page_string("inputPath");
+                crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
+                    if let Some(b) = bundles.filter(|_| plugins) {
+                        crate::plugins::bundle::prune_tree(&mut tree);
+                        if is_html {
+                            b.pluck_tree(&page_string("url"), &mut tree);
+                        }
+                    }
+                    if plugins && config.id_attribute {
+                        crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
+                    }
+                    // The URL callbacks run after the posthtml plugins.
+                    if let Some(map) = content_map.filter(|_| urls) {
+                        crate::plugins::input_path_to_url::apply(&mut tree, map, &input_path)?;
+                    }
+                    Ok(crate::plugins::rss::posthtml::render(
+                        &tree,
+                        crate::plugins::rss::posthtml::Closing::Default,
+                    ))
+                })
+            }
+            PosthtmlStep::Native | PosthtmlStep::Urls => continue,
+        };
+        html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+    }
+    // The HTML `<base>` plugin's URL callback runs last (priority -2), for a feed's entry.
+    if let Some((base, page_url)) = base.filter(|_| is_html) {
+        let mut tree = crate::plugins::rss::posthtml::parse(&html)
+            .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
+            crate::plugins::rss::base::transform_url(
+                u.trim_matches(crate::plugins::rss::posthtml::js_space),
+                base,
+                page_url,
+            )
+        })
+        .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        html = crate::plugins::rss::posthtml::render(
+            &tree,
+            crate::plugins::rss::posthtml::Closing::Default,
+        );
+    }
+    for t in config.js_transforms.iter().filter(|t| !t.early) {
+        if bundles.is_some_and(|b| b.has_delayed_placeholder(&html)) {
+            let mut f = TransformFail::new(
+                codes::JS_DATA_FUNCTION,
+                format!(
+                    "the config transform `{}` runs before 11ty swaps in the code of a bundle added with `bundleHtmlContentFromSelector` and would see 11ty's `/*__EleventyBundle:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
+                    t.name
+                ),
+            );
+            f.help = Some(
+                "This happens on a page, or a layout, that calls `getBundle` or `getBundleFileUrl` for a bundle that moves HTML content into itself.",
+            );
+            return Err(f);
+        }
+        html = run_js(t, &html)?;
+    }
+    // The bundles' last stage: the code of a bundle with a selector goes in.
+    if let Some(b) = bundles {
+        html = b
+            .finish(&page_string("url"), html)
+            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    }
+    Ok(html)
 }
 
 /// One group of 11ty's posthtml pass for a page.

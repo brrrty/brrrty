@@ -391,9 +391,18 @@ fn string_of(v: &Value, what: &str) -> Result<String, String> {
 }
 
 /// Render the feed page with `data`, its data with `collections`.
-pub(crate) fn render(t: &FeedTemplate, data: &IndexMap<String, Value>) -> Result<Rendered, String> {
+/// What a feed's entry goes through besides the `<base>` step (`renderTransforms`): the site's
+/// own transforms. `(html, the entry's page, the feed's base)`.
+pub(crate) type EntryTransforms<'a> =
+    dyn Fn(&str, &Value, &str) -> Result<String, String> + Send + Sync + 'a;
+
+pub(crate) fn render(
+    t: &FeedTemplate,
+    data: &IndexMap<String, Value>,
+    transforms: Option<&EntryTransforms<'_>>,
+) -> Result<Rendered, String> {
     traps::clear();
-    let result = render_inner(t, data);
+    let result = render_inner(t, data, transforms);
     let hits = traps::take();
     result.map(|mut r| {
         r.undefined.extend(hits);
@@ -401,7 +410,11 @@ pub(crate) fn render(t: &FeedTemplate, data: &IndexMap<String, Value>) -> Result
     })
 }
 
-fn render_inner(t: &FeedTemplate, data: &IndexMap<String, Value>) -> Result<Rendered, String> {
+fn render_inner(
+    t: &FeedTemplate,
+    data: &IndexMap<String, Value>,
+    transforms: Option<&EntryTransforms<'_>>,
+) -> Result<Rendered, String> {
     let mut scope = Scope {
         data,
         undefined: BTreeSet::new(),
@@ -466,6 +479,9 @@ fn render_inner(t: &FeedTemplate, data: &IndexMap<String, Value>) -> Result<Rend
         } else {
             page.clone()
         };
+        if let Some(run) = transforms {
+            return run(&html, &post_page, &base);
+        }
         let url = match member(&post_page, "url") {
             Value::String(s) => Some(s.to_string()),
             _ => None,

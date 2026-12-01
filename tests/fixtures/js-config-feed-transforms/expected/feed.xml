@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  
+  <title>Blog</title>
+  <subtitle>Notes</subtitle>
+  <link href="https://example.com/feed.xml" rel="self" />
+  <link href="https://example.com/blog/" />
+  <updated>2025-12-31T00:00:00Z</updated>
+  <id>https://example.com/blog/</id>
+  <author>
+    <name>A. Writer</name>
+  </author>
+  <entry>
+    <title>Two</title>
+    <link href="https://example.com/posts/two/" />
+    <updated>2025-12-31T00:00:00Z</updated>
+    <id>https://example.com/posts/two/</id>
+    <content type="html">&lt;h2 id=&quot;second-heading&quot;&gt;Second heading&lt;/h2&gt;
+&lt;p&gt;Text.&lt;/p&gt;
+&lt;!--/posts/two/--&gt;</content>
+  </entry>
+  <entry>
+    <title>One</title>
+    <link href="https://example.com/posts/one/" />
+    <updated>2025-12-30T00:00:00Z</updated>
+    <id>https://example.com/posts/one/</id>
+    <content type="html">&lt;h2 id=&quot;first-heading&quot;&gt;First heading&lt;/h2&gt;
+&lt;p&gt;&lt;img src=&quot;https://example.com/img/a.png&quot; alt=&quot;A pic&quot; loading=&quot;lazy&quot;&gt;&lt;/p&gt;
+&lt;p&gt;&lt;a href=&quot;https://example.com/posts/two/&quot;&gt;Next&lt;/a&gt;&lt;/p&gt;
+&lt;!--/posts/one/--&gt;</content>
+  </entry>
+</feed>
