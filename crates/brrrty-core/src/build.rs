@@ -1287,11 +1287,6 @@ fn load_page_inner(
                 .join(", ");
             let refuse =
                 |why: String| Problem::error(codes::JS_DATA_FUNCTION, why).with_path(&shown);
-            if js.is_some() {
-                return Err(refuse(format!(
-                    "the preprocessor {names} would run on this JavaScript template, which Brrrty doesn't do yet"
-                )));
-            }
             if let Some((key, w)) = withheld.first() {
                 return Err(refuse(format!(
                     "the preprocessor {names} reads this page's data, which lacks `{key}`: it {}",
