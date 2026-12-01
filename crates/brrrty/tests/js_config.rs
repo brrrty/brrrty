@@ -3058,3 +3058,42 @@ fn a_preprocessor_replacing_a_javascript_template_with_an_object_is_refused() {
         "{out}"
     );
 }
+
+const ALIAS_FILES: [(&str, &str); 3] = [
+    (
+        ".eleventy.js",
+        "module.exports = function (eleventyConfig) {\n  eleventyConfig.addLayoutAlias(\"post\", \"layouts/post.njk\");\n  return { dir: { input: \".\", output: \"_site\" } };\n};\n",
+    ),
+    ("_includes/layouts/post.njk", "<main>{{ content | safe }}</main>"),
+    ("a.md", "---\nlayout: post\n---\nhi\n"),
+];
+
+#[test]
+fn add_layout_alias_is_applied() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(&ALIAS_FILES, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("addLayoutAlias"), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert!(page.contains("<main>") && page.contains("hi"), "{page}");
+}
+
+#[test]
+fn rhai_layout_alias_wins_over_the_js_config() {
+    if !has_node() {
+        return;
+    }
+    let mut files = ALIAS_FILES.to_vec();
+    files.push(("_includes/other.njk", "<section>{{ content | safe }}</section>"));
+    files.push((
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.add_layout_alias(\"post\", \"other.njk\");\n",
+    ));
+    let t = site(&files);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert!(page.contains("<section>"), "{page}");
+}
