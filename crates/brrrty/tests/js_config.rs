@@ -3310,3 +3310,42 @@ fn an_in_place_sort_of_anything_else_is_still_refused() {
         assert!(!t.path().join("_site/p/index.html").exists(), "{name}");
     }
 }
+
+const KEPT_CFG: &str = r#"module.exports = (c) => {
+  const cache = [3, 1, 2];
+  let last = null;
+  c.addFilter("mkc", () => cache);
+  c.addFilter("mkl", () => (last = [3, 1, 2]));
+  c.addFilter("peek", () => last.join(","));
+  c.addFilter("sortIt", (a) => a.sort());
+  c.addFilter("join2", (a) => a.join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+
+// Expected from 11ty 3.1.8 (the review's fixture): `.sort()` sorts the list itself, so a list
+// the filter also keeps is sorted too. Brrrty must match, or refuse; never sort a copy.
+#[test]
+fn a_list_the_filter_also_keeps_is_sorted_itself() {
+    if !has_node() {
+        return;
+    }
+    for (tpl, want) in [
+        (
+            "{{ 0 | mkc | sortIt | join2 }} {{ 0 | mkc | join2 }}",
+            "1,2,3 1,2,3",
+        ),
+        (
+            "{{ 0 | mkl | sortIt | join2 }} {{ 0 | peek }}",
+            "1,2,3 1,2,3",
+        ),
+    ] {
+        let (t, o) = build_with(&[("eleventy.config.js", KEPT_CFG), ("src/p.njk", tpl)], &[]);
+        let page = t.path().join("_site/p/index.html");
+        if o.status.success() {
+            assert_eq!(fs::read_to_string(page).unwrap(), want, "{tpl}");
+        } else {
+            assert!(text(&o).contains("changes the data it is given"), "{tpl}");
+        }
+    }
+}
