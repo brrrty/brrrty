@@ -2027,8 +2027,11 @@ function relFile(file) {
 
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
+let calledCount = 0;
+let walkedCount = 0;
 function checkAfterCall(labelOf) {
   if (quickRecords === null || exportChange !== null) return;
+  calledCount++;
   const complete = definedOnWatched;
   definedOnWatched = false;
   if (complete && exportsMode === "frozen") {
@@ -2040,6 +2043,7 @@ function checkAfterCall(labelOf) {
     exportChange = `${labelOf()} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
     return;
   }
+  walkedCount++;
   for (const [v, rec] of quickRecords) {
     const changed = complete ? !sameList(completeRecord(v, false), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
@@ -3557,6 +3561,9 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue(out, register)) };
     }
     case "exportsFinal": {
+      if (process.env.BRRRTY_JS_TRACE && !replaying) {
+        process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+      }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
       if (watcher !== null && again === null && (exportsMode === "frozen" || strictified.size > 0)) {
