@@ -2983,3 +2983,43 @@ fn js_returning_collection_items_does_not_resend_their_data() {
         .fold(0.0, f64::max);
     assert!(mb < 1.0, "replies were {mb} MB:\n{out}");
 }
+
+// Expected from 11ty 3.1.8: `runPreprocessors` also runs on a `.11ty.js` template, with its
+// data (`data()` merged in); `false` skips the page, data it sets is what `render` reads, and
+// any other return leaves the page alone.
+#[test]
+fn a_preprocessor_runs_on_a_javascript_template() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.addPreprocessor("drafts", "*", (data, content) => {
+    if (data.draft) return false;
+    if (data.retitle) data.title = "set by preprocessor";
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = |data: &str| {
+        format!(
+            "module.exports = {{ data() {{ return {{ {data} }}; }}, render(data) {{ return `<p>${{data.title}}</p>`; }} }};\n"
+        )
+    };
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("package.json", "{\"type\":\"commonjs\"}"),
+            ("src/p.11ty.js", &page("title: \"x\"")),
+            ("src/d.11ty.js", &page("title: \"x\", draft: true")),
+            ("src/r.11ty.js", &page("title: \"x\", retitle: true")),
+            ("src/q.md", "hi"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_site/p/index.html"), "<p>x</p>");
+    assert_eq!(read("_site/r/index.html"), "<p>set by preprocessor</p>");
+    assert!(!t.path().join("_site/d").exists());
+    assert_eq!(read("_site/q/index.html"), "<p>hi</p>\n");
+}
