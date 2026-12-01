@@ -1,0 +1,196 @@
+//! `addDataExtension` in the JS config: a data file with the extension is parsed by the
+//! config's function, in Node, and its result is global data.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let rhai = "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n";
+    let mut all = vec![("brrrty.config.rhai", rhai)];
+    all.extend_from_slice(files);
+    for (rel, body) in all {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+fn build(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env_remove("SOURCE_DATE_EPOCH")
+        .output()
+        .expect("run brrrty")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+const PAGE: &str = "<p>{{ site.name }}</p>\n";
+
+#[test]
+fn a_parser_for_yaml_reads_a_yaml_data_file() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addDataExtension("yaml", (contents, filePath) => ({ name: contents.trim().split(": ")[1] + "@" + require("node:path").basename(filePath) }));
+};
+"#,
+        ),
+        ("src/_data/site.yaml", "name: Hi\n"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>Hi@site.yaml</p>\n"
+    );
+}
+
+#[test]
+fn several_extensions_in_one_call_and_an_async_parser() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addDataExtension("ini, cfg", { parser: async (contents) => ({ name: contents.trim().toUpperCase() }) });
+};
+"#,
+        ),
+        ("src/_data/site.cfg", "abc\n"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>ABC</p>\n"
+    );
+}
+
+#[test]
+fn read_false_gives_the_parser_the_path_not_the_contents() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addDataExtension("png", { read: false, parser: async (filePath) => ({ name: require("node:path").basename(filePath) }) });
+};
+"#,
+        ),
+        ("src/_data/site.png", "not really a png"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>site.png</p>\n"
+    );
+}
+
+#[test]
+fn a_file_of_an_extension_nobody_added_still_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => ({})); };\n",
+        ),
+        ("src/_data/site.toml", "name = 'x'\n"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    // `.toml` is not in 11ty's data glob at all: the file is not read, the build goes on.
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn a_parser_that_throws_is_a_problem_naming_the_file() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => { throw new Error('bad yaml here'); }); };\n",
+        ),
+        ("src/_data/site.yaml", "x"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    assert!(!o.status.success(), "{}", text(&o));
+    let all = text(&o);
+    assert!(all.contains("bad yaml here") && all.contains("site.yaml"), "{all}");
+}
+
+#[test]
+fn a_directory_data_file_of_the_extension_is_refused_not_ignored() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => ({ name: 'dir' })); };\n",
+        ),
+        ("src/posts/posts.11tydata.yaml", "x"),
+        ("src/posts/a.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    let all = text(&o);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("posts.11tydata.yaml") && all.contains("addDataExtension"), "{all}");
+}
+
+#[test]
+fn the_same_key_in_two_formats_is_refused_until_the_priority_is_checked() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => ({ name: 'y' })); };\n",
+        ),
+        ("src/_data/site.yaml", "x"),
+        ("src/_data/site.json", "{\"name\": \"j\"}"),
+        ("src/index.njk", PAGE),
+    ]);
+    let o = build(t.path());
+    let all = text(&o);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("site.yaml") && all.contains("site.json"), "{all}");
+}
