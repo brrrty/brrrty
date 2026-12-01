@@ -3878,7 +3878,7 @@ fn build_once(
                 }
             })?;
             let guard = traps::install(settled.clone());
-            let rendered = pipeline.layouts(&jobs[i].job, content);
+            let rendered = pipeline.layouts(&jobs[i].job, content, contents.reversed(i));
             let reads = traps::take_item_reads();
             drop(guard);
             let mut drawn = draws.finish();

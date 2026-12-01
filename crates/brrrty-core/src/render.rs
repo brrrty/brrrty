@@ -17,6 +17,7 @@ use crate::layout::{Kind, LayoutFile};
 use crate::options::TemplateEngines;
 use crate::problem::{Problem, codes};
 use crate::templates::{Compiled, Lang, Langs, TplError, has_tags};
+use brrrty_nunjucks::ChunkMode;
 
 /// What runs on a page's body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +351,10 @@ pub(crate) struct Output {
     /// What a JavaScript template or layout gave, as it gave it, when that
     /// isn't text: `undefined` (11ty writes no file), a number, an array.
     pub js: Option<Value>,
+    /// The page's own render reversed `pagination.items` in place (in the
+    /// page, an include, a parent template or a macro), so its layouts see
+    /// the new order. Only a content render sets it.
+    pub reversed: bool,
 }
 
 pub(crate) struct Pipeline<'a> {
@@ -413,6 +418,7 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         undefined: &mut BTreeSet<String>,
     ) -> Result<Output, Problem> {
+        let reversed = std::cell::Cell::new(false);
         let page = |lang: Lang, undefined: &mut BTreeSet<String>| -> Result<String, Problem> {
             // Without its delimiters, a body renders as written.
             if !has_tags(lang, job.body) {
@@ -424,7 +430,9 @@ impl Pipeline<'_> {
                 .compile(lang, &name, job.real, job.body)
                 .map_err(|e| self.problem(&e, job))?;
             let data = Value::Object(Arc::new(job.data.clone()));
-            self.render(&t, &data, undefined, job)
+            let (text, did) = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
+            reversed.set(did);
+            Ok(text)
         };
         if let Some(feed) = job.feed {
             let r = crate::plugins::rss::feed::render(feed, job.data).map_err(|why| {
@@ -436,6 +444,7 @@ impl Pipeline<'_> {
                 html: r.text,
                 undefined: r.undefined,
                 js: None,
+                reversed: false,
             });
         }
         let html = match job.engines {
@@ -446,11 +455,13 @@ impl Pipeline<'_> {
                         html: s.to_string(),
                         undefined: std::mem::take(undefined),
                         js: None,
+                        reversed: false,
                     }),
                     other => Ok(Output {
                         html: String::new(),
                         undefined: std::mem::take(undefined),
                         js: Some(other),
+                        reversed: false,
                     }),
                 };
             }
@@ -471,16 +482,42 @@ impl Pipeline<'_> {
             html,
             undefined: std::mem::take(undefined),
             js: None,
+            reversed: reversed.get(),
         })
     }
 
     /// The page's layout chain around `content`, its rendered content (text,
     /// or what a JavaScript template gave). `js` in the result is what the
     /// last layout gave when that isn't text.
-    pub fn layouts(&self, job: &Job<'_>, content: &Value) -> Result<Output, Problem> {
+    pub fn layouts(
+        &self,
+        job: &Job<'_>,
+        content: &Value,
+        reversed: bool,
+    ) -> Result<Output, Problem> {
         let mut undefined = BTreeSet::new();
         let mut content = content.clone();
+        let mode = if reversed {
+            ChunkMode::Frozen
+        } else {
+            ChunkMode::Free
+        };
         for layout in job.layouts {
+            if mode == ChunkMode::Frozen
+                && !matches!(
+                    &layout.kind,
+                    Kind::Template(Compiled::Nunjucks(_))
+                        | Kind::Markdown(Some(Compiled::Nunjucks(_)))
+                )
+                && !matches!(&layout.kind, Kind::Raw | Kind::Unrenderable(_))
+            {
+                return Err(Problem::error(
+                    codes::NUNJUCKS_UNSUPPORTED,
+                    "this page reverses `pagination.items` in place (11ty), and this layout could read the chunk in its old order",
+                )
+                .with_path(&layout.shown)
+                .with_help("Brrrty matches only when the page's layouts are Nunjucks templates that don't read `pagination` or its alias; copy the items first with `.slice()` in the page"));
+            }
             // 11ty renders a layout with `{ content, ...data }`.
             let mut with_content = IndexMap::with_capacity(job.data.len() + 1);
             with_content.insert("content".to_string(), content);
@@ -490,10 +527,12 @@ impl Pipeline<'_> {
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
             content = match &layout.kind {
-                Kind::Template(t) => text(self.render(t, &layout_data, &mut undefined, job)?),
+                Kind::Template(t) => {
+                    text(self.render(t, &layout_data, &mut undefined, job, mode)?.0)
+                }
                 Kind::Markdown(pre) => {
                     let out = match pre {
-                        Some(t) => self.render(t, &layout_data, &mut undefined, job)?,
+                        Some(t) => self.render(t, &layout_data, &mut undefined, job, mode)?.0,
                         None => layout.body.clone(),
                     };
                     text(self.render_markdown(&out, &layout.shown, None)?)
@@ -509,11 +548,13 @@ impl Pipeline<'_> {
                 html: s.to_string(),
                 undefined,
                 js: None,
+                reversed: false,
             },
             other => Output {
                 html: String::new(),
                 undefined,
                 js: Some(other),
+                reversed: false,
             },
         })
     }
@@ -613,13 +654,14 @@ impl Pipeline<'_> {
         data: &Value,
         undefined: &mut BTreeSet<String>,
         job: &Job<'_>,
-    ) -> Result<String, Problem> {
-        let r = self.langs.render(t, data).map_err(|e| {
+        mode: ChunkMode,
+    ) -> Result<(String, bool), Problem> {
+        let r = self.langs.render_chunked(t, data, mode).map_err(|e| {
             undefined.extend(e.undefined().iter().cloned());
             self.problem(&e, job)
         })?;
         undefined.extend(r.undefined);
-        Ok(r.output)
+        Ok((r.output, r.reversed))
     }
 
     /// Where an error came from: the page, one of its layouts, or a

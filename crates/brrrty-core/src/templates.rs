@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use brrrty_js::{Loader, Value};
 use brrrty_liquid::LiquidError;
-use brrrty_nunjucks::NunjucksError;
+use brrrty_nunjucks::{ChunkMode, NunjucksError};
 
 use crate::loader::FsLoader;
 pub(crate) use crate::options::TemplateLanguage as Lang;
@@ -84,6 +84,8 @@ impl TplError {
 pub(crate) struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// It reversed the page's `pagination.items` in place (Nunjucks).
+    pub reversed: bool,
 }
 
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
@@ -140,6 +142,17 @@ impl Langs<'_> {
 
     /// Renders `t` with `data`.
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
+        self.render_chunked(t, data, ChunkMode::Free)
+    }
+
+    /// Renders `t` with `data`, treating the page's pagination chunk as
+    /// `mode` says (Nunjucks only; Liquid has no such rule).
+    pub fn render_chunked(
+        &self,
+        t: &Compiled,
+        data: &Value,
+        mode: ChunkMode,
+    ) -> Result<Rendered, TplError> {
         match t {
             Compiled::Liquid(t) => self
                 .liquid
@@ -147,16 +160,19 @@ impl Langs<'_> {
                 .map(|r| Rendered {
                     output: r.output,
                     undefined: r.undefined,
+                    reversed: false,
                 })
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
                 let r = crate::contain::catch(|| {
-                    self.nunjucks.render_tracked(c, data, self.nunjucks_loader)
+                    self.nunjucks
+                        .render_chunked(c, data, self.nunjucks_loader, mode)
                 });
                 match r {
                     Ok(Ok(r)) => Ok(Rendered {
                         output: r.output,
                         undefined: r.undefined,
+                        reversed: r.reversed,
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),

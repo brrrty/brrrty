@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.65 - 2026-12-01
+
+- `pagination.items.reverse()` in a Nunjucks page now works when nothing else reads the page's items. As in 11ty, the page gets its items in reverse order. Before this, every page that did this was refused. Because 11ty reverses the items in place, Brrrty still refuses (with `nunjucks-unsupported`, naming what breaks it) when anything else could see the change: the page reads `pagination` again (before or after the call), the page has a `pagination.alias`, a layout reads `pagination` or the items, or a layout isn't Nunjucks. A reverse in an include, a parent template or a macro counts too. `.reverse()` on shared data is still refused (#57).
+
 ## 0.1.64 - 2026-12-01
 
 - With `set_js_data("node")`, a value inside a JavaScript `Map` is now treated the way 11ty treats it: as passed through unchanged, like an array's items. An object in a Map with a property Brrrty can't carry over (a non-enumerable one) is now refused with `js-data-value`, naming the property. Before this, the template printed nothing. A directory data file that returns a Map holding a function no longer trips `js-data-impure`. A Map that a filter can't take is now reported as `js-data-value`, with help to convert it (`Object.fromEntries(map)` or `[...map]`), instead of as a function (#234).

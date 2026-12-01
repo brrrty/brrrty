@@ -28,7 +28,7 @@ pub use brrrty_js::FilterEnv;
 pub use brrrty_js::{LoadError, Loader, Tz};
 pub use engine::{Compiled, Engine, EngineOptions, FilterFn};
 pub use error::{ErrorKind, NunjucksError};
-pub use render::Rendered;
+pub use render::{ChunkMode, Rendered};
 pub use symbols::symbols;
 
 /// Parses `source`. `template_name` names the template in errors.
