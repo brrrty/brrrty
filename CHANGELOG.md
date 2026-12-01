@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.64 - 2026-12-01
+
+- With `set_js_data("node")`, a value inside a JavaScript `Map` is now treated the way 11ty treats it: as passed through unchanged, like an array's items. An object in a Map with a property Brrrty can't carry over (a non-enumerable one) is now refused with `js-data-value`, naming the property. Before this, the template printed nothing. A directory data file that returns a Map holding a function no longer trips `js-data-impure`. A Map that a filter can't take is now reported as `js-data-value`, with help to convert it (`Object.fromEntries(map)` or `[...map]`), instead of as a function (#234).
+
 ## 0.1.63 - 2026-12-01
 
 - A JavaScript `Map` in data files (with `set_js_data("node")`) now reaches templates instead of refusing the page. Nunjucks reads `.get()`, `.has()`, `.size`, `| length`, `for k, v in map`, `is iterable`, and prints `[object Map]`. Liquid reads `.size`, loops over `[key, value]` entries, and compares a Map with `empty`. `==` on a Map is true only for the same Map. A Map passed to a filter Brrrty hasn't checked against 11ty, including inside an array, is refused rather than giving a wrong result. `json`/`dump` of a Map is `{}`, as in JavaScript (#230).
