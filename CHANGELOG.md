@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.67 - 2026-12-01
+
+- With `set_js_config("node")`, a JS function from the config (a filter or shortcode) can now read `templateContent` and `content` of collection items, as in 11ty: it gets the item's rendered content (without its layout). This works from page bodies and layouts, wherever the page sorts: Brrrty renders the item's page first. Before this, every such read was refused. A page that reads its own content this way is still refused, as is a read from an `addCollection` callback, since 11ty hasn't rendered anything yet at that point. Builds where no function reads content send nothing extra (#176).
+
 ## 0.1.66 - 2026-12-01
 
 - `addDataExtension` in a JS config (`set_js_config("node")`) now works for files in the data folder. Each file with an added extension is parsed by the config's parser in Node, as 11ty does it: the text is trimmed, a blank file is `{}`, `read: false` hands the parser the file's path, async parsers are awaited, and the added formats load before `.json` and `.js` files (the format added last loads first). Before this, the whole config was refused. A directory or template data file in an added format, and a key that has files in an added format and in another format, are refused with `data-file-invalid` instead of being skipped. Adding a built-in format (`json`, `js`, `cjs`, `mjs`) is still unsupported (#231).
