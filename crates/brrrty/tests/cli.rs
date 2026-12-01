@@ -928,6 +928,43 @@ fn includes_and_layouts_outside_the_input_folder_build() {
     assert_eq!(two, "<main><p>two</p>\n</main>");
 }
 
+/// `dir.data` may lead out of the input folder (`../_data`), as in 11ty.
+#[test]
+fn data_folder_outside_the_input_folder_builds() {
+    let dir = site(&[
+        ("_data/site.json", "{\"x\":\"hello\"}"),
+        ("content/index.njk", "<p>{{ site.x }}</p>"),
+        (
+            "brrrty.config.rhai",
+            r#"#{ dir: #{ input: "content", data: "../_data", output: "_site" } }"#,
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let index = std::fs::read_to_string(dir.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "<p>hello</p>\n");
+    assert!(!dir.path().join("_site/site.json").exists());
+}
+
+/// A data folder that contains the input folder is still refused.
+#[test]
+fn data_folder_containing_the_input_folder_is_refused() {
+    let dir = site(&[
+        ("content/index.njk", "x"),
+        (
+            "brrrty.config.rhai",
+            r#"#{ dir: #{ input: "content", data: "..", output: "_site" } }"#,
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build"]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(
+        e.contains("dir.data") && e.contains("contains the input folder"),
+        "{e}"
+    );
+}
+
 /// A `..` path that leads back into the input folder names the same folder as
 /// the plain one: it is never read as pages (11ty normalizes its directories).
 #[test]
