@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.63 - 2026-12-01
+
+- A JavaScript `Map` in data files (with `set_js_data("node")`) now reaches templates instead of refusing the page. Nunjucks reads `.get()`, `.has()`, `.size`, `| length`, `for k, v in map`, `is iterable`, and prints `[object Map]`. Liquid reads `.size`, loops over `[key, value]` entries, and compares a Map with `empty`. `==` on a Map is true only for the same Map. A Map passed to a filter Brrrty hasn't checked against 11ty, including inside an array, is refused rather than giving a wrong result. `json`/`dump` of a Map is `{}`, as in JavaScript (#230).
+
 ## 0.1.62 - 2026-12-01
 
 - `brrrty serve` now rebuilds when a file changes in the data, includes or layouts folder when it lies outside the input folder (`dir.data: "../_data"`, `dir.includes: "../_inc"`). Before this, the first build was right but later edits there were never picked up (#226).
