@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.58 - 2026-11-30
+
+- With `set_js_config("node")`, preprocessors added with `eleventyConfig.addPreprocessor` now run on JavaScript (`.11ty.js`) templates too, as in 11ty 3.1.8. Before this, such a page was refused. A preprocessor gets the page's data and the template's instance as `content`. Returning `false` skips the page, data it sets is what `render` reads, and a string it returns becomes the page's whole output and its `page.rawInput`. If it returns any other value for a JavaScript template (an object, a function, a Buffer), the build stops with an error that names the preprocessor. Before this, that replacement would have been lost.
+
 ## 0.1.57 - 2026-11-30
 
 - With `set_js_config("node")`, a site whose data files hold a lot (thousands of entries) and whose pages call config functions many times no longer spends most of its build checking that those functions leave the data alone. The check now runs for a share of the build's time instead of after every call, and the check at the end of the build still stops the build if a function changed the data. A local 400-page site with a 2200-entry data file went from 47 s to 2.2 s. When the change is found late, the error names the functions called since the last check.
