@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.68 - 2026-12-01
+
+- With `set_js_config("node")`, a JS filter in Nunjucks can now change, in place, the list or object that the filter right before it returned (`collections | getKeys | filterTagList | sortAlphabetically`, where the last one calls `.sort()`). As in 11ty, the change lands on the object itself, so a list the earlier function also keeps sees it too. Before this, every such call was refused. A list or object that Brrrty also holds is still refused: page data, global data, collections, a value a filter passes through unchanged, a variable, or anything an earlier reply already sent. Liquid chains aren't covered yet (#247).
+
 ## 0.1.67 - 2026-12-01
 
 - With `set_js_config("node")`, a JS function from the config (a filter or shortcode) can now read `templateContent` and `content` of collection items, as in 11ty: it gets the item's rendered content (without its layout). This works from page bodies and layouts, wherever the page sorts: Brrrty renders the item's page first. Before this, every such read was refused. A page that reads its own content this way is still refused, as is a read from an `addCollection` callback, since 11ty hasn't rendered anything yet at that point. Builds where no function reads content send nothing extra (#176).
