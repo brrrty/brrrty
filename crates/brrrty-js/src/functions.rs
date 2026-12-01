@@ -63,6 +63,40 @@ thread_local! {
 }
 
 thread_local! {
+    /// The list or object the last reply from the runtime said no one else holds.
+    static FRESH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The input a filter is being called with when a filter of the same expression made it.
+    static CHAINED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn ptr_of(v: &Value) -> Option<usize> {
+    match v {
+        Value::Array(a) => Some(std::sync::Arc::as_ptr(a) as usize),
+        Value::Object(o) => Some(std::sync::Arc::as_ptr(o) as usize),
+        _ => None,
+    }
+}
+
+/// The runtime's last reply: `v` is a list or object the call made and nothing else holds
+/// (`fresh`), or not. Every reply says, so a stale address is never taken for a fresh value.
+pub fn note_reply(v: Option<&Value>, fresh: bool) {
+    FRESH.with(|f| f.set(v.filter(|_| fresh).and_then(ptr_of)));
+}
+
+/// While a filter is called with `input`, whether the expression made it with a filter call
+/// (`a | f | g`: `input` is `f`'s result); the engine says so around the call.
+pub fn set_chained(input: Option<&Value>) {
+    CHAINED.with(|c| c.set(input.and_then(ptr_of)));
+}
+
+/// Whether `v` is a value the filter call before this one made, in the same expression, and
+/// the runtime said no one else holds: the function may change it.
+pub fn is_owned(v: &Value) -> bool {
+    let Some(p) = ptr_of(v) else { return false };
+    CHAINED.with(|c| c.get()) == Some(p) && FRESH.with(|f| f.get()) == Some(p)
+}
+
+thread_local! {
     static OWN_PAGE: RefCell<Option<(crate::Value, Option<f64>)>> = const { RefCell::new(None) };
 }
 

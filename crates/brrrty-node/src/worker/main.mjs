@@ -927,6 +927,29 @@ const membrane = {
   },
 };
 
+// What a call may change: the copy of a list or object that a filter in the same expression
+// returned. Writes to it aren't noted; what is inside it is watched as ever.
+const ownedMembrane = {
+  ...membrane,
+  set: (t, k, v) => Reflect.set(t, k, unwrapProxy(v)),
+  defineProperty: (t, k, d) => Reflect.defineProperty(t, k, "value" in d ? { ...d, value: unwrapProxy(d.value) } : d),
+  deleteProperty: (t, k) => Reflect.deleteProperty(t, k),
+  setPrototypeOf: (t, p) => Reflect.setPrototypeOf(t, p),
+  preventExtensions: (t) => Reflect.preventExtensions(t),
+};
+
+function ownedCopy(v) {
+  if (!Array.isArray(v) && !isPlainObject11ty(v)) return null;
+  if (targetOf.has(v) || utilTypes.isProxy(v)) return null;
+  const copy = Array.isArray(v) ? v.slice() : Object.defineProperties({}, ownDescriptors(v));
+  const p = new Proxy(copy, ownedMembrane);
+  targetOf.set(p, copy);
+  return p;
+}
+
+// Lists and objects calls have returned: one returned twice is kept somewhere.
+const returnedBefore = new WeakSet();
+
 function watch(v) {
   if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) {
@@ -3270,7 +3293,7 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, owned = false) {
   refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
@@ -3282,6 +3305,10 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
     const handed = page !== null ? [page.view] : args.map(pageObject);
+    if (owned && page === null && args.length > 0) {
+      const mine = ownedCopy(args[0]);
+      if (mine !== null) handed[0] = mine;
+    }
     if (own !== null) {
       own.args = new Map();
       for (let i = 0; i < args.length; i++) {
@@ -3314,7 +3341,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
   }
-  return { okText: text, value: unwrapProxy(value) };
+  const result = unwrapProxy(value);
+  // A list or object the call made, which it didn't get or keep: no one else holds it.
+  let fresh = false;
+  if (result !== null && typeof result === "object" && (Array.isArray(result) || isPlainObject11ty(result))) {
+    fresh = !returnedBefore.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result);
+    returnedBefore.add(result);
+  }
+  return { okText: text, value: result, fresh };
 }
 
 // Why a call that just ran can't be used, if it can't.
@@ -3582,9 +3616,9 @@ async function handle(req) {
         const key = pageKeyOf(fromWire(req.own));
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own);
+      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, req.owned === true);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-      return { okText: r.okText };
+      return r.fresh ? { okText: r.okText, fresh: true } : { okText: r.okText };
     }
     case "callsBegin": {
       // The data files are loaded: from here on the clock marks a call.

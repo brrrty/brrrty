@@ -306,7 +306,15 @@ impl Renderer<'_> {
         } else {
             self.eval_args(args, kwargs, scope)?
         };
-        crate::filters::run(self, &filter, name, &argv, scope)
+        // A filter's input that another filter just returned is the value of no one else.
+        let chained = matches!(args.first(), Some(E::Filter { name: inner, .. })
+            if matches!(crate::filters::lookup(self.engine, inner), Ok(crate::filters::Filter::User(_))));
+        if let (true, Some(Val::V(v))) = (chained, argv.first()) {
+            brrrty_js::functions::set_chained(Some(v));
+        }
+        let out = crate::filters::run(self, &filter, name, &argv, scope);
+        brrrty_js::functions::set_chained(None);
+        out
     }
 }
 
