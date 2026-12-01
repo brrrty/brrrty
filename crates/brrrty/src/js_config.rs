@@ -1044,6 +1044,7 @@ fn preprocess_run(
         move |input_path: &str,
               data: &indexmap::IndexMap<String, Value>,
               content: &str,
+              template: Option<brrrty_js::runtime::TemplateId>,
               picked: &[usize]| {
             let fail = |why: String| {
                 format!(
@@ -1069,6 +1070,7 @@ fn preprocess_run(
                 Value::Object(std::sync::Arc::new(data.clone())),
                 Value::String(content.into()),
                 Value::String(input_path.into()),
+                template.map_or(Value::Undefined, |t| Value::Number(t.0 as f64)),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
@@ -1084,9 +1086,15 @@ fn preprocess_run(
                         .to_string(),
                 ));
             };
+            let js_content = match (get(&out, "replaced"), get(&out, "other")) {
+                (_, Some(Value::String(what))) => brrrty_core::JsContent::Other(what.to_string()),
+                (Some(Value::Bool(true)), _) => brrrty_core::JsContent::Text(content.to_string()),
+                _ => brrrty_core::JsContent::Same,
+            };
             Ok(brrrty_core::Preprocessed {
                 skipped: *skipped,
                 content: content.to_string(),
+                js_content,
                 data: (**d).clone(),
             })
         },

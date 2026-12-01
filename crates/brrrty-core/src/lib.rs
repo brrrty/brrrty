@@ -49,7 +49,7 @@ pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionPage, ConfigCollection,
     ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest, DataRunner, FileReads,
     FilterEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter, JsConfigShortcode,
-    JsConfigTransform, JsData, JsDataSource, JsFunctionStats, JsLiquidShortcode, JsNode,
+    JsConfigTransform, JsContent, JsData, JsDataSource, JsFunctionStats, JsLiquidShortcode, JsNode,
     JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter,
     JsUnsupported, LateProblems, MarkdownRules, PassthroughEntry, PosthtmlFn, PreprocessFn,
     Preprocessed, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage,

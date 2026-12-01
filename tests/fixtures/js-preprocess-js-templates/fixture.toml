@@ -1,0 +1,7 @@
+# Built by 11ty 3.1.8 (fixtures-refresh run 46566662822, as probe-216): a "*" preprocessor on
+# JavaScript templates. `content` is the template's instance object, a truthy return string
+# replaces the page's whole output. Brrrty builds it with set_js_config and set_js_data "node".
+node = true
+input = "src"
+tz = "America/Chicago"
+lang = "en_US.UTF-8"

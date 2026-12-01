@@ -1223,7 +1223,7 @@ fn load_page_inner(
             key_line(&text, "templateEngineOverride"),
         )
     };
-    let (engines, syntax) = match js {
+    let (mut engines, syntax) = match js {
         // 11ty would render the instance object as the override's text.
         Some(_) if over.is_some() => {
             return Err(over_problem(
@@ -1271,6 +1271,7 @@ fn load_page_inner(
     let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
     let mut skipped = false;
     let mut preprocessed = None;
+    let mut js_replaced = false;
     if let Some(pre) = shared.preprocessors {
         let picked: Vec<usize> = pre
             .entries
@@ -1287,11 +1288,6 @@ fn load_page_inner(
                 .join(", ");
             let refuse =
                 |why: String| Problem::error(codes::JS_DATA_FUNCTION, why).with_path(&shown);
-            if js.is_some() {
-                return Err(refuse(format!(
-                    "the preprocessor {names} would run on this JavaScript template, which Brrrty doesn't do yet"
-                )));
-            }
             if let Some((key, w)) = withheld.first() {
                 return Err(refuse(format!(
                     "the preprocessor {names} reads this page's data, which lacks `{key}`: it {}",
@@ -1318,13 +1314,14 @@ fn load_page_inner(
             let given_page = Value::Object(Arc::new(given_page));
             let mut given = data.clone();
             given.insert("page".into(), given_page.clone());
-            let out = (pre.run)(&input_name, &given, body, &picked).map_err(|why| {
-                refuse(
-                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                        .unwrap_or(&why)
-                        .to_string(),
-                )
-            })?;
+            let out =
+                (pre.run)(&input_name, &given, body, js.map(|t| t.id), &picked).map_err(|why| {
+                    refuse(
+                        why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                            .unwrap_or(&why)
+                            .to_string(),
+                    )
+                })?;
             skipped = out.skipped;
             // A skipped page is dropped, so what else changed doesn't matter.
             let mut after = out.data;
@@ -1349,7 +1346,23 @@ fn load_page_inner(
                 after.insert("page".into(), own);
             }
             data = after;
-            preprocessed = Some(out.content);
+            // A JavaScript template's content is its instance: a string the preprocessors
+            // return becomes its whole output, as 11ty's `JavaScript.compile` renders it.
+            match out.js_content {
+                crate::options::JsContent::Same => {
+                    preprocessed = js.is_none().then_some(out.content)
+                }
+                crate::options::JsContent::Text(text) => {
+                    engines = Engines::Raw;
+                    js_replaced = true;
+                    preprocessed = Some(text);
+                }
+                crate::options::JsContent::Other(what) => {
+                    return Err(refuse(format!(
+                        "the preprocessor {names} replaced this JavaScript template's content with {what}, which Brrrty doesn't model yet"
+                    )));
+                }
+            }
         }
     }
     let body = preprocessed.as_deref().unwrap_or(body);
@@ -1373,8 +1386,8 @@ fn load_page_inner(
     page.insert(
         "rawInput".into(),
         match js {
-            Some(_) => Value::Undefined,
-            None => string(body.to_string()),
+            Some(_) if !js_replaced => Value::Undefined,
+            _ => string(body.to_string()),
         },
     );
     let plan = computed_plan(&data, &shown, &text, data_engine)?;
