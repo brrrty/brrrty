@@ -933,7 +933,7 @@ fn includes_and_layouts_outside_the_input_folder_build() {
 fn data_folder_outside_the_input_folder_builds() {
     let dir = site(&[
         ("_data/site.json", "{\"x\":\"hello\"}"),
-        ("content/index.njk", "<p>{{ site.x }}</p>"),
+        ("content/index.njk", "<p>{{ site.x }}</p>\n"),
         (
             "brrrty.config.rhai",
             r#"#{ dir: #{ input: "content", data: "../_data", output: "_site" } }"#,

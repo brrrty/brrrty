@@ -784,14 +784,14 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
             }
         }
     }
-    // Includes, layouts and data: a folder inside the input folder.
+    // Includes, layouts and data: a folder relative to the input folder.
     for (name, value) in [
         ("data", &mut dir.data),
         ("includes", &mut dir.includes),
         ("layouts", &mut dir.layouts),
     ] {
         if let Some(v) = value.as_mut() {
-            let clean = inside_input(v).filter(|c| name != "data" || !c.starts_with(".."));
+            let clean = inside_input(v);
             match clean {
                 Some(clean) => *v = clean,
                 None => {
@@ -810,13 +810,10 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
                                 )
                             },
                         )
-                        .with_help(if name == "data" {
-                            "give `dir.data` a folder inside the input folder, like `_data`, relative to it".to_string()
-                        } else {
-                            format!(
-                                "give `dir.{name}` a folder inside the input folder, like `_includes` (or `../src`), relative to it"
-                            )
-                        }),
+                        .with_help(format!(
+                            "give `dir.{name}` a folder inside the input folder, like `{}` (or `../src`), relative to it",
+                            if name == "data" { "_data" } else { "_includes" }
+                        )),
                     ]);
                 }
             }
