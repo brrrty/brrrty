@@ -1162,7 +1162,13 @@ impl Worker {
                     dynamic: req.dynamic,
                     answers,
                     one_way: req.one_way,
-                    unchecked,
+                    // A call that read content the worker lacked is a draft:
+                    // the page renders again, and a replay's worker, which
+                    // has the content by then, gives another reply.
+                    unchecked: unchecked
+                        || frame
+                            .as_ref()
+                            .is_some_and(|f| f.head.get("itemTraps").is_some()),
                 });
                 unchecked |= dropped;
             }
@@ -1550,6 +1556,39 @@ impl Worker {
             .map_err(|why| self.fail(&why))
     }
 
+    /// The collection items whose content the call read (`itemReads`: the
+    /// worker had it; `itemTraps`: it didn't), as reads of the page that
+    /// made the call.
+    fn note_item_reads(&mut self, reply: &Json) {
+        let ids = |key: &str| -> Vec<u32> {
+            reply
+                .get(key)
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as u32))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let (reads, traps) = (ids("itemReads"), ids("itemTraps"));
+        for (list, filled) in [(reads, true), (traps, false)] {
+            for id in list {
+                if let Some(brrrty_js::Value::Object(o)) = self.table.object_at(id) {
+                    let ptr = brrrty_js::traps::object_id(&o);
+                    // The worker lacked this content when it made the call, so
+                    // the page renders again once the content is sent. This
+                    // doesn't depend on the table's state now: other replies
+                    // may have changed it since the request went out.
+                    brrrty_js::traps::note_function_read(ptr, filled);
+                }
+            }
+        }
+        if reply.get("itemTraps").is_some() {
+            self.table.wants_content = true;
+        }
+    }
+
     /// What a reply means.
     fn interpret(&mut self, frame: Frame, what: &str) -> JsResult<Decoded> {
         let Frame {
@@ -1563,6 +1602,7 @@ impl Worker {
         if let Some(p) = reply.get("protocol") {
             return JsResult::Failed(self.fail(&format!("the worker refused a request: {p}")));
         }
+        self.note_item_reads(&reply);
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.

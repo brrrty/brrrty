@@ -636,7 +636,7 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if !same_body(&got.body, &r.body) {
+                if !r.unchecked && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
                         r.handle.map(u64::from),

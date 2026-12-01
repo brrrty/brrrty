@@ -334,6 +334,34 @@ pub fn take_item_reads() -> Vec<(usize, Outcome)> {
     ITEM_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
 }
 
+/// Whether a content source is installed on this thread.
+pub fn has_source() -> bool {
+    SOURCE.with(|s| s.borrow().is_some())
+}
+
+/// What the installed source has for the item at `id`, without recording a
+/// read.
+pub fn peek_content(id: usize) -> Option<Content> {
+    SOURCE.with(|s| s.borrow().as_ref().and_then(|src| src.content(id)))
+}
+
+/// A function read the content of the item at `id`, in the worker.
+/// `filled`: the worker had the content. An item whose content exists but
+/// the worker lacks reads as not rendered yet: the page renders again, now
+/// that the worker is sent content.
+pub fn note_function_read(id: usize, filled: bool) {
+    let Some(content) = peek_content(id) else {
+        return;
+    };
+    let outcome = match content {
+        Content::Ready(_) if filled => Outcome::Ready,
+        Content::Ready(_) => Outcome::Pending,
+        Content::Pending => Outcome::Pending,
+        Content::Refused => Outcome::Refused,
+    };
+    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+}
+
 /// The content of `o`, an item, under `key`, when the installed source
 /// knows the item. `None` when there's no source or `o` is not its item.
 fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {

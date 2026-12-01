@@ -2589,6 +2589,132 @@ fn reading_template_content_of_returned_item_gives_its_content() {
     assert_eq!(nav, "[<p>a</p>\n]");
 }
 
+/// A config function reads `templateContent` and `content` of collection
+/// items whose pages rendered before the page that calls it, as 11ty does
+/// (the content the page has without its layout). The page that reads it
+/// waits for the items' pages, wherever it sorts.
+#[test]
+fn config_filter_reads_template_content_of_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  eleventyConfig.addFilter("sizes", (list) => list.map((i) => i.content.length).join(","));
+  eleventyConfig.addFilter("urls", (list) => list.map((i) => i.url).join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/p2.md", "---\ntags: post\n---\ntwo\n"),
+            (
+                "src/a.njk",
+                "{{ collections.post | contents | safe }}#{{ collections.post | sizes }}",
+            ),
+            // Reads no content: builds as before, whatever order.
+            ("src/b.njk", "{{ collections.post | urls }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>one</p>\n|<p>two</p>\n#11,11");
+    let b = fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
+    assert_eq!(b, "/p1/,/p2/");
+}
+
+/// Two pages read item content through a function, each in its own request:
+/// both build, whichever reply comes back first.
+#[test]
+fn two_pages_reading_template_content_through_a_function_both_build() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            ("src/a.njk", "{{ collections.post | contents | safe }}"),
+            ("src/b.njk", "{{ collections.post | contents | safe }}"),
+            ("src/c.njk", "{{ collections.post | contents | safe }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["a", "b", "c"] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got, "<p>one</p>\n", "{page}");
+    }
+}
+
+/// A function read from the layout of a page outside the collection builds
+/// like the same read made by the template.
+#[test]
+fn config_function_reading_template_content_from_a_layout_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            (
+                "src/_includes/base.njk",
+                "{{ content | safe }}+{{ collections.post | contents | safe }}",
+            ),
+            ("src/index.md", "---\nlayout: base.njk\n---\nhome\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(got, "<p>home</p>\n+<p>one</p>\n");
+}
+
+/// A page whose own content a config function reads through a collection
+/// it is in is the circular read 11ty stops on: named, not a wrong value.
+#[test]
+fn config_filter_reading_own_template_content_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            (
+                "src/p1.njk",
+                "---\ntags: post\n---\n{{ collections.post | contents }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("templateContent"), "{}", text(&o));
+    assert!(!t.path().join("_site/p1/index.html").exists());
+}
+
 /// `addCollection` in a JS config: the function gets 11ty's collection API
 /// over the pages added so far, and its result is `collections.<name>`.
 #[test]
