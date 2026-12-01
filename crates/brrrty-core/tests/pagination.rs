@@ -414,13 +414,22 @@ fn five_thousand_pages() {
 // copy, which matches only when nothing else reads the chunk.
 
 fn reversing(page_body: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, BuildReport) {
+    reversing_aliased(page_body, extra, None)
+}
+
+fn reversing_aliased(
+    page_body: &str,
+    extra: &[(&str, &str)],
+    alias: Option<&str>,
+) -> (tempfile::TempDir, BuildReport) {
+    let alias = alias.map_or(String::new(), |a| format!("  alias: {a}\n"));
     let t = tempfile::tempdir().unwrap();
     write(t.path(), "src/_data/items.json", r#"["a","b","c","d"]"#);
     write(
         t.path(),
         "src/posts.njk",
         &format!(
-            "---\npagination:\n  data: items\n  size: 2\n  reverse: true\n  alias: chunk\npermalink: \"p{{{{ pagination.pageNumber }}}}/index.html\"\n---\n{page_body}"
+            "---\npagination:\n  data: items\n  size: 2\n  reverse: true\n{alias}permalink: \"p{{{{ pagination.pageNumber }}}}/index.html\"\n---\n{page_body}"
         ),
     );
     for (rel, body) in extra {
@@ -452,13 +461,29 @@ fn reverse_is_refused_when_the_page_also_reads_pages_or_the_alias() {
     for body in [
         "{{ pagination.pages.length }}{% set l = pagination.items.reverse() %}",
         "{% set l = pagination.items.reverse() %}{{ pagination.pages.length }}",
-        "{% set l = pagination.items.reverse() %}{{ chunk.length }}",
         "{% set p = pagination %}{% set l = pagination.items.reverse() %}",
         "{% set l = pagination.items.reverse() %}{{ pagination.items.length }}",
         "{% set a = pagination.items %}{% set l = pagination.items.reverse() %}",
     ] {
         let (_t, r) = reversing(body, &[]);
         refused_naming_reverse(&r);
+    }
+}
+
+#[test]
+fn reverse_is_refused_when_the_page_has_an_alias() {
+    for alias in ["chunk", "x.posts", "x[0]"] {
+        for body in [
+            "{% set l = pagination.items.reverse() %}{{ chunk.length }}",
+            "{% set l = pagination.items.reverse() %}x",
+        ] {
+            let (_t, r) = reversing_aliased(body, &[], Some(alias));
+            refused_naming_reverse(&r);
+            if body.ends_with("x") {
+                let p = only_error(&r);
+                assert!(p.message.contains("alias"), "{}: {}", alias, p.message);
+            }
+        }
     }
 }
 
