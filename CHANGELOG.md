@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.57 - 2026-11-30
+
+- With `set_js_config("node")`, a site whose data files hold a lot (thousands of entries) and whose pages call config functions many times no longer spends most of its build checking that those functions leave the data alone. The check now runs for a share of the build's time instead of after every call, and the check at the end of the build still stops the build if a function changed the data. A local 400-page site with a 2200-entry data file went from 47 s to 2.2 s. When the change is found late, the error names the functions called since the last check.
+
 ## 0.1.56 - 2026-11-30
 
 - With `set_js_config("node")`, a config function that returns collection items (a filter that sorts, slices or filters a whole collection) now sends them back to Brrrty by reference instead of copying each item's merged data. A site with thousands of pages no longer runs out of memory in such a call: the Node worker for one 2200-page site stayed under 0.75 GB, down from about 15 GB. An item a function returns is now the collection's own item, as in 11ty 3.1.8, so a template can read its `templateContent`. Before this, that read was refused.
