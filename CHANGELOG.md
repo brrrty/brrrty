@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.76 - 2026-12-02
+
+- With `set_js_config("node")`, a config that calls `setFrontMatterParsingOptions({ engines: { yaml } })` with its own YAML parser (a function or `{ parse }`) no longer stops every page with `config-todo`. Page and layout YAML front matter, including on `addExtension` pages, is parsed in Node by that parser. Like gray-matter, it gets the raw block and `filePath`, and a blank or comment-only block is `{}` without a call. Brrrty never falls back to its own YAML parser for these pages: a block the engine didn't read is an error. Other options of that call (`excerpt`, other engines) are still refused with `config-todo` (#270).
+
 ## 0.1.75 - 2026-12-02
 
 - With JS data, an `eleventyComputed` function can now read `collections`. As in 11ty's `resolveRemainingComputedData`, functions that read the collections (and the functions that read their keys) run after the collections are built. Their values reach the page, its entries in every collection, and `pagination.items`. Before this, every such page was refused with `data-unsupported`. Still refused with a clear message: a late value that sets `permalink`, `layout`, `tags`, `date` or `eleventyExcludeFromCollections`, a template-string entry that reads `collections`, and a late function that reads another page's late value through `collections`. When the collections can't be built, only the pages with a late function are refused, with the reason, and doctor still counts them (#269).
