@@ -282,6 +282,8 @@ const customExtensions = new Map();
 const dataExtensions = new Map();
 // The config's `setFrontMatterParsingOptions({ engines: { yaml } })` parse function, if any.
 let frontMatterYaml = null;
+// The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
+let frontMatterOptions = {};
 let customConfig;
 
 function configRecorder() {
@@ -506,7 +508,14 @@ function configRecorder() {
     const others = Object.keys(options || {}).filter((k) => k !== "engines");
     const engines = Object.keys(options?.engines || {}).filter((k) => k !== "yaml");
     if (typeof parse === "function") {
-      frontMatterYaml = parse;
+      // gray-matter wraps a function engine as `{ parse: fn }` and calls `engine.parse(str, opts)`.
+      frontMatterYaml = typeof yaml === "function" ? { parse: yaml } : yaml;
+      const opts = { ...options };
+      opts.delimiters = [].concat(opts.delims || opts.delimiters || "---");
+      if (opts.delimiters.length === 1) opts.delimiters.push(opts.delimiters[0]);
+      opts.language = String(opts.language || opts.lang || "yaml").toLowerCase();
+      opts.engines = { ...opts.parsers, ...opts.engines };
+      frontMatterOptions = opts;
       values.frontMatterYaml = true;
     }
     if (others.length || engines.length || (options?.engines && typeof parse !== "function")) {
