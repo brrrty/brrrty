@@ -1,0 +1,6 @@
+# Probe for #261: selector bundle file + njk entry.
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
