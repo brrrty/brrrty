@@ -176,3 +176,23 @@ fn the_yaml_parse_is_called_as_a_method_with_gray_matters_options() {
         "T|---"
     );
 }
+
+#[test]
+fn the_yaml_engine_sees_11tys_and_gray_matters_default_engines() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.setFrontMatterParsingOptions({ engines: { yaml(s, o) { return { e: Object.keys(o.engines).sort().join(\",\") }; } } });\n};\n",
+        ),
+        ("src/a.njk", "---\na: 1\n---\n{{ e }}"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "javascript,jsLegacy,json,node,yaml"
+    );
+}
