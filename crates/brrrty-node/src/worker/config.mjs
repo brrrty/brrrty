@@ -514,7 +514,19 @@ function configRecorder() {
       opts.delimiters = [].concat(opts.delims || opts.delimiters || "---");
       if (opts.delimiters.length === 1) opts.delimiters.push(opts.delimiters[0]);
       opts.language = String(opts.language || opts.lang || "yaml").toLowerCase();
-      opts.engines = { ...opts.parsers, ...opts.engines };
+      // 11ty's defaults (`engines.javascript`, `jsLegacy`, `node`) and gray-matter's (`json`) sit
+      // under the config's engines, as in `Object.assign({}, engines, opts.parsers, opts.engines)`.
+      const unsupportedEngine = (name) => () => {
+        throw new Error(`Brrrty does not run the front matter \`${name}\` engine`);
+      };
+      opts.engines = {
+        javascript: unsupportedEngine("javascript"),
+        jsLegacy: unsupportedEngine("jsLegacy"),
+        node: unsupportedEngine("node"),
+        json: { parse: JSON.parse, stringify: (o, ...r) => JSON.stringify(o, ...r) },
+        ...opts.parsers,
+        ...opts.engines,
+      };
       frontMatterOptions = opts;
       values.frontMatterYaml = true;
     }
