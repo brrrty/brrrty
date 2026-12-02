@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.77 - 2026-12-02
+
+- A config's own YAML front matter parser (`setFrontMatterParsingOptions({ engines: { yaml } })`) is now called as gray-matter calls it: as `engine.parse(str, opts)`, so `this` is the engine object (a function engine is wrapped as `{ parse }`), and `opts` holds gray-matter's defaults (`delimiters`, `language`, `engines`) beside `filePath`. Before this, a parser that read `this` or those options wrote different page data, with no error (#277).
+
 ## 0.1.76 - 2026-12-02
 
 - With `set_js_config("node")`, a config that calls `setFrontMatterParsingOptions({ engines: { yaml } })` with its own YAML parser (a function or `{ parse }`) no longer stops every page with `config-todo`. Page and layout YAML front matter, including on `addExtension` pages, is parsed in Node by that parser. Like gray-matter, it gets the raw block and `filePath`, and a blank or comment-only block is `{}` without a call. Brrrty never falls back to its own YAML parser for these pages: a block the engine didn't read is an error. Other options of that call (`excerpt`, other engines) are still refused with `config-todo` (#270).
