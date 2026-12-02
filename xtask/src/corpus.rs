@@ -413,6 +413,24 @@ const TIMED: &str = r#"timed() { s=$(date +%s%N); "$@"; rc=$?; e=$(date +%s%N); 
 const ELEVENTY: &str =
     r#"B=node_modules/@11ty/eleventy/cmd.cjs; [ -f "$B" ] || B=node_modules/@11ty/eleventy/cmd.js"#;
 
+/// The flags the site's own build script passes to 11ty that decide what it
+/// builds (`--config`, `--input`), as shell words with a leading space, for
+/// the reference run. `--output` stays the harness's.
+fn reference_flags(root: &Path) -> String {
+    let Some(cli) = brrrty_config::eleventy_cli::read(root) else {
+        return String::new();
+    };
+    let quote = |v: &str| format!("'{}'", v.replace('\'', "'\\''"));
+    let mut out = String::new();
+    if let Some(c) = &cli.config {
+        out += &format!(" --config={}", quote(c));
+    }
+    if let Some(i) = &cli.input {
+        out += &format!(" --input={}", quote(i));
+    }
+    out
+}
+
 fn build_ms(log: &Path) -> Vec<u64> {
     fs::read_to_string(log)
         .unwrap_or_default()
@@ -951,9 +969,10 @@ fn docker_reference(
     let _ = fs::remove_dir_all(&reference);
     let tarball = d.work.join("ref.tar");
     let _ = fs::remove_file(&tarball);
+    let flags = reference_flags(&d.clone);
     let script = format!(
         "{TIMED}; {ELEVENTY}; cd /work; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
-         timed node --require /shim/freeze-time.cjs \"$B\" --quiet --output=/tmp/_ref || exit $?; \
+         timed node --require /shim/freeze-time.cjs \"$B\" --quiet{flags} --output=/tmp/_ref || exit $?; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
     let name = docker_name("ref", &r.slug);
@@ -1044,9 +1063,10 @@ fn native_reference(
     // allows it.
     let reference = d.outs.join("_ref");
     let _ = fs::remove_dir_all(&reference);
+    let flags = reference_flags(&d.clone);
     let script = format!(
         "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
-         timed node --require \"$SHIM\" \"$B\" --quiet --output=\"$REF_OUT\""
+         timed node --require \"$SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
     let mut c = ctx.native(&script, &build, true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
@@ -1182,9 +1202,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     }
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
+    let flags = reference_flags(&d.clone);
     let loop_11ty = |input: &str, shim: &str| {
         format!(
-            "{TIMED}; {ELEVENTY}; {input}for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+            "{TIMED}; {ELEVENTY}; {input}for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
         )
     };
     if native {
@@ -1586,6 +1607,23 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_flags_come_from_the_build_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(reference_flags(root), "");
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"build":"eleventy --config sub/eleventy.config.js --input=sub dir"},"devDependencies":{"@11ty/eleventy":"^3.0.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reference_flags(root),
+            " --config='sub/eleventy.config.js' --input='sub'"
+        );
+    }
 
     #[test]
     fn slugs_and_docker_names() {

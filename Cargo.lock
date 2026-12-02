@@ -2848,6 +2848,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "brrrty-compat",
+ "brrrty-config",
  "clap",
  "serde",
  "serde_json",
