@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.70 - 2026-12-01
+
+- A feed entry now goes through the bundle plugin's HTML steps the way 11ty's `renderTransforms` runs them: empty `<style>`, `<script>` and `<link rel="stylesheet">` elements are removed, `eleventy:keep` and `eleventy:ignore` are stripped, and the entry's own `page` is used. Before this, these elements stayed in a feed entry with no error. An element in an entry that a bundle added with `bundleHtmlContentFromSelector` would move out is now refused with `feed-unsupported`, naming the post, instead of being written silently (#252).
+
 ## 0.1.69 - 2026-12-01
 
 - A feed from the RSS plugin now runs each entry's content through the same transforms a written page gets, as 11ty's `renderTransforms` does: heading ids from `IdAttributePlugin`, links rewritten by `InputPathToUrlTransformPlugin`, posthtml plugins from a JS config (such as eleventy-img's `<picture>` rewrite), and the config's transforms. Each runs with the entry's own `page`, and the feed's base URL comes last. Before this, a feed on a site with config transforms was refused, and on other sites the entries missed the heading ids and other HTML changes. eleventy-base-blog's `feed.xml` is now byte-identical. Not covered yet: bundles added with `bundleHtmlContentFromSelector` (#252) (#248).
