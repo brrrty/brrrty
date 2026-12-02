@@ -6,6 +6,7 @@ mod corpus;
 mod corpus_report;
 mod fixtures;
 mod settings;
+mod upstream;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
