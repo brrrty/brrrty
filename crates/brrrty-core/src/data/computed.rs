@@ -83,7 +83,86 @@ enum PageEntry {
 pub(crate) struct Applied {
     pub data: IndexMap<String, Value>,
     pub permalink: Permalink,
+    /// The functions that read `collections`, to run once they are built.
+    pub deferred: Vec<AfterCollections>,
 }
+
+/// A computed function that reads `collections`: 11ty runs it after the
+/// collections are made (`resolveRemainingComputedData`), so Brrrty does too.
+#[derive(Debug, Clone)]
+pub(crate) struct AfterCollections {
+    path: Vec<String>,
+    key: String,
+    f: brrrty_js::FnHandle,
+}
+
+impl AfterCollections {
+    /// The top-level data key it sets.
+    pub(crate) fn root(&self) -> &str {
+        &self.path[0]
+    }
+}
+
+/// Run the functions a page's computed data deferred, in order, on its data
+/// with the collections in it, and set each result.
+pub(crate) fn run_deferred(
+    data: &mut Data,
+    deferred: &[AfterCollections],
+    traps: &[(String, String)],
+    shown: &Path,
+) -> Result<(), Problem> {
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let calls = super::js_calls().ok_or_else(|| {
+        Problem::error(
+            codes::JS_DATA_FUNCTION,
+            "this page's computed data has functions, and JavaScript data isn't running",
+        )
+        .with_path(shown)
+    })?;
+    let (mut page, _) = calls.page_with_vars(
+        &Value::Object(Arc::new(data.clone())),
+        traps,
+        &[],
+        &[],
+        shown,
+    )?;
+    let run: Vec<(brrrty_js::FnHandle, Option<&str>)> = deferred
+        .iter()
+        .map(|d| (d.f, Some(d.key.as_str())))
+        .collect();
+    let values = page.run(&run).map_err(|(which, e)| match which {
+        Some(n) => Problem {
+            message: format!("{} (computing `{}`)", e.message, deferred[n].key),
+            ..e
+        },
+        None => e,
+    })?;
+    for (d, value) in deferred.iter().zip(values) {
+        set_path(data, &d.path, value).map_err(|why| {
+            unsupported(
+                format!("computed key `{}` can't be set: {why}", d.key),
+                format!(
+                    "Compute the whole `{}` value instead, or set it in front matter.",
+                    d.path[0]
+                ),
+            )
+            .with_path(shown)
+        })?;
+    }
+    page.finish()
+}
+
+/// Roots that decide where a page goes or which collections it is in: a
+/// value computed after the collections can't change them.
+const FIRST_PASS_ROOTS: &[&str] = &[
+    "permalink",
+    "layout",
+    "tags",
+    "date",
+    "eleventyExcludeFromCollections",
+];
 
 fn unsupported(message: String, help: String) -> Problem {
     Problem::error(codes::COMPUTED_UNSUPPORTED, message).with_help(help)
@@ -186,6 +265,62 @@ impl Plan {
         self.order.is_none()
     }
 
+    /// Split `order` into the entries to run now and the functions to run
+    /// once the collections exist: those that read `collections`, and what
+    /// reads them.
+    fn split_deferred(
+        &self,
+        order: Vec<usize>,
+        reads: &[Vec<String>],
+        shown: &Path,
+    ) -> Result<(Vec<usize>, Vec<AfterCollections>), Problem> {
+        let names: Vec<String> = self.leaves.iter().map(|l| l.path.join(".")).collect();
+        let mut later: Vec<usize> = Vec::new();
+        for &i in &order {
+            let reads_collections = reads[i]
+                .iter()
+                .any(|r| r == "collections" || r.starts_with("collections."));
+            let after_one = reads[i]
+                .iter()
+                .any(|r| *r != names[i] && later.iter().any(|&j| names[j] == *r));
+            if reads_collections || after_one {
+                later.push(i);
+            }
+        }
+        let mut out = Vec::with_capacity(later.len());
+        for &i in &later {
+            let leaf = &self.leaves[i];
+            let root = leaf.path[0].as_str();
+            if FIRST_PASS_ROOTS.contains(&root) {
+                return Err(unsupported(
+                    format!(
+                        "computed value `{}` reads `collections`, which Brrrty can't do for a value that places the page or picks its collections",
+                        names[i]
+                    ),
+                    format!("Set `{root}` in front matter or a data file instead."),
+                )
+                .with_path(shown));
+            }
+            let Value::Function(f) = &leaf.value else {
+                return Err(Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!(
+                        "computed value `{}` reads a value that reads `collections`, which Brrrty supports only between functions",
+                        names[i]
+                    ),
+                )
+                .with_path(shown));
+            };
+            out.push(AfterCollections {
+                path: leaf.path.clone(),
+                key: names[i].clone(),
+                f: *f,
+            });
+        }
+        let now = order.into_iter().filter(|i| !later.contains(i)).collect();
+        Ok((now, out))
+    }
+
     /// The order to run the entries in, from what each reads, as 11ty's
     /// `dependency-graph` gives it.
     fn order_by(&self, reads: &[Vec<String>]) -> Result<Vec<usize>, Problem> {
@@ -263,6 +398,7 @@ impl Plan {
             None
         };
         let mut page = None;
+        let mut deferred = Vec::new();
         let order = match &calls {
             None => self.order.clone().unwrap_or_default(),
             Some(calls) => {
@@ -292,20 +428,18 @@ impl Plan {
                 }
                 let mut found = found.into_iter();
                 let mut reads = Vec::with_capacity(self.leaves.len());
-                for ((leaf, read), name) in self.leaves.iter().zip(&self.reads).zip(&keys) {
+                for (leaf, read) in self.leaves.iter().zip(&self.reads) {
                     reads.push(match (read, &leaf.value) {
                         (Some(r), _) => r.clone(),
-                        (None, Value::Function(_)) => {
-                            let found = found.next().unwrap_or_default();
-                            check_collections(name, &found).map_err(|e| e.with_path(shown))?;
-                            found
-                        }
+                        (None, Value::Function(_)) => found.next().unwrap_or_default(),
                         (None, _) => Vec::new(),
                     });
                 }
                 let order = self.order_by(&reads).map_err(|e| e.with_path(shown))?;
+                let (now, later) = self.split_deferred(order, &reads, shown)?;
+                deferred = later;
                 page = Some(p);
-                order
+                now
             }
         };
         let mut permalink = None;
@@ -396,7 +530,11 @@ impl Plan {
             )
             .with_path(shown)
         })?;
-        Ok(Applied { data, permalink })
+        Ok(Applied {
+            data,
+            permalink,
+            deferred,
+        })
     }
 
     /// `lodash.set` of a computed result, or the problem when Brrrty can't.

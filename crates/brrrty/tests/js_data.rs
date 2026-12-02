@@ -830,11 +830,6 @@ fn computed_functions_refuse_what_brrrty_cannot_hand_them() {
         ),
         ("src/this/page.njk", "{{ t }}"),
         (
-            "src/coll/coll.11tydata.js",
-            "module.exports = { eleventyComputed: { n: (d) => d.collections.all.length } };",
-        ),
-        ("src/coll/page.njk", "{{ n }}"),
-        (
             "src/poke/poke.11tydata.js",
             "module.exports = { eleventyComputed: { n: (d) => { d.extra = 1; return 1; } } };",
         ),
@@ -849,11 +844,10 @@ fn computed_functions_refuse_what_brrrty_cannot_hand_them() {
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = text(&o);
-    assert!(out.contains("reads `collections`"), "{out}");
     assert!(out.contains("changes the data it is given"), "{out}");
     assert!(out.contains("Cannot read properties of undefined"), "{out}");
     assert!(out.contains("src/throw/throw.11tydata.js:3:"), "{out}");
-    for page in ["coll", "poke", "throw"] {
+    for page in ["poke", "throw"] {
         assert_eq!(
             written(&t, &format!("{page}/page/index.html")),
             None,
@@ -2864,4 +2858,122 @@ fn a_map_refused_by_a_filter_is_not_called_a_function() {
     assert!(out.contains("js-data-value"), "{out}");
     assert!(!out.contains("js-data-function"), "{out}");
     assert!(out.contains("Object.fromEntries"), "{out}");
+}
+
+#[test]
+fn a_computed_function_reads_the_collections_after_they_are_built() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { graph: async (data) => JSON.stringify((data.collections.all || []).map(i => i.url)), after: (data) => data.graph + '!' };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}|{{ after }}"),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let want = "[&quot;/a/&quot;,&quot;/b/&quot;]";
+    assert_eq!(
+        written(&t, "a/index.html").as_deref(),
+        Some(format!("{want}|{want}!").as_str())
+    );
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
+}
+
+#[test]
+fn collection_items_hold_the_computed_values_pages_get_after_the_collections() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).length };",
+        ),
+        (
+            "src/a.njk",
+            "---\ntags: note\n---\n{% for i in collections.note %}[{{ i.data.n }}]{% endfor %}",
+        ),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("[2][2]"));
+}
+
+#[test]
+fn a_computed_function_reading_another_pages_late_value_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).map(i => i.data.n).join() };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ n }}"),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{}", text(&o));
+}
+
+#[test]
+fn missing_collections_refuse_only_the_pages_with_a_late_computed_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/late/late.11tydata.js",
+            "module.exports = { eleventyComputed: { n: (data) => data.collections.all.length } };",
+        ),
+        ("src/late/page.njk", "{{ n }}"),
+        ("src/plain.njk", "plain"),
+        ("src/bad.md", "---\nlayout: missing\n---\nbad\n"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert_eq!(written(&t, "late/page/index.html"), None, "{out}");
+    assert_eq!(
+        written(&t, "plain/index.html").as_deref(),
+        Some("plain"),
+        "{out}"
+    );
+    assert!(
+        out.contains("could not be built, so the collections would be missing"),
+        "{out}"
+    );
+}
+
+#[test]
+fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).length };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\na"),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+        (
+            "src/list.njk",
+            "---\npagination:\n  data: collections.note\n  size: 5\npermalink: list/\n---\n{% for i in pagination.items %}[{{ i.data.n }}]{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
 }

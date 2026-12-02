@@ -17,9 +17,10 @@ use serde_json::Value as Json;
 use crate::collections::{self, Entry, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
-    BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession, JsTemplateLoad, Local,
-    OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem, is_js, js_help,
-    js_object, key_line, load_global, merge, page_data, reserved_keys, reserved_problem,
+    AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
+    JsTemplateLoad, Local, OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem,
+    is_js, js_help, js_object, key_line, load_global, merge, page_data, reserved_keys,
+    reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter, split_front_matter_js};
@@ -159,12 +160,27 @@ struct Prepared {
     /// The layouts computed data chose, when they differ from the
     /// template's own.
     layouts: Option<Vec<Arc<LayoutFile>>>,
+    /// Computed functions that read the collections, run once they exist.
+    deferred: Vec<AfterCollections>,
 }
 
 impl Prepared {
     /// The layouts that wrap the page.
     fn layouts(&self) -> &[Arc<LayoutFile>] {
         self.layouts.as_deref().unwrap_or(&self.source.layouts)
+    }
+
+    /// The page as the collections first hold it: without the values a
+    /// computed function sets once they are built.
+    fn collection_page(&self) -> Page {
+        if self.deferred.is_empty() {
+            return Page::new(&self.data, self.page_number);
+        }
+        let mut data = self.data.clone();
+        for d in &self.deferred {
+            data.shift_remove(d.root());
+        }
+        Page::new(&data, self.page_number)
     }
 
     /// The page as problems name it.
@@ -608,25 +624,37 @@ struct ItemsWithheld {
 }
 
 impl ItemsWithheld {
-    /// Register the items made for `pages`, one each, in order.
+    /// Register the items made for `pages`, one each, in order. A key a
+    /// page computes after the collections is withheld until then.
     fn add(&mut self, items: &[Page], pages: &[Prepared]) {
         for (item, page) in items.iter().zip(pages) {
-            let withheld = &page.source.withheld;
-            if withheld.is_empty() {
-                continue;
+            let mut withheld = page.source.withheld.clone();
+            for d in &page.deferred {
+                let root = d.root().to_string();
+                if !withheld.iter().any(|(k, _)| *k == root) {
+                    withheld.push((root, Withheld::AfterCollections));
+                }
             }
-            let Value::Object(item) = &item.item else {
-                continue;
-            };
-            let Some(Value::Object(data)) = item.get("data") else {
-                continue;
-            };
-            let keys: Arc<[String]> = withheld.iter().map(|(k, _)| k.clone()).collect();
-            traps::withhold(traps::object_id(data), keys);
-            self.held.push(data.clone());
-            for (k, w) in withheld {
-                self.reasons.entry(k.clone()).or_insert_with(|| w.clone());
-            }
+            self.add_item(&item.item, &withheld);
+        }
+    }
+
+    /// Register one item's `data` as lacking `withheld`.
+    fn add_item(&mut self, item: &Value, withheld: &[(String, Withheld)]) {
+        if withheld.is_empty() {
+            return;
+        }
+        let Value::Object(item) = item else {
+            return;
+        };
+        let Some(Value::Object(data)) = item.get("data") else {
+            return;
+        };
+        let keys: Arc<[String]> = withheld.iter().map(|(k, _)| k.clone()).collect();
+        traps::withhold(traps::object_id(data), keys);
+        self.held.push(data.clone());
+        for (k, w) in withheld {
+            self.reasons.entry(k.clone()).or_insert_with(|| w.clone());
         }
     }
 }
@@ -657,6 +685,9 @@ enum Withheld {
     },
     /// A global data file under it failed to load, and was reported.
     Failed,
+    /// A computed function that reads the collections sets it, once they
+    /// are built.
+    AfterCollections,
 }
 
 impl Withheld {
@@ -673,6 +704,9 @@ impl Withheld {
                 brrrty_js::runtime::path_text(at)
             ),
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
+            Withheld::AfterCollections => format!(
+                "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
+            ),
         }
     }
 }
@@ -707,6 +741,8 @@ impl Shared<'_> {
                 )
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
+                // Only a page's own data, never a global key.
+                Withheld::AfterCollections => continue,
             });
         }
         Ok(())
@@ -1569,7 +1605,7 @@ fn load_page_inner(
         let located = place.locate(values, &locator, &mut undefined);
         let drawn = draws.finish();
         drop(unit);
-        let (data, permalink) = located?;
+        let (data, permalink, deferred) = located?;
         place.check_undefined(&undefined)?;
         let layouts = place.computed_layouts(&data)?;
         let output_rel = match permalink {
@@ -1583,6 +1619,7 @@ fn load_page_inner(
             page_number: None,
             drawn,
             layouts,
+            deferred,
         }]));
     };
     let pagination_line = key_line(&text, "pagination");
@@ -1722,7 +1759,7 @@ impl Place<'_, '_> {
         values: Data,
         locator: &Locator<'_>,
         undefined: &mut BTreeSet<String>,
-    ) -> Result<(Data, Permalink), Problem> {
+    ) -> Result<(Data, Permalink, Vec<AfterCollections>), Problem> {
         match self.plan {
             Some(plan) => {
                 let applied = plan.apply(
@@ -1732,11 +1769,11 @@ impl Place<'_, '_> {
                     undefined,
                     locator,
                 )?;
-                Ok((applied.data, applied.permalink))
+                Ok((applied.data, applied.permalink, applied.deferred))
             }
             None => {
                 let found = locator.locate(&values, undefined)?;
-                Ok((with_location(values, &found), found.permalink))
+                Ok((with_location(values, &found), found.permalink, Vec::new()))
             }
         }
     }
@@ -1861,8 +1898,8 @@ impl Place<'_, '_> {
                 // location; computed data runs them again in its order.
                 let data = with_location(data, &found);
                 let mut undefined = BTreeSet::new();
-                let (data, permalink) = match self.plan {
-                    None => (data, found.permalink),
+                let (data, permalink, deferred) = match self.plan {
+                    None => (data, found.permalink, Vec::new()),
                     Some(_) => {
                         let locator = Locator {
                             subdir: (n > 0 && !has_permalink).then_some(n),
@@ -1888,6 +1925,7 @@ impl Place<'_, '_> {
                     page_number: Some(n),
                     drawn,
                     layouts,
+                    deferred,
                 });
                 Ok((page, undefined))
             })
@@ -2291,12 +2329,34 @@ fn missing_data_problem(
             .with_help(js_help(first)),
         );
     }
+    // Every other variant gets its own reason: none borrows another's.
+    let mut failed: Vec<&(String, Withheld)> = Vec::new();
+    let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    for entry in &used {
+        match &entry.1 {
+            Withheld::Failed => failed.push(entry),
+            Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::Js(_) | Withheld::JsValue { .. } => {}
+        }
+    }
+    if failed.is_empty() {
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "this page uses {}, which a computed function sets after the collections are built, for a page that was refused",
+                    names(&refused_late)
+                ),
+            )
+            .following("Fix the problems reported above."),
+        );
+    }
     Some(
         Problem::error(
             codes::DATA_UNSUPPORTED,
             format!(
                 "this page uses {} from {}, which has a data file that failed to load",
-                names(&used),
+                names(&failed),
                 data_dir.display()
             ),
         )
@@ -3366,10 +3426,7 @@ fn build_once(
         template_inputs.push(input_path.clone());
         let (pages, slot) = match t.pages {
             Pages::Ready(p) => {
-                let items: Vec<Page> = p
-                    .iter()
-                    .map(|x| Page::new(&x.data, x.page_number))
-                    .collect();
+                let items: Vec<Page> = p.iter().map(|x| x.collection_page()).collect();
                 lock(&shared.items_withheld).add(&items, &p);
                 slot_items.push(items.iter().map(|x| x.item.clone()).collect());
                 (Some(items), Slot::Ready(p))
@@ -3461,10 +3518,7 @@ fn build_once(
                     None => d.run(&shared, so_far)?,
                 };
                 drop(partial);
-                let items: Vec<Page> = pages
-                    .iter()
-                    .map(|p| Page::new(&p.data, p.page_number))
-                    .collect();
+                let items: Vec<Page> = pages.iter().map(|p| p.collection_page()).collect();
                 lock(&shared.items_withheld).add(&items, &pages);
                 slot_items[i] = items.iter().map(|x| x.item.clone()).collect();
                 made[i] = Some(pages);
@@ -3575,6 +3629,8 @@ fn build_once(
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
     let mut page_item: Vec<Option<usize>> = Vec::new();
+    // The item each page has in the collections.
+    let mut page_items: Vec<Option<Value>> = Vec::new();
     for (i, (slot, made)) in slots.into_iter().zip(made).enumerate() {
         let pages = match slot {
             Slot::Ready(p) => p,
@@ -3589,30 +3645,32 @@ fn build_once(
                 _ => None,
             };
             page_item.push(item);
+            page_items.push(slot_items[i].get(n).cloned());
         }
         prepared.extend(pages);
     }
     // The registered `collections` object makes a read of a name that isn't
     // a tag a trap when the site's config may add collections.
-    let _open = collections_value
-        .as_ref()
-        .filter(|_| {
-            // A config that ran in Node adds its collections where Brrrty
-            // sees them (one it can't run refuses every page).
-            (has_config && opts.config.js_started.is_none())
-                || !poisoned.is_empty()
-                || !broken.is_empty()
-        })
-        .map(|c| OpenGuard::new(brrrty_js::traps::object_id(c)));
+    let open_for = |c: &Arc<IndexMap<String, Value>>| {
+        // A config that ran in Node adds its collections where Brrrty
+        // sees them (one it can't run refuses every page).
+        ((has_config && opts.config.js_started.is_none())
+            || !poisoned.is_empty()
+            || !broken.is_empty())
+        .then(|| OpenGuard::new(brrrty_js::traps::object_id(c)))
+    };
     // With the order unknown, listing the names traps.
-    let _unordered = collections_value
-        .as_ref()
-        .zip(order_unknown.as_ref())
-        .map(|(c, why)| UnorderedGuard::new(brrrty_js::traps::object_id(c), why.clone()));
+    let unordered_for = |c: &Arc<IndexMap<String, Value>>| {
+        order_unknown
+            .as_ref()
+            .map(|why| UnorderedGuard::new(brrrty_js::traps::object_id(c), why.clone()))
+    };
     // A render that reads the collections may show a random page's data.
-    let _watched = collections_value
-        .as_ref()
-        .map(|c| WatchGuard::new(brrrty_js::traps::object_id(c)));
+    let watched_for =
+        |c: &Arc<IndexMap<String, Value>>| WatchGuard::new(brrrty_js::traps::object_id(c));
+    let mut _open = collections_value.as_ref().and_then(&open_for);
+    let mut _unordered = collections_value.as_ref().and_then(&unordered_for);
+    let mut _watched = collections_value.as_ref().map(&watched_for);
     for p in &mut prepared {
         match &collections_value {
             Some(c) => {
@@ -3632,6 +3690,105 @@ fn build_once(
                 p.data.shift_remove("collections");
             }
         }
+    }
+    // Computed functions that read the collections run now, as 11ty's
+    // `resolveRemainingComputedData` does once they are made. A page's data
+    // is final here, and its collection item takes the same data.
+    if prepared.iter().any(|p| !p.deferred.is_empty()) {
+        let mut refused: Vec<bool> = vec![false; prepared.len()];
+        let mut late: Vec<usize> = Vec::new();
+        for (i, p) in prepared.iter_mut().enumerate() {
+            if p.deferred.is_empty() {
+                continue;
+            }
+            let result = if collections_value.is_some() {
+                let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
+                run_deferred(&mut p.data, &p.deferred, &p.source.traps, &p.source.shown)
+            } else {
+                let why = gap
+                    .as_ref()
+                    .map_or("the collections can't be built for this site", |g| {
+                        g.why.as_str()
+                    });
+                let mut problem = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!("a computed function reads `collections`, but {why}"),
+                )
+                .with_path(&p.source.shown);
+                if gap.as_ref().is_some_and(|g| g.follows) {
+                    problem = problem.following("Fix the problems reported above.");
+                }
+                Err(problem)
+            };
+            match result {
+                Ok(()) => late.push(i),
+                Err(e) => {
+                    // Counted as a refused page of its template, as any
+                    // other refusal is.
+                    if let Some(log) = log {
+                        log.refused(&p.source.shown);
+                        log.problem(&p.source.shown, &e);
+                    }
+                    report.problems.push(e);
+                    refused[i] = true;
+                }
+            }
+        }
+        if let Some(old) = &collections_value {
+            let mut swaps: HashMap<usize, Value> = HashMap::new();
+            for &i in &late {
+                if let Some(Value::Object(item)) = &page_items[i] {
+                    swaps.insert(
+                        traps::object_id(item),
+                        collections::with_data(item, &prepared[i].data),
+                    );
+                }
+            }
+            let rebuilt: IndexMap<String, Value> = old
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        collections::swap_items(v, &swaps).unwrap_or_else(|| v.clone()),
+                    )
+                })
+                .collect();
+            let rebuilt = Arc::new(rebuilt);
+            for &i in &late {
+                if let Some(Value::Object(item)) = &page_items[i]
+                    && let Some(new) = swaps.get(&traps::object_id(item))
+                {
+                    {
+                        lock(&shared.items_withheld).add_item(new, &prepared[i].source.withheld);
+                        page_item[i] = match new {
+                            Value::Object(o) => Some(traps::object_id(o)),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+            for p in &mut prepared {
+                // Every other holder of an item (`pagination.items`, data
+                // copied from them) takes the late one too.
+                for v in p.data.values_mut() {
+                    if let Some(new) = collections::swap_items(v, &swaps) {
+                        *v = new;
+                    }
+                }
+                p.data
+                    .insert("collections".to_string(), Value::Object(rebuilt.clone()));
+            }
+            _open = open_for(&rebuilt);
+            _unordered = unordered_for(&rebuilt);
+            _watched = Some(watched_for(&rebuilt));
+        }
+        // A refused page isn't written.
+        let mut keep = refused.iter().map(|r| !r);
+        prepared.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_template.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_item.retain(|_| keep.next().unwrap_or(true));
     }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
@@ -4257,7 +4414,7 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. } | Withheld::Failed => None,
+            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
