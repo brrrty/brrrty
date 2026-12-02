@@ -201,7 +201,9 @@ fn engines_page(config_engines: &str, template: &str) -> String {
     let t = site(&[
         (
             "eleventy.config.js",
-            &format!("module.exports = function (c) {{\n  c.setFrontMatterParsingOptions({{ engines: {{ {config_engines} }} }});\n}};\n"),
+            &format!(
+                "module.exports = function (c) {{\n  c.setFrontMatterParsingOptions({{ engines: {{ {config_engines} }} }});\n}};\n"
+            ),
         ),
         ("src/a.njk", &format!("---\na: 1\n---\n{template}")),
     ]);
@@ -216,9 +218,16 @@ fn the_default_engines_keep_11tys_and_gray_matters_key_order() {
         return;
     }
     let y = "yaml(s, o) { return { e: Object.keys(o.engines).join(\",\") }; }";
-    assert_eq!(engines_page(y, "{{ e }}"), "yaml,json,javascript,jsLegacy,node");
-    let y = "yaml(s, o) { return { e: Object.keys(o.engines).join(\",\") }; }, toml() { return {}; }";
-    assert_eq!(engines_page(y, "{{ e }}"), "yaml,json,javascript,jsLegacy,node,toml");
+    assert_eq!(
+        engines_page(y, "{{ e }}"),
+        "yaml,json,javascript,jsLegacy,node"
+    );
+    let y =
+        "yaml(s, o) { return { e: Object.keys(o.engines).join(\",\") }; }, toml() { return {}; }";
+    assert_eq!(
+        engines_page(y, "{{ e }}"),
+        "yaml,json,javascript,jsLegacy,node,toml"
+    );
 }
 
 #[test]
