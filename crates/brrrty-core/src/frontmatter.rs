@@ -63,6 +63,29 @@ pub fn front_matter_script(source: &str) -> Option<&str> {
     Some(block_to_delimiter(rest).0)
 }
 
+/// The text between the `---` lines of a YAML front matter block at the top of `source`
+/// (plain `---` or `---yaml`), for the config's own YAML parser to read.
+pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let (first, rest) = next_line(source)?;
+    let yaml = is_delimiter(first)
+        || language_opener(first)
+            .is_some_and(|l| l.eq_ignore_ascii_case("yaml") || l.eq_ignore_ascii_case("yml"));
+    if !yaml {
+        return None;
+    }
+    let mut offset = 0;
+    let mut remaining = rest;
+    while let Some((line, after)) = next_line(remaining) {
+        if is_delimiter(line) {
+            return Some(&rest[..offset]);
+        }
+        offset += remaining.len() - after.len();
+        remaining = after;
+    }
+    None
+}
+
 fn is_script_language(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("js") || lang.eq_ignore_ascii_case("javascript")
 }
@@ -130,6 +153,13 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
         if is_delimiter(line) {
+            // The config's own YAML parser already read this file's block.
+            if let Scripts::Table(t, file) = scripts
+                && let Some(done) =
+                    t.get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
+            {
+                return done.clone().map(|data| (data, after));
+            }
             let yaml = &rest[..offset];
             return Ok((parse_yaml(yaml)?, after));
         }

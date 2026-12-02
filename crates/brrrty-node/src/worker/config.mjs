@@ -280,6 +280,8 @@ const customExtensions = new Map();
 // The `addDataExtension` entries by extension (lowercase, no dot): `{ parser, read, encoding }`.
 // The worker parses a global data file of the extension with its entry (see `getDataValue`).
 const dataExtensions = new Map();
+// The config's `setFrontMatterParsingOptions({ engines: { yaml } })` parse function, if any.
+let frontMatterYaml = null;
 let customConfig;
 
 function configRecorder() {
@@ -493,6 +495,22 @@ function configRecorder() {
       const read = !("read" in options) || options.read === true;
       const encoding = options.encoding || options.encoding === null ? options.encoding : "utf8";
       dataExtensions.set(name, { parser: options.parser, read, encoding });
+    }
+  };
+  // `setFrontMatterParsingOptions({ engines: { yaml } })`: page and layout YAML front matter is
+  // parsed by the config's `parse` (gray-matter takes a function or `{ parse }`), in Node. Any
+  // other option stays recorded as unsupported.
+  methods.setFrontMatterParsingOptions = (options) => {
+    const yaml = options?.engines?.yaml;
+    const parse = typeof yaml === "function" ? yaml : yaml?.parse;
+    const others = Object.keys(options || {}).filter((k) => k !== "engines");
+    const engines = Object.keys(options?.engines || {}).filter((k) => k !== "yaml");
+    if (typeof parse === "function") {
+      frontMatterYaml = parse;
+      values.frontMatterYaml = true;
+    }
+    if (others.length || engines.length || (options?.engines && typeof parse !== "function")) {
+      notedAt("setFrontMatterParsingOptions (an option other than engines.yaml.parse)");
     }
   };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.

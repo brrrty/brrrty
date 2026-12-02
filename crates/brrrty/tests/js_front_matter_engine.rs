@@ -65,7 +65,6 @@ fn a_custom_yaml_parse_reads_page_and_layout_front_matter() {
             "src/a.njk",
             "---\n{\"title\":\"a\\|b\",\"layout\":\"l.njk\"}\n---\n<p>{{ title }}</p>\n",
         ),
-        ("src/b.md", "---\ntitle: plain\n---\nx\n"),
     ]);
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));

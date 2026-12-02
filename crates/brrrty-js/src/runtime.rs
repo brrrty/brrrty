@@ -271,6 +271,14 @@ pub trait JsRuntime: Send {
         ))
     }
 
+    /// Parse the YAML front matter `text` of `file` with the config's `engines.yaml.parse`
+    /// (`setFrontMatterParsingOptions`); the result is the page's data.
+    fn front_matter_yaml(&mut self, _text: &str, _file: &Path) -> JsResult<Decoded> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't parse front matter".to_string(),
+        ))
+    }
+
     /// Import the site's 11ty config file (absolute) as 11ty does and call
     /// its export with a recording `eleventyConfig`. The value is
     /// `{ returned, values, functions, unsupported }`.

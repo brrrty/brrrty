@@ -3132,13 +3132,25 @@ fn build_once(
             .map(|rel| input.join(rel));
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
-            let Some(text) = read_if_script_front_matter(&full) else {
-                continue;
-            };
-            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
+            let yaml_engine = opts.config.front_matter_yaml_js;
+            let Some(text) = read_if_script_front_matter(&full, yaml_engine) else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
+            // The config's own YAML parser reads a plain front matter block.
+            if yaml_engine && let Some(block) = crate::frontmatter::front_matter_yaml_block(&text) {
+                let key = full.canonicalize().unwrap_or_else(|_| full.clone());
+                match js.front_matter_yaml(block, &full, &shown) {
+                    Some(r) => {
+                        front_js.insert(key, r);
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
+                continue;
+            };
             // 11ty's own form of the path, built as `page.inputPath` is: the input folder as
             // spelled, then the file below it. Files outside it (a layouts folder elsewhere)
             // are relative to where 11ty runs, `./` first.
@@ -5385,8 +5397,9 @@ fn posthtml_steps(
 }
 
 /// The text of `file` when it opens with `---` and a letter (a front matter language), read
-/// without the cost of reading every file whole.
-fn read_if_script_front_matter(file: &Path) -> Option<String> {
+/// without the cost of reading every file whole. `any_block`: any `---` opener (the config
+/// parses plain YAML blocks too).
+fn read_if_script_front_matter(file: &Path, any_block: bool) -> Option<String> {
     use std::io::Read;
     let mut head = [0u8; 8];
     let mut f = fs::File::open(file).ok()?;
@@ -5394,9 +5407,10 @@ fn read_if_script_front_matter(file: &Path) -> Option<String> {
     let head = &head[..n];
     let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(head);
     if !(head.starts_with(b"---")
-        && head
+        && (head
             .get(3)
             .is_some_and(|c| c.is_ascii_alphabetic() || *c == b' '))
+        || any_block)
     {
         return None;
     }
