@@ -3678,3 +3678,25 @@ fn a_config_time_polyfill_does_not_send_a_frozen_build_back() {
     assert!(out.contains("frozen"), "{out}");
     assert!(!out.contains("sent back"), "{out}");
 }
+
+#[test]
+fn watch_ignores_is_a_set_so_add_does_not_throw() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.watchIgnores.add("src/fonts/**");
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "hi"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/index.html").exists());
+}
