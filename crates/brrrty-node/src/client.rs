@@ -2243,7 +2243,13 @@ impl JsRuntime for Worker {
         }
         if head.get("protos").and_then(Json::as_bool) == Some(true) {
             return JsResult::Refused(Refusal {
-                why: "a JavaScript data file changes one of JavaScript's built-in prototypes (`Array.prototype` and the like), which 11ty's templates use and Brrrty's don't".into(),
+                why: format!(
+                    "{} changes one of JavaScript's built-in prototypes (`Array.prototype` and the like), which 11ty's templates use and Brrrty's don't",
+                    match head.get("protoFile").and_then(Json::as_str) {
+                        Some(f) => format!("the data file {f}"),
+                        None => "a JavaScript data file".to_string(),
+                    }
+                ),
                 impure: true,
             });
         }
