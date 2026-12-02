@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  
+  <title>Blog</title>
+  <subtitle>Notes</subtitle>
+  <link href="https://example.com/feed.xml" rel="self" />
+  <link href="https://example.com/blog/" />
+  <updated>2025-12-30T00:00:00Z</updated>
+  <id>https://example.com/blog/</id>
+  <author>
+    <name>A. Writer</name>
+  </author>
+  <entry>
+    <title>Sel</title>
+    <link href="https://example.com/posts/sel/" />
+    <updated>2025-12-30T00:00:00Z</updated>
+    <id>https://example.com/posts/sel/</id>
+    <content type="html">&lt;link rel=&quot;stylesheet&quot; href=&quot;https://example.com/bundle/pckGv9YvNc.css&quot;&gt;
+&lt;p&gt;Selector above.&lt;/p&gt;
+</content>
+  </entry>
+  <entry>
+    <title>Nj</title>
+    <link href="https://example.com/posts/nj/" />
+    <updated>2025-12-29T00:00:00Z</updated>
+    <id>https://example.com/posts/nj/</id>
+    <content type="html">&lt;script type=&quot;module&quot; src=&quot;https://example.com/bundle/pjPjNiUYok.mjs&quot;&gt;&lt;/script&gt;&lt;p&gt;Nj&lt;/p&gt;
+</content>
+  </entry>
+</feed>
