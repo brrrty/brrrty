@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.78 - 2026-12-02
+
+- A config's own YAML front matter parser now gets the same `opts.engines` as in 11ty: 11ty's default engines (`yaml`, `javascript`, `jsLegacy`, `node`) with the config's merged in, under gray-matter's (`yaml`, `json`, `javascript`), in their key order. `opts.engines.json` is gray-matter's (`stringify` pretty-prints with 2 spaces). Before this, `opts.engines` held only the config's engines, so a parser that read it wrote different page data, with no error. The `javascript`, `jsLegacy` and `node` engines throw a named error if called (#283).
+
 ## 0.1.77 - 2026-12-02
 
 - A config's own YAML front matter parser (`setFrontMatterParsingOptions({ engines: { yaml } })`) is now called as gray-matter calls it: as `engine.parse(str, opts)`, so `this` is the engine object (a function engine is wrapped as `{ parse }`), and `opts` holds gray-matter's defaults (`delimiters`, `language`, `engines`) beside `filePath`. Before this, a parser that read `this` or those options wrote different page data, with no error (#277).
