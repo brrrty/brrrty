@@ -2604,6 +2604,53 @@ fn config_filter_returns_entries_holding_item_data() {
     assert_eq!(a, "Alpha/a/Aa/a/");
 }
 
+/// A plugin installed from npm that builds navigation entries from
+/// `collections.all` (the shape eleventy-navigation has) runs for real.
+#[test]
+fn installed_navigation_plugin_filter_gets_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"function find(nodes, key = "") {
+  const out = [];
+  for (const e of nodes) {
+    const n = e.data && e.data.eleventyNavigation;
+    if (n && ((!key && !n.parent) || n.parent === key)) {
+      out.push(Object.assign({}, n, { pluginType: "eleventy-navigation", url: n.url || e.data.page.url, title: n.title || n.key }));
+    }
+  }
+  return out.sort((a, b) => (a.order || 0) - (b.order || 0)).map((x) => { x.children = find(nodes, x.key); return x; });
+}
+module.exports = { configFunction(c) { c.addFilter("eleventyNavigation", (all) => find(all)); } };
+"#;
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "const nav = require(\"@11ty/eleventy-navigation\");\nmodule.exports = (c) => { c.addPlugin(nav); return { dir: { input: \"src\" } }; };\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy-navigation/package.json",
+                "{\"name\":\"@11ty/eleventy-navigation\",\"version\":\"0.0.0\",\"main\":\"index.js\"}",
+            ),
+            ("node_modules/@11ty/eleventy-navigation/index.js", plugin),
+            ("src/a.md", "---\neleventyNavigation: {key: A}\n---\na\n"),
+            (
+                "src/b.md",
+                "---\neleventyNavigation: {key: B, parent: A}\n---\nb\n",
+            ),
+            (
+                "src/index.njk",
+                "{% for e in collections.all | eleventyNavigation %}{{ e.key }}{% for c in e.children %}>{{ c.key }}{% endfor %}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "A>B");
+}
+
 /// An entry that holds an item's `data` still refuses a template that reads
 /// the item's `collections`, rather than printing a wrong value.
 #[test]
