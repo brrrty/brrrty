@@ -1839,9 +1839,14 @@ let protoQuick = protoQuickRecord();
 let protoFile = null;
 // The config, and the modules it requires, have run: what they added to the
 // prototypes is there in 11ty's templates too, so it's the baseline.
+// Everything the prototype/watch tracking holds is reset here, in one place:
+// the config's own `defineProperty` on a prototype set `definedOnWatched`, and
+// left set it would send a frozen build back on the first page call.
 function rebaselineProtos() {
   startProtos = protosRecord();
   protoQuick = protoQuickRecord();
+  protoFile = null;
+  definedOnWatched = false;
 }
 const hasOwn = Object.prototype.hasOwnProperty;
 
