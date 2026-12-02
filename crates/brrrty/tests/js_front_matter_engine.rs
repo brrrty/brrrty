@@ -176,3 +176,59 @@ fn the_yaml_parse_is_called_as_a_method_with_gray_matters_options() {
         "T|---"
     );
 }
+
+#[test]
+fn the_yaml_engine_sees_11tys_and_gray_matters_default_engines() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.setFrontMatterParsingOptions({ engines: { yaml(s, o) { return { e: Object.keys(o.engines).sort().join(\",\") }; } } });\n};\n",
+        ),
+        ("src/a.njk", "---\na: 1\n---\n{{ e }}"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "javascript,jsLegacy,json,node,yaml"
+    );
+}
+
+fn engines_page(config_engines: &str, template: &str) -> String {
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            &format!(
+                "module.exports = function (c) {{\n  c.setFrontMatterParsingOptions({{ engines: {{ {config_engines} }} }});\n}};\n"
+            ),
+        ),
+        ("src/a.njk", &format!("---\na: 1\n---\n{template}")),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/a/index.html")).unwrap()
+}
+
+#[test]
+fn the_default_engines_keep_11tys_and_gray_matters_key_order() {
+    if !has_node() {
+        return;
+    }
+    let y = "yaml(s, o) { return { e: Object.keys(o.engines).join(\",\") }; }";
+    assert_eq!(
+        engines_page(y, "{{ e }}"),
+        "yaml,json,javascript,jsLegacy,node"
+    );
+}
+
+#[test]
+fn the_json_engine_stringifies_like_gray_matter() {
+    if !has_node() {
+        return;
+    }
+    let y = "yaml(s, o) { return { j: o.engines.json.stringify({ a: 1 }) }; }";
+    assert_eq!(engines_page(y, "{{ j | safe }}"), "{\n  \"a\": 1\n}");
+}

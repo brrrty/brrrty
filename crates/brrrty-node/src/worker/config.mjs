@@ -514,7 +514,30 @@ function configRecorder() {
       opts.delimiters = [].concat(opts.delims || opts.delimiters || "---");
       if (opts.delimiters.length === 1) opts.delimiters.push(opts.delimiters[0]);
       opts.language = String(opts.language || opts.lang || "yaml").toLowerCase();
-      opts.engines = { ...opts.parsers, ...opts.engines };
+      // Two layers, as upstream. 11ty's defaults `{ yaml, javascript, jsLegacy, node }` take the
+      // config's engines in place (`DeepCopy`); gray-matter's `defaults()` then assigns
+      // `{ yaml, json, javascript }`, `opts.parsers` and that object, in that order.
+      const unsupportedEngine = (name) => () => {
+        throw new Error(`Brrrty does not run the front matter \`${name}\` engine`);
+      };
+      const elevenDefaults = {
+        yaml: frontMatterYaml,
+        javascript: { parse: unsupportedEngine("javascript") },
+        jsLegacy: { parse: unsupportedEngine("jsLegacy") },
+        node: { parse: unsupportedEngine("node") },
+      };
+      const grayMatterDefaults = {
+        yaml: frontMatterYaml,
+        json: {
+          parse: JSON.parse.bind(JSON),
+          stringify(obj, o) {
+            o = Object.assign({ replacer: null, space: 2 }, o);
+            return JSON.stringify(obj, o.replacer, o.space);
+          },
+        },
+        javascript: { parse: unsupportedEngine("javascript") },
+      };
+      opts.engines = Object.assign({}, grayMatterDefaults, opts.parsers, Object.assign(elevenDefaults, options.engines));
       frontMatterOptions = opts;
       values.frontMatterYaml = true;
     }
