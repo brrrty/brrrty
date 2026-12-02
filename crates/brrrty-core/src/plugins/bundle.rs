@@ -509,8 +509,8 @@ impl Bundles {
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
-    /// goes in, hoisting included, and the post keeps it (nothing is forgotten or written). A placeholder
-    /// for a bundle's file (`getBundleFileUrl`) is `Err`: the entry can't write it.
+    /// goes in, hoisting included, and the post keeps it (nothing is forgotten). A placeholder
+    /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
     pub fn resolve_entry(&self, url: &str, html: String) -> Result<String, String> {
         self.replace_entry(url, html, false)
     }
@@ -521,12 +521,6 @@ impl Bundles {
     }
 
     fn replace_entry(&self, url: &str, html: String, last: bool) -> Result<String, String> {
-        if placeholders(&html)
-            .iter()
-            .any(|(file, kind, _)| *file && self.spec(kind).is_some_and(|s| !s.delayed || last))
-        {
-            return Err("has a `getBundleFileUrl` call, which writes a bundle file, and Brrrty doesn't swap that into a feed's entry yet".to_string());
-        }
         self.replace(url, html, last, true)
     }
 
