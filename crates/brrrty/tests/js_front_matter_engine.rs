@@ -1,0 +1,90 @@
+//! `setFrontMatterParsingOptions({ engines: { yaml } })` in the JS config: a page's YAML front
+//! matter is parsed by the config's function, in Node.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let rhai = "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n";
+    let mut all = vec![("brrrty.config.rhai", rhai)];
+    all.extend_from_slice(files);
+    for (rel, body) in all {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+fn build(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env_remove("SOURCE_DATE_EPOCH")
+        .output()
+        .expect("run brrrty")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+const CONFIG: &str = r#"module.exports = function (c) {
+  c.setFrontMatterParsingOptions({ engines: { yaml: { parse: (s) => JSON.parse(s.replace(/\\\|/g, "|")) } } });
+};
+"#;
+
+#[test]
+fn a_custom_yaml_parse_reads_page_and_layout_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", CONFIG),
+        (
+            "src/_includes/l.njk",
+            "---\n{\"tag\":\"L\\|x\"}\n---\n[{{ tag }}]{{ content | safe }}",
+        ),
+        (
+            "src/a.njk",
+            "---\n{\"title\":\"a\\|b\",\"layout\":\"l.njk\"}\n---\n<p>{{ title }}</p>\n",
+        ),
+        ("src/b.md", "---\ntitle: plain\n---\nx\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "[L|x]<p>a|b</p>\n"
+    );
+}
+
+#[test]
+fn a_throwing_yaml_parse_names_the_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", CONFIG),
+        ("src/a.njk", "---\ntitle: not json\n---\nx\n"),
+    ]);
+    let o = build(t.path());
+    assert!(!o.status.success());
+    assert!(text(&o).contains("a.njk"), "{}", text(&o));
+}
