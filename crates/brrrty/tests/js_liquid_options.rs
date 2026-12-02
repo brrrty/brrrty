@@ -17,7 +17,10 @@ fn has_node() -> bool {
 fn site(config: &str, page: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let files = [
-        ("brrrty.config.rhai", "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n"),
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
         ("eleventy.config.js", config),
         ("src/_includes/part.liquid", "[part]"),
         ("src/a.liquid", page),
@@ -41,7 +44,11 @@ fn build(dir: &Path) -> Output {
 }
 
 fn text(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 #[test]
@@ -55,7 +62,10 @@ fn default_dynamic_partials_builds_with_an_unquoted_include() {
     );
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(), "[part]\n");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "[part]\n"
+    );
 }
 
 #[test]
@@ -70,7 +80,10 @@ fn an_unsupported_liquid_option_is_refused_by_name() {
     let o = build(t.path());
     assert!(!o.status.success());
     let out = text(&o);
-    assert!(out.contains("setLiquidOptions (option `trimTagLeft`)"), "{out}");
+    assert!(
+        out.contains("setLiquidOptions (option `trimTagLeft`)"),
+        "{out}"
+    );
     assert!(!out.contains("`dynamicPartials`"), "{out}");
 }
 
@@ -85,5 +98,9 @@ fn dynamic_partials_false_is_refused() {
     );
     let o = build(t.path());
     assert!(!o.status.success());
-    assert!(text(&o).contains("setLiquidOptions (option `dynamicPartials`)"), "{}", text(&o));
+    assert!(
+        text(&o).contains("setLiquidOptions (option `dynamicPartials`)"),
+        "{}",
+        text(&o)
+    );
 }
