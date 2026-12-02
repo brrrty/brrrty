@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.72 - 2026-12-01
+
+- A `{% getBundleFileUrl %}` in a post's content now works in its feed entry the way it does in 11ty: the entry writes a bundle file with the code the post has collected so far and links it by its absolute URL. If the post's layout adds more code to that bundle later, the page gets its own file, as in 11ty. Before this, the whole feed was refused with `feed-unsupported`. Not covered yet: bundles added with `bundleHtmlContentFromSelector` (#262) (#258).
+
 ## 0.1.71 - 2026-12-01
 
 - A `{% getBundle %}` placeholder in a post's content now gets the post's collected code in its feed entry, the way 11ty's `renderTransforms` does. Plain bundles go in before the posthtml pass, and bundles with a selector go in last. Before this, the element was left empty in the entry with no error. As in 11ty, the entry's swap hoists code that two of the post's buckets share into the default bucket before the post's layout renders, so the post's own page matches too. A `getBundleFileUrl` placeholder in an entry is refused with `feed-unsupported` for now (#258) (#255).
