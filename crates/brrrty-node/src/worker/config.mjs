@@ -621,6 +621,7 @@ function configRecorder() {
     get layouts() { return layoutsDir(); },
     get output() { return norm(dirValue("output") ?? "_site"); },
   };
+  const watchIgnores = new Set();
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
   const proxy = new Proxy(target, {
     get(t, key) {
@@ -628,6 +629,8 @@ function configRecorder() {
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
       if (key === "ignores") return ignores;
       if (key === "htmlTransformer") return htmlTransformer;
+      // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
+      if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
       return (...rest) => {
         notedAt(key);
