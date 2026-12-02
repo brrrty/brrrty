@@ -394,13 +394,28 @@ fn string_of(v: &Value, what: &str) -> Result<String, String> {
 /// What a feed's entry goes through besides the `<base>` step (`renderTransforms`): the site's
 /// own transforms. `(html, the entry's page, the feed's base)`.
 pub(crate) type EntryTransforms<'a> =
-    dyn Fn(&str, &Value, &str) -> Result<String, String> + Send + Sync + 'a;
+    dyn Fn(&str, &Value, &str) -> Result<String, FeedError> + Send + Sync + 'a;
+
+/// Why a feed can't be built.
+#[derive(Debug)]
+pub(crate) enum FeedError {
+    /// 11ty stops the build too: the feed's options or the data it reads are wrong.
+    Failed(String),
+    /// 11ty builds the feed; Brrrty can't match it yet. `input_path` is the entry's post.
+    Unsupported { input_path: String, why: String },
+}
+
+impl From<String> for FeedError {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
 
 pub(crate) fn render(
     t: &FeedTemplate,
     data: &IndexMap<String, Value>,
     transforms: Option<&EntryTransforms<'_>>,
-) -> Result<Rendered, String> {
+) -> Result<Rendered, FeedError> {
     traps::clear();
     let result = render_inner(t, data, transforms);
     let hits = traps::take();
@@ -414,7 +429,7 @@ fn render_inner(
     t: &FeedTemplate,
     data: &IndexMap<String, Value>,
     transforms: Option<&EntryTransforms<'_>>,
-) -> Result<Rendered, String> {
+) -> Result<Rendered, FeedError> {
     let mut scope = Scope {
         data,
         undefined: BTreeSet::new(),
@@ -431,7 +446,8 @@ fn render_inner(
             return Err(format!(
                 "the feed's `metadata.base` is {}; it must be a full URL, like \"https://example.com/\" (11ty stops the build on this feed)",
                 crate::data::json_text(other)
-            ));
+            )
+            .into());
         }
     };
     let page_url = match member(&page, "url") {
@@ -467,7 +483,7 @@ fn render_inner(
             page_url.as_deref(),
         )
     };
-    let content = |post: &Value| -> Result<String, String> {
+    let content = |post: &Value| -> Result<String, FeedError> {
         let html = match member(post, "content") {
             Value::String(s) => s.to_string(),
             v if !v.js_truthy() => String::new(),
@@ -486,12 +502,12 @@ fn render_inner(
             Value::String(s) => Some(s.to_string()),
             _ => None,
         };
-        super::render_transforms(
+        Ok(super::render_transforms(
             &html,
             &member(&post_page, "outputPath"),
             url.as_deref(),
             &base,
-        )
+        )?)
     };
     let stylesheet = t
         .stylesheet

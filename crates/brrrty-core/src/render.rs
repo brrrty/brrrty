@@ -15,6 +15,7 @@ use indexmap::IndexMap;
 
 use crate::layout::{Kind, LayoutFile};
 use crate::options::TemplateEngines;
+use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, codes};
 use crate::templates::{Compiled, Lang, Langs, TplError, has_tags};
 use brrrty_nunjucks::ChunkMode;
@@ -437,10 +438,16 @@ impl Pipeline<'_> {
             Ok(text)
         };
         if let Some(feed) = job.feed {
-            let r = crate::plugins::rss::feed::render(feed, job.data, self.entry_transforms).map_err(|why| {
-                Problem::error(codes::FEED_FAILED, format!("this feed can't be built: {why}"))
+            let r = crate::plugins::rss::feed::render(feed, job.data, self.entry_transforms).map_err(|e| match e {
+                FeedError::Failed(why) => Problem::error(codes::FEED_FAILED, format!("this feed can't be built: {why}"))
                     .with_path(job.shown)
-                    .with_help("11ty stops the whole build here. Fix the feed's options in brrrty.config.rhai, or the data it reads.")
+                    .with_help("11ty stops the whole build here. Fix the feed's options in brrrty.config.rhai, or the data it reads."),
+                FeedError::Unsupported { input_path, why } => Problem::error(
+                    codes::FEED_UNSUPPORTED,
+                    format!("this feed can't be built the way 11ty builds it: the entry for {input_path} {why}"),
+                )
+                .with_path(job.shown)
+                .with_help("11ty builds this feed; Brrrty can't match it yet. Nothing in the feed's options changes that."),
             })?;
             return Ok(Output {
                 html: r.text,

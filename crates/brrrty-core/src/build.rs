@@ -31,6 +31,7 @@ use crate::page::{file_path_stem, file_slug, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{Located, Locator, Permalink};
+use crate::plugins::rss::feed::FeedError;
 use crate::plugins::rss::{FeedOptions, FeedTemplate};
 use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
@@ -3712,7 +3713,7 @@ fn build_once(
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).
-    let entry_fn = |html: &str, page: &Value, base: &str| -> Result<String, String> {
+    let entry_fn = |html: &str, page: &Value, base: &str| -> Result<String, FeedError> {
         let out = match page.get("outputPath") {
             Value::String(s) => s.to_string(),
             v if !v.js_truthy() => String::new(),
@@ -3730,21 +3731,35 @@ fn build_once(
             .flatten();
         run_transforms(
             &opts.config,
-            None,
+            bundles.as_deref(),
             map,
             html.to_string(),
             page,
             &extension,
             Some((base, url.as_deref())),
         )
-        .map_err(|f| f.message)
+        .map_err(|f| {
+            if f.code == codes::FEED_UNSUPPORTED {
+                let input_path = match page.get("inputPath") {
+                    Value::String(s) => s.to_string(),
+                    _ => "(unknown input file)".to_string(),
+                };
+                FeedError::Unsupported {
+                    input_path,
+                    why: f.message,
+                }
+            } else {
+                FeedError::Failed(f.message)
+            }
+        })
     };
     let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
         (!opts.config.js_transforms.is_empty()
             || opts.config.js_posthtml.is_some()
             || opts.config.id_attribute
-            || opts.config.input_path_to_url)
-            .then_some(&entry_fn);
+            || opts.config.input_path_to_url
+            || bundles.is_some())
+        .then_some(&entry_fn);
     let pipeline = Pipeline {
         langs: &langs,
         markdown,
@@ -4985,6 +5000,10 @@ pub(crate) fn run_transforms(
         Value::String(u) => u.to_string(),
         _ => String::new(),
     };
+    // A feed's entry (`base` is set) has no bundle of its own: it gets the bundles' HTML steps
+    // (pruning, `eleventy:keep`, `eleventy:ignore`), but collects nothing, resolves no
+    // placeholder and refuses an element 11ty would move into a bundle.
+    let entry = base.is_some();
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
@@ -5005,7 +5024,7 @@ pub(crate) fn run_transforms(
         html = run_js(t, &html)?;
     }
     let is_html = extension == "html";
-    if let Some(b) = bundles {
+    if let Some(b) = bundles.filter(|_| !entry) {
         html = b
             .resolve(&page_string("url"), html)
             .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
@@ -5027,6 +5046,7 @@ pub(crate) fn run_transforms(
     .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     let split_urls = steps.contains(&PosthtmlStep::Urls);
     for step in steps {
+        let mut refused = false;
         let pass: Result<String, String> = match step {
             PosthtmlStep::Node(picked) => match &config.js_posthtml {
                 Some(js) => (js.run)(&html, page, &picked).map_err(|why| {
@@ -5045,7 +5065,13 @@ pub(crate) fn run_transforms(
                     if let Some(b) = bundles.filter(|_| plugins) {
                         crate::plugins::bundle::prune_tree(&mut tree);
                         if is_html {
-                            b.pluck_tree(&page_string("url"), &mut tree);
+                            let mode = if entry {
+                                crate::plugins::bundle::Pluck::Refuse
+                            } else {
+                                crate::plugins::bundle::Pluck::Collect
+                            };
+                            b.pluck_tree(&page_string("url"), &mut tree, mode)
+                                .inspect_err(|_| refused = true)?;
                         }
                     }
                     if plugins && config.id_attribute {
@@ -5063,7 +5089,14 @@ pub(crate) fn run_transforms(
             }
             PosthtmlStep::Native | PosthtmlStep::Urls => continue,
         };
-        html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        html = pass.map_err(|why| {
+            let code = if refused {
+                codes::FEED_UNSUPPORTED
+            } else {
+                codes::PLUGIN_FAILED
+            };
+            TransformFail::new(code, why)
+        })?;
     }
     // The HTML `<base>` plugin's URL callback runs last (priority -2), for a feed's entry.
     if let Some((base, page_url)) = base.filter(|_| is_html) {
@@ -5099,7 +5132,7 @@ pub(crate) fn run_transforms(
         html = run_js(t, &html)?;
     }
     // The bundles' last stage: the code of a bundle with a selector goes in.
-    if let Some(b) = bundles {
+    if let Some(b) = bundles.filter(|_| !entry) {
         html = b
             .finish(&page_string("url"), html)
             .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;

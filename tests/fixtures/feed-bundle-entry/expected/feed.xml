@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  
+  <title>Blog</title>
+  <subtitle>Notes</subtitle>
+  <link href="https://example.com/feed.xml" rel="self" />
+  <link href="https://example.com/blog/" />
+  <updated>2026-01-01T00:00:00Z</updated>
+  <id>https://example.com/blog/</id>
+  <author>
+    <name>A. Writer</name>
+  </author>
+  <entry>
+    <title>Three</title>
+    <link href="https://example.com/posts/three/" />
+    <updated>2026-01-01T00:00:00Z</updated>
+    <id>https://example.com/posts/three/</id>
+    <content type="html">&lt;p&gt;Plain post.&lt;/p&gt;
+</content>
+  </entry>
+  <entry>
+    <title>Two</title>
+    <link href="https://example.com/posts/two/" />
+    <updated>2025-12-31T00:00:00Z</updated>
+    <id>https://example.com/posts/two/</id>
+    <content type="html">
+
+
+&lt;script&gt;&lt;/script&gt;
+&lt;p&gt;Empty elements above.&lt;/p&gt;
+</content>
+  </entry>
+  <entry>
+    <title>One</title>
+    <link href="https://example.com/posts/one/" />
+    <updated>2025-12-30T00:00:00Z</updated>
+    <id>https://example.com/posts/one/</id>
+    <content type="html">&lt;style&gt;p { color: blue }&lt;/style&gt;
+&lt;p&gt;Ignored style above.&lt;/p&gt;
+</content>
+  </entry>
+</feed>
