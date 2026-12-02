@@ -17,9 +17,10 @@ use serde_json::Value as Json;
 use crate::collections::{self, Entry, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
-    BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession, JsTemplateLoad, Local,
-    OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem, is_js, js_help,
-    js_object, key_line, load_global, merge, page_data, reserved_keys, reserved_problem,
+    AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
+    JsTemplateLoad, Local, OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem,
+    is_js, js_help, js_object, key_line, load_global, merge, page_data, reserved_keys,
+    reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter, split_front_matter_js};
@@ -159,6 +160,8 @@ struct Prepared {
     /// The layouts computed data chose, when they differ from the
     /// template's own.
     layouts: Option<Vec<Arc<LayoutFile>>>,
+    /// Computed functions that read the collections, run once they exist.
+    deferred: Vec<AfterCollections>,
 }
 
 impl Prepared {
@@ -1569,7 +1572,7 @@ fn load_page_inner(
         let located = place.locate(values, &locator, &mut undefined);
         let drawn = draws.finish();
         drop(unit);
-        let (data, permalink) = located?;
+        let (data, permalink, deferred) = located?;
         place.check_undefined(&undefined)?;
         let layouts = place.computed_layouts(&data)?;
         let output_rel = match permalink {
@@ -1583,6 +1586,7 @@ fn load_page_inner(
             page_number: None,
             drawn,
             layouts,
+            deferred,
         }]));
     };
     let pagination_line = key_line(&text, "pagination");
@@ -1722,7 +1726,7 @@ impl Place<'_, '_> {
         values: Data,
         locator: &Locator<'_>,
         undefined: &mut BTreeSet<String>,
-    ) -> Result<(Data, Permalink), Problem> {
+    ) -> Result<(Data, Permalink, Vec<AfterCollections>), Problem> {
         match self.plan {
             Some(plan) => {
                 let applied = plan.apply(
@@ -1732,11 +1736,11 @@ impl Place<'_, '_> {
                     undefined,
                     locator,
                 )?;
-                Ok((applied.data, applied.permalink))
+                Ok((applied.data, applied.permalink, applied.deferred))
             }
             None => {
                 let found = locator.locate(&values, undefined)?;
-                Ok((with_location(values, &found), found.permalink))
+                Ok((with_location(values, &found), found.permalink, Vec::new()))
             }
         }
     }
@@ -1861,8 +1865,8 @@ impl Place<'_, '_> {
                 // location; computed data runs them again in its order.
                 let data = with_location(data, &found);
                 let mut undefined = BTreeSet::new();
-                let (data, permalink) = match self.plan {
-                    None => (data, found.permalink),
+                let (data, permalink, deferred) = match self.plan {
+                    None => (data, found.permalink, Vec::new()),
                     Some(_) => {
                         let locator = Locator {
                             subdir: (n > 0 && !has_permalink).then_some(n),
@@ -1888,6 +1892,7 @@ impl Place<'_, '_> {
                     page_number: Some(n),
                     drawn,
                     layouts,
+                    deferred,
                 });
                 Ok((page, undefined))
             })
@@ -3631,6 +3636,27 @@ fn build_once(
             None => {
                 p.data.shift_remove("collections");
             }
+        }
+    }
+    // Computed functions that read the collections run now, as 11ty's
+    // `resolveRemainingComputedData` does once they are made.
+    for p in &mut prepared {
+        if p.deferred.is_empty() {
+            continue;
+        }
+        let result = if collections_value.is_some() {
+            let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
+            run_deferred(&mut p.data, &p.deferred, &p.source.traps, &p.source.shown)
+        } else {
+            Err(Problem::error(
+                codes::DATA_UNSUPPORTED,
+                "a computed function reads `collections`, which can't be built for this site",
+            )
+            .with_path(&p.source.shown))
+        };
+        if let Err(e) = result {
+            report.problems.push(e);
+            return finish(report, strict, start);
         }
     }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is

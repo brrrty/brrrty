@@ -791,13 +791,14 @@ impl Worker {
         data: &Value,
         traps: &[(String, String)],
         defaults: &[String],
+        guard: bool,
     ) -> Result<(PageId, Request<'static>), String> {
         self.next_page += 1;
         let page = self.next_page;
         let mut added = Added::default();
         let mut text = String::with_capacity(1024);
         let _ = write!(text, "{{\"op\":\"pageOpen\",\"page\":{page},\"data\":");
-        self.table.page_data(data, false, &mut text, &mut added)?;
+        self.table.page_data(data, guard, &mut text, &mut added)?;
         text.push_str(",\"traps\":");
         pairs(&mut text, traps);
         text.push_str(",\"defaults\":");
@@ -1326,7 +1327,7 @@ impl Worker {
                 defaults,
                 f,
             } => {
-                let (page, open) = self.open_request(data, traps, defaults)?;
+                let (page, open) = self.open_request(data, traps, defaults, false)?;
                 (
                     vec![open, call_request(page, f, None), close_request(page)],
                     Shape::Once,
@@ -1341,7 +1342,9 @@ impl Worker {
                 functions,
                 keys,
             } => {
-                let (page, open) = self.open_request(data, traps, defaults)?;
+                // A computed function that reads the collections is run on
+                // data that holds them, as a render is.
+                let (page, open) = self.open_request(data, traps, defaults, true)?;
                 let mut reqs = vec![open];
                 reqs.extend(functions.iter().map(|f| vars_request(page, *f, keys)));
                 (
@@ -2069,7 +2072,7 @@ impl JsRuntime for Worker {
         traps: &[(String, String)],
         defaults: &[String],
     ) -> JsResult<PageId> {
-        let (page, open) = match self.open_request(data, traps, defaults) {
+        let (page, open) = match self.open_request(data, traps, defaults, false) {
             Ok(r) => r,
             Err(why) => return JsResult::Refused(Refusal::new(why)),
         };
