@@ -509,7 +509,7 @@ impl Bundles {
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
-    /// goes in, and the post keeps it (nothing is forgotten, hoisted or written). A placeholder
+    /// goes in, hoisting included, and the post keeps it (nothing is forgotten or written). A placeholder
     /// for a bundle's file (`getBundleFileUrl`) is `Err`: the entry can't write it.
     pub fn resolve_entry(&self, url: &str, html: String) -> Result<String, String> {
         self.replace_entry(url, html, false)
@@ -596,7 +596,8 @@ impl Bundles {
         }
     }
 
-    /// `entry`: a feed's entry reads what the page collected and changes nothing.
+    /// `entry`: a feed's entry works on the code the post has collected, as 11ty's does (its
+    /// hoist sticks), but the post still needs that code, so nothing is forgotten.
     fn replace(&self, url: &str, html: String, last: bool, entry: bool) -> Result<String, String> {
         let mut pages = self.pages.lock().unwrap();
         // What the page collected stays until the last stage when a bundle has a selector.
@@ -607,13 +608,7 @@ impl Bundles {
             }
             return Ok(html);
         }
-        let mut copy;
-        let entries = if entry {
-            copy = pages.get(url).cloned().unwrap_or_default();
-            &mut copy
-        } else {
-            pages.entry(url.to_string()).or_default()
-        };
+        let entries = pages.entry(url.to_string()).or_default();
         hoist(&self.specs, entries, &html);
         let mut out = String::with_capacity(html.len());
         let mut rest = html.as_str();
