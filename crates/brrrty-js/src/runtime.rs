@@ -273,7 +273,12 @@ pub trait JsRuntime: Send {
 
     /// Parse the YAML front matter `text` of `file` with the config's `engines.yaml.parse`
     /// (`setFrontMatterParsingOptions`); the result is the page's data.
-    fn front_matter_yaml(&mut self, _text: &str, _file: &Path) -> JsResult<Decoded> {
+    fn front_matter_yaml(
+        &mut self,
+        _text: &str,
+        _file: &Path,
+        _input_path: &str,
+    ) -> JsResult<Decoded> {
         JsResult::Refused(Refusal::new(
             "this runtime can't parse front matter".to_string(),
         ))

@@ -3137,20 +3137,6 @@ fn build_once(
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
-            // The config's own YAML parser reads a plain front matter block.
-            if yaml_engine && let Some(block) = crate::frontmatter::front_matter_yaml_block(&text) {
-                let key = full.canonicalize().unwrap_or_else(|_| full.clone());
-                match js.front_matter_yaml(block, &full, &shown) {
-                    Some(r) => {
-                        front_js.insert(key, r);
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
-                continue;
-            };
             // 11ty's own form of the path, built as `page.inputPath` is: the input folder as
             // spelled, then the file below it. Files outside it (a layouts folder elsewhere)
             // are relative to where 11ty runs, `./` first.
@@ -3164,6 +3150,20 @@ fn build_once(
                         format!("./{s}")
                     }
                 }
+            };
+            // The config's own YAML parser reads a plain front matter block.
+            if yaml_engine && let Some(block) = crate::frontmatter::front_matter_yaml_block(&text) {
+                let key = full.canonicalize().unwrap_or_else(|_| full.clone());
+                match js.front_matter_yaml(block, &full, &shown, &input_path) {
+                    Some(r) => {
+                        front_js.insert(key, r);
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
+                continue;
             };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
             match js.front_matter(code, &full, &shown, &input_path) {

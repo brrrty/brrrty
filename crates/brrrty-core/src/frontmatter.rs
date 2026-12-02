@@ -64,7 +64,9 @@ pub fn front_matter_script(source: &str) -> Option<&str> {
 }
 
 /// The text between the `---` lines of a YAML front matter block at the top of `source`
-/// (plain `---` or `---yaml`), for the config's own YAML parser to read.
+/// (plain `---` or `---yaml`), for the config's own YAML parser to read. The text is what
+/// gray-matter calls `file.matter`: it starts with the newline that ends the opener line and
+/// stops before the newline of the closing `---`; a block with no lines is empty.
 pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
@@ -74,11 +76,19 @@ pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
     if !yaml {
         return None;
     }
+    // The opener line's own terminator (`\n` or `\r\n`) belongs to the text.
+    let start = source.len() - rest.len();
+    let lead = source[..start].len() - source[..start].trim_end_matches(['\n', '\r']).len();
+    let begin = start - lead;
     let mut offset = 0;
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
         if is_delimiter(line) {
-            return Some(&rest[..offset]);
+            if offset == 0 {
+                return Some("");
+            }
+            // Up to, not including, the `\n` that precedes the closing line.
+            return Some(&source[begin..start + offset - 1]);
         }
         offset += remaining.len() - after.len();
         remaining = after;
