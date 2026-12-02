@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.73 - 2026-12-01
+
+- A `{% getBundleFileUrl %}` in a post's content, for a bundle added with `bundleHtmlContentFromSelector`, now gets the bundle file's absolute URL in the post's feed entry, as in 11ty. Before this, the entry got Brrrty's internal placeholder resolved as a relative URL, with no error (#262).
+
 ## 0.1.72 - 2026-12-01
 
 - A `{% getBundleFileUrl %}` in a post's content now works in its feed entry the way it does in 11ty: the entry writes a bundle file with the code the post has collected so far and links it by its absolute URL. If the post's layout adds more code to that bundle later, the page gets its own file, as in 11ty. Before this, the whole feed was refused with `feed-unsupported`. Not covered yet: bundles added with `bundleHtmlContentFromSelector` (#262) (#258).
