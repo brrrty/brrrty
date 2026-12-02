@@ -513,6 +513,15 @@ function configRecorder() {
       notedAt("setFrontMatterParsingOptions (an option other than engines.yaml.parse)");
     }
   };
+  // `setLiquidOptions`: Brrrty's Liquid already runs with 11ty's defaults (dynamicPartials and
+  // strictFilters on), so those two set to `true` change nothing. Any other option, or either
+  // set otherwise, stays recorded as unsupported, naming the option.
+  methods.setLiquidOptions = (options) => {
+    for (const [k, v] of Object.entries(options || {})) {
+      if ((k === "dynamicPartials" || k === "strictFilters") && v === true) continue;
+      notedAt(`setLiquidOptions (option \`${k}\`)`);
+    }
+  };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.
   // `false` (or anything else) would change the merge, so it stays recorded as unsupported.
   methods.setDataDeepMerge = (v) => {
