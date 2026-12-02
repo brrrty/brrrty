@@ -413,6 +413,14 @@ const TIMED: &str = r#"timed() { s=$(date +%s%N); "$@"; rc=$?; e=$(date +%s%N); 
 const ELEVENTY: &str =
     r#"B=node_modules/@11ty/eleventy/cmd.cjs; [ -f "$B" ] || B=node_modules/@11ty/eleventy/cmd.js"#;
 
+/// The flags the site's own build script passes to 11ty that decide what it
+/// builds (`--config`, `--input`), as shell words with a leading space, for
+/// the reference run. `--output` stays the harness's.
+fn reference_flags(root: &Path) -> String {
+    let _ = root;
+    String::new()
+}
+
 fn build_ms(log: &Path) -> Vec<u64> {
     fs::read_to_string(log)
         .unwrap_or_default()
@@ -1586,6 +1594,22 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_flags_come_from_the_build_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(reference_flags(root), "");
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"build":"eleventy --config sub/eleventy.config.js --input=sub dir"},"devDependencies":{"@11ty/eleventy":"^3.0.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reference_flags(root),
+            " --config='sub/eleventy.config.js' --input='sub'"
+        );
+    }
 
     #[test]
     fn slugs_and_docker_names() {
