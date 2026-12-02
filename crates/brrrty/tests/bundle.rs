@@ -562,10 +562,14 @@ fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
     ]);
     let o = run(t.path(), "build");
     // 11ty plucks the element out of the entry; Brrrty must not write it silently.
+    let all = text(&o);
     assert!(
-        !o.status.success() && text(&o).contains("bundleHtmlContentFromSelector"),
-        "{}",
-        text(&o)
+        !o.status.success() && all.contains("bundleHtmlContentFromSelector"),
+        "{all}"
     );
+    // The refusal names the post, and is not the feed-options help (11ty builds this feed).
+    assert!(all.contains("p.md"), "{all}");
+    assert!(all.contains("feed-unsupported"), "{all}");
+    assert!(!all.contains("Fix the feed's options"), "{all}");
     assert!(!t.path().join("_site/feed.xml").exists());
 }

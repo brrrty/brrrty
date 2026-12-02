@@ -190,6 +190,42 @@ fn attr<'a>(e: &'a Element, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// What the html-bundle-plucker does to an element a bundle's selector matches.
+enum PluckOf {
+    /// `eleventy:ignore`: stays, minus the attribute, its content not looked at.
+    Ignored,
+    /// Text only, with no `getBundle` placeholder: its text moves into the bundle and it goes.
+    Moves,
+    /// Anything else (no content, an element inside, a placeholder): stays.
+    Stays,
+}
+
+/// The one rule for whether a matched element is plucked, shared by both [`Pluck`] modes.
+fn pluck_of(e: &Element) -> PluckOf {
+    if attr(e, "eleventy:ignore").is_some() {
+        PluckOf::Ignored
+    } else if !e.content.is_empty()
+        && e.content.iter().all(|c| matches!(c, Node::Text(_)))
+        && !e
+            .content
+            .iter()
+            .any(|c| matches!(c, Node::Text(t) if t.contains(OPEN)))
+    {
+        PluckOf::Moves
+    } else {
+        PluckOf::Stays
+    }
+}
+
+/// What [`Bundles::pluck_tree`] does with an element that moves into a bundle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pluck {
+    /// A page: its text goes into the bundle and the element is removed.
+    Collect,
+    /// A feed's entry, which has no bundle of its own to fill: Brrrty doesn't match 11ty here.
+    Refuse,
+}
+
 fn prune_nodes(nodes: &mut Vec<Node>) {
     nodes.retain_mut(|n| {
         let Node::Element(e) = n else { return true };
@@ -481,38 +517,13 @@ impl Bundles {
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
     /// 11ty's html-bundle-plucker posthtml plugin does: an element with `eleventy:ignore` stays
     /// (minus the attribute), so does one holding a `getBundle` placeholder or no content.
-    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>) {
+    /// With [`Pluck::Refuse`], an element that would be moved is left in the tree and the
+    /// call is `Err`: nothing is collected.
+    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>, mode: Pluck) -> Result<(), String> {
         for spec in self.specs.iter().filter(|s| s.delayed) {
-            self.pluck_nodes(url, spec, tree);
+            self.pluck_nodes(url, spec, tree, mode)?;
         }
-    }
-
-    /// Whether [`pluck_tree`](Self::pluck_tree) would remove an element from `tree`, without
-    /// collecting anything.
-    pub fn would_pluck(&self, tree: &[Node]) -> bool {
-        fn walk(spec: &Spec, nodes: &[Node]) -> bool {
-            nodes.iter().any(|n| {
-                let Node::Element(e) = n else { return false };
-                if matches_selector(e, &spec.selectors) {
-                    if attr(e, "eleventy:ignore").is_some() {
-                        // Stays, minus the attribute; its content is not looked at.
-                    } else if !e.content.is_empty()
-                        && e.content.iter().all(|c| matches!(c, Node::Text(_)))
-                        && !e
-                            .content
-                            .iter()
-                            .any(|c| matches!(c, Node::Text(t) if t.contains(OPEN)))
-                    {
-                        return true;
-                    }
-                }
-                walk(spec, &e.content)
-            })
-        }
-        self.specs
-            .iter()
-            .filter(|s| s.delayed)
-            .any(|s| walk(s, tree))
+        Ok(())
     }
 
     /// Whether any bundle moves HTML content out of the page by a selector.
@@ -520,33 +531,47 @@ impl Bundles {
         self.has_delayed()
     }
 
-    fn pluck_nodes(&self, url: &str, spec: &Spec, nodes: &mut Vec<Node>) {
+    fn pluck_nodes(
+        &self,
+        url: &str,
+        spec: &Spec,
+        nodes: &mut Vec<Node>,
+        mode: Pluck,
+    ) -> Result<(), String> {
+        let mut refused = false;
         nodes.retain_mut(|n| {
             let Node::Element(e) = n else { return true };
             if matches_selector(e, &spec.selectors) {
-                if attr(e, "eleventy:ignore").is_some() {
-                    if let Some(a) = &mut e.attrs {
-                        a.retain(|(k, _)| k != "eleventy:ignore");
-                    }
-                } else if !e.content.is_empty()
-                    && e.content.iter().all(|c| matches!(c, Node::Text(_)))
-                    && !e
-                        .content
-                        .iter()
-                        .any(|c| matches!(c, Node::Text(t) if t.contains(OPEN)))
-                {
-                    let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
-                    for c in &e.content {
-                        if let Node::Text(t) = c {
-                            self.add(url.to_string(), &spec.name, &bucket, t.clone());
+                match pluck_of(e) {
+                    PluckOf::Ignored => {
+                        if let Some(a) = &mut e.attrs {
+                            a.retain(|(k, _)| k != "eleventy:ignore");
                         }
                     }
-                    return false;
+                    PluckOf::Moves => {
+                        if mode == Pluck::Refuse {
+                            refused = true;
+                            return true;
+                        }
+                        let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
+                        for c in &e.content {
+                            if let Node::Text(t) = c {
+                                self.add(url.to_string(), &spec.name, &bucket, t.clone());
+                            }
+                        }
+                        return false;
+                    }
+                    PluckOf::Stays => {}
                 }
             }
-            self.pluck_nodes(url, spec, &mut e.content);
+            refused |= self.pluck_nodes(url, spec, &mut e.content, mode).is_err();
             true
         });
+        if refused {
+            Err("has an element that a bundle added with `bundleHtmlContentFromSelector` moves out of the page in 11ty, and Brrrty doesn't take it out of a feed's entry yet".to_string())
+        } else {
+            Ok(())
+        }
     }
 
     fn replace(&self, url: &str, html: String, last: bool) -> Result<String, String> {
