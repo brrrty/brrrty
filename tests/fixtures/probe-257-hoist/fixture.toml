@@ -1,0 +1,6 @@
+# probe for #257: probe-257-hoist
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
