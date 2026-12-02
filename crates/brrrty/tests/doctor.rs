@@ -1682,3 +1682,25 @@ fn a_page_with_a_random_filter_builds_with_a_note() {
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("add_random_filter"), "{text}");
 }
+
+#[test]
+fn pages_refused_by_a_late_computed_function_count_toward_doctor() {
+    let dir = site(&[
+        ("brrrty.config.rhai", "config.set_js_data(\"node\");\n"),
+        (
+            "src/late/late.11tydata.js",
+            "module.exports = { eleventyComputed: { n: (data) => data.collections.all.length } };",
+        ),
+        ("src/late/page.njk", "{{ n }}"),
+        ("src/late/page2.njk", "{{ n }}"),
+        ("src/plain.njk", "plain"),
+        ("src/bad.md", "---\nlayout: missing\n---\nbad\n"),
+    ]);
+    let out = run(dir.path(), &["doctor"]);
+    let text = stdout(&out);
+    assert!(
+        text.contains("1 of 4 pages will build"),
+        "{text}\n{}",
+        stderr(&out)
+    );
+}

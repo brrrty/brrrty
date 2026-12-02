@@ -2954,3 +2954,26 @@ fn missing_collections_refuse_only_the_pages_with_a_late_computed_function() {
         "{out}"
     );
 }
+
+#[test]
+fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).length };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\na"),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+        (
+            "src/list.njk",
+            "---\npagination:\n  data: collections.note\n  size: 5\npermalink: list/\n---\n{% for i in pagination.items %}[{{ i.data.n }}]{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
+}
