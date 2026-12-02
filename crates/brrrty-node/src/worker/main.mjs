@@ -1806,7 +1806,7 @@ function protosRecord() {
   }
   return out;
 }
-const startProtos = protosRecord();
+let startProtos = protosRecord();
 
 // The same check, quickly, for a call that defined no property through
 // `Object.defineProperty` and its kin (those are wrapped, and send the
@@ -1817,7 +1817,8 @@ const startProtos = protosRecord();
 // be a data property, and enumerable); and how many keys are enumerable
 // (none of JavaScript's own are; any key an assignment adds, or adds
 // again, is).
-const protoQuick = BUILTIN_PROTOS.map((p) => {
+function protoQuickRecord() {
+  return BUILTIN_PROTOS.map((p) => {
   const keys = [];
   const vals = [];
   const accessors = [];
@@ -1831,7 +1832,22 @@ const protoQuick = BUILTIN_PROTOS.map((p) => {
     }
   }
   return [p, keys, vals, accessors, Object.getPrototypeOf(p), Object.keys(p).length];
-});
+  });
+}
+let protoQuick = protoQuickRecord();
+// What a data file did to a built-in prototype, by the first file that did.
+let protoFile = null;
+// The config, and the modules it requires, have run: what they added to the
+// prototypes is there in 11ty's templates too, so it's the baseline.
+// Everything the prototype/watch tracking holds is reset here, in one place:
+// the config's own `defineProperty` on a prototype set `definedOnWatched`, and
+// left set it would send a frozen build back on the first page call.
+function rebaselineProtos() {
+  startProtos = protosRecord();
+  protoQuick = protoQuickRecord();
+  protoFile = null;
+  definedOnWatched = false;
+}
 const hasOwn = Object.prototype.hasOwnProperty;
 
 function protosSame() {
@@ -3585,6 +3601,9 @@ async function handle(req) {
       if (state.changed) {
         return { changedArgument: true };
       }
+      if (protoFile === null && (definedOnWatched ? !sameList(protosRecord(), startProtos) : !protosSame())) {
+        protoFile = relFile(req.path);
+      }
       const root = rootValue(value);
       if (root !== null && typeof root === "object" && !loadedRoots.has(root)) {
         loadedRoots.set(root, req.path);
@@ -3613,6 +3632,7 @@ async function handle(req) {
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
+      rebaselineProtos();
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(reply, register)) };
     }
@@ -3673,7 +3693,7 @@ async function handle(req) {
         stopWatcher();
       }
       loadHandles = handles.length;
-      return { ok: null, handles: handles.length, changed, protos, exports: exportsMode, walks: unprovable };
+      return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }
     case "loadsChanged": {
       // The global data files have loaded: their values as 11ty's pages
