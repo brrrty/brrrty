@@ -2883,3 +2883,74 @@ fn a_computed_function_reads_the_collections_after_they_are_built() {
     );
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
 }
+
+#[test]
+fn collection_items_hold_the_computed_values_pages_get_after_the_collections() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).length };",
+        ),
+        (
+            "src/a.njk",
+            "---\ntags: note\n---\n{% for i in collections.note %}[{{ i.data.n }}]{% endfor %}",
+        ),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("[2][2]"));
+}
+
+#[test]
+fn a_computed_function_reading_another_pages_late_value_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { n: (data) => (data.collections.note || []).map(i => i.data.n).join() };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ n }}"),
+        ("src/b.njk", "---\ntags: note\n---\nb"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{}", text(&o));
+}
+
+#[test]
+fn missing_collections_refuse_only_the_pages_with_a_late_computed_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/late/late.11tydata.js",
+            "module.exports = { eleventyComputed: { n: (data) => data.collections.all.length } };",
+        ),
+        ("src/late/page.njk", "{{ n }}"),
+        ("src/plain.njk", "plain"),
+        ("src/bad.md", "---\nlayout: missing\n---\nbad\n"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert_eq!(written(&t, "late/page/index.html"), None, "{out}");
+    assert_eq!(
+        written(&t, "plain/index.html").as_deref(),
+        Some("plain"),
+        "{out}"
+    );
+    assert!(
+        out.contains("could not be built, so the collections would be missing"),
+        "{out}"
+    );
+}
