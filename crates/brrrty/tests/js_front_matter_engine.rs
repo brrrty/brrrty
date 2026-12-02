@@ -106,6 +106,9 @@ fn the_yaml_parse_gets_the_raw_block_and_the_options_with_file_path() {
             "---\n# note\n  a: 1  \n---\n{{ raw | safe }}|{{ fp }}",
         ),
         ("src/b.njk", "---yaml\n---\n{{ raw }}|{{ fp }}|done"),
+        // A plain opener's trailing spaces are part of the text; a language opener's are not.
+        ("src/c.njk", "---   \na: 1\n---\n{{ raw | safe }}"),
+        ("src/d.njk", "---yaml  \na: 1\n---\n{{ raw | safe }}"),
     ]);
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
@@ -117,5 +120,36 @@ fn the_yaml_parse_gets_the_raw_block_and_the_options_with_file_path() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/b/index.html")).unwrap(),
         "||done"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/c/index.html")).unwrap(),
+        "\"   \\na: 1\""
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/d/index.html")).unwrap(),
+        "\"\\na: 1\""
+    );
+}
+
+#[test]
+fn a_custom_extension_page_reads_its_front_matter_with_the_yaml_engine() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.setFrontMatterParsingOptions({ engines: { yaml: (s, o) => ({ raw: JSON.stringify(s), extra: "E" }) } });
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", { compile: (content) => async (data) => `${content.trim()}|${data.extra}|${data.raw}` });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/c.foo", "---\na: 1\n---\nbody"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/c/index.html")).unwrap(),
+        "body|E|\"\\na: 1\""
     );
 }
