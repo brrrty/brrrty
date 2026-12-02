@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.74 - 2026-12-02
+
+- With `set_js_config("node")` and JS data, a config that adds to a built-in prototype (a polyfill it or a module it requires defines, such as a new `Array.prototype` method) no longer stops the build with `js-data-impure`. The prototypes are checked against how they look once the config has loaded, as 11ty's templates see them. When a data file does change a built-in prototype, the refusal now names that file (#266).
+
 ## 0.1.73 - 2026-12-01
 
 - A `{% getBundleFileUrl %}` in a post's content, for a bundle added with `bundleHtmlContentFromSelector`, now gets the bundle file's absolute URL in the post's feed entry, as in 11ty. Before this, the entry got Brrrty's internal placeholder resolved as a relative URL, with no error (#262).
