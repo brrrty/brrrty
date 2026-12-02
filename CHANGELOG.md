@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.75 - 2026-12-02
+
+- With JS data, an `eleventyComputed` function can now read `collections`. As in 11ty's `resolveRemainingComputedData`, functions that read the collections (and the functions that read their keys) run after the collections are built. Their values reach the page, its entries in every collection, and `pagination.items`. Before this, every such page was refused with `data-unsupported`. Still refused with a clear message: a late value that sets `permalink`, `layout`, `tags`, `date` or `eleventyExcludeFromCollections`, a template-string entry that reads `collections`, and a late function that reads another page's late value through `collections`. When the collections can't be built, only the pages with a late function are refused, with the reason, and doctor still counts them (#269).
+
 ## 0.1.74 - 2026-12-02
 
 - With `set_js_config("node")` and JS data, a config that adds to a built-in prototype (a polyfill it or a module it requires defines, such as a new `Array.prototype` method) no longer stops the build with `js-data-impure`. The prototypes are checked against how they look once the config has loaded, as 11ty's templates see them. When a data file does change a built-in prototype, the refusal now names that file (#266).
