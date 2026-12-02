@@ -14,6 +14,8 @@ pub use crate::value::FnHandle;
 pub enum PathPart {
     Key(String),
     Index(usize),
+    /// The value at one key of a Map, as its text: `.get("o")`.
+    Entry(String),
 }
 
 /// What the worker's encoding says of a plain object it refused for holding
@@ -40,6 +42,7 @@ pub fn path_text(path: &[PathPart]) -> String {
         }
         match part {
             PathPart::Index(i) => out.push_str(&format!("[{i}]")),
+            PathPart::Entry(text) => out.push_str(text),
             PathPart::Key(k) => {
                 let plain = k
                     .chars()

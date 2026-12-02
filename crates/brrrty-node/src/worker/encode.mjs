@@ -105,10 +105,18 @@ function pathText(path) {
   return toWellFormed(pathTextRaw(path));
 }
 
+// How a path names the value at a Map key: `.get("o")` for a string or an
+// integer, `.get(<key 0>)` (the entry's position) for any other key.
+function entryText(k, i) {
+  if (typeof k === "string") return `.get(${JSON.stringify(k)})`;
+  if (Number.isSafeInteger(k) && !Object.is(k, -0) && Math.abs(k) < 1e15) return `.get(${k})`;
+  return `.get(<key ${i}>)`;
+}
+
 function pathTextRaw(path) {
   let out = "data";
   for (const part of path) {
-    out += typeof part === "number" ? `[${part}]` : /^[A-Za-z_$][\w$]*$/.test(part) ? `.${part}` : `[${JSON.stringify(part)}]`;
+    out += typeof part === "object" ? part.entry : typeof part === "number" ? `[${part}]` : /^[A-Za-z_$][\w$]*$/.test(part) ? `.${part}` : `[${JSON.stringify(part)}]`;
   }
   return out;
 }
@@ -203,7 +211,7 @@ function encodeValue(value, register) {
       const entries = [];
       let i = 0;
       for (const [k, x] of Map.prototype.entries.call(v)) {
-        path.push(i++);
+        path.push({ entry: entryText(k, i++) });
         entries.push([enc(k, true), enc(x, true)]);
         path.pop();
       }

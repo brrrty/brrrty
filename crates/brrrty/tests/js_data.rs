@@ -2813,7 +2813,7 @@ fn a_map_value_under_an_object_key_is_named_by_position() {
             "src/_data/meta.js",
             "const inner = { a: 1 };\nObject.defineProperty(inner, \"hid\", { value: \"H\", enumerable: false });\nmodule.exports = { deep: new Map([[1, 1], [{}, inner]]) };\n",
         ),
-        ("src/index.njk", "x"),
+        ("src/index.njk", "{{ meta.deep.size }}"),
     ]);
     let o = build(t.path(), &[], &[]);
     let out = text(&o);

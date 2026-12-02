@@ -26,6 +26,23 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
     Ok(d)
 }
 
+/// How a path names the value at a Map key (the same text as `entryText` in
+/// `worker/encode.mjs`): `.get("o")` for a string or an integer, else the
+/// entry's position.
+fn entry_text(key: &Json, i: usize) -> String {
+    match key {
+        Json::String(s) => format!(".get({})", Json::String(s.clone())),
+        Json::Number(n) => match n.as_i64() {
+            Some(n) if n.abs() < 1_000_000_000_000_000 => format!(".get({n})"),
+            _ => match n.as_f64() {
+                Some(f) if f.fract() == 0.0 && f.abs() < 1e15 && f != 0.0 => format!(".get({f})"),
+                _ => format!(".get(<key {i}>)"),
+            },
+        },
+        _ => format!(".get(<key {i}>)"),
+    }
+}
+
 fn value(
     json: &Json,
     path: &mut Vec<PathPart>,
@@ -75,7 +92,7 @@ fn value(
                         let Some([k, v]) = entry.as_array().map(Vec::as_slice) else {
                             return Err(format!("not a Map entry: {entry}"));
                         };
-                        path.push(PathPart::Index(i));
+                        path.push(PathPart::Entry(entry_text(k, i)));
                         let k = value(k, path, d, false, refs)?;
                         let v = value(v, path, d, false, refs)?;
                         path.pop();
