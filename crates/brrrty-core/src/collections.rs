@@ -462,38 +462,62 @@ pub(crate) fn with_data(item: &Arc<IndexMap<String, Value>>, data: &Data) -> Val
 /// does it, so no holder keeps a first-pass item. `None` when nothing in
 /// `value` changed. The `collections` key is left alone: it is rebuilt by
 /// this same function, from the old collections.
-pub(crate) fn swap_items(value: &Value, swaps: &HashMap<usize, Value>) -> Option<Value> {
+pub(crate) fn swap_items(
+    value: &Value,
+    swaps: &HashMap<usize, Value>,
+    seen: &mut SwapMemo,
+) -> Option<Value> {
     #[cfg(test)]
     SWAP_VISITS.with(|c| c.set(c.get() + 1));
-    match value {
+    let (key, arc_keepalive) = match value {
+        Value::Object(o) => (Arc::as_ptr(o) as usize, true),
+        Value::Array(l) => (Arc::as_ptr(l) as usize, true),
+        _ => (0, false),
+    };
+    if arc_keepalive && let Some(done) = seen.0.get(&key) {
+        return done.1.clone();
+    }
+    let result = match value {
         Value::Object(o) => {
             if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
-                return Some(new.clone());
-            }
-            let mut out: Option<IndexMap<String, Value>> = None;
-            for (k, v) in o.iter() {
-                if k == "collections" {
-                    continue;
+                Some(new.clone())
+            } else {
+                let mut out: Option<IndexMap<String, Value>> = None;
+                for (k, v) in o.iter() {
+                    if k == "collections" {
+                        continue;
+                    }
+                    if let Some(new) = swap_items(v, swaps, seen) {
+                        out.get_or_insert_with(|| o.as_ref().clone())
+                            .insert(k.clone(), new);
+                    }
                 }
-                if let Some(new) = swap_items(v, swaps) {
-                    out.get_or_insert_with(|| o.as_ref().clone())
-                        .insert(k.clone(), new);
-                }
+                out.map(|m| Value::Object(Arc::new(m)))
             }
-            out.map(|m| Value::Object(Arc::new(m)))
         }
         Value::Array(list) => {
             let mut out: Option<Vec<Value>> = None;
             for (i, v) in list.iter().enumerate() {
-                if let Some(new) = swap_items(v, swaps) {
+                if let Some(new) = swap_items(v, swaps, seen) {
                     out.get_or_insert_with(|| list.as_ref().clone())[i] = new;
                 }
             }
             out.map(|l| Value::Array(Arc::new(l)))
         }
         _ => None,
+    };
+    if arc_keepalive {
+        seen.0.insert(key, (value.clone(), result.clone()));
     }
+    result
 }
+
+/// What one pass of [`swap_items`] has already done, by the address of each
+/// object and array it met, so a subtree shared by many pages (global data)
+/// is walked once. Each entry holds its input, so the address can't be
+/// reused by another value while the memo lives.
+#[derive(Default)]
+pub(crate) struct SwapMemo(HashMap<usize, (Value, Option<Value>)>);
 
 #[cfg(test)]
 thread_local! {
@@ -817,11 +841,15 @@ mod tests {
         let shared = Value::Array(Arc::new(leaves));
         let swaps: HashMap<usize, Value> = HashMap::new();
         SWAP_VISITS.with(|c| c.set(0));
+        let mut seen = SwapMemo::default();
         for _ in 0..100 {
-            assert!(swap_items(&shared, &swaps).is_none());
+            assert!(swap_items(&shared, &swaps, &mut seen).is_none());
         }
         let visits = SWAP_VISITS.with(|c| c.get());
-        assert!(visits < 5_000, "walked the shared tree per page: {visits} visits");
+        assert!(
+            visits < 5_000,
+            "walked the shared tree per page: {visits} visits"
+        );
     }
 
     fn m(tags: &[&str], consumes: Option<&str>) -> Membership {

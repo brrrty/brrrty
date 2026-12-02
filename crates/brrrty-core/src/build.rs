@@ -3744,12 +3744,13 @@ fn build_once(
                     );
                 }
             }
+            let mut seen = collections::SwapMemo::default();
             let rebuilt: IndexMap<String, Value> = old
                 .iter()
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        collections::swap_items(v, &swaps).unwrap_or_else(|| v.clone()),
+                        collections::swap_items(v, &swaps, &mut seen).unwrap_or_else(|| v.clone()),
                     )
                 })
                 .collect();
@@ -3771,7 +3772,7 @@ fn build_once(
                 // Every other holder of an item (`pagination.items`, data
                 // copied from them) takes the late one too.
                 for v in p.data.values_mut() {
-                    if let Some(new) = collections::swap_items(v, &swaps) {
+                    if let Some(new) = collections::swap_items(v, &swaps, &mut seen) {
                         *v = new;
                     }
                 }
