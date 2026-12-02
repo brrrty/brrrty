@@ -5001,8 +5001,8 @@ pub(crate) fn run_transforms(
         _ => String::new(),
     };
     // A feed's entry (`base` is set) has no bundle of its own: it gets the bundles' HTML steps
-    // (pruning, `eleventy:keep`, `eleventy:ignore`), but collects nothing, resolves no
-    // placeholder and refuses an element 11ty would move into a bundle.
+    // (pruning, `eleventy:keep`, `eleventy:ignore`) and the code its post collected, but
+    // collects nothing, writes no file and refuses an element 11ty would move into a bundle.
     let entry = base.is_some();
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
@@ -5024,10 +5024,14 @@ pub(crate) fn run_transforms(
         html = run_js(t, &html)?;
     }
     let is_html = extension == "html";
-    if let Some(b) = bundles.filter(|_| !entry) {
-        html = b
-            .resolve(&page_string("url"), html)
-            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    if let Some(b) = bundles {
+        html = if entry {
+            b.resolve_entry(&page_string("url"), html)
+                .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
+        } else {
+            b.resolve(&page_string("url"), html)
+                .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
+        };
     }
     // 11ty runs every posthtml plugin in one pass, by descending priority, then the URL
     // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
@@ -5132,10 +5136,14 @@ pub(crate) fn run_transforms(
         html = run_js(t, &html)?;
     }
     // The bundles' last stage: the code of a bundle with a selector goes in.
-    if let Some(b) = bundles.filter(|_| !entry) {
-        html = b
-            .finish(&page_string("url"), html)
-            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    if let Some(b) = bundles {
+        html = if entry {
+            b.finish_entry(&page_string("url"), html)
+                .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
+        } else {
+            b.finish(&page_string("url"), html)
+                .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
+        };
     }
     Ok(html)
 }
