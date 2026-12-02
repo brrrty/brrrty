@@ -87,3 +87,35 @@ fn a_throwing_yaml_parse_names_the_page() {
     assert!(!o.status.success());
     assert!(text(&o).contains("a.njk"), "{}", text(&o));
 }
+
+#[test]
+fn the_yaml_parse_gets_the_raw_block_and_the_options_with_file_path() {
+    if !has_node() {
+        return;
+    }
+    // gray-matter passes `file.matter` untouched (the opener's newline first, comment lines
+    // and spaces kept) and the options 11ty sets `filePath` on.
+    let config = r#"module.exports = function (c) {
+  c.setFrontMatterParsingOptions({ engines: { yaml: (s, o) => ({ raw: JSON.stringify(s), fp: o.filePath }) } });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/a.njk",
+            "---\n# note\n  a: 1  \n---\n{{ raw | safe }}|{{ fp }}",
+        ),
+        ("src/b.njk", "---yaml\n---\n{{ raw }}|{{ fp }}|done"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "\"\\n# note\\n  a: 1  \"|./src/a.njk"
+    );
+    // A blank block is `{}` without a call.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/b/index.html")).unwrap(),
+        "||done"
+    );
+}
