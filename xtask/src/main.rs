@@ -6,6 +6,7 @@ mod corpus;
 mod corpus_report;
 mod fixtures;
 mod settings;
+mod upstream;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,6 +116,12 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Turn the recorded LiquidJS and Nunjucks cases (`liquid.json`, `nunjucks.json`
+    /// in the folder) into `tests/conformance/*/upstream.toml`.
+    UpstreamImport {
+        /// The folder holding the `upstream-cases` artifact.
+        artifact: PathBuf,
+    },
     /// Print Markdown tables from a `corpus` results file.
     CorpusReport { results: PathBuf },
 }
@@ -198,6 +205,7 @@ fn main() -> ExitCode {
             },
         ),
         Cmd::CorpusMerge { inputs, list, out } => corpus::merge(&inputs, list.as_deref(), &out),
+        Cmd::UpstreamImport { artifact } => upstream::run(&artifact, &root),
         Cmd::CorpusReport { results } => corpus_report::run_report(&results),
     };
     match result {

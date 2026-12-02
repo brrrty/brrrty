@@ -78,6 +78,8 @@ pub fn load_cases(dir: &Path) -> Result<Vec<(Case, Option<Expected>)>, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        // The imported upstream cases are run by the engine crates' tests.
+        .filter(|p| p.file_name().is_some_and(|n| n != "upstream.toml"))
         .collect();
     files.sort();
 

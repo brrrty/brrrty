@@ -1,0 +1,36 @@
+# Upstream cases Brrrty doesn't pass yet: `name | reason`.
+# Remove a line when its case passes.
+date_spec_filters_date_a_should_support_short_week_day | error: the time zone `Asia/Shanghai` is not supported by the date filter y
+date_spec_filters_date_a_should_support_short_week_day_with_timezone | error: the time zone `America/New_York` is not supported by the date filte
+date_spec_filters_date_b_should_support_short_month | error: the time zone `Asia/Shanghai` is not supported by the date filter y
+date_spec_filters_date_constructor_should_treat_nil_as_invalid | error: the time zone `Asia/Shanghai` is not supported by the date filter y
+date_spec_filters_date_constructor_should_treat_undefined_as_invalid | error: the time zone `Asia/Shanghai` is not supported by the date filter y
+date_spec_filters_date_intl_compatibility_should_use_english_if_intl_not_supported | error: the time zone `Asia/Shanghai` is not supported by the date filter y
+date_spec_filters_date_timezoneoffset_should_not_shift_s_by_the_timezone_name_argument | error: the time zone `America/Toronto` is not supported by the date filter
+date_spec_filters_date_timezoneoffset_should_support_timezone_name_argument | error: the time zone `Asia/Colombo` is not supported by the date filter ye
+date_spec_filters_date_timezoneoffset_should_support_timezone_name_argument_when_dst_is_active | error: the time zone `America/New_York` is not supported by the date filte
+date_spec_filters_date_timezoneoffset_should_support_timezone_name_argument_when_dst_is_not_active | error: the time zone `America/New_York` is not supported by the date filte
+date_spec_filters_date_timezoneoffset_should_support_timezone_without_format | error: the time zone `America/Cayman` is not supported by the date filter
+decrement_spec_tags_decrement_should_decrement_defined_variable | output differs
+increment_spec_tags_increment_should_increment_defined_variable | output differs
+layout_spec_tags_layout_should_support_options_layouts | error: the `{% layout %}` tag with a file isn't supported help: use ty's f
+liquid_spec_liquid_parseandrender_should_support_globals_render_option | output differs
+liquid_spec_liquid_parseandrender_should_support_strictvariables_render_option | no error raised
+liquid_spec_liquid_parseandrendersync_should_support_globals_render_option | output differs
+liquid_spec_liquid_parseandrendersync_should_support_strictvariables_render_option | no error raised
+operators_option_spec_liquidoptions_operators_should_evaluate_a_custom_operator_2 | output differs
+operators_option_spec_liquidoptions_operators_should_evaluate_a_custom_operator_with_the_correct_precedence_2 | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_0 | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_1 | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_first | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_first_2 | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_last | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_a_last_2 | output differs
+own_property_only_spec_ownpropertyonly_inherited_array_indices_assign_x_a_first_x | output differs
+render_spec_tags_render_should_support_render | error: render file not found: "foo.html"
+url_spec_filters_url_slugify_slugify_should_slugify_with_ascii_mode | output differs
+url_spec_filters_url_slugify_slugify_should_slugify_with_cased_true | output differs
+url_spec_filters_url_slugify_slugify_should_slugify_with_invalid_mode | output differs
+url_spec_filters_url_slugify_slugify_should_slugify_with_latin_mode | output differs
+url_spec_filters_url_slugify_slugify_should_slugify_with_none_mode | output differs
+url_spec_filters_url_slugify_slugify_should_slugify_with_pretty_mode | output differs
