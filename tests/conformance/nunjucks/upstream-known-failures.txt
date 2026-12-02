@@ -1,0 +1,95 @@
+# Upstream cases Brrrty doesn't pass yet: `name | reason`.
+# Remove a line when its case passes.
+api_api_should_handle_correctly_cache_for_relative_paths_2 | error: Error: template not found: ./macros.njk
+api_api_should_handle_correctly_cache_for_relative_paths_4 | error: Error: template not found: ./macros.njk
+api_api_should_handle_correctly_cache_for_relative_paths_5 | error: Error: template not found: ./dir/index.njk
+api_api_should_handle_correctly_relative_paths | error: Error: template not found: ../base.njk
+api_api_should_handle_correctly_relative_paths_2 | error: Error: template not found: ./test.njk
+api_api_should_handle_correctly_relative_paths_in_renderstring | error: Error: template not found: ./relative/test.njk
+compiler_compiler_should_compile_block_set_4 | output differs
+compiler_compiler_should_compile_block_set_5 | output differs
+compiler_compiler_should_compile_block_set_6 | output differs
+compiler_compiler_should_have_access_to_loop_inside_an_include | output differs
+compiler_compiler_should_have_access_to_loop_inside_an_include_2 | output differs
+compiler_compiler_should_have_access_to_loop_inside_an_include_3 | output differs
+compiler_compiler_should_have_access_to_loop_inside_an_include_5 | output differs
+compiler_compiler_should_have_access_to_loop_inside_an_include_6 | output differs
+compiler_compiler_should_make_includes_inherit_scope | output differs
+compiler_compiler_should_make_includes_inherit_scope_2 | output differs
+compiler_compiler_the_asyncall_tag_should_do_loop_over_key_values_of_a_literal_in_template_object | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_execute_the_else_block_when_looping_over_an_empty_array | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_fail_silently_when_looping_over_a_null_variable | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_fail_silently_when_looping_over_an_undefined_property | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_fail_silently_when_looping_over_an_undefined_variable | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_loop_normally_with_an_else_tag_and_non_empty_array | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_loop_over_simple_arrays | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_loop_over_two_dimensional_arrays | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_destructured_looping | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_include_tags_in_the_body_of_the_loop | output differs
+compiler_compiler_the_asyncall_tag_should_support_include_tags_in_the_body_of_the_loop_2 | output differs
+compiler_compiler_the_asyncall_tag_should_support_include_tags_in_the_body_of_the_loop_3 | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_key_value_looping_over_an_object_variable | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_first | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_index | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_index0 | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_index_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_index_with_two_dimensional_loops | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_last | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_length | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_length_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_revindex | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_revindex0 | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_revindex_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_support_loop_revindex_with_two_dimensional_loops | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asyncall_tag_should_work_with_set_and_include_tags_2 | output differs
+compiler_compiler_the_asyncall_tag_should_work_with_set_and_include_tags_3 | output differs
+compiler_compiler_the_asyncall_tag_should_work_with_set_and_include_tags_4 | output differs
+compiler_compiler_the_asyncall_tag_should_work_with_set_and_include_tags_5 | error: Brrrty doesn't run `{% asyncAll %}` help: without asynchronous filt
+compiler_compiler_the_asynceach_tag_should_do_loop_over_key_values_of_a_literal_in_template_object | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_execute_the_else_block_when_looping_over_an_empty_array | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_fail_silently_when_looping_over_a_null_variable | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_fail_silently_when_looping_over_an_undefined_property | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_fail_silently_when_looping_over_an_undefined_variable | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_loop_normally_with_an_else_tag_and_non_empty_array | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_loop_over_simple_arrays | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_loop_over_two_dimensional_arrays | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_destructured_looping | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_include_tags_in_the_body_of_the_loop | output differs
+compiler_compiler_the_asynceach_tag_should_support_include_tags_in_the_body_of_the_loop_2 | output differs
+compiler_compiler_the_asynceach_tag_should_support_include_tags_in_the_body_of_the_loop_3 | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_key_value_looping_over_an_object_variable | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_first | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_index | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_index0 | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_index_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_index_with_two_dimensional_loops | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_last | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_length | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_length_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_revindex | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_revindex0 | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_revindex_when_looping_over_an_object_s_key_value_pairs | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_support_loop_revindex_with_two_dimensional_loops | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_asynceach_tag_should_work_with_set_and_include_tags_2 | output differs
+compiler_compiler_the_asynceach_tag_should_work_with_set_and_include_tags_3 | output differs
+compiler_compiler_the_asynceach_tag_should_work_with_set_and_include_tags_4 | output differs
+compiler_compiler_the_asynceach_tag_should_work_with_set_and_include_tags_5 | error: Brrrty doesn't run `{% asyncEach %}` help: without asynchronous fil
+compiler_compiler_the_for_tag_should_support_include_tags_in_the_body_of_the_loop | output differs
+compiler_compiler_the_for_tag_should_support_include_tags_in_the_body_of_the_loop_2 | output differs
+compiler_compiler_the_for_tag_should_work_with_set_and_include_tags_2 | output differs
+compiler_compiler_the_for_tag_should_work_with_set_and_include_tags_3 | output differs
+compiler_compiler_the_for_tag_should_work_with_set_and_include_tags_4 | output differs
+jinja_compat_jinja_compat_should_support_array_slices_using_expressions | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_negative_start | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_negative_start_and_negative_step | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_negative_step | error: unexpected token: :
+jinja_compat_jinja_compat_should_support_array_slices_with_negative_stop | error: unexpected token: :
+jinja_compat_jinja_compat_should_support_array_slices_with_start | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_start_and_negative_step | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_start_and_step | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_start_and_stop | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_start_stop_and_step | error: parseAggregate: expected comma after expression
+jinja_compat_jinja_compat_should_support_array_slices_with_step | error: unexpected token: :
+jinja_compat_jinja_compat_should_support_array_slices_with_stop | error: unexpected token: :
+jinja_compat_jinja_compat_should_support_array_slices_with_stop_and_negative_step | error: unexpected token: :
+tests_tests_sameas_should_alias_to_equalto | output differs

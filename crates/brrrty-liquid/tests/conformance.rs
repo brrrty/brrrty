@@ -50,6 +50,7 @@ fn load() -> Vec<Case> {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter(|p| p.file_name().is_some_and(|n| n != "upstream.toml"))
         .collect();
     paths.sort();
     paths
@@ -324,4 +325,189 @@ fn gated_cases_render_like_liquidjs() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------
+// Upstream cases: `upstream.toml` is made by `cargo xtask upstream-import`
+// from the LiquidJS project's own test suite, and each case's expected
+// output is what LiquidJS printed. Where 11ty's setup changes the result
+// (unknown filters are errors, as 11ty sets `strictFilters`), the case follows 11ty. A case that fails today is
+// named in `upstream-known-failures.txt`, with a reason; a listed case that
+// passes fails the test until it's removed from the list.
+// ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+// The importer writes the same fields for both engines.
+#[allow(dead_code)]
+struct UpstreamCase {
+    name: String,
+    group: String,
+    template: String,
+    data: String,
+    strict_filters: Option<bool>,
+    autoescape: Option<bool>,
+    output: Option<String>,
+    error: Option<String>,
+    #[serde(default)]
+    includes: BTreeMap<String, String>,
+}
+
+fn load_upstream() -> Vec<UpstreamCase> {
+    #[derive(Deserialize)]
+    struct Upstream {
+        #[serde(default)]
+        case: Vec<UpstreamCase>,
+    }
+    let text = fs::read_to_string(cases_dir().join("upstream.toml")).unwrap();
+    toml::from_str::<Upstream>(&text).unwrap().case
+}
+
+fn known_failures_path() -> PathBuf {
+    cases_dir().join("upstream-known-failures.txt")
+}
+
+/// `name | reason` per line.
+fn known_failures() -> BTreeMap<String, String> {
+    let text = fs::read_to_string(known_failures_path()).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (name, reason) = l
+                .split_once(" | ")
+                .unwrap_or_else(|| panic!("known failure needs `name | reason`: {l:?}"));
+            (name.to_string(), reason.to_string())
+        })
+        .collect()
+}
+
+enum Upstream {
+    Pass,
+    /// Passes because it follows 11ty, not the bare engine.
+    FollowsEleventy,
+    Fail(String),
+}
+
+/// A short phrase for a failure, for the known-failures list.
+fn reason(name: &str, why: &str) -> String {
+    let why = &why.replace(name, "");
+    let words = |s: &str| {
+        let s = s.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+        let s: String = s.chars().filter(|c| !c.is_ascii_digit()).take(70).collect();
+        let s = s.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    if let Some(at) = why.find("got error ") {
+        format!("error: {}", words(&why[at + 10..]))
+    } else if why.starts_with("want an error") {
+        "no error raised".to_string()
+    } else if why.starts_with("panic") {
+        "panic".to_string()
+    } else {
+        "output differs".to_string()
+    }
+}
+
+#[test]
+fn upstream_cases_render_like_liquidjs() {
+    let cases = load_upstream();
+    let known = known_failures();
+    let names: std::collections::HashSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.len(), cases.len(), "upstream case names are unique");
+    let mut unlisted = Vec::new();
+    let mut fixed = Vec::new();
+    let mut failing = BTreeMap::new();
+    let (mut pass, mut follows) = (0, 0);
+    for case in &cases {
+        let outcome = std::panic::catch_unwind(|| run_upstream(case))
+            .unwrap_or_else(|_| Upstream::Fail("panic".into()));
+        match outcome {
+            Upstream::Pass | Upstream::FollowsEleventy => {
+                if matches!(outcome, Upstream::FollowsEleventy) {
+                    follows += 1;
+                }
+                pass += 1;
+                if known.contains_key(&case.name) {
+                    fixed.push(case.name.as_str());
+                }
+            }
+            Upstream::Fail(why) => {
+                if !known.contains_key(&case.name) {
+                    unlisted.push(format!("{} ({}): {why}", case.name, case.group));
+                }
+                failing.insert(case.name.clone(), reason(&case.name, &why));
+            }
+        }
+    }
+    if std::env::var_os("UPSTREAM_WRITE_KNOWN_FAILURES").is_some() {
+        let mut text = String::from(
+            "# Upstream cases Brrrty doesn't pass yet: `name | reason`.\n# Remove a line when its case passes.\n",
+        );
+        for (name, why) in &failing {
+            text.push_str(&format!("{name} | {why}\n"));
+        }
+        fs::write(known_failures_path(), text).unwrap();
+        return;
+    }
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
+    for why in failing.values() {
+        *by_reason.entry(why).or_default() += 1;
+    }
+    println!(
+        "{} cases: {pass} pass ({follows} follow 11ty), {} known failures",
+        cases.len(),
+        failing.len()
+    );
+    for (why, n) in &by_reason {
+        println!("  {n:4} {why}");
+    }
+    let stale: Vec<&String> = known
+        .keys()
+        .filter(|n| !names.contains(n.as_str()))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "known failures that are not cases: {stale:?}"
+    );
+    assert!(
+        fixed.is_empty(),
+        "these known failures now pass; remove them from upstream-known-failures.txt: {fixed:?}"
+    );
+    assert!(
+        unlisted.is_empty(),
+        "{} upstream cases fail:\n{}",
+        unlisted.len(),
+        unlisted.join("\n")
+    );
+}
+
+fn run_upstream(case: &UpstreamCase) -> Upstream {
+    use brrrty_liquid::{Engine, EngineOptions, Tz};
+    let render = |strict_filters: bool| {
+        let mut engine = Engine::new(EngineOptions {
+            strict_filters,
+            timezone: Tz::Utc,
+        });
+        engine.register_eleventy_filters();
+        let data: serde_json::Value = serde_json::from_str(&case.data).unwrap();
+        let data = brrrty_js::Value::from_json(&data);
+        engine
+            .parse(&case.name, &case.template)
+            .and_then(|t| engine.render(&t, &data, &MapLoader(&case.includes)))
+    };
+    // 11ty runs LiquidJS with `strictFilters: true`; the bare engine does not.
+    let got = render(case.strict_filters.unwrap_or(true));
+    match (&case.output, &case.error, got) {
+        (Some(want), _, Ok(got)) if *want == got => Upstream::Pass,
+        (Some(want), _, Ok(got)) => Upstream::Fail(format!("want {want:?}, got {got:?}")),
+        (Some(want), _, Err(e)) => {
+            // An unknown filter the bare engine passes over is an error in 11ty.
+            if case.strict_filters.is_none() && render(false).is_ok_and(|g| g == *want) {
+                Upstream::FollowsEleventy
+            } else {
+                Upstream::Fail(format!("want {want:?}, got error {e}"))
+            }
+        }
+        (None, _, Err(_)) => Upstream::Pass,
+        (None, _, Ok(got)) => Upstream::Fail(format!("want an error, got {got:?}")),
+    }
 }

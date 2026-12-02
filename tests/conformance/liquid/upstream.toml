@@ -321,41 +321,6 @@ data = '{"arr":["a","b","c"]}'
 output = "abc"
 
 [[case]]
-name = "array_spec_filters_array_sample_should_return_one_item_if_count_not_specified"
-group = "test/integration/filters/array.spec.ts"
-template = '{{ "hello,world" | split: "," | sample }}'
-data = "{}"
-output = "hello"
-
-[[case]]
-name = "array_spec_filters_array_sample_should_return_full_array_sample_even_if_excess_count"
-group = "test/integration/filters/array.spec.ts"
-template = '{{ "hello,world" | split: "," | sample: 10 | size }}'
-data = "{}"
-output = "2"
-
-[[case]]
-name = "array_spec_filters_array_sample_should_return_partial_array_sample"
-group = "test/integration/filters/array.spec.ts"
-template = '{{ "hello,world" | split: "," | sample: 1 | size }}'
-data = "{}"
-output = "5"
-
-[[case]]
-name = "array_spec_filters_array_sample_should_sample_nil_value"
-group = "test/integration/filters/array.spec.ts"
-template = "{{ nil | sample: 2 }}"
-data = "{}"
-output = ""
-
-[[case]]
-name = "array_spec_filters_array_sample_should_sample_string_characters"
-group = "test/integration/filters/array.spec.ts"
-template = '{{ "aaa" | sample: 2 }}'
-data = "{}"
-output = "aa"
-
-[[case]]
 name = "array_spec_filters_array_size_should_return_string_length"
 group = "test/integration/filters/array.spec.ts"
 template = '{{ "Ground control to Major Tom." | size }}'
@@ -3169,13 +3134,6 @@ data = "{}"
 output = "true"
 
 [[case]]
-name = "misc_spec_filters_object_default_should_throw_for_additional_args"
-group = "test/integration/filters/misc.spec.ts"
-template = "{{ age | default: 'now'  date: '%d'}}"
-data = "{}"
-error = """unexpected character "date: '%d'", line:1, col:26"""
-
-[[case]]
 name = "misc_spec_filters_object_json_should_stringify_string"
 group = "test/integration/filters/misc.spec.ts"
 template = '{{"foo" | json}}'
@@ -4637,20 +4595,6 @@ data = '{"str":"apple"}'
 output = "apple"
 
 [[case]]
-name = "date_spec_filters_date_constructor_should_create_a_new_date_when_given_now"
-group = "test/integration/filters/date.spec.ts"
-template = '{{ "now" | date: "%Y"}}'
-data = "{}"
-output = "2026"
-
-[[case]]
-name = "date_spec_filters_date_constructor_should_create_a_new_date_when_given_today"
-group = "test/integration/filters/date.spec.ts"
-template = '{{ "today" | date: "%Y"}}'
-data = "{}"
-output = "2026"
-
-[[case]]
 name = "date_spec_filters_date_constructor_should_create_from_number"
 group = "test/integration/filters/date.spec.ts"
 template = '{{ time | date: "%Y-%m-%dT%H:%M:%S" }}'
@@ -4712,13 +4656,6 @@ group = "test/integration/filters/date.spec.ts"
 template = '{{ "2024-07-31T20:24:00.000Z" | date: "%b", "Asia/Shanghai" }}'
 data = "{}"
 output = "Aug"
-
-[[case]]
-name = "date_spec_filters_date_should_support_now"
-group = "test/integration/filters/date.spec.ts"
-template = '{{ "now" | date }}'
-data = "{}"
-output = "Monday, November 30, 2026 at 1:02 am +0000"
 
 [[case]]
 name = "date_spec_filters_date_should_parse_as_date_when_given_a_timezoneless_string"

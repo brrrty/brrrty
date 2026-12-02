@@ -215,6 +215,39 @@ fn replace_lone_surrogates(json: &str) -> String {
     out
 }
 
+/// The filters whose result changes from run to run, so no recorded output
+/// can be matched: random picks and the current time.
+fn nondeterministic<'a>(
+    engine: Engine,
+    source: &'a str,
+    templates: impl Iterator<Item = &'a String>,
+) -> Option<&'static str> {
+    let words: &[&str] = match engine {
+        Engine::Liquid => &[
+            "sample",
+            "shuffle",
+            "'now'",
+            "\"now\"",
+            "'today'",
+            "\"today\"",
+        ],
+        Engine::Nunjucks => &["random", "'now'", "\"now\""],
+    };
+    let sources: Vec<&str> = std::iter::once(source)
+        .chain(templates.map(String::as_str))
+        .collect();
+    words
+        .iter()
+        .find(|w| sources.iter().any(|s| s.contains(**w)))
+        .map(|w| w.trim_matches(|c| c == '\'' || c == '"'))
+        .map(|w| match w {
+            "sample" => "sample",
+            "shuffle" => "shuffle",
+            "random" => "random",
+            _ => "current time",
+        })
+}
+
 pub fn convert(engine: Engine, json: &str) -> Result<Imported, String> {
     let json = replace_lone_surrogates(json);
     let artifact: Artifact =
@@ -232,6 +265,12 @@ pub fn convert(engine: Engine, json: &str) -> Result<Imported, String> {
             .any(|s| s.contains(LONE_SURROGATE));
         if has_surrogate {
             *out.skipped.entry("lone-surrogate".into()).or_default() += 1;
+            continue;
+        }
+        if let Some(what) = nondeterministic(engine, &c.source, c.templates.values()) {
+            *out.skipped
+                .entry(format!("nondeterministic ({what})"))
+                .or_default() += 1;
             continue;
         }
         let (strict_filters, autoescape) = match settings(engine, &c.options) {
