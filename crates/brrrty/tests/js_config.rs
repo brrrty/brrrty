@@ -3546,3 +3546,53 @@ fn a_list_global_data_holds_is_not_the_filters_own() {
         }
     }
 }
+
+#[test]
+fn a_module_the_config_requires_may_add_to_a_built_in_prototype() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ""),
+        (
+            "eleventy.config.js",
+            "require('./poly.js');\nmodule.exports = function (c) {\n  c.addFilter('up', (s) => String(s).toUpperCase());\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "poly.js",
+            "if (!Array.prototype.lastItem) {\n  Object.defineProperty(Array.prototype, 'lastItem', { value: function () { return this[this.length - 1]; }, configurable: true, writable: true });\n}\n",
+        ),
+        ("src/index.njk", "---\n---\n{{ 'hi' | up }}"),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node", "--js-data=node"]);
+    let out = text(&o);
+    assert!(!out.contains("js-data-impure"), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "HI",
+        "{out}"
+    );
+}
+
+#[test]
+fn a_data_file_that_overrides_a_built_in_method_is_refused_and_named() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ""),
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "src/_data/bad.js",
+            "Array.prototype.map = function () { return []; };\nmodule.exports = { a: 1 };\n",
+        ),
+        ("src/index.njk", "---\n---\n{{ bad.a }}"),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node", "--js-data=node"]);
+    let out = text(&o);
+    assert!(out.contains("js-data-impure"), "{out}");
+    assert!(out.contains("src/_data/bad.js"), "{out}");
+}
