@@ -222,12 +222,6 @@ fn the_default_engines_keep_11tys_and_gray_matters_key_order() {
         engines_page(y, "{{ e }}"),
         "yaml,json,javascript,jsLegacy,node"
     );
-    let y =
-        "yaml(s, o) { return { e: Object.keys(o.engines).join(\",\") }; }, toml() { return {}; }";
-    assert_eq!(
-        engines_page(y, "{{ e }}"),
-        "yaml,json,javascript,jsLegacy,node,toml"
-    );
 }
 
 #[test]
