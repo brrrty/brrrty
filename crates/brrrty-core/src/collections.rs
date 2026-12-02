@@ -446,6 +446,16 @@ impl Page {
     }
 }
 
+/// `item` with `data` as its page's data (the collections left out, as
+/// [`Page::new`] does), so a collection holds a page's final data.
+pub(crate) fn with_data(item: &Arc<IndexMap<String, Value>>, data: &Data) -> Value {
+    let mut item = item.as_ref().clone();
+    let mut data = data.clone();
+    data.insert("collections".to_string(), Value::Undefined);
+    item.insert("data".to_string(), Value::Object(Arc::new(data)));
+    Value::Object(Arc::new(item))
+}
+
 /// The keys in JavaScript order, one level only: the values are shared, not
 /// rebuilt (the items nest each other's data, so a deep copy explodes).
 fn js_top(data: &IndexMap<String, Value>) -> IndexMap<String, Value> {

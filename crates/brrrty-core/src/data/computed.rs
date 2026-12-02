@@ -96,6 +96,13 @@ pub(crate) struct AfterCollections {
     f: brrrty_js::FnHandle,
 }
 
+impl AfterCollections {
+    /// The top-level data key it sets.
+    pub(crate) fn root(&self) -> &str {
+        &self.path[0]
+    }
+}
+
 /// Run the functions a page's computed data deferred, in order, on its data
 /// with the collections in it, and set each result.
 pub(crate) fn run_deferred(
