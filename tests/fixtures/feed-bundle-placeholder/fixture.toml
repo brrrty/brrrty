@@ -1,0 +1,6 @@
+# getBundle placeholders in a feed entry are swapped in with the post's bundle (#255).
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
