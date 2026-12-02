@@ -3,7 +3,7 @@ title: Sel
 date: 2025-12-30
 tags: posts
 ---
-<style>p { color: red; }</style>
+{% css %}p { color: red; }{% endcss %}
 <link rel="stylesheet" href="{% getBundleFileUrl "css" %}">
 
 Selector above.
