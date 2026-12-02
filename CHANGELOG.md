@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.71 - 2026-12-01
+
+- A `{% getBundle %}` placeholder in a post's content now gets the post's collected code in its feed entry, the way 11ty's `renderTransforms` does. Plain bundles go in before the posthtml pass, and bundles with a selector go in last. Before this, the element was left empty in the entry with no error. As in 11ty, the entry's swap hoists code that two of the post's buckets share into the default bucket before the post's layout renders, so the post's own page matches too. A `getBundleFileUrl` placeholder in an entry is refused with `feed-unsupported` for now (#258) (#255).
+
 ## 0.1.70 - 2026-12-01
 
 - A feed entry now goes through the bundle plugin's HTML steps the way 11ty's `renderTransforms` runs them: empty `<style>`, `<script>` and `<link rel="stylesheet">` elements are removed, `eleventy:keep` and `eleventy:ignore` are stripped, and the entry's own `page` is used. Before this, these elements stayed in a feed entry with no error. An element in an entry that a bundle added with `bundleHtmlContentFromSelector` would move out is now refused with `feed-unsupported`, naming the post, instead of being written silently (#252).
