@@ -3596,3 +3596,38 @@ fn a_data_file_that_overrides_a_built_in_method_is_refused_and_named() {
     assert!(out.contains("js-data-impure"), "{out}");
     assert!(out.contains("src/_data/bad.js"), "{out}");
 }
+
+#[test]
+fn a_config_time_polyfill_does_not_send_a_frozen_build_back() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ""),
+        (
+            "eleventy.config.js",
+            "'use strict';\nrequire('./poly.js');\nmodule.exports = function (c) {\n  c.addFilter('up', (s) => String(s).toUpperCase());\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "poly.js",
+            "'use strict';\nif (!Array.prototype.lastItem) {\n  Object.defineProperty(Array.prototype, 'lastItem', { value: function () { return this[this.length - 1]; }, configurable: true, writable: true });\n}\n",
+        ),
+        ("src/_data/d.js", "module.exports = { a: 'x' };\n"),
+        ("src/index.njk", "---\n---\n{{ d.a | up }}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--js-config=node", "--js-data=node"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "X",
+        "{out}"
+    );
+    assert!(out.contains("frozen"), "{out}");
+    assert!(!out.contains("sent back"), "{out}");
+}
