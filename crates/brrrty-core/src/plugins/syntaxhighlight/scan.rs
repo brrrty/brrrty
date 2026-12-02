@@ -64,6 +64,8 @@ pub struct Context<'a> {
     pub layouts: &'a Path,
     /// The global data folder, relative to the input folder.
     pub data: &'a Path,
+    /// The config's own YAML parser reads front matter: Brrrty can't know a page's data.
+    pub yaml_engine: bool,
 }
 
 /// Larger files aren't templates anyone writes by hand; they are skipped.
@@ -150,7 +152,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     for f in &mut files {
         decide(f, input, input_rel, &cx, &global);
     }
-    includes(&mut files, &global);
+    includes(&mut files, &global, cx.yaml_engine);
 
     let mut out = Vec::new();
     for f in &files {
@@ -299,7 +301,7 @@ fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Gl
     if first.is_some_and(|l| l.starts_with("---") && !l[3..].trim().is_empty()) {
         return unsure(f);
     }
-    let Ok((front, body)) = split_front_matter(&f.text) else {
+    let Ok((front, body)) = split_front_matter(&f.text, cx.yaml_engine) else {
         return unsure(f);
     };
     let body_at = f.text.len() - body.len();
@@ -354,7 +356,7 @@ fn local_override(input: &Path, input_rel: &Path, rel: &Path) -> bool {
 
 /// Marks every file a read template could include, or name as its
 /// layout, as read by both languages, until no more are.
-fn includes(files: &mut [File], g: &Global) {
+fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut unknown = g.layout_unknown;
     let add = |n: &str, names: &mut BTreeSet<String>| {
@@ -374,12 +376,15 @@ fn includes(files: &mut [File], g: &Global) {
             if crate::frontmatter::front_matter_script(&f.text).is_some() {
                 unknown = true;
             }
-            if let Ok((front, _)) = split_front_matter(&f.text) {
-                layouts_in(
+            match split_front_matter(&f.text, yaml_engine) {
+                Ok((front, _)) => layouts_in(
                     &Value::Object(std::sync::Arc::new(front)),
                     &mut found,
                     &mut unknown,
-                );
+                ),
+                // The config's engine reads it: it could name any layout.
+                Err(_) if yaml_engine => unknown = true,
+                Err(_) => {}
             }
         } else if ext == "json" {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&f.text) {
@@ -889,6 +894,7 @@ mod tests {
             includes: Path::new("_includes"),
             layouts: Path::new("_includes"),
             data: Path::new("_data"),
+            yaml_engine: false,
         };
         let mut got: Vec<String> =
             scan(dir.path(), Path::new("src"), &dir.path().join("_site"), cx)

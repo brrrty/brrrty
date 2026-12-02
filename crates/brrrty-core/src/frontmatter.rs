@@ -13,7 +13,38 @@ pub type Data = IndexMap<String, Value>;
 
 /// Evaluated `---js` front matter by canonical file path: the data, or why it didn't evaluate.
 /// Built before the pages load (the runtime is one session) and read by the page threads.
-pub type FrontJs = std::collections::HashMap<std::path::PathBuf, Result<Data, Problem>>;
+#[derive(Debug, Default, Clone)]
+pub struct FrontJs {
+    /// The config sets `engines.yaml`: no page or layout may read YAML front matter natively.
+    yaml_engine: bool,
+    files: std::collections::HashMap<std::path::PathBuf, Result<Data, Problem>>,
+}
+
+impl FrontJs {
+    pub fn new(yaml_engine: bool) -> Self {
+        FrontJs {
+            yaml_engine,
+            files: Default::default(),
+        }
+    }
+
+    pub fn insert(&mut self, file: std::path::PathBuf, data: Result<Data, Problem>) {
+        self.files.insert(file, data);
+    }
+
+    fn get(&self, file: &std::path::Path) -> Option<&Result<Data, Problem>> {
+        self.files
+            .get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
+    }
+}
+
+fn engine_unread(first: &str) -> Problem {
+    Problem::error(
+        codes::FRONT_MATTER_INVALID,
+        format!("front matter (opening line `{first}`) was not read by the config's yaml engine"),
+    )
+    .at(1, 1)
+}
 
 /// What to do with a front matter block in a language that isn't YAML or JSON.
 #[derive(Clone, Copy)]
@@ -22,8 +53,9 @@ enum Scripts<'a> {
     Refuse,
     /// Data from the blocks evaluated beforehand; refuse a block that wasn't.
     Table(&'a FrontJs, &'a std::path::Path),
-    /// The page's data is unknown (a scan that needs only the body).
-    Skip,
+    /// The page's data is unknown (a scan that needs only the body). With the flag set (the
+    /// config has a yaml engine), a YAML block's data is an error: it can't be known here.
+    Skip(bool),
 }
 
 /// Splits `source` into its front matter map and the body that follows.
@@ -47,8 +79,9 @@ pub fn split_front_matter_js<'a>(
 
 /// The body after the front matter, whatever language it is in: for scans that read only the
 /// body. A `---js` block's data is left empty.
-pub fn split_front_matter_body(source: &str) -> Result<(Data, &str), Problem> {
-    split(source, Scripts::Skip)
+/// With `yaml_engine`, a YAML block is an error: the config's engine reads it, not Brrrty.
+pub fn split_front_matter_body(source: &str, yaml_engine: bool) -> Result<(Data, &str), Problem> {
+    split(source, Scripts::Skip(yaml_engine))
 }
 
 /// The code of a `---js` block at the top of `source` (gray-matter's `js` and `javascript`
@@ -70,7 +103,8 @@ pub fn front_matter_script(source: &str) -> Option<&str> {
 pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
-    let yaml = is_delimiter(first)
+    let plain = is_delimiter(first);
+    let yaml = plain
         || language_opener(first)
             .is_some_and(|l| l.eq_ignore_ascii_case("yaml") || l.eq_ignore_ascii_case("yml"));
     if !yaml {
@@ -79,7 +113,9 @@ pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
     // The opener line's own terminator (`\n` or `\r\n`) belongs to the text.
     let start = source.len() - rest.len();
     let lead = source[..start].len() - source[..start].trim_end_matches(['\n', '\r']).len();
-    let begin = start - lead;
+    // A plain opener's text starts right after the three dashes, trailing spaces included; a
+    // language opener's, at the line's terminator.
+    let begin = if plain { 3 } else { start - lead };
     let mut offset = 0;
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
@@ -132,17 +168,15 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
         } else if is_script_language(lang) && !matches!(scripts, Scripts::Refuse) {
             let (_, body) = block_to_delimiter(rest);
             return match scripts {
-                Scripts::Skip => Ok((Data::new(), body)),
-                Scripts::Table(t, file) => {
-                    match t.get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf())) {
-                        Some(Ok(data)) => Ok((data.clone(), body)),
-                        Some(Err(p)) => Err(p.clone()),
-                        None => Err(unsupported(lang, first)),
-                    }
-                }
+                Scripts::Skip(_) => Ok((Data::new(), body)),
+                Scripts::Table(t, file) => match t.get(file) {
+                    Some(Ok(data)) => Ok((data.clone(), body)),
+                    Some(Err(p)) => Err(p.clone()),
+                    None => Err(unsupported(lang, first)),
+                },
                 Scripts::Refuse => unreachable!(),
             };
-        } else if matches!(scripts, Scripts::Skip) {
+        } else if matches!(scripts, Scripts::Skip(_)) {
             return Ok((Data::new(), block_to_delimiter(rest).1));
         } else {
             // gray-matter reads these (`---toml`); 11ty 3 does too, and an unclosed block
@@ -163,12 +197,15 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
         if is_delimiter(line) {
-            // The config's own YAML parser already read this file's block.
-            if let Scripts::Table(t, file) = scripts
-                && let Some(done) =
-                    t.get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
-            {
-                return done.clone().map(|data| (data, after));
+            // The config's own YAML parser reads this file's block, never Brrrty's.
+            match scripts {
+                Scripts::Table(t, file) => match t.get(file) {
+                    Some(done) => return done.clone().map(|data| (data, after)),
+                    None if t.yaml_engine => return Err(engine_unread(first)),
+                    None => {}
+                },
+                Scripts::Skip(true) => return Err(engine_unread(first)),
+                _ => {}
             }
             let yaml = &rest[..offset];
             return Ok((parse_yaml(yaml)?, after));
@@ -756,5 +793,16 @@ mod tests {
         // A few merges are normal.
         let (m, _) = split_front_matter("---\nb: &b {x: 1}\nc:\n  <<: *b\n---\n").unwrap();
         assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn with_a_yaml_engine_brrrty_never_parses_yaml_front_matter_itself() {
+        let src = "---\na: 1\n---\nx";
+        let file = std::path::Path::new("/nonexistent/p.md");
+        // No table entry for the file: native parsing is unreachable.
+        assert!(split_front_matter_js(src, &FrontJs::new(true), file).is_err());
+        assert!(split_front_matter_js(src, &FrontJs::new(false), file).is_ok());
+        assert!(split_front_matter_body(src, true).is_err());
+        assert!(split_front_matter_body(src, false).is_ok());
     }
 }

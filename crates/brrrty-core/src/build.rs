@@ -23,7 +23,7 @@ use crate::data::{
     reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
-use crate::frontmatter::{Data, FrontJs, split_front_matter, split_front_matter_js};
+use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines};
@@ -477,18 +477,20 @@ fn load_js_templates(
     for rel in templates {
         let shown = input_rel.join(rel);
         let loaded = match config.custom_extension(rel) {
-            Some(c) => match load_custom_page(js, &input.join(rel), &shown, &c.name) {
-                Ok(Some((load, front))) => {
-                    // The file's front matter is the template's data.
-                    let own = match &load {
-                        JsTemplateLoad::Loaded(t) => js_template_data(&t.data, &shown),
-                        _ => Ok(Data::new()),
-                    };
-                    Ok((load, Some((front, own))))
+            Some(c) => {
+                match load_custom_page(js, layouts.front_js(), &input.join(rel), &shown, &c.name) {
+                    Ok(Some((load, front))) => {
+                        // The file's front matter is the template's data.
+                        let own = match &load {
+                            JsTemplateLoad::Loaded(t) => js_template_data(&t.data, &shown),
+                            _ => Ok(Data::new()),
+                        };
+                        Ok((load, Some((front, own))))
+                    }
+                    Ok(None) => return None,
+                    Err(p) => Err(p),
                 }
-                Ok(None) => return None,
-                Err(p) => Err(p),
-            },
+            }
             None => Ok((js.load_template(&input.join(rel), &shown, false), None)),
         };
         let r = match loaded {
@@ -591,6 +593,7 @@ fn custom_dir_data_problems(
 /// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
 fn load_custom_page(
     js: &mut JsSession<'_>,
+    front_js: &FrontJs,
     full: &Path,
     shown: &Path,
     ext: &str,
@@ -604,7 +607,8 @@ fn load_custom_page(
             .with_path(shown)
             .with_help("save the file as UTF-8")
     })?;
-    let (front, body) = split_front_matter(&text).map_err(|p| p.with_path(shown))?;
+    let (front, body) =
+        split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
     match js.load_custom_template(full, shown, ext, body) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
@@ -2837,6 +2841,7 @@ fn build_once(
                 includes: Path::new(opts.config.includes_dir()),
                 layouts: Path::new(opts.config.layouts_dir()),
                 data: Path::new(opts.config.data_dir()),
+                yaml_engine: opts.config.front_matter_yaml_js,
             },
         );
         all.extend(found.iter().cloned());
@@ -3124,7 +3129,7 @@ fn build_once(
     }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
-    let mut front_js = FrontJs::new();
+    let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js);
     if js_wanted {
         let pages = loadable
             .iter()

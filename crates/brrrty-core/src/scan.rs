@@ -222,7 +222,7 @@ impl<'a> Scanner<'a> {
             return out;
         };
         let (body, offset) = if front {
-            match split_front_matter(&text) {
+            match split_front_matter(&text, false) {
                 Ok((_, body)) => (body, body_line(&text, body)),
                 Err(_) => return out,
             }
