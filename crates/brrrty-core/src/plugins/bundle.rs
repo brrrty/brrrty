@@ -505,7 +505,7 @@ impl Bundles {
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
     /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish).
     pub fn resolve(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, false, false)
+        self.replace(url, html, false, false, false)
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
@@ -521,13 +521,20 @@ impl Bundles {
     }
 
     fn replace_entry(&self, url: &str, html: String, last: bool) -> Result<String, String> {
-        self.replace(url, html, last, true)
+        self.replace(url, html, last, true, false)
+    }
+
+    /// For a feed's entry, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
+    /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
+    /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder.
+    pub fn finish_entry_files(&self, url: &str, html: String) -> Result<String, String> {
+        self.replace(url, html, true, true, true)
     }
 
     /// The last stage, after the page's posthtml pass and transforms: the swap for the bundles
     /// with a selector, and the page forgets what it collected.
     pub fn finish(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, true, false)
+        self.replace(url, html, true, false, false)
     }
 
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
@@ -592,7 +599,15 @@ impl Bundles {
 
     /// `entry`: a feed's entry works on the code the post has collected, as 11ty's does (its
     /// hoist sticks), but the post still needs that code, so nothing is forgotten.
-    fn replace(&self, url: &str, html: String, last: bool, entry: bool) -> Result<String, String> {
+    /// `files_only`: leave `getBundle` placeholders alone.
+    fn replace(
+        &self,
+        url: &str,
+        html: String,
+        last: bool,
+        entry: bool,
+        files_only: bool,
+    ) -> Result<String, String> {
         let mut pages = self.pages.lock().unwrap();
         // What the page collected stays until the last stage when a bundle has a selector.
         let keep = entry || (!last && self.has_delayed());
@@ -617,6 +632,7 @@ impl Bundles {
             if let Some((file, kind, bs)) = parse_placeholder(&after[..end]) {
                 match self.spec(kind) {
                     Some(spec) if spec.delayed && !last => out.push_str(whole),
+                    Some(_) if files_only && !file => out.push_str(whole),
                     Some(spec) => {
                         let mut seen: Vec<&String> = Vec::new();
                         for b in bs.split(',') {

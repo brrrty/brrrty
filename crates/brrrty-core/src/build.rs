@@ -5106,12 +5106,15 @@ pub(crate) fn run_transforms(
     if let Some((base, page_url)) = base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        let entry_url = page_string("url");
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
-            crate::plugins::rss::base::transform_url(
-                u.trim_matches(crate::plugins::rss::posthtml::js_space),
-                base,
-                page_url,
-            )
+            let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
+            // A delayed bundle's file URL isn't in yet: it goes in before this callback.
+            let u = match bundles.filter(|b| b.has_placeholder(u)) {
+                Some(b) => b.finish_entry_files(&entry_url, u.to_string())?,
+                None => u.to_string(),
+            };
+            crate::plugins::rss::base::transform_url(&u, base, page_url)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(
