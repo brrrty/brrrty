@@ -153,3 +153,26 @@ fn a_custom_extension_page_reads_its_front_matter_with_the_yaml_engine() {
         "body|E|\"\\na: 1\""
     );
 }
+
+#[test]
+fn the_yaml_parse_is_called_as_a_method_with_gray_matters_options() {
+    if !has_node() {
+        return;
+    }
+    // gray-matter calls `engine.parse(str, opts)`: `this` is the engine object and `opts` is
+    // its `defaults(options)`, so `delimiters` is there beside `filePath`.
+    let config = r#"module.exports = function (c) {
+  c.setFrontMatterParsingOptions({ engines: { yaml: { tag: "T", parse(s, o) { return { who: this && this.tag, delim: o.delimiters && o.delimiters[0] }; } } } });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.njk", "---\na: 1\n---\n{{ who }}|{{ delim }}"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "T|---"
+    );
+}
