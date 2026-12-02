@@ -2796,6 +2796,29 @@ fn a_map_holds_its_values_by_reference() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("js-data-value"), "{out}");
     assert!(out.contains("hid"), "{out}");
+    assert!(out.contains("data.deep.get(\"o\")"), "{out}");
+    assert!(!out.contains("data.deep[0]"), "{out}");
+}
+
+/// A Map key that is an object has no text to name its value by, so the
+/// problem text gives the entry's position.
+#[test]
+fn a_map_value_under_an_object_key_is_named_by_position() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/meta.js",
+            "const inner = { a: 1 };\nObject.defineProperty(inner, \"hid\", { value: \"H\", enumerable: false });\nmodule.exports = { deep: new Map([[1, 1], [{}, inner]]) };\n",
+        ),
+        ("src/index.njk", "{{ meta.deep.size }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("data.deep.get(<key 1>)"), "{out}");
 }
 
 /// Directory data returning a Map that holds a function is the same data
