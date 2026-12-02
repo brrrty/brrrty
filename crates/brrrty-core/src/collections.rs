@@ -463,6 +463,8 @@ pub(crate) fn with_data(item: &Arc<IndexMap<String, Value>>, data: &Data) -> Val
 /// `value` changed. The `collections` key is left alone: it is rebuilt by
 /// this same function, from the old collections.
 pub(crate) fn swap_items(value: &Value, swaps: &HashMap<usize, Value>) -> Option<Value> {
+    #[cfg(test)]
+    SWAP_VISITS.with(|c| c.set(c.get() + 1));
     match value {
         Value::Object(o) => {
             if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
@@ -491,6 +493,11 @@ pub(crate) fn swap_items(value: &Value, swaps: &HashMap<usize, Value>) -> Option
         }
         _ => None,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SWAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The keys in JavaScript order, one level only: the values are shared, not
@@ -796,6 +803,26 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_items_visits_a_shared_subtree_once_across_pages() {
+        // Global data is one shared tree held by every page's data.
+        let leaves: Vec<Value> = (0..1000)
+            .map(|i| {
+                let mut o = IndexMap::new();
+                o.insert("id".to_string(), Value::Number(i as f64));
+                Value::Object(Arc::new(o))
+            })
+            .collect();
+        let shared = Value::Array(Arc::new(leaves));
+        let swaps: HashMap<usize, Value> = HashMap::new();
+        SWAP_VISITS.with(|c| c.set(0));
+        for _ in 0..100 {
+            assert!(swap_items(&shared, &swaps).is_none());
+        }
+        let visits = SWAP_VISITS.with(|c| c.get());
+        assert!(visits < 5_000, "walked the shared tree per page: {visits} visits");
+    }
 
     fn m(tags: &[&str], consumes: Option<&str>) -> Membership {
         Membership {
