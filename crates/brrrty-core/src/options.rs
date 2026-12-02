@@ -215,6 +215,9 @@ pub struct ConfigOptions {
     /// Data file extensions the JS config added with `addDataExtension` (no dot, case kept):
     /// the config's parser reads a global data file with one, in Node.
     pub data_extensions: Vec<String>,
+    /// The JS config set `setFrontMatterParsingOptions({ engines: { yaml } })`: page and layout
+    /// YAML front matter is parsed by it, in Node.
+    pub front_matter_yaml_js: bool,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.

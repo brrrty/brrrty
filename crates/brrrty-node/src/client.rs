@@ -1972,6 +1972,26 @@ impl JsRuntime for Worker {
         self.request(Request::new("frontMatter", text), &what)
     }
 
+    /// The YAML front matter `text` of `file`, parsed by the config's `engines.yaml.parse`.
+    fn front_matter_yaml(
+        &mut self,
+        text: &str,
+        file: &Path,
+        input_path: &str,
+    ) -> JsResult<Decoded> {
+        let what = self.shown(file);
+        let op = op_text("frontMatterYaml", |t| {
+            t.push_str(",\"text\":");
+            crate::wire::string(t, text);
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &file.to_string_lossy());
+            t.push_str(",\"inputPath\":");
+            crate::wire::string(t, input_path);
+        });
+        self.earlier = None;
+        self.request(Request::new("frontMatterYaml", op), &what)
+    }
+
     fn load_config(&mut self, file: &Path) -> JsResult<Decoded> {
         let what = self.shown(file);
         let cli = self.cli_dirs.clone();

@@ -373,6 +373,7 @@ pub fn apply(
         Some(Value::Array(a)) => a.iter().filter_map(|e| text(Some(e))).collect(),
         _ => Vec::new(),
     };
+    config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
             .map_err(fmt_err)

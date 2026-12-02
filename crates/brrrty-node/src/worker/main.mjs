@@ -3630,6 +3630,21 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    case "frontMatterYaml": {
+      // A page's YAML front matter through the config's `engines.yaml.parse`, as gray-matter
+      // calls it: the block's text, then the options. A result that isn't an object is no data.
+      cantVouch("front matter parsed by the config's yaml engine");
+      if (typeof frontMatterYaml !== "function") throw new Error("the config sets no yaml front matter engine");
+      // gray-matter hands `parse` the raw block (`file.matter`) and the options, which 11ty
+      // gives the page's `filePath`; it only checks a comment-stripped, trimmed copy for blank
+      // (then `{}` without a call).
+      const matter = String(req.text);
+      const blank = matter.replace(/^\s*#[^\n]+/gm, "").trim() === "";
+      let value = blank ? {} : await frontMatterYaml(matter, { filePath: String(req.inputPath) });
+      if (value === null || typeof value !== "object" || Array.isArray(value)) value = {};
+      encodedLive = false;
+      return { okText: JSON.stringify(encodeValue(value, register)) };
+    }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();

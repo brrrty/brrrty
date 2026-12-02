@@ -269,6 +269,7 @@ impl SiteConfig {
             template_formats: self.template_formats.clone(),
             custom_extensions: Vec::new(),
             data_extensions: Vec::new(),
+            front_matter_yaml_js: false,
             template_formats_set: self.template_formats_set,
             added_template_formats: self.added_template_formats.clone(),
             reads: self.reads.clone(),
