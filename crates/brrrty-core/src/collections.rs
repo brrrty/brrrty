@@ -456,6 +456,43 @@ pub(crate) fn with_data(item: &Arc<IndexMap<String, Value>>, data: &Data) -> Val
     Value::Object(Arc::new(item))
 }
 
+/// `value` with every collection item in `swaps` (by [`brrrty_js::traps::object_id`])
+/// replaced by its late version, wherever it is held: a collection, a
+/// page's `pagination.items`, or data copied from them. The one place that
+/// does it, so no holder keeps a first-pass item. `None` when nothing in
+/// `value` changed. The `collections` key is left alone: it is rebuilt by
+/// this same function, from the old collections.
+pub(crate) fn swap_items(value: &Value, swaps: &HashMap<usize, Value>) -> Option<Value> {
+    match value {
+        Value::Object(o) => {
+            if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
+                return Some(new.clone());
+            }
+            let mut out: Option<IndexMap<String, Value>> = None;
+            for (k, v) in o.iter() {
+                if k == "collections" {
+                    continue;
+                }
+                if let Some(new) = swap_items(v, swaps) {
+                    out.get_or_insert_with(|| o.as_ref().clone())
+                        .insert(k.clone(), new);
+                }
+            }
+            out.map(|m| Value::Object(Arc::new(m)))
+        }
+        Value::Array(list) => {
+            let mut out: Option<Vec<Value>> = None;
+            for (i, v) in list.iter().enumerate() {
+                if let Some(new) = swap_items(v, swaps) {
+                    out.get_or_insert_with(|| list.as_ref().clone())[i] = new;
+                }
+            }
+            out.map(|l| Value::Array(Arc::new(l)))
+        }
+        _ => None,
+    }
+}
+
 /// The keys in JavaScript order, one level only: the values are shared, not
 /// rebuilt (the items nest each other's data, so a deep copy explodes).
 fn js_top(data: &IndexMap<String, Value>) -> IndexMap<String, Value> {

@@ -2329,12 +2329,34 @@ fn missing_data_problem(
             .with_help(js_help(first)),
         );
     }
+    // Every other variant gets its own reason: none borrows another's.
+    let mut failed: Vec<&(String, Withheld)> = Vec::new();
+    let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    for entry in &used {
+        match &entry.1 {
+            Withheld::Failed => failed.push(entry),
+            Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::Js(_) | Withheld::JsValue { .. } => {}
+        }
+    }
+    if failed.is_empty() {
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "this page uses {}, which a computed function sets after the collections are built, for a page that was refused",
+                    names(&refused_late)
+                ),
+            )
+            .following("Fix the problems reported above."),
+        );
+    }
     Some(
         Problem::error(
             codes::DATA_UNSUPPORTED,
             format!(
                 "this page uses {} from {}, which has a data file that failed to load",
-                names(&used),
+                names(&failed),
                 data_dir.display()
             ),
         )
@@ -3701,6 +3723,12 @@ fn build_once(
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
+                    // Counted as a refused page of its template, as any
+                    // other refusal is.
+                    if let Some(log) = log {
+                        log.refused(&p.source.shown);
+                        log.problem(&p.source.shown, &e);
+                    }
                     report.problems.push(e);
                     refused[i] = true;
                 }
@@ -3719,21 +3747,10 @@ fn build_once(
             let rebuilt: IndexMap<String, Value> = old
                 .iter()
                 .map(|(k, v)| {
-                    let v = match v {
-                        Value::Array(list) => Value::Array(Arc::new(
-                            list.iter()
-                                .map(|x| match x {
-                                    Value::Object(o) => swaps
-                                        .get(&traps::object_id(o))
-                                        .cloned()
-                                        .unwrap_or_else(|| x.clone()),
-                                    _ => x.clone(),
-                                })
-                                .collect(),
-                        )),
-                        _ => v.clone(),
-                    };
-                    (k.clone(), v)
+                    (
+                        k.clone(),
+                        collections::swap_items(v, &swaps).unwrap_or_else(|| v.clone()),
+                    )
                 })
                 .collect();
             let rebuilt = Arc::new(rebuilt);
@@ -3751,6 +3768,13 @@ fn build_once(
                 }
             }
             for p in &mut prepared {
+                // Every other holder of an item (`pagination.items`, data
+                // copied from them) takes the late one too.
+                for v in p.data.values_mut() {
+                    if let Some(new) = collections::swap_items(v, &swaps) {
+                        *v = new;
+                    }
+                }
                 p.data
                     .insert("collections".to_string(), Value::Object(rebuilt.clone()));
             }
