@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  
+  <title>Blog</title>
+  <subtitle>Notes</subtitle>
+  <link href="https://example.com/feed.xml" rel="self" />
+  <link href="https://example.com/blog/" />
+  <updated>2025-12-30T00:00:00Z</updated>
+  <id>https://example.com/blog/</id>
+  <author>
+    <name>A. Writer</name>
+  </author>
+  <entry>
+    <title>File</title>
+    <link href="https://example.com/posts/file/" />
+    <updated>2025-12-30T00:00:00Z</updated>
+    <id>https://example.com/posts/file/</id>
+    <content type="html">&lt;script type=&quot;module&quot; src=&quot;https://example.com/bundle/aDMU7SIRLo.mjs&quot;&gt;&lt;/script&gt;
+&lt;p&gt;File above.&lt;/p&gt;
+</content>
+  </entry>
+</feed>

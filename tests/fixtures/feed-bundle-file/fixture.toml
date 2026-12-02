@@ -1,9 +1,6 @@
-# A getBundleFileUrl in a feed entry writes a bundle file in 11ty; Brrrty refuses the feed (#255).
+# A getBundleFileUrl in a feed entry writes a bundle file in 11ty, and so does Brrrty (#255, #258).
 node = true
 input = "src"
 source_date_epoch = 1767268800
 tz = "America/Chicago"
 lang = "en_US.UTF-8"
-
-[refused]
-"src/eleventy-plugin-feed-blog-atom.njk" = "feed.xml"
