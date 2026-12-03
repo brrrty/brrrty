@@ -48,7 +48,6 @@ const REFUSED_ROOTS: &[&str] = &[
     "dynamicPermalink",
     "eleventyAllowMissingExtension",
     "permalinkBypassOutputDir",
-    "page",
     "eleventy",
     "pkg",
 ];
