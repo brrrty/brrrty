@@ -134,7 +134,6 @@ fn computed_keys_that_change_the_build_are_refused() {
         "`eleventy`",
     );
     assert_refused("  pkg:\n    x: 1\n", codes::COMPUTED_UNSUPPORTED, "`pkg`");
-    assert_refused("  page:\n    x: 1\n", codes::COMPUTED_UNSUPPORTED, "`page`");
 }
 
 /// Probed: `lodash.set` reads a dotted key as a path, so Brrrty refuses it.
@@ -386,4 +385,20 @@ fn a_computed_layout_naming_no_layout_refuses_the_page() {
     let p = only_error(&r);
     assert!(p.message.contains("nope.njk"), "{}", p.message);
     assert_eq!(read(t.path(), "ok/index.html"), "A[<p>ok</p>\n]");
+}
+
+/// A computed key under `page` (the official i18n plugin sets
+/// `eleventyComputed.page.lang` through `addGlobalData`) is set on the
+/// page's data next to `page.url`, which is still there.
+#[test]
+fn a_computed_key_under_page_sets_it_on_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "src/p.liquid",
+        "---\nlang: es\neleventyComputed:\n  page:\n    lang: \"{{ lang }}\"\n---\n{{ page.lang }}|{{ page.url }}",
+    );
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:?}", r.problems);
+    assert_eq!(read(t.path(), "p/index.html"), "es|/p/");
 }
