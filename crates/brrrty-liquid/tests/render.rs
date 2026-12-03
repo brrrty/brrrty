@@ -320,3 +320,14 @@ fn render_errors_name_the_template() {
             .starts_with("pages/a.liquid:1:1: undefined filter: nosuch")
     );
 }
+
+#[test]
+fn a_nil_or_null_timezone_argument_to_date_is_utc() {
+    // LiquidJS: the `nil`/`null` literals are a NullDrop, which is not
+    // nullish, so the option's default offset is not used.
+    let mut e = engine();
+    e.set_timezone_offset(Some(-540.0));
+    let d = data(r#"{"date": "2024-01-02T23:30:00-06:00", "n": null}"#);
+    let src = r#"{{ date | date: "%H", null }}|{{ date | date: "%H", nil }}|{{ date | date: "%H", nothing }}|{{ date | date: "%H", n }}|{{ date | date: "%H" }}|{{ date | date: "%H", empty }}|{{ date | date: "%H", blank }}"#;
+    assert_eq!(render_with(&e, src, &d).unwrap(), "05|05|14|14|14|05|05");
+}
