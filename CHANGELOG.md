@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.79 - 2026-12-03
+
+- An `eleventyComputed` key under `page` (such as `page.lang`, which the official i18n plugin sets) now builds. The value is set on the page's `page` object, next to `page.url`. Before this, every page was refused with `computed-unsupported`. `page.url`, `page.outputPath` and the other `page` keys 11ty sets are still refused, as in 11ty (#292).
+- With `set_js_config("node")`, a function given to `addGlobalData` is now called once, as 11ty does, and its result is kept. A function that returns a computed-data function now computes per page; before this, the outer function was used instead (#292).
+- With `set_js_config("node")`, a config that calls `eleventyConfig.watchIgnores.add(...)` no longer throws (#288).
+
 ## 0.1.78 - 2026-12-02
 
 - A config's own YAML front matter parser now gets the same `opts.engines` as in 11ty: 11ty's default engines (`yaml`, `javascript`, `jsLegacy`, `node`) with the config's merged in, under gray-matter's (`yaml`, `json`, `javascript`), in their key order. `opts.engines.json` is gray-matter's (`stringify` pretty-prints with 2 spaces). Before this, `opts.engines` held only the config's engines, so a parser that read it wrote different page data, with no error. The `javascript`, `jsLegacy` and `node` engines throw a named error if called (#283).
