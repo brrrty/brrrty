@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.81 - 2026-12-03
+
+- The Liquid `date` filter now reads a `nil`, `null`, `empty` or `blank` literal as its zone argument the way LiquidJS does: as offset 0 (UTC), not as "no zone given". Before this, `nil` and `null` fell back to `timezoneOffset`, and `empty` and `blank` stopped the page with `Invalid time zone specified`. A data value that is `null` or undefined still uses the default zone (#297).
+
 ## 0.1.80 - 2026-12-03
 
 - With `set_js_config("node")`, `setLiquidOptions({ timezoneOffset })` with a number of minutes no longer refuses every page with `config-todo`. As in LiquidJS, it is the default zone of the Liquid `date`, `date_to_xmlschema`, `date_to_rfc822`, `date_to_string` and `date_to_long_string` filters, and a zone given to the filter itself still wins. A zone name as the option is still refused, naming the option (#293).
