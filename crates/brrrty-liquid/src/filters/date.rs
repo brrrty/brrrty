@@ -98,16 +98,18 @@ impl LiquidDate {
 /// `parseDate`: `None` when there is no date or it is invalid.
 fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDate>> {
     let tz = r.tz();
-    let fixed = match &timezone.to_value() {
-        // A `nil` or `null` literal is a `NullDrop`, which is not nullish:
-        // it is an offset of 0.
-        Value::Null if matches!(timezone, Val::Nil) => Some(Fixed::Offset(0.0)),
-        // `timezoneOffset ?? opts.timezoneOffset`.
-        Value::Undefined | Value::Null => r.engine.timezone_offset.map(Fixed::Offset),
-        Value::Number(n) => Some(Fixed::Offset(*n)),
-        Value::String(name) => Some(zone_by_name(name)?),
-        // Anything else is used as a number of minutes: `true` is one.
-        other => Some(Fixed::Offset(other.to_js_number())),
+    let fixed = match timezone {
+        Val::V(zone) => match zone {
+            // `timezoneOffset ?? opts.timezoneOffset`.
+            Value::Undefined | Value::Null => r.engine.timezone_offset.map(Fixed::Offset),
+            Value::Number(n) => Some(Fixed::Offset(*n)),
+            Value::String(name) => Some(zone_by_name(name)?),
+            // Anything else is used as a number of minutes: `true` is one.
+            other => Some(Fixed::Offset(other.to_js_number())),
+        },
+        // A drop (`nil`, `empty`, `blank`, ...) is neither nullish nor a
+        // string: LiquidJS reads its `valueOf()` as a number of minutes.
+        drop => Some(Fixed::Offset(drop.to_value().to_js_number())),
     };
     let ms = match v {
         Value::Null | Value::Undefined => return Ok(None),
