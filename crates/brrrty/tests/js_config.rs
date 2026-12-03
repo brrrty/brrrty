@@ -3700,3 +3700,38 @@ fn watch_ignores_is_a_set_so_add_does_not_throw() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(t.path().join("_site/index.html").exists());
 }
+
+/// 11ty calls a function given to `addGlobalData` once and keeps its result:
+/// a function that returns a computed-data function (the official i18n
+/// plugin's `eleventyComputed.page.lang`) gives a computed `page.lang`.
+#[test]
+fn a_global_data_function_is_called_once_and_its_computed_function_runs() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.lang);
+  c.addGlobalData("eleventyComputed.up", () => (data) => data.lang.toUpperCase());
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/p.liquid",
+            "---\nlang: es\n---\n{{ page.lang }}|{{ up }}|{{ page.url }}",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+        "es|ES|/p/"
+    );
+}

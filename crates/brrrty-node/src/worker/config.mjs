@@ -686,7 +686,12 @@ function configRecorder() {
         await runPlugin(fn, options);
       }
     },
-    done(returned) {
+    async done(returned) {
+      // 11ty calls a function given to `addGlobalData` once and keeps what it returns
+      // (a function stays a function: computed data is one).
+      for (const [name, data] of Object.entries(values.globalData || {})) {
+        if (typeof data === "function") values.globalData[name] = await data();
+      }
       values.ignores = [...ignores];
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
@@ -771,5 +776,5 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
-  return rec.done(returned);
+  return await rec.done(returned);
 }
