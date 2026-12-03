@@ -100,7 +100,7 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Value) -> R<Option<LiquidD
     let tz = r.tz();
     let fixed = match timezone {
         // `timezoneOffset ?? opts.timezoneOffset`.
-        Value::Undefined | Value::Null => None,
+        Value::Undefined | Value::Null => r.engine.timezone_offset.map(Fixed::Offset),
         Value::Number(n) => Some(Fixed::Offset(*n)),
         Value::String(name) => Some(zone_by_name(name)?),
         // Anything else is used as a number of minutes: `true` is one.
