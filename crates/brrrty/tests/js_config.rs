@@ -3723,7 +3723,10 @@ fn a_global_data_function_is_called_once_and_its_computed_function_runs() {
 };
 "#,
         ),
-        ("src/p.liquid", "---\nlang: es\n---\n{{ page.lang }}|{{ up }}|{{ page.url }}"),
+        (
+            "src/p.liquid",
+            "---\nlang: es\n---\n{{ page.lang }}|{{ up }}|{{ page.url }}",
+        ),
     ]);
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
