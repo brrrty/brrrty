@@ -96,9 +96,12 @@ impl LiquidDate {
 }
 
 /// `parseDate`: `None` when there is no date or it is invalid.
-fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Value) -> R<Option<LiquidDate>> {
+fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDate>> {
     let tz = r.tz();
-    let fixed = match timezone {
+    let fixed = match &timezone.to_value() {
+        // A `nil` or `null` literal is a `NullDrop`, which is not nullish:
+        // it is an offset of 0.
+        Value::Null if matches!(timezone, Val::Nil) => Some(Fixed::Offset(0.0)),
         // `timezoneOffset ?? opts.timezoneOffset`.
         Value::Undefined | Value::Null => r.engine.timezone_offset.map(Fixed::Offset),
         Value::Number(n) => Some(Fixed::Offset(*n)),
@@ -389,7 +392,7 @@ fn strftime(r: &Renderer<'_>, d: &LiquidDate, format: &str) -> R<String> {
 pub(super) fn date(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let a = Args(a);
     let input = v.to_value();
-    let Some(d) = parse_date(r, &input, &a.value(1))? else {
+    let Some(d) = parse_date(r, &input, a.0.get(1).unwrap_or(&Val::undefined()))? else {
         return Ok(input);
     };
     let format = match a.value(0) {
@@ -401,7 +404,7 @@ pub(super) fn date(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
 
 pub(super) fn date_to_xmlschema(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
     let input = v.to_value();
-    let Some(d) = parse_date(r, &input, &Value::Undefined)? else {
+    let Some(d) = parse_date(r, &input, &Val::undefined())? else {
         return Ok(input);
     };
     Ok(string(strftime(r, &d, "%Y-%m-%dT%H:%M:%S%:z")?))
@@ -409,7 +412,7 @@ pub(super) fn date_to_xmlschema(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out
 
 pub(super) fn date_to_rfc822(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
     let input = v.to_value();
-    let Some(d) = parse_date(r, &input, &Value::Undefined)? else {
+    let Some(d) = parse_date(r, &input, &Val::undefined())? else {
         return Ok(input);
     };
     Ok(string(strftime(r, &d, "%a, %d %b %Y %H:%M:%S %z")?))
@@ -418,7 +421,7 @@ pub(super) fn date_to_rfc822(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
 fn stringify_date(r: &mut Renderer<'_>, v: &Val, a: &[Val], month: &str) -> Out {
     let a = Args(a);
     let input = v.to_value();
-    let Some(d) = parse_date(r, &input, &Value::Undefined)? else {
+    let Some(d) = parse_date(r, &input, &Val::undefined())? else {
         return Ok(input);
     };
     let ordinal = matches!(a.value(0), Value::String(t) if &*t == "ordinal");
