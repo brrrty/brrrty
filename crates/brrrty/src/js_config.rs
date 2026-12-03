@@ -374,6 +374,10 @@ pub fn apply(
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    config.liquid_timezone_offset = match val("liquidTimezoneOffset") {
+        Some(Value::Number(n)) => Some(*n),
+        _ => None,
+    };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
             .map_err(fmt_err)

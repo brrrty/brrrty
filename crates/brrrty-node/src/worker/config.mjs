@@ -546,11 +546,16 @@ function configRecorder() {
     }
   };
   // `setLiquidOptions`: Brrrty's Liquid already runs with 11ty's defaults (dynamicPartials and
-  // strictFilters on), so those two set to `true` change nothing. Any other option, or either
-  // set otherwise, stays recorded as unsupported, naming the option.
+  // strictFilters on), so those two set to `true` change nothing. `timezoneOffset` as a number
+  // is the date filters' default zone. Any other option, or either set otherwise, stays
+  // recorded as unsupported, naming the option.
   methods.setLiquidOptions = (options) => {
     for (const [k, v] of Object.entries(options || {})) {
       if ((k === "dynamicPartials" || k === "strictFilters") && v === true) continue;
+      if (k === "timezoneOffset" && typeof v === "number" && Number.isFinite(v)) {
+        values.liquidTimezoneOffset = v;
+        continue;
+      }
       notedAt(`setLiquidOptions (option \`${k}\`)`);
     }
   };

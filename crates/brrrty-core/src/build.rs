@@ -2796,6 +2796,7 @@ fn build_once(
         strict_filters: true,
         timezone: Tz::Local,
     });
+    engine.set_timezone_offset(opts.config.liquid_timezone_offset);
     engine.register_eleventy_filters();
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());

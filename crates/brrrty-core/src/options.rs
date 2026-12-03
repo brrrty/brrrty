@@ -218,6 +218,9 @@ pub struct ConfigOptions {
     /// The JS config set `setFrontMatterParsingOptions({ engines: { yaml } })`: page and layout
     /// YAML front matter is parsed by it, in Node.
     pub front_matter_yaml_js: bool,
+    /// `setLiquidOptions({ timezoneOffset })` as a number: minutes west of UTC the Liquid date
+    /// filters use when a call names no zone.
+    pub liquid_timezone_offset: Option<f64>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.
