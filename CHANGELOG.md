@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.80 - 2026-12-03
+
+- With `set_js_config("node")`, `setLiquidOptions({ timezoneOffset })` with a number of minutes no longer refuses every page with `config-todo`. As in LiquidJS, it is the default zone of the Liquid `date`, `date_to_xmlschema`, `date_to_rfc822`, `date_to_string` and `date_to_long_string` filters, and a zone given to the filter itself still wins. A zone name as the option is still refused, naming the option (#293).
+
 ## 0.1.79 - 2026-12-03
 
 - An `eleventyComputed` key under `page` (such as `page.lang`, which the official i18n plugin sets) now builds. The value is set on the page's `page` object, next to `page.url`. Before this, every page was refused with `computed-unsupported`. `page.url`, `page.outputPath` and the other `page` keys 11ty sets are still refused, as in 11ty (#292).
