@@ -104,3 +104,41 @@ fn dynamic_partials_false_is_refused() {
         text(&o)
     );
 }
+
+// LiquidJS: `timezoneOffset ?? opts.timezoneOffset`, so the option is the default for every date
+// filter, and a filter's own argument still wins. Expected output read from LiquidJS 10.31's
+// `parseDate` and `LiquidDate`.
+#[test]
+fn timezone_offset_is_the_default_for_the_date_filters() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "module.exports = function (c) { c.setLiquidOptions({ timezoneOffset: 0 }); };\n",
+        "---\ndate: 2024-01-02T23:30:00-06:00\n---\n{{ date | date: \"%Y-%m-%d %H:%M\" }}|{{ date | date: \"%H:%M\", 360 }}|{{ date | date_to_xmlschema }}\n",
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "2024-01-03 05:30|23:30|2024-01-03T05:30:00+00:00\n"
+    );
+}
+
+#[test]
+fn a_non_numeric_timezone_offset_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "module.exports = function (c) { c.setLiquidOptions({ timezoneOffset: 'Asia/Tokyo' }); };\n",
+        "hi\n",
+    );
+    let o = build(t.path());
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("setLiquidOptions (option `timezoneOffset`)"),
+        "{}",
+        text(&o)
+    );
+}
