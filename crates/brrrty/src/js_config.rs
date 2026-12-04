@@ -247,6 +247,16 @@ pub fn apply(
         }
     }
 
+    if let Some(i) = val("i18n") {
+        let get_text = |k: &str| text(get(i, k)).unwrap_or_default();
+        config.i18n = Some(brrrty_core::plugins::i18n::Options {
+            default_language: get_text("defaultLanguage"),
+            url_filter: get_text("url"),
+            links_filter: get_text("links"),
+            error_mode: get_text("errorMode"),
+        });
+    }
+
     // `addPlugin` of a package Brrrty has a native version of, at a version it is byte-identical
     // for (the worker decides): the options are read the way the Rhai call's are.
     // What `brrrty init` ported from this config is already in `config` from the Rhai file; the

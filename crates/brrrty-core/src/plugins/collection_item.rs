@@ -31,6 +31,17 @@ fn page_of(args: &[Value]) -> Value {
     }
 }
 
+/// 11ty's `getCollectionItem(collection, page, modifier)`: the item `modifier` places from `page`'s.
+pub fn get(collection: &Value, page: &Value, modifier: i64) -> Value {
+    let Value::Array(items) = collection else {
+        return Value::Undefined;
+    };
+    index_of(collection, page)
+        .and_then(|i| usize::try_from(i as i64 + modifier).ok())
+        .and_then(|i| items.get(i).cloned())
+        .unwrap_or(Value::Undefined)
+}
+
 /// A filter returning the item `modifier` places from the current page's.
 pub fn item(modifier: i64) -> brrrty_liquid::ArgsFilterFn {
     std::sync::Arc::new(move |input, args, _ctx| {

@@ -86,6 +86,7 @@ function nativePlugin(fn) {
   if (fn.name === "TransformPlugin" && src.includes("the `pathToUrl` Transform") && src.includes("eleventy.contentMap")) return "inputpathtourl";
   if (fn.name === "eleventyRenderPlugin" && src.includes("_renderStringShortcodeFn") && src.includes("tagNameFile")) return "render";
   if (fn.name === "eleventyHtmlBasePlugin" && src.includes("addPathPrefixToFullUrl")) return "htmlbase";
+  if (fn.name === "eleventyI18nPlugin" && fn.eleventyPackage === "@11ty/eleventy/i18n-plugin" && src.includes("__locale_page_resolved")) return "i18n";
   return null;
 }
 
@@ -293,6 +294,8 @@ function configRecorder() {
   const ignores = new Set();
   const notedAt = (method) => unsupported.push({ method, at: configPlace() });
   const methods = {};
+  // 11ty's `eleventyConfig.benchmarkManager`: plugins ask it for a timer around their work.
+  const benchmark = { before() {}, after() {}, get: () => benchmark };
   // 11ty's `eleventyConfig.htmlTransformer` (plugins call `addUrlTransform` and
   // `addPosthtmlPlugin`): not run by Brrrty's JS config, so each call is recorded as
   // unsupported instead of throwing a TypeError at config load.
@@ -355,6 +358,12 @@ function configRecorder() {
     // 11ty's own IdAttributePlugin, HtmlBasePlugin, InputPathToUrlTransformPlugin and RenderPlugin, with no options: Brrrty runs them
     // natively, so their `htmlTransformer` calls are not recorded (they would refuse every page).
     const native = nativePlugin(fn);
+    // The I18n plugin always has options (`defaultLanguage`): its `page.lang` runs here, its
+    // filters (which need 11ty's content map) are Brrrty's own (see `runI18n`).
+    if (native === "i18n") {
+      queue.push({ fn, options, native });
+      return;
+    }
     if (native && !(options && Object.keys(options).length > 0)) {
       // Decided when plugins run, once `pathPrefix` is known.
       queue.push({ fn, options, native });
@@ -627,10 +636,32 @@ function configRecorder() {
     get output() { return norm(dirValue("output") ?? "_site"); },
   };
   const watchIgnores = new Set();
+  // 11ty 3.1.8's I18n plugin, run for what it sets up in the config: the `page.lang` computed
+  // data and its options. It listens for 11ty's events and adds `locale_url`, `locale_links`
+  // and `locale_page`, which Brrrty runs itself (they read 11ty's content map), so those calls
+  // are dropped; the plugin's own checks of its options (`defaultLanguage`) still run.
+  const runI18n = (fn, options) => {
+    const own = (key) => (key === "on" ? () => {} : key === "addFilter" ? () => {} : undefined);
+    const wrapped = new Proxy(proxy, {
+      get(t, key, recv) {
+        return own(key) ?? Reflect.get(t, key, recv);
+      },
+    });
+    fn(wrapped, options);
+    const given = options && typeof options === "object" ? options : {};
+    const filters = given.filters && typeof given.filters === "object" ? given.filters : {};
+    values.i18n = {
+      defaultLanguage: String(given.defaultLanguage),
+      url: filters.url === undefined ? "locale_url" : String(filters.url),
+      links: filters.links === undefined ? "locale_links" : String(filters.links),
+      errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
+    };
+  };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
   const proxy = new Proxy(target, {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
+      if (key === "benchmarkManager") return benchmark;
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
       if (key === "ignores") return ignores;
       if (key === "htmlTransformer") return htmlTransformer;
@@ -663,6 +694,10 @@ function configRecorder() {
     async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
         const { fn, options, native } = queue[i];
+        if (native === "i18n") {
+          runI18n(fn, options);
+          continue;
+        }
         // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
         // its `addUrlTransform` call is recorded and the build refuses, as before.
         if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {

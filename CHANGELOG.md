@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With `set_js_config("node")`, `addPlugin(EleventyI18nPlugin, { defaultLanguage })` now builds instead of stopping the config with `eleventyConfig.benchmarkManager.get is not a function`. `page.lang` is the plugin's own computed data, and Brrrty runs `locale_url`, `locale_links` and `locale_page` (under the names in the plugin's `filters` option), and the locale-aware `getCollectionItem`, `getPreviousCollectionItem` and `getNextCollectionItem`, in Nunjucks, Liquid and JavaScript templates, with the plugin's `errorMode` errors (#317).
 - The syntax highlighter has Prism's `powershell`, `django` (`njk`, `nunjucks`, `jinja2`), `ignore` (`gitignore`, `hgignore`, `npmignore`) and `scss` grammars, with the `django` and `jinja2` template hooks. Fences in those languages used to refuse the page with `syntax-highlight-unsupported` (#305).
 
 ## 0.1.81 - 2026-12-03
