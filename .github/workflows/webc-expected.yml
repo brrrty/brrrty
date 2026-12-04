@@ -1,0 +1,45 @@
+name: WebC expected output
+
+# Render the brrrty-webc fixtures with real @11ty/webc 0.11.3 and check
+# that the committed expected.html files are what it writes. The rendered
+# files are uploaded as `webc-expected` (copy them into
+# crates/brrrty-webc/tests/fixtures/ to refresh). Never runs on the worker box.
+
+on:
+  push:
+    paths:
+      - "crates/brrrty-webc/tests/fixtures/**"
+      - "crates/brrrty-webc/tools/**"
+      - ".github/workflows/webc-expected.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  webc-expected:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install @11ty/webc
+        working-directory: crates/brrrty-webc/tools
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Render the fixtures
+        run: node crates/brrrty-webc/tools/render.mjs crates/brrrty-webc/tests/fixtures "$RUNNER_TEMP/webc-expected"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: webc-expected
+          path: ${{ runner.temp }}/webc-expected
+          if-no-files-found: error
+      - name: Compare with the committed files
+        run: |
+          status=0
+          for dir in "$RUNNER_TEMP"/webc-expected/*/; do
+            name=$(basename "$dir")
+            diff -u "crates/brrrty-webc/tests/fixtures/$name/expected.html" "$dir/expected.html" || status=1
+          done
+          exit $status

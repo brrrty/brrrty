@@ -1,0 +1,2 @@
+<div webc:is="my-card">via is</div>
+<div webc:is="span" class="s">renamed</div>

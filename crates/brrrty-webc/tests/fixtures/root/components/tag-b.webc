@@ -1,0 +1,1 @@
+<em webc:root="override" class="from-root">[<slot></slot>]</em>

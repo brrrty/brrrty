@@ -1,0 +1,20 @@
+[package]
+name = "brrrty-webc"
+version = "0.1.81"
+description = "Static WebC components for Brrrty, an Eleventy-compatible static site generator."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["static-site", "ssg", "eleventy", "11ty", "webc"]
+categories = ["command-line-utilities", "web-programming"]
+readme = false
+
+[dependencies]
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

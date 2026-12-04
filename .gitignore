@@ -1,3 +1,4 @@
 /target
 .DS_Store
 /tests/fixtures/*/site/node_modules/
+/crates/brrrty-webc/tools/node_modules/

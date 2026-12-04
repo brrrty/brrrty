@@ -1,0 +1,1 @@
+<span webc:root class="from-root" data-x="y"></span><slot></slot>
