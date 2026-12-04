@@ -162,3 +162,66 @@ fn the_components_folder_is_registered_not_written() {
     let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
     assert!(out.contains("<div class=\"card\">hi</div>"), "{out}");
 }
+
+fn run_in_root(root: &Path, config: ConfigOptions) -> brrrty_core::BuildReport {
+    let opts = BuildOptions {
+        write_to: None,
+        run_mode: Default::default(),
+        root: root.to_path_buf(),
+        input: PathBuf::from("."),
+        output: PathBuf::from("_site"),
+        passthrough: Vec::new(),
+        strict: false,
+        config,
+        js: Default::default(),
+    };
+    build(&opts, &MarkdownIt::new())
+}
+
+#[test]
+fn a_site_without_webc_keeps_its_components_folder_as_pages() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "_components/card.md", "# Card\n");
+    write(root, "index.md", "# Home\n");
+    let r = run_in_root(root, ConfigOptions::default());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert!(root.join("_site/_components/card/index.html").is_file());
+}
+
+#[test]
+fn only_webc_files_in_the_components_folder_are_kept_out_of_the_pages() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "_components/my-card.webc", "<b><slot></slot></b>\n");
+    write(root, "_components/note.md", "# Note\n");
+    write(root, "index.webc", "<my-card>hi</my-card>\n");
+    let r = run_in_root(root, webc_formats());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert!(root.join("_site/_components/note/index.html").is_file());
+    assert!(!root.join("_site/_components/my-card").exists());
+    let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
+    assert!(out.contains("<b>hi</b>"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_components_folder_is_a_problem_not_silence() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "_components/deep/my-card.webc", "<b></b>\n");
+    write(root, "index.webc", "<my-card></my-card>\n");
+    let deep = root.join("_components/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = run_in_root(root, webc_formats());
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+    if r.problems.iter().any(|p| p.code == "discover-failed") {
+        return; // running as a user that can read it anyway is not this case
+    }
+    assert!(
+        r.problems.iter().any(|p| p.code == "webc-render"),
+        "{:?}",
+        r.problems
+    );
+}
