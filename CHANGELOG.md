@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The syntax highlighter has Prism's `powershell`, `django` (`njk`, `nunjucks`, `jinja2`), `ignore` (`gitignore`, `hgignore`, `npmignore`) and `scss` grammars, with the `django` and `jinja2` template hooks. Fences in those languages used to refuse the page with `syntax-highlight-unsupported` (#305).
+
 ## 0.1.81 - 2026-12-03
 
 - The Liquid `date` filter now reads a `nil`, `null`, `empty` or `blank` literal as its zone argument the way LiquidJS does: as offset 0 (UTC), not as "no zone given". Before this, `nil` and `null` fell back to `timezoneOffset`, and `empty` and `blank` stopped the page with `Invalid time zone specified`. A data value that is `null` or undefined still uses the default zone (#297).

@@ -218,6 +218,8 @@ fn hook_patterns_are_prisms_and_translate() {
         .flat_map(|v| v.as_array().unwrap())
         .map(|s| s.as_str().unwrap())
         .collect();
+    // (The django hook closes over its pattern, so it isn't in a hook's
+    // source; the django and jinja2 probes check it.)
     for r in [
         hook_regex::PHP_OPEN,
         hook_regex::PHP,
@@ -323,5 +325,29 @@ fn languages_brrrty_lacks_that_change_its_grammars() {
         for k in keys {
             assert!(g.language(k).is_some(), "{k}");
         }
+    }
+}
+
+/// A grammar that brings a Prism hook Brrrty doesn't implement must not
+/// ship: the hook's work would be silently skipped.
+#[test]
+fn every_hook_a_grammar_adds_is_implemented() {
+    use brrrty_prism::highlight::IMPLEMENTED_HOOKS;
+    for (lang, hooks) in &grammars().hooks_by_language {
+        if hooks.is_empty() {
+            continue;
+        }
+        let mut have: Vec<&str> = hooks.iter().map(|(n, _)| n.as_str()).collect();
+        have.sort_unstable();
+        let mut want: Vec<&str> = IMPLEMENTED_HOOKS
+            .iter()
+            .find(|(l, _)| l == lang)
+            .map(|(_, h)| h.to_vec())
+            .unwrap_or_default();
+        want.sort_unstable();
+        assert_eq!(
+            have, want,
+            "{lang}: Prism adds hooks Brrrty doesn't implement"
+        );
     }
 }

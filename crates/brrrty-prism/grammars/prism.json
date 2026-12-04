@@ -39,9 +39,13 @@
   {"name":"lua","normalized":"lua","known":true},
   {"name":"js","normalized":"javascript","known":true},
   {"name":"fstab","normalized":"fstab","known":false},
-  {"name":"sh","normalized":"bash","known":true}
+  {"name":"sh","normalized":"bash","known":true},
+  {"name":"powershell","normalized":"powershell","known":true},
+  {"name":"njk","normalized":"django","known":true},
+  {"name":"gitignore","normalized":"ignore","known":true},
+  {"name":"scss","normalized":"scss","known":true}
  ],
- "languages": {"plain":0,"plaintext":0,"text":0,"txt":0,"markup":1,"html":1,"mathml":1,"svg":1,"xml":23,"ssml":23,"atom":23,"rss":23,"css":5,"clike":29,"javascript":10,"js":10,"diff":30,"bash":37,"sh":37,"shell":37,"markup-templating":46,"php":47,"sql":65,"yaml":67,"yml":67,"ts":68,"json":78,"webmanifest":78,"ruby":79,"rb":79,"python":93,"py":93,"markdown":97,"md":97,"typescript":68,"ini":136,"vim":139,"liquid":140,"c":141,"nginx":143,"perl":146,"less":147,"jsx":152,"go":180,"toml":181,"rust":182,"r":187,"lua":188},
+ "languages": {"plain":0,"plaintext":0,"text":0,"txt":0,"markup":1,"html":1,"mathml":1,"svg":1,"xml":23,"ssml":23,"atom":23,"rss":23,"css":5,"clike":29,"javascript":10,"js":10,"diff":30,"bash":37,"sh":37,"shell":37,"markup-templating":46,"php":47,"sql":65,"yaml":67,"yml":67,"ts":68,"json":78,"webmanifest":78,"ruby":79,"rb":79,"python":93,"py":93,"markdown":97,"md":97,"typescript":68,"ini":136,"vim":139,"liquid":140,"c":141,"nginx":143,"perl":146,"less":147,"jsx":152,"go":180,"toml":181,"rust":182,"r":187,"lua":188,"powershell":189,"django":191,"jinja2":191,"ignore":192,"gitignore":192,"hgignore":192,"npmignore":192,"scss":194},
  "orderDependent": {"markdown":["front-matter-block/0 > front-matter/0: inside"],"md":["front-matter-block/0 > front-matter/0: inside"]},
  "hooksByLanguage": {
   "bash": {},
@@ -76,12 +80,16 @@
   "rust": {},
   "r": {},
   "lua": {},
-  "fstab": {}
+  "fstab": {},
+  "powershell": {},
+  "django": {"before-tokenize":2,"after-tokenize":2},
+  "ignore": {},
+  "scss": {}
  },
  "baseKeys": ["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],
- "keysByLanguage": {"bash":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell"],"php":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","php"],"javascript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"sql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","sql"],"conf":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"yaml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","yaml","yml"],"typescript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","typescript","ts"],"json":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","json","webmanifest"],"ruby":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ruby","rb"],"python":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","python","py"],"markdown":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markdown","md"],"jql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"ini":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ini"],"markup":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"css":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"console":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"vim":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","vim"],"liquid":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","liquid"],"c":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","c"],"nginx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","nginx"],"config":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"text":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"perl":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","perl"],"less":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","less"],"jsx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","jsx"],"go":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","go"],"zsh":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"toml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","toml"],"terraform":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"rust":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","rust"],"r":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","r"],"lua":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","lua"],"fstab":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"]},
- "mutators": {"actionscript":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"asciidoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"adoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"cilkc":["c"],"cilk-c":["c"],"coffeescript":["jsx"],"coffee":["jsx"],"css-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"flow":["jsx"],"graphql":["ts","typescript","jsx"],"java":["jsx"],"javadoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"javadoclike":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"jsdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"js-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"js-templates":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"n4js":["jsx"],"n4jsd":["jsx"],"naniscript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua"],"nani":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua"],"opencl":["c"],"phpdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"php-extras":["php","jsx"],"regex":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx"],"scala":["jsx"],"stata":["jsx"]},
- "hooks": {"wrap":["function (env) {\n\n\tif (env.type === 'entity') {\n\t\tenv.attributes['title'] = env.content.replace(/&amp;/, '&');\n\t}\n}","function (env) {\n\t\tvar diffLanguage; var diffGrammar;\n\n\t\tif (env.language !== 'diff') {\n\t\t\tvar langMatch = LANGUAGE_REGEX.exec(env.language);\n\t\t\tif (!langMatch) {\n\t\t\t\treturn; // not a language specific diff\n\t\t\t}\n\n\t\t\tdiffLanguage = langMatch[1];\n\t\t\tdiffGrammar = Prism.languages[diffLanguage];\n\t\t}\n\n\t\tvar PREFIXES = Prism.languages.diff && Prism.languages.diff.PREFIXES;\n\n\t\t// one of the diff tokens without any nested tokens\n\t\tif (PREFIXES && env.type in PREFIXES) {\n\t\t\t/** @type {string} */\n\t\t\tvar content = env.content.replace(HTML_TAG, ''); // remove all HTML tags\n\n\t\t\t/** @type {string} */\n\t\t\tvar decoded = content.replace(/&lt;/g, '<').replace(/&amp;/g, '&');\n\n\t\t\t// remove any one-character prefix\n\t\t\tvar code = decoded.replace(/(^|[\\r\\n])./g, '$1');\n\n\t\t\t// highlight, if possible\n\t\t\tvar highlighted;\n\t\t\tif (diffGrammar) {\n\t\t\t\thighlighted = Prism.highlight(code, diffGrammar, diffLanguage);\n\t\t\t} else {\n\t\t\t\thighlighted = Prism.util.encode(code);\n\t\t\t}\n\n\t\t\t// get the HTML source of the prefix token\n\t\t\tvar prefixToken = new Prism.Token('prefix', PREFIXES[env.type], [/\\w+/.exec(env.type)[0]]);\n\t\t\tvar prefix = Prism.Token.stringify(prefixToken, env.language);\n\n\t\t\t// add prefix\n\t\t\tvar lines = []; var m;\n\t\t\tHTML_LINE.lastIndex = 0;\n\t\t\twhile ((m = HTML_LINE.exec(highlighted))) {\n\t\t\t\tlines.push(prefix + m[0]);\n\t\t\t}\n\t\t\tif (/(?:^|[\\r\\n]).$/.test(decoded)) {\n\t\t\t\t// because both \"+a\\n+\" and \"+a\\n\" will map to \"a\\n\" after the line prefixes are removed\n\t\t\t\tlines.push(prefix);\n\t\t\t}\n\t\t\tenv.content = lines.join('');\n\n\t\t\tif (diffGrammar) {\n\t\t\t\tenv.classes.push('language-' + diffLanguage);\n\t\t\t}\n\t\t}\n\t}","function (env) {\n\t\tif (env.type !== 'code-block') {\n\t\t\treturn;\n\t\t}\n\n\t\tvar codeLang = '';\n\t\tfor (var i = 0, l = env.classes.length; i < l; i++) {\n\t\t\tvar cls = env.classes[i];\n\t\t\tvar match = /language-(.+)/.exec(cls);\n\t\t\tif (match) {\n\t\t\t\tcodeLang = match[1];\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\n\t\tvar grammar = Prism.languages[codeLang];\n\n\t\tif (!grammar) {\n\t\t\tif (codeLang && codeLang !== 'none' && Prism.plugins.autoloader) {\n\t\t\t\tvar id = 'md-' + new Date().valueOf() + '-' + Math.floor(Math.random() * 1e16);\n\t\t\t\tenv.attributes['id'] = id;\n\n\t\t\t\tPrism.plugins.autoloader.loadLanguages(codeLang, function () {\n\t\t\t\t\tvar ele = document.getElementById(id);\n\t\t\t\t\tif (ele) {\n\t\t\t\t\t\tele.innerHTML = Prism.highlight(ele.textContent, Prism.languages[codeLang], codeLang);\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t}\n\t\t} else {\n\t\t\tenv.content = Prism.highlight(textContent(env.content), grammar, codeLang);\n\t\t}\n\t}"],"before-sanity-check":["function (env) {\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !env.grammar) {\n\t\t\tenv.grammar = Prism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}"],"before-tokenize":["function (env) {\n\t\tif (!warningLogged && !Prism.languages.diff && !Prism.plugins.autoloader) {\n\t\t\twarningLogged = true;\n\t\t\tconsole.warn(\"Prism's Diff Highlight plugin requires the Diff language definition (prism-diff.js).\" +\n\t\t\t\t\"Make sure the language definition is loaded or use Prism's Autoloader plugin.\");\n\t\t}\n\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !Prism.languages[lang]) {\n\t\t\tPrism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}","function (env) {\n\t\tif (!/<\\?/.test(env.code)) {\n\t\t\treturn;\n\t\t}\n\n\t\tvar phpPattern = /<\\?(?:[^\"'/#]|\\/(?![*/])|(\"|')(?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*\\1|(?:\\/\\/|#(?!\\[))(?:[^?\\n\\r]|\\?(?!>))*(?=$|\\?>|[\\r\\n])|#\\[|\\/\\*(?:[^*]|\\*(?!\\/))*(?:\\*\\/|$))*?(?:\\?>|$)/g;\n\t\tPrism.languages['markup-templating'].buildPlaceholders(env, 'php', phpPattern);\n\t}","function (env) {\n\tvar liquidPattern = /\\{%\\s*comment\\s*%\\}[\\s\\S]*?\\{%\\s*endcomment\\s*%\\}|\\{(?:%[\\s\\S]*?%|\\{\\{[\\s\\S]*?\\}\\}|\\{[\\s\\S]*?\\})\\}/g;\n\tvar insideRaw = false;\n\n\tPrism.languages['markup-templating'].buildPlaceholders(env, 'liquid', liquidPattern, function (match) {\n\t\tvar tagMatch = /^\\{%-?\\s*(\\w+)/.exec(match);\n\t\tif (tagMatch) {\n\t\t\tvar tag = tagMatch[1];\n\t\t\tif (tag === 'raw' && !insideRaw) {\n\t\t\t\tinsideRaw = true;\n\t\t\t\treturn true;\n\t\t\t} else if (tag === 'endraw') {\n\t\t\t\tinsideRaw = false;\n\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\n\t\treturn !insideRaw;\n\t});\n}"],"after-tokenize":["function (env) {\n\t\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'php');\n\t}","function (env) {\n\t\tif (env.language !== 'markdown' && env.language !== 'md') {\n\t\t\treturn;\n\t\t}\n\n\t\tfunction walkTokens(tokens) {\n\t\t\tif (!tokens || typeof tokens === 'string') {\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\tfor (var i = 0, l = tokens.length; i < l; i++) {\n\t\t\t\tvar token = tokens[i];\n\n\t\t\t\tif (token.type !== 'code') {\n\t\t\t\t\twalkTokens(token.content);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\t/*\n\t\t\t\t * Add the correct `language-xxxx` class to this code block. Keep in mind that the `code-language` token\n\t\t\t\t * is optional. But the grammar is defined so that there is only one case we have to handle:\n\t\t\t\t *\n\t\t\t\t * token.content = [\n\t\t\t\t *     <span class=\"punctuation\">```</span>,\n\t\t\t\t *     <span class=\"code-language\">xxxx</span>,\n\t\t\t\t *     '\\n', // exactly one new lines (\\r or \\n or \\r\\n)\n\t\t\t\t *     <span class=\"code-block\">...</span>,\n\t\t\t\t *     '\\n', // exactly one new lines again\n\t\t\t\t *     <span class=\"punctuation\">```</span>\n\t\t\t\t * ];\n\t\t\t\t */\n\n\t\t\t\tvar codeLang = token.content[1];\n\t\t\t\tvar codeBlock = token.content[3];\n\n\t\t\t\tif (codeLang && codeBlock &&\n\t\t\t\t\tcodeLang.type === 'code-language' && codeBlock.type === 'code-block' &&\n\t\t\t\t\ttypeof codeLang.content === 'string') {\n\n\t\t\t\t\t// this might be a language that Prism does not support\n\n\t\t\t\t\t// do some replacements to support C++, C#, and F#\n\t\t\t\t\tvar lang = codeLang.content.replace(/\\b#/g, 'sharp').replace(/\\b\\+\\+/g, 'pp');\n\t\t\t\t\t// only use the first word\n\t\t\t\t\tlang = (/[a-z][\\w-]*/i.exec(lang) || [''])[0].toLowerCase();\n\t\t\t\t\tvar alias = 'language-' + lang;\n\n\t\t\t\t\t// add alias\n\t\t\t\t\tif (!codeBlock.alias) {\n\t\t\t\t\t\tcodeBlock.alias = [alias];\n\t\t\t\t\t} else if (typeof codeBlock.alias === 'string') {\n\t\t\t\t\t\tcodeBlock.alias = [codeBlock.alias, alias];\n\t\t\t\t\t} else {\n\t\t\t\t\t\tcodeBlock.alias.push(alias);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'liquid');\n}","function (env) {\n\t\tif (env.language !== 'jsx' && env.language !== 'tsx') {\n\t\t\treturn;\n\t\t}\n\t\twalkTokens(env.tokens);\n\t}"]},
+ "keysByLanguage": {"bash":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell"],"php":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","php"],"javascript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"sql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","sql"],"conf":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"yaml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","yaml","yml"],"typescript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","typescript","ts"],"json":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","json","webmanifest"],"ruby":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ruby","rb"],"python":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","python","py"],"markdown":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markdown","md"],"jql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"ini":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ini"],"markup":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"css":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"console":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"vim":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","vim"],"liquid":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","liquid"],"c":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","c"],"nginx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","nginx"],"config":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"text":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"perl":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","perl"],"less":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","less"],"jsx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","jsx"],"go":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","go"],"zsh":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"toml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","toml"],"terraform":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"rust":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","rust"],"r":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","r"],"lua":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","lua"],"fstab":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"powershell":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","powershell"],"django":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","django","jinja2"],"ignore":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ignore","gitignore","hgignore","npmignore"],"scss":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","scss"]},
+ "mutators": {"actionscript":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"asciidoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"adoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"cilkc":["c"],"cilk-c":["c"],"coffeescript":["jsx"],"coffee":["jsx"],"css-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"flow":["jsx"],"graphql":["ts","typescript","jsx"],"java":["jsx"],"javadoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"javadoclike":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"jsdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"js-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"js-templates":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"n4js":["jsx"],"n4jsd":["jsx"],"naniscript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss"],"nani":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss"],"opencl":["c"],"phpdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"php-extras":["php","jsx"],"regex":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"scala":["jsx"],"stata":["jsx"]},
+ "hooks": {"wrap":["function (env) {\n\n\tif (env.type === 'entity') {\n\t\tenv.attributes['title'] = env.content.replace(/&amp;/, '&');\n\t}\n}","function (env) {\n\t\tvar diffLanguage; var diffGrammar;\n\n\t\tif (env.language !== 'diff') {\n\t\t\tvar langMatch = LANGUAGE_REGEX.exec(env.language);\n\t\t\tif (!langMatch) {\n\t\t\t\treturn; // not a language specific diff\n\t\t\t}\n\n\t\t\tdiffLanguage = langMatch[1];\n\t\t\tdiffGrammar = Prism.languages[diffLanguage];\n\t\t}\n\n\t\tvar PREFIXES = Prism.languages.diff && Prism.languages.diff.PREFIXES;\n\n\t\t// one of the diff tokens without any nested tokens\n\t\tif (PREFIXES && env.type in PREFIXES) {\n\t\t\t/** @type {string} */\n\t\t\tvar content = env.content.replace(HTML_TAG, ''); // remove all HTML tags\n\n\t\t\t/** @type {string} */\n\t\t\tvar decoded = content.replace(/&lt;/g, '<').replace(/&amp;/g, '&');\n\n\t\t\t// remove any one-character prefix\n\t\t\tvar code = decoded.replace(/(^|[\\r\\n])./g, '$1');\n\n\t\t\t// highlight, if possible\n\t\t\tvar highlighted;\n\t\t\tif (diffGrammar) {\n\t\t\t\thighlighted = Prism.highlight(code, diffGrammar, diffLanguage);\n\t\t\t} else {\n\t\t\t\thighlighted = Prism.util.encode(code);\n\t\t\t}\n\n\t\t\t// get the HTML source of the prefix token\n\t\t\tvar prefixToken = new Prism.Token('prefix', PREFIXES[env.type], [/\\w+/.exec(env.type)[0]]);\n\t\t\tvar prefix = Prism.Token.stringify(prefixToken, env.language);\n\n\t\t\t// add prefix\n\t\t\tvar lines = []; var m;\n\t\t\tHTML_LINE.lastIndex = 0;\n\t\t\twhile ((m = HTML_LINE.exec(highlighted))) {\n\t\t\t\tlines.push(prefix + m[0]);\n\t\t\t}\n\t\t\tif (/(?:^|[\\r\\n]).$/.test(decoded)) {\n\t\t\t\t// because both \"+a\\n+\" and \"+a\\n\" will map to \"a\\n\" after the line prefixes are removed\n\t\t\t\tlines.push(prefix);\n\t\t\t}\n\t\t\tenv.content = lines.join('');\n\n\t\t\tif (diffGrammar) {\n\t\t\t\tenv.classes.push('language-' + diffLanguage);\n\t\t\t}\n\t\t}\n\t}","function (env) {\n\t\tif (env.type !== 'code-block') {\n\t\t\treturn;\n\t\t}\n\n\t\tvar codeLang = '';\n\t\tfor (var i = 0, l = env.classes.length; i < l; i++) {\n\t\t\tvar cls = env.classes[i];\n\t\t\tvar match = /language-(.+)/.exec(cls);\n\t\t\tif (match) {\n\t\t\t\tcodeLang = match[1];\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\n\t\tvar grammar = Prism.languages[codeLang];\n\n\t\tif (!grammar) {\n\t\t\tif (codeLang && codeLang !== 'none' && Prism.plugins.autoloader) {\n\t\t\t\tvar id = 'md-' + new Date().valueOf() + '-' + Math.floor(Math.random() * 1e16);\n\t\t\t\tenv.attributes['id'] = id;\n\n\t\t\t\tPrism.plugins.autoloader.loadLanguages(codeLang, function () {\n\t\t\t\t\tvar ele = document.getElementById(id);\n\t\t\t\t\tif (ele) {\n\t\t\t\t\t\tele.innerHTML = Prism.highlight(ele.textContent, Prism.languages[codeLang], codeLang);\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t}\n\t\t} else {\n\t\t\tenv.content = Prism.highlight(textContent(env.content), grammar, codeLang);\n\t\t}\n\t}"],"before-sanity-check":["function (env) {\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !env.grammar) {\n\t\t\tenv.grammar = Prism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}"],"before-tokenize":["function (env) {\n\t\tif (!warningLogged && !Prism.languages.diff && !Prism.plugins.autoloader) {\n\t\t\twarningLogged = true;\n\t\t\tconsole.warn(\"Prism's Diff Highlight plugin requires the Diff language definition (prism-diff.js).\" +\n\t\t\t\t\"Make sure the language definition is loaded or use Prism's Autoloader plugin.\");\n\t\t}\n\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !Prism.languages[lang]) {\n\t\t\tPrism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}","function (env) {\n\t\tif (!/<\\?/.test(env.code)) {\n\t\t\treturn;\n\t\t}\n\n\t\tvar phpPattern = /<\\?(?:[^\"'/#]|\\/(?![*/])|(\"|')(?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*\\1|(?:\\/\\/|#(?!\\[))(?:[^?\\n\\r]|\\?(?!>))*(?=$|\\?>|[\\r\\n])|#\\[|\\/\\*(?:[^*]|\\*(?!\\/))*(?:\\*\\/|$))*?(?:\\?>|$)/g;\n\t\tPrism.languages['markup-templating'].buildPlaceholders(env, 'php', phpPattern);\n\t}","function (env) {\n\tvar liquidPattern = /\\{%\\s*comment\\s*%\\}[\\s\\S]*?\\{%\\s*endcomment\\s*%\\}|\\{(?:%[\\s\\S]*?%|\\{\\{[\\s\\S]*?\\}\\}|\\{[\\s\\S]*?\\})\\}/g;\n\tvar insideRaw = false;\n\n\tPrism.languages['markup-templating'].buildPlaceholders(env, 'liquid', liquidPattern, function (match) {\n\t\tvar tagMatch = /^\\{%-?\\s*(\\w+)/.exec(match);\n\t\tif (tagMatch) {\n\t\t\tvar tag = tagMatch[1];\n\t\t\tif (tag === 'raw' && !insideRaw) {\n\t\t\t\tinsideRaw = true;\n\t\t\t\treturn true;\n\t\t\t} else if (tag === 'endraw') {\n\t\t\t\tinsideRaw = false;\n\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\n\t\treturn !insideRaw;\n\t});\n}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'django', pattern);\n\t}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'jinja2', pattern);\n\t}"],"after-tokenize":["function (env) {\n\t\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'php');\n\t}","function (env) {\n\t\tif (env.language !== 'markdown' && env.language !== 'md') {\n\t\t\treturn;\n\t\t}\n\n\t\tfunction walkTokens(tokens) {\n\t\t\tif (!tokens || typeof tokens === 'string') {\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\tfor (var i = 0, l = tokens.length; i < l; i++) {\n\t\t\t\tvar token = tokens[i];\n\n\t\t\t\tif (token.type !== 'code') {\n\t\t\t\t\twalkTokens(token.content);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\t/*\n\t\t\t\t * Add the correct `language-xxxx` class to this code block. Keep in mind that the `code-language` token\n\t\t\t\t * is optional. But the grammar is defined so that there is only one case we have to handle:\n\t\t\t\t *\n\t\t\t\t * token.content = [\n\t\t\t\t *     <span class=\"punctuation\">```</span>,\n\t\t\t\t *     <span class=\"code-language\">xxxx</span>,\n\t\t\t\t *     '\\n', // exactly one new lines (\\r or \\n or \\r\\n)\n\t\t\t\t *     <span class=\"code-block\">...</span>,\n\t\t\t\t *     '\\n', // exactly one new lines again\n\t\t\t\t *     <span class=\"punctuation\">```</span>\n\t\t\t\t * ];\n\t\t\t\t */\n\n\t\t\t\tvar codeLang = token.content[1];\n\t\t\t\tvar codeBlock = token.content[3];\n\n\t\t\t\tif (codeLang && codeBlock &&\n\t\t\t\t\tcodeLang.type === 'code-language' && codeBlock.type === 'code-block' &&\n\t\t\t\t\ttypeof codeLang.content === 'string') {\n\n\t\t\t\t\t// this might be a language that Prism does not support\n\n\t\t\t\t\t// do some replacements to support C++, C#, and F#\n\t\t\t\t\tvar lang = codeLang.content.replace(/\\b#/g, 'sharp').replace(/\\b\\+\\+/g, 'pp');\n\t\t\t\t\t// only use the first word\n\t\t\t\t\tlang = (/[a-z][\\w-]*/i.exec(lang) || [''])[0].toLowerCase();\n\t\t\t\t\tvar alias = 'language-' + lang;\n\n\t\t\t\t\t// add alias\n\t\t\t\t\tif (!codeBlock.alias) {\n\t\t\t\t\t\tcodeBlock.alias = [alias];\n\t\t\t\t\t} else if (typeof codeBlock.alias === 'string') {\n\t\t\t\t\t\tcodeBlock.alias = [codeBlock.alias, alias];\n\t\t\t\t\t} else {\n\t\t\t\t\t\tcodeBlock.alias.push(alias);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'liquid');\n}","function (env) {\n\t\tif (env.language !== 'jsx' && env.language !== 'tsx') {\n\t\t\treturn;\n\t\t}\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'django');\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'jinja2');\n\t}"]},
  "components": [
   ["markup",["html","xml","svg","mathml","ssml","atom","rss"]],
   ["css",[]],
@@ -6082,6 +6090,367 @@
      "punctuation",
      [
       {"source":"[\\[\\](){},;]|\\.+|:+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^`])<#[\\s\\S]*?#>","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
+      {"source":"(^|[^`])#.*","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"\"(?:`[\\s\\S]|[^`\"])*\"","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":190},
+      {"source":"'(?:[^']|'')*'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "namespace",
+     [
+      {"source":"\\[[a-z](?:\\[(?:\\[[^\\]]*\\]|[^\\[\\]])*\\]|[^\\[\\]])*\\]","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\$(?:false|true)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "variable",
+     [
+      {"source":"\\$\\w+\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"\\b(?:Add|Approve|Assert|Backup|Block|Checkpoint|Clear|Close|Compare|Complete|Compress|Confirm|Connect|Convert|ConvertFrom|ConvertTo|Copy|Debug|Deny|Disable|Disconnect|Dismount|Edit|Enable|Enter|Exit|Expand|Export|Find|ForEach|Format|Get|Grant|Group|Hide|Import|Initialize|Install|Invoke|Join|Limit|Lock|Measure|Merge|Move|New|Open|Optimize|Out|Ping|Pop|Protect|Publish|Push|Read|Receive|Redo|Register|Remove|Rename|Repair|Request|Reset|Resize|Resolve|Restart|Restore|Resume|Revoke|Save|Search|Select|Send|Set|Show|Skip|Sort|Split|Start|Step|Stop|Submit|Suspend|Switch|Sync|Tee|Test|Trace|Unblock|Undo|Uninstall|Unlock|Unprotect|Unpublish|Unregister|Update|Use|Wait|Watch|Where|Write)-[a-z]+\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null},
+      {"source":"\\b(?:ac|cat|chdir|clc|cli|clp|clv|compare|copy|cp|cpi|cpp|cvpa|dbp|del|diff|dir|ebp|echo|epal|epcsv|epsn|erase|fc|fl|ft|fw|gal|gbp|gc|gci|gcs|gdr|gi|gl|gm|gp|gps|group|gsv|gu|gv|gwmi|iex|ii|ipal|ipcsv|ipsn|irm|iwmi|iwr|kill|lp|ls|measure|mi|mount|move|mp|mv|nal|ndr|ni|nv|ogv|popd|ps|pushd|pwd|rbp|rd|rdr|ren|ri|rm|rmdir|rni|rnp|rp|rv|rvpa|rwmi|sal|saps|sasv|sbp|sc|select|set|shcm|si|sl|sleep|sls|sort|sp|spps|spsv|start|sv|swmi|tee|trcm|type|write)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"\\b(?:Begin|Break|Catch|Class|Continue|Data|Define|Do|DynamicParam|Else|ElseIf|End|Exit|Filter|Finally|For|ForEach|From|Function|If|InlineScript|Parallel|Param|Process|Return|Sequence|Switch|Throw|Trap|Try|Until|Using|Var|While|Workflow)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"(^|\\W)(?:!|-(?:b?(?:and|x?or)|as|(?:Not)?(?:Contains|In|Like|Match)|eq|ge|gt|is(?:Not)?|Join|le|lt|ne|not|Replace|sh[lr])\\b|-[-=]?|\\+[+=]?|[*\\/%]=?)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[|{}[\\];(),.]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "function",
+     [
+      {"source":"(^|[^`])\\$\\((?:\\$\\([^\\r\\n()]*\\)|(?!\\$\\()[^\\r\\n)])*\\)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":189}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\$(?:false|true)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "variable",
+     [
+      {"source":"\\$\\w+\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"^\\{#[\\s\\S]*?#\\}$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "tag",
+     [
+      {"source":"(^\\{%[+-]?\\s*)\\w+","flags":"","lookbehind":true,"greedy":false,"alias":["keyword"],"inside":null}
+     ]
+    ],
+    [
+     "delimiter",
+     [
+      {"source":"^\\{[{%][+-]?|[+-]?[}%]\\}$","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"(\"|')(?:\\\\.|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "filter",
+     [
+      {"source":"(\\|)\\w+","flags":"","lookbehind":true,"greedy":false,"alias":["function"],"inside":null}
+     ]
+    ],
+    [
+     "test",
+     [
+      {"source":"(\\bis\\s+(?:not\\s+)?)(?!not\\b)\\w+","flags":"","lookbehind":true,"greedy":false,"alias":["function"],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"\\b[a-z_]\\w+(?=\\s*\\()","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"\\b(?:and|as|by|else|for|if|import|in|is|loop|not|or|recursive|with|without)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"[-+%=]=?|!=|\\*\\*?=?|\\/\\/?=?|<[<=>]?|>[=>]?|[&|^~]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "number",
+     [
+      {"source":"\\b\\d+(?:\\.\\d+)?\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"[Ff]alse|[Nn]one|[Tt]rue","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "variable",
+     [
+      {"source":"\\b\\w+\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[{}[\\](),.:;]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"^#.*","flags":"m","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "entry",
+     [
+      {"source":"\\S(?:.*(?:(?:\\\\ )|\\S))?","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":193}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "operator",
+     [
+      {"source":"^!|\\*\\*?|\\?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex",
+     [
+      {"source":"(^|[^\\\\])\\[[^\\[\\]]*\\]","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"\\/","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])(?:\\/\\*[\\s\\S]*?\\*\\/|\\/\\/.*)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"@(?:content|debug|each|else(?: if)?|extend|for|forward|function|if|import|include|mixin|return|use|warn|while)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null},
+      {"source":"( )(?:from|through)(?= )","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "atrule",
+     [
+      {"source":"@[\\w-](?:\\([^()]+\\)|[^()\\s]|\\s+(?!\\s))*?(?=\\s+[{;])","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":195}
+     ]
+    ],
+    [
+     "url",
+     [
+      {"source":"(?:[-a-z]+-)?url(?=\\()","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "selector",
+     [
+      {"source":"(?=\\S)[^@;{}()]?(?:[^@;{}()\\s]|\\s+(?!\\s)|#\\{\\$[-\\w]+\\})+(?=\\s*\\{(?:\\}|\\s|[^}][^:{}]*[:{][^}]))","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":196}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "property",
+     [
+      {"source":"(?:[-\\w]|\\$[-\\w]|#\\{\\$[-\\w]+\\})+(?=\\s*:)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":197}
+     ]
+    ],
+    [
+     "variable",
+     [
+      {"source":"\\$[-\\w]+|#\\{\\$[-\\w]+\\}","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "important",
+     [
+      {"source":"!important\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "module-modifier",
+     [
+      {"source":"\\b(?:as|hide|show|with)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":["keyword"],"inside":null}
+     ]
+    ],
+    [
+     "placeholder",
+     [
+      {"source":"%[-\\w]+","flags":"","lookbehind":false,"greedy":false,"alias":["selector"],"inside":null}
+     ]
+    ],
+    [
+     "statement",
+     [
+      {"source":"\\B!(?:default|optional)\\b","flags":"i","lookbehind":false,"greedy":false,"alias":["keyword"],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "null",
+     [
+      {"source":"\\bnull\\b","flags":"","lookbehind":false,"greedy":false,"alias":["keyword"],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"(\\s)(?:[-+*\\/%]|[=!]=|<=?|>=?|and|not|or)(?=\\s)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"(^|[^-a-z0-9])[-a-z0-9]+(?=\\()","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[(){};:,]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "rule",
+     [
+      {"source":"@[\\w-]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": 194
+  },
+  {
+   "tokens": [
+    [
+     "parent",
+     [
+      {"source":"&","flags":"","lookbehind":false,"greedy":false,"alias":["important"],"inside":null}
+     ]
+    ],
+    [
+     "placeholder",
+     [
+      {"source":"%[-\\w]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "variable",
+     [
+      {"source":"\\$[-\\w]+|#\\{\\$[-\\w]+\\}","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "variable",
+     [
+      {"source":"\\$[-\\w]+|#\\{\\$[-\\w]+\\}","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
      ]
     ]
    ],

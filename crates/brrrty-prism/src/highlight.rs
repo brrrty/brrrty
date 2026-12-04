@@ -8,10 +8,11 @@
 //!
 //! - diff-highlight (`before-tokenize`): `diff-<x>` is made a name for the
 //!   diff grammar if Prism has no `diff-<x>`.
-//! - php and liquid, through markup-templating (`before-tokenize` and
-//!   `after-tokenize`): the PHP or Liquid parts of the code are swapped for
-//!   placeholders, the rest is tokenized as markup, and each placeholder
-//!   becomes a token holding its part tokenized as PHP or Liquid.
+//! - php, liquid, django and jinja2, through markup-templating
+//!   (`before-tokenize` and `after-tokenize`): the PHP, Liquid, django or
+//!   jinja2 parts of the code are swapped for placeholders, the rest is
+//!   tokenized as markup, and each placeholder becomes a token holding its
+//!   part tokenized in the language.
 //! - markdown (`after-tokenize`): each fenced code block gets a
 //!   `language-<x>` alias, which its `wrap` hook highlights with.
 //! - jsx (`after-tokenize`): text inside a tag (not in braces) is merged
@@ -173,7 +174,15 @@ pub mod hook_regex {
     /// source is the grammar's).
     pub const TAG: HookRegex = (14, "", "gi", true);
 
-    pub const ALL: [HookRegex; 15] = [
+    /// django and jinja2 `before-tokenize`: the template parts.
+    pub const DJANGO: HookRegex = (
+        15,
+        r"\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}",
+        "g",
+        true,
+    );
+
+    pub const ALL: [HookRegex; 16] = [
         LANGUAGE,
         HTML_TAG,
         HTML_LINE,
@@ -189,8 +198,22 @@ pub mod hook_regex {
         LANGUAGE_CLASS,
         ENTITY,
         TAG,
+        DJANGO,
     ];
 }
+
+/// The languages with Prism hooks that this module implements, each with
+/// the hook names (`hooksByLanguage` in grammars/prism.json). A grammar that
+/// adds a hook not listed here would be highlighted without it and write the
+/// wrong HTML, so a test refuses the grammars file until the hook is
+/// implemented and listed.
+pub const IMPLEMENTED_HOOKS: &[(&str, &[&str])] = &[
+    ("php", &["before-tokenize", "after-tokenize"]),
+    ("liquid", &["before-tokenize", "after-tokenize"]),
+    ("markdown", &["wrap", "after-tokenize"]),
+    ("jsx", &["after-tokenize"]),
+    ("django", &["before-tokenize", "after-tokenize"]),
+];
 
 /// The source of markup's tag pattern.
 pub fn markup_tag_source() -> &'static str {
@@ -210,7 +233,7 @@ pub fn compile_hook_regex(
 ) -> Result<&'static JsRegex, &'static crate::regex::Untranslatable> {
     use std::sync::OnceLock;
     type Slot = OnceLock<Result<JsRegex, crate::regex::Untranslatable>>;
-    static SLOTS: [Slot; 15] = [const { OnceLock::new() }; 15];
+    static SLOTS: [Slot; 16] = [const { OnceLock::new() }; 16];
     let (i, source, flags, spans) = r;
     SLOTS[i]
         .get_or_init(|| {
@@ -412,6 +435,14 @@ impl Highlighter<'_> {
         // before-tokenize: liquid.
         if language == "liquid" {
             let (c, s) = self.build_placeholders(&code, "liquid", hook_regex::LIQUID, true)?;
+            code = c;
+            stack = Some(s);
+            grammar = language_id("markup");
+        }
+
+        // before-tokenize: django and jinja2 (one hook for each name).
+        if language == "django" || language == "jinja2" {
+            let (c, s) = self.build_placeholders(&code, language, hook_regex::DJANGO, false)?;
             code = c;
             stack = Some(s);
             grammar = language_id("markup");
