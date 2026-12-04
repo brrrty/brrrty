@@ -260,6 +260,7 @@ impl SiteConfig {
             id_attribute: self.id_attribute,
             input_path_to_url: self.input_path_to_url,
             render_plugin: self.render_plugin,
+            i18n: None,
             includes: self.dir.includes.clone(),
             layouts: self.dir.layouts.clone(),
             data_folder: self.dir.data.clone(),

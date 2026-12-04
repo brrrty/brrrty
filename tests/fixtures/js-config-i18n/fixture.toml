@@ -1,0 +1,8 @@
+# The official i18n plugin (EleventyI18nPlugin): `page.lang`, and the `locale_url` and
+# `locale_links` filters in Nunjucks and Liquid, over `/en/`, `/es/` and a page in neither.
+# Built by 11ty 3.1.8.
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"

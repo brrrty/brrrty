@@ -366,6 +366,34 @@ fn plugin_filters(rss: bool, html_base: bool) -> Vec<(&'static str, brrrty_liqui
     }
 }
 
+/// The I18n plugin's filters (and the locale-aware `getCollectionItem` ones it makes 11ty use).
+fn i18n_filters(
+    options: Option<&crate::plugins::i18n::Options>,
+    map: &crate::plugins::i18n::Shared,
+) -> Vec<(String, brrrty_liquid::ArgsFilterFn)> {
+    use crate::plugins::i18n;
+    let Some(o) = options else {
+        return Vec::new();
+    };
+    vec![
+        (o.url_filter.clone(), i18n::url_filter(map.clone())),
+        (o.links_filter.clone(), i18n::links_filter(map.clone())),
+        ("locale_page".to_string(), i18n::page_filter(map.clone())),
+        (
+            "getCollectionItem".to_string(),
+            i18n::collection_item_filter(map.clone(), 0),
+        ),
+        (
+            "getPreviousCollectionItem".to_string(),
+            i18n::collection_item_filter(map.clone(), -1),
+        ),
+        (
+            "getNextCollectionItem".to_string(),
+            i18n::collection_item_filter(map.clone(), 1),
+        ),
+    ]
+}
+
 /// Brrrty's filters by name, as a JavaScript template calls them on `this`:
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
@@ -375,6 +403,7 @@ fn js_filters(
     rss: bool,
     html_base: bool,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
+    plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
 ) -> crate::data::JsFilters {
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
@@ -395,9 +424,9 @@ fn js_filters(
             input_path_to_url(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local))
         }),
     );
-    let args_filters = config
-        .iter()
-        .map(|f| (f.name.clone(), f.run.clone()))
+    let args_filters = plugin_own
+        .into_iter()
+        .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
         .chain(
             plugin_filters(rss, html_base)
                 .into_iter()
@@ -2833,6 +2862,10 @@ fn build_once(
     for (name, f) in crate::plugins::collection_item::filters() {
         engine.register_args_filter(name, f);
     }
+    let i18n_map: crate::plugins::i18n::Shared = Default::default();
+    for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
+        engine.register_args_filter(&name, f);
+    }
     for f in &opts.config.js_filters {
         if f.engine != crate::options::FilterEngine::Nunjucks {
             engine.register_args_filter(&f.name, f.run.clone());
@@ -2923,6 +2956,9 @@ fn build_once(
     for (name, f) in crate::plugins::collection_item::filters() {
         nunjucks.register_filter(name, crate::filters::shared(name, f));
     }
+    for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
+        nunjucks.register_filter(&name, crate::filters::shared(&name, f));
+    }
     crate::filters::register_nunjucks_filters(
         &mut nunjucks,
         &opts.config.js_filters,
@@ -2991,6 +3027,7 @@ fn build_once(
         initial.insert("eleventy".to_string(), v.clone());
     }
     let initial = js_object(&initial);
+    let i18n_own = i18n_filters(opts.config.i18n.as_ref(), &i18n_map);
     let js_names: Vec<String> = {
         let mut names: Vec<String> = ELEVENTY_JS_FUNCTIONS
             .iter()
@@ -3006,7 +3043,10 @@ fn build_once(
         let plugin = plugin_filters(rss, opts.config.html_base)
             .into_iter()
             .map(|(n, _)| n.to_string());
-        for n in config.chain(plugin) {
+        // The names come from the same list the table is built from, so a
+        // filter in the table is always on `this`.
+        let i18n = i18n_own.iter().map(|(n, _)| n.clone());
+        for n in i18n.chain(config).chain(plugin) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -3018,6 +3058,7 @@ fn build_once(
         rss,
         opts.config.html_base,
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
+        i18n_own,
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
     js.filters = Some((js_names, js_filter_fns.clone()));
@@ -4033,6 +4074,34 @@ fn build_once(
         map
     };
     let _ = shared_map.set(content_map_built);
+    if let Some(o) = &opts.config.i18n {
+        let pages: Vec<(String, String)> = prepared
+            .iter()
+            .filter_map(|p| {
+                let page = p.data.get("page")?;
+                let Value::String(input_path) = page.get("inputPath") else {
+                    return None;
+                };
+                let url = match page.get("url") {
+                    Value::String(u) => u.to_string(),
+                    _ => "false".to_string(),
+                };
+                Some((url, input_path.to_string()))
+            })
+            .collect();
+        let custom: Vec<String> = opts
+            .config
+            .custom_extensions
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let _ = i18n_map.set(crate::plugins::i18n::LocaleMap::new(
+            o.clone(),
+            &template_inputs,
+            &pages,
+            &custom,
+        ));
+    }
     let contents = content::render_all(&pipeline, &jobs, &check);
     let settled = contents.settled_source();
 

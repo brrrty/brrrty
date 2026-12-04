@@ -197,6 +197,9 @@ pub struct ConfigOptions {
     /// `addPlugin(InputPathToUrlTransformPlugin)`: links to source files become page URLs on
     /// pages written to `.html`.
     pub input_path_to_url: bool,
+    /// `addPlugin(EleventyI18nPlugin, options)`: its filters; `page.lang` is the plugin's own
+    /// computed data, which the JS config runs.
+    pub i18n: Option<crate::plugins::i18n::Options>,
     /// `addPlugin(RenderPlugin)`: the `renderTemplate`, `renderFile` and `renderContent` tags and filter.
     pub render_plugin: bool,
     /// `setFrontMatterParsingOptions` with `excerpt` on, when the config set it.
