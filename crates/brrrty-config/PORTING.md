@@ -557,7 +557,7 @@ language aliases (`sh`, `ts`, `html`, ...), `diff-` languages and line
 marks. The plugin highlights 11ty's own Markdown, not the output of a
 `markdown` filter a config adds.
 
-Brrrty has the grammars of 28 of Prism's 297 languages:
+Brrrty has the grammars of 32 of Prism's 297 languages:
 
 | Language | Aliases |
 |---|---|
@@ -566,7 +566,9 @@ Brrrty has the grammars of 28 of Prism's 297 languages:
 | `clike` | |
 | `css` | |
 | `diff` | |
+| `django` | `jinja2`, and `njk`, `nunjucks` (the plugin's own) |
 | `go` | |
+| `ignore` | `gitignore`, `hgignore`, `npmignore` |
 | `ini` | |
 | `javascript` | `js` |
 | `json` | `webmanifest` |
@@ -580,10 +582,12 @@ Brrrty has the grammars of 28 of Prism's 297 languages:
 | `nginx` | |
 | `perl` | |
 | `php` | |
+| `powershell` | |
 | `python` | `py` |
 | `r` | |
 | `ruby` | `rb` |
 | `rust` | |
+| `scss` | |
 | `sql` | |
 | `toml` | |
 | `typescript` | `ts` |
@@ -594,8 +598,7 @@ and Prism's own `plain` (`plaintext`, `txt`). `text`, and a name that is
 neither a Prism language nor an alias of one (`conf`, `zsh`, `console`,
 `terraform`, `JS`, `DIFF-js`, ...), are written as the plugin writes
 them: the code as it is, not escaped, with its `language-` class. Every
-other Prism language (`java`, `kotlin`, `cpp`, `scss`, `docker`, ...,
-and `njk`, which the plugin highlights as `django`) refuses the page.
+other Prism language (`java`, `kotlin`, `cpp`, `docker`, ...) refuses the page.
 
 The options are 11ty's, in snake_case: `line_separator`,
 `error_on_invalid_language`, `always_wrap_line_highlights`, `trim`,
