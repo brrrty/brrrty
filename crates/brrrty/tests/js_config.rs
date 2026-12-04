@@ -3834,3 +3834,53 @@ fn template_formats_accept_webc() {
         assert!(!t.path().join("_site/_components").exists(), "{cfg}");
     }
 }
+
+const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_throwing_event_handler_names_the_event_and_the_place() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", THROWING_EVENT),
+        ("src/a.md", "hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("eleventy.after handler threw Error: boom (eleventy.config.js:2:"),
+        "{out}"
+    );
+    assert!(!out.contains("JavaScript data"), "{out}");
+    assert_eq!(out.matches("11ty stops").count(), 0, "{out}");
+}
+
+#[test]
+fn event_handlers_are_refused_by_name_in_serve() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", THROWING_EVENT),
+        ("src/a.md", "hi\n"),
+    ]);
+    let flags = brrrty::options::Flags {
+        serve: true,
+        ..Default::default()
+    };
+    let mut opts = brrrty::options::build_options(t.path(), &flags).expect("options");
+    opts.run_mode = brrrty_core::RunMode::Serve;
+    opts.write_to = Some(t.path().join("_serve"));
+    let report = brrrty_core::build(&opts, &brrrty_markdown::MarkdownIt::new());
+    let all = format!("{:?}", report.problems);
+    assert!(all.contains("on(eleventy.after) in serve"), "{all}");
+    assert!(!t.path().join("_serve/a/index.html").exists(), "{all}");
+}
