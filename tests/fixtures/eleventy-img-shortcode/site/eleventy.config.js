@@ -7,7 +7,7 @@ export default function (eleventyConfig) {
     let metadata = await Image(input, {
       widths: [32, "auto"],
       formats: ["webp", "auto"],
-      outputDir: "_site/img/",
+      outputDir: path.join(eleventyConfig.directories.output, "img/"),
       urlPath: "/img/",
     });
     return Image.generateHTML(metadata, { alt, sizes: sizes || "100vw" });
@@ -18,7 +18,7 @@ export default function (eleventyConfig) {
     let stats = Image.statsSync(path.join("src", src), {
       widths: [32, "auto"],
       formats: ["webp", "auto"],
-      outputDir: "_site/img/",
+      outputDir: path.join(eleventyConfig.directories.output, "img/"),
       urlPath: "/img/",
     });
     return String(stats.webp.length + stats.png.length);
@@ -27,7 +27,7 @@ export default function (eleventyConfig) {
     let stats = Image.statsSync(path.join("src", src), {
       widths: [32],
       formats: ["webp"],
-      outputDir: "_site/img/",
+      outputDir: path.join(eleventyConfig.directories.output, "img/"),
       urlPath: "/img/",
     });
     return stats.webp.map((f) => f.url).join(",");
