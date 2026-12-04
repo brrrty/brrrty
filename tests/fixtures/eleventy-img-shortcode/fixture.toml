@@ -1,0 +1,5 @@
+# Built by 11ty 3.1.8 with @11ty/eleventy-img 7.1.1's shortcode form (cargo xtask
+# fixtures-refresh --docker eleventy-img, or the fixtures-refresh workflow). The shortcodes call Image() and
+# Image.generateHTML, so Brrrty runs them in Node, and the image files they write are build output.
+# `expected` has the encoded bytes sharp made for the lock file's version.
+node = true
