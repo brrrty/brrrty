@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The syntax highlighter has Prism's `powershell`, `django` (`njk`, `nunjucks`, `jinja2`), `ignore` (`gitignore`, `hgignore`, `npmignore`) and `scss` grammars. Fences in those languages used to refuse the page with `syntax-highlight-unsupported` (#305).
+- The syntax highlighter has Prism's `powershell`, `django` (`njk`, `nunjucks`, `jinja2`), `ignore` (`gitignore`, `hgignore`, `npmignore`) and `scss` grammars, with the `django` and `jinja2` template hooks. Fences in those languages used to refuse the page with `syntax-highlight-unsupported` (#305).
 
 ## 0.1.81 - 2026-12-03
 

@@ -218,6 +218,8 @@ fn hook_patterns_are_prisms_and_translate() {
         .flat_map(|v| v.as_array().unwrap())
         .map(|s| s.as_str().unwrap())
         .collect();
+    // (The django hook closes over its pattern, so it isn't in a hook's
+    // source; the django and jinja2 probes check it.)
     for r in [
         hook_regex::PHP_OPEN,
         hook_regex::PHP,

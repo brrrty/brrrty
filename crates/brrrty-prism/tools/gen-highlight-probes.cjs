@@ -140,7 +140,7 @@ const FIXTURES = [
   ['lua', 'lua', ['lua']],
   ['diff', 'diff', ['diff', 'diff-javascript', 'diff-php']],
   ['powershell', 'powershell', ['powershell']],
-  ['django', 'django', ['njk']],
+  ['django', 'django', ['django', 'jinja2', 'njk']],
   ['ignore', 'ignore', ['gitignore']],
   ['scss', 'scss', ['scss']],
 ];
