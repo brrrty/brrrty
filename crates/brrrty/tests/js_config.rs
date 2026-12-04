@@ -1919,6 +1919,42 @@ fn a_posthtml_plugin_still_runs_when_the_build_runs_again() {
     assert_eq!(html, "<p>hi</p>\n<!--ran-->", "{s}");
 }
 
+/// sharp's prebuilt addon only computes on the buffers and options it is handed, so loading it
+/// doesn't make the worker run the whole build again (eleventy-img loads it on its first image,
+/// and the rerun doubled the Node time of every image-heavy build).
+#[test]
+fn loading_sharps_addon_does_not_run_the_build_again() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"'use strict';
+module.exports = (c) => {
+  c.addFilter("up", (s) => String(s).toUpperCase());
+  c.htmlTransformer.addPosthtmlPlugin("html", () => (tree) => {
+    try { process.dlopen({ exports: {} }, "/nonexistent/node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node"); } catch (e) {}
+    tree[0] += "<!--ran-->";
+  });
+  return {};
+};
+"#;
+    let t = site(&with_stub(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", cfg),
+        ("index.njk", "{{ 'x' | up }}\n"),
+    ]));
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&out);
+    assert!(html.contains("<!--ran-->"), "{html}");
+    assert_eq!(out.matches("the data files loaded").count(), 1, "{out}");
+}
+
 /// The rerun trusts that loading the config again numbers its functions as the first load did.
 /// A config that registers them in another order the second time would have pages call the wrong
 /// function, so the build stops and says so.
