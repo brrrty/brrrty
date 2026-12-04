@@ -1,0 +1,2 @@
+<div webc:import="parts/note.webc">imported</div>
+<p webc:import="parts">by tag name</p>

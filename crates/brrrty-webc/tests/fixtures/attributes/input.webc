@@ -1,0 +1,1 @@
+<my-el id="a" class="b a b" style="color: red;" hidden data-n="1" @prop="private">x</my-el>

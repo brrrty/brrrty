@@ -1,0 +1,5 @@
+<article>
+  <header><slot name="title"></slot></header>
+  <slot></slot>
+  <footer><slot name="footer">default footer</slot></footer>
+</article>

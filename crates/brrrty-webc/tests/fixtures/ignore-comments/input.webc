@@ -1,0 +1,5 @@
+<p>a &amp; b &lt; c &gt; d &nbsp; e</p>
+<!-- kept comment -->
+<!--- server only --->
+<div webc:ignore>gone</div>
+<a href="/x?a=1&amp;b=2" title="say &quot;hi&quot;">link</a>

@@ -1,0 +1,2 @@
+<div webc:raw class="x" data-a="1 &amp; 2"><my-card>stays <em>literal</em></my-card><input disabled value=""><p webc:nokeep>no tag</p></div>
+<p>after &amp; <my-card>x</my-card></p>

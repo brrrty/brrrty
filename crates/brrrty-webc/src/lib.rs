@@ -1,0 +1,94 @@
+//! Static WebC components for Brrrty, an Eleventy-compatible static site
+//! generator: the part of `@11ty/webc` 0.11.3 that needs no JavaScript.
+//!
+//! Supported: parse5-compatible parsing (page and component mode),
+//! components found by tag name in a list of folders, default and named
+//! slots with fallback content, and `webc:nokeep`, `webc:keep`, `webc:raw`,
+//! `webc:root`, `webc:is`, `webc:import`, `webc:ignore` and `webc:nobundle`.
+//!
+//! Everything that needs JavaScript or the asset bundler (`@text`, `@html`,
+//! `@raw`, `@attributes`, `:attr`, `webc:if`, `webc:elseif`, `webc:else`,
+//! `webc:for`, `webc:setup`, `webc:type`, `webc:scoped`, and `<style>`,
+//! `<script>` and `<link rel="stylesheet">` bundling) returns
+//! [`WebcError::Unsupported`] naming the construct.
+
+mod dom;
+mod render;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub use render::Webc;
+
+/// Why a WebC render failed.
+#[derive(Debug, thiserror::Error)]
+pub enum WebcError {
+    /// A WebC feature Brrrty doesn't render yet.
+    #[error(
+        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or asset bundling"
+    )]
+    Unsupported {
+        /// The construct, e.g. "`@text`" or "`<style>` bundling".
+        construct: String,
+        /// ` in <file>`, or empty when the source has no file.
+        location: String,
+    },
+    #[error("cannot read the WebC component {}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// An error `@11ty/webc` reports too.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// The components a render can use, by tag name.
+#[derive(Debug, Default, Clone)]
+pub struct Components {
+    by_name: BTreeMap<String, PathBuf>,
+}
+
+impl Components {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register every `*.webc` under `dir` (recursively), named by file
+    /// stem: `components/my-card.webc` is `<my-card>`. A later
+    /// registration of the same name wins, as in `@11ty/webc`.
+    pub fn add_dir(&mut self, dir: &Path) -> Result<(), WebcError> {
+        let mut found = Vec::new();
+        collect(dir, &mut found).map_err(|source| WebcError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        found.sort();
+        for file in found {
+            if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
+                self.add(stem, file.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add(&mut self, name: &str, file: PathBuf) {
+        self.by_name.insert(name.to_string(), file);
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Path> {
+        self.by_name.get(name).map(PathBuf::as_path)
+    }
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "webc") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}

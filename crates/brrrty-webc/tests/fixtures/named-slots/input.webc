@@ -1,0 +1,5 @@
+<my-card>
+  <h2 slot="title">Hello</h2>
+  <p>body</p>
+  <span slot="nothing-here">dropped</span>
+</my-card>
