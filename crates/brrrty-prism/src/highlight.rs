@@ -192,6 +192,18 @@ pub mod hook_regex {
     ];
 }
 
+/// The languages with Prism hooks that this module implements, each with
+/// the hook names (`hooksByLanguage` in grammars/prism.json). A grammar that
+/// adds a hook not listed here would be highlighted without it and write the
+/// wrong HTML, so a test refuses the grammars file until the hook is
+/// implemented and listed.
+pub const IMPLEMENTED_HOOKS: &[(&str, &[&str])] = &[
+    ("php", &["before-tokenize", "after-tokenize"]),
+    ("liquid", &["before-tokenize", "after-tokenize"]),
+    ("markdown", &["wrap", "after-tokenize"]),
+    ("jsx", &["after-tokenize"]),
+];
+
 /// The source of markup's tag pattern.
 pub fn markup_tag_source() -> &'static str {
     let g = grammars();

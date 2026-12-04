@@ -325,3 +325,27 @@ fn languages_brrrty_lacks_that_change_its_grammars() {
         }
     }
 }
+
+/// A grammar that brings a Prism hook Brrrty doesn't implement must not
+/// ship: the hook's work would be silently skipped.
+#[test]
+fn every_hook_a_grammar_adds_is_implemented() {
+    use brrrty_prism::highlight::IMPLEMENTED_HOOKS;
+    for (lang, hooks) in &grammars().hooks_by_language {
+        if hooks.is_empty() {
+            continue;
+        }
+        let mut have: Vec<&str> = hooks.iter().map(|(n, _)| n.as_str()).collect();
+        have.sort_unstable();
+        let mut want: Vec<&str> = IMPLEMENTED_HOOKS
+            .iter()
+            .find(|(l, _)| l == lang)
+            .map(|(_, h)| h.to_vec())
+            .unwrap_or_default();
+        want.sort_unstable();
+        assert_eq!(
+            have, want,
+            "{lang}: Prism adds hooks Brrrty doesn't implement"
+        );
+    }
+}
