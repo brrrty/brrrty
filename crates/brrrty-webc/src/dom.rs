@@ -14,6 +14,8 @@ pub type Attr = (String, String);
 pub enum Node {
     Doctype(String),
     Text(String),
+    /// Markup written as is: the content a host hands to a page's default slot.
+    Raw(String),
     Comment(String),
     Element(Element),
 }

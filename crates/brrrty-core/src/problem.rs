@@ -119,6 +119,8 @@ pub mod codes {
     pub const TEMPLATE_PLUGIN_ONLY: &str = "template-plugin-only";
     pub const TEMPLATE_UNREADABLE: &str = "template-unreadable";
     pub const TEMPLATE_UNSUPPORTED: &str = "template-unsupported";
+    pub const WEBC_RENDER: &str = "webc-render";
+    pub const WEBC_UNSUPPORTED: &str = "webc-unsupported";
     pub const WRITE_FAILED: &str = "write-failed";
 }
 

@@ -693,7 +693,7 @@ fn template_engine(
                 codes::CONFIG_UNSUPPORTED,
                 format!("`{key}` is `{name}`, which Brrrty doesn't run there"),
             )
-            .with_help("use \"liquid\", \"njk\" or false"),
+            .with_help("use \"liquid\", \"njk\", \"webc\" or false"),
         ]),
     }
 }

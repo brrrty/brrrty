@@ -53,7 +53,7 @@ fn a_webc_page_in_a_webc_layout() {
     assert!(!r.has_errors(), "{:?}", r.problems);
     assert_eq!(
         fs::read_to_string(root.join("_site/index.html")).unwrap(),
-        "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main><p>Hello <b>world</b></p>\n</main></body></html>"
+        "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main><p>Hello <b>world</b></p>\n</main>\n</body>\n</html>"
     );
 }
 
@@ -81,4 +81,42 @@ fn webc_files_are_skipped_without_the_format() {
     let r = run(root, ConfigOptions::default());
     assert!(!root.join("_site/index.html").exists());
     assert!(r.problems.iter().any(|p| p.message.contains(".webc")));
+}
+
+#[test]
+fn html_template_engine_webc_runs_html_pages_and_layouts() {
+    use brrrty_core::{TemplateEngines, TemplateLanguage};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_includes/layouts/default.webc", LAYOUT);
+    write(
+        root,
+        "src/index.html",
+        "---\nlayout: default\n---\n<p>{{ not liquid }}</p>\n",
+    );
+    let mut config = webc_formats();
+    config.template_formats = None;
+    config.template_engines = TemplateEngines {
+        markdown: None,
+        html: Some(TemplateLanguage::Webc),
+    };
+    let r = run(root, config);
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
+    assert!(
+        out.contains("<main><p>{{ not liquid }}</p>\n</main>"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dynamic_construct_is_refused_naming_it() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/index.webc", "<p @text=\"title\"></p>\n");
+    let r = run(root, webc_formats());
+    let p = r.problems.iter().find(|p| p.code == "webc-unsupported");
+    let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
+    assert!(p.message.contains("@text"), "{}", p.message);
+    assert_eq!(p.path.as_deref(), Some(Path::new("src/index.webc")));
 }

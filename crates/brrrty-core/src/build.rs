@@ -2980,7 +2980,9 @@ fn build_once(
         input_rel.clone(),
     );
     let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone());
+    let webc = brrrty_webc::Webc::new(root.clone(), brrrty_webc::Components::new());
     let langs = Langs {
+        webc: &webc,
         liquid: &engine,
         liquid_loader: &loader,
         nunjucks: &nunjucks,

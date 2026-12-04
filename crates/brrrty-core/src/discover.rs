@@ -116,6 +116,8 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
         if opts.config.custom_extension(Path::new(&name)).is_some() {
             // A custom extension (`addExtension`) runs in Node, as a JavaScript template does.
             found.unsupported.push(rel);
+        } else if name.ends_with(".webc") && opts.config.webc_enabled() {
+            found.templates.push(rel);
         } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
             found.plugin_only.push(rel);
         } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))

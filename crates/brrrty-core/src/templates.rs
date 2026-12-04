@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use brrrty_js::{Loader, Value};
 use brrrty_liquid::LiquidError;
@@ -29,6 +30,8 @@ pub(crate) struct Langs<'a> {
     /// The config added 11ty's syntax highlighting plugin for Nunjucks,
     /// whose paired `{% highlight %}` shortcode is refused.
     pub nunjucks_highlight: bool,
+    /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
+    pub webc: &'a brrrty_webc::Webc,
 }
 
 /// A template ready to render.
@@ -36,6 +39,15 @@ pub(crate) struct Langs<'a> {
 pub(crate) enum Compiled {
     Liquid(brrrty_liquid::Template),
     Nunjucks(brrrty_nunjucks::Compiled),
+    Webc(Arc<WebcSource>),
+}
+
+/// A WebC template: it is parsed with its components when it renders.
+#[derive(Debug)]
+pub(crate) struct WebcSource {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub source: String,
 }
 
 impl std::fmt::Debug for Compiled {
@@ -43,6 +55,7 @@ impl std::fmt::Debug for Compiled {
         match self {
             Compiled::Liquid(t) => f.debug_tuple("Liquid").field(t).finish(),
             Compiled::Nunjucks(c) => f.debug_tuple("Nunjucks").field(&c.name()).finish(),
+            Compiled::Webc(w) => f.debug_tuple("Webc").field(&w.name).finish(),
         }
     }
 }
@@ -52,6 +65,10 @@ impl std::fmt::Debug for Compiled {
 pub(crate) enum TplError {
     Liquid(LiquidError),
     Nunjucks(NunjucksError),
+    Webc {
+        error: brrrty_webc::WebcError,
+        template: String,
+    },
 }
 
 impl TplError {
@@ -60,13 +77,14 @@ impl TplError {
         match self {
             TplError::Liquid(e) => e.message.clone(),
             TplError::Nunjucks(e) => e.message.clone(),
+            TplError::Webc { error, .. } => error.to_string(),
         }
     }
 
     /// What the render read that nothing defined before it failed.
     pub fn undefined(&self) -> &[String] {
         match self {
-            TplError::Liquid(_) => &[],
+            TplError::Liquid(_) | TplError::Webc { .. } => &[],
             TplError::Nunjucks(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
         }
     }
@@ -76,6 +94,7 @@ impl TplError {
         match self {
             TplError::Liquid(e) => &e.template,
             TplError::Nunjucks(e) => &e.template,
+            TplError::Webc { template, .. } => template,
         }
     }
 }
@@ -91,7 +110,8 @@ pub(crate) struct Rendered {
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
 /// without its delimiters as written (`needsCompilation`).
 pub(crate) fn has_tags(lang: Lang, source: &str) -> bool {
-    source.contains("{{")
+    lang == Lang::Webc
+        || source.contains("{{")
         || source.contains("{%")
         || (lang == Lang::Nunjucks && source.contains("{#"))
 }
@@ -137,6 +157,11 @@ impl Langs<'_> {
                     Err(why) => Err(TplError::Nunjucks(crashed(name, why))),
                 }
             }
+            Lang::Webc => Ok(Compiled::Webc(Arc::new(WebcSource {
+                name: name.to_string(),
+                path: path.map(Path::to_path_buf),
+                source: source.to_string(),
+            }))),
         }
     }
 
@@ -178,6 +203,39 @@ impl Langs<'_> {
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
                 }
             }
+            Compiled::Webc(w) => {
+                // A layout's page content reaches it as `content`, in its default slot.
+                let content = match data {
+                    Value::Object(o) => match o.get("content") {
+                        Some(Value::String(s)) => Some(s.to_string()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let r = crate::contain::catch(|| match &content {
+                    Some(c) => self
+                        .webc
+                        .render_with_content(&w.source, w.path.as_deref(), c),
+                    None => self.webc.render(&w.source, w.path.as_deref()),
+                });
+                match r {
+                    Ok(Ok(output)) => Ok(Rendered {
+                        output,
+                        undefined: Vec::new(),
+                        reversed: false,
+                    }),
+                    Ok(Err(error)) => Err(TplError::Webc {
+                        error,
+                        template: w.name.clone(),
+                    }),
+                    Err(why) => Err(TplError::Webc {
+                        error: brrrty_webc::WebcError::Invalid(format!(
+                            "Brrrty's WebC engine crashed: {why}"
+                        )),
+                        template: w.name.clone(),
+                    }),
+                }
+            }
         }
     }
 
@@ -205,6 +263,7 @@ impl Langs<'_> {
         let loader = match e {
             TplError::Liquid(_) => self.liquid_loader,
             TplError::Nunjucks(_) => self.nunjucks_loader,
+            TplError::Webc { .. } => return None,
         };
         if name.is_absolute()
             && let Some(shown) = loader.shown(name)
@@ -216,7 +275,7 @@ impl Langs<'_> {
                 let (real, _) = loader.load(e.template()).ok()?;
                 loader.shown(Path::new(&real))
             }
-            TplError::Liquid(_) => None,
+            TplError::Liquid(_) | TplError::Webc { .. } => None,
         }
     }
 
@@ -232,9 +291,23 @@ impl Langs<'_> {
         let p = match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
+            TplError::Webc { error, .. } => webc_problem(error, path, page),
         };
         highlight_tag_problem(p, self.nunjucks_highlight)
     }
+}
+
+/// A WebC error as a problem in `path`. WebC errors have no line.
+fn webc_problem(e: &brrrty_webc::WebcError, path: PathBuf, page: Option<&Path>) -> Problem {
+    let code = match e {
+        brrrty_webc::WebcError::Unsupported { .. } => codes::WEBC_UNSUPPORTED,
+        _ => codes::WEBC_RENDER,
+    };
+    let message = match page {
+        Some(page) if page != path => format!("{e} while rendering {}", page.display()),
+        _ => e.to_string(),
+    };
+    Problem::error(code, message).with_path(path)
 }
 
 /// A Nunjucks error as a problem in `path`, whose text starts after

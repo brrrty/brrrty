@@ -299,6 +299,17 @@ impl ConfigOptions {
         self.includes.as_deref().unwrap_or("_includes")
     }
 
+    /// Whether `.webc` files are templates: the WebC plugin adds the format, or an
+    /// engine setting names `webc`.
+    pub fn webc_enabled(&self) -> bool {
+        self.template_formats
+            .as_ref()
+            .is_some_and(|f| f.iter().any(|x| x == "webc"))
+            || self.added_template_formats.iter().any(|x| x == "webc")
+            || self.template_engines.html == Some(TemplateLanguage::Webc)
+            || self.template_engines.markdown == Some(TemplateLanguage::Webc)
+    }
+
     /// Whether `format` (`md`, `njk`, `11ty.js`...) is one of the template formats.
     pub fn has_format(&self, format: &str) -> bool {
         match &self.template_formats {
@@ -393,6 +404,8 @@ impl FileReads {
 pub enum TemplateLanguage {
     Liquid,
     Nunjucks,
+    /// `@11ty/webc`'s static constructs (the `brrrty-webc` crate).
+    Webc,
 }
 
 impl TemplateLanguage {
@@ -401,15 +414,17 @@ impl TemplateLanguage {
         match self {
             TemplateLanguage::Liquid => "liquid",
             TemplateLanguage::Nunjucks => "njk",
+            TemplateLanguage::Webc => "webc",
         }
     }
 
-    /// The language 11ty names `name` (`liquid` or `njk`), if Brrrty runs
+    /// The language 11ty names `name` (`liquid`, `njk` or `webc`), if Brrrty runs
     /// it.
     pub fn from_name(name: &str) -> Option<TemplateLanguage> {
         match name {
             "liquid" => Some(TemplateLanguage::Liquid),
             "njk" => Some(TemplateLanguage::Nunjucks),
+            "webc" => Some(TemplateLanguage::Webc),
             _ => None,
         }
     }

@@ -440,7 +440,7 @@ pub fn apply(
                     None => {
                         return Err(vec![problem(
                             format!(
-                                "`{key}` is `{n}`, which Brrrty doesn't run there (use \"liquid\", \"njk\" or false)"
+                                "`{key}` is `{n}`, which Brrrty doesn't run there (use \"liquid\", \"njk\", \"webc\" or false)"
                             ),
                             Some(&shown),
                             None,
