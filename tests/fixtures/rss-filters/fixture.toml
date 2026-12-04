@@ -5,8 +5,3 @@
 # print in the local zone.
 source_date_epoch = 1767268800
 tz = "America/Chicago"
-
-# `htmlToAbsoluteUrls` is an async Nunjucks filter, which Brrrty doesn't run
-# yet: the page is refused.
-[refused]
-"src/absolute.njk" = "absolute.html"
