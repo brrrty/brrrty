@@ -1937,11 +1937,16 @@ module.exports = (c) => {
   return {};
 };
 "#;
-    let t = site(&with_stub(&[
+    // The stub as strict code, so the only thing that could send the build back is the addon.
+    let strict_posthtml = format!("'use strict';\n{}", STUB_POSTHTML[2].1);
+    let mut files: Vec<(&str, &str)> = STUB_POSTHTML[..2].to_vec();
+    files.push(("node_modules/posthtml/index.js", &strict_posthtml));
+    files.extend([
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         ("eleventy.config.js", cfg),
         ("index.njk", "{{ 'x' | up }}\n"),
-    ]));
+    ]);
+    let t = site(&files);
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
         .args(["build", "--no-order-check"])
