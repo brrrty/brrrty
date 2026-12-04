@@ -550,6 +550,8 @@ pub(crate) struct Entry {
     /// `./src/page.md`, as 11ty names it.
     pub input_path: String,
     pub membership: Membership,
+    /// Left out of `collections.all` (see `Templ::all_excluded`).
+    pub all_excluded: bool,
     /// The pages, or `None` when they come from [`Collections::build`]'s
     /// callback because the template paginates a collection.
     pub pages: Option<Vec<Page>>,
@@ -804,7 +806,7 @@ pub(crate) fn build(
                 }
             };
             let add_all = entries[i].membership.add_all;
-            let excluded = entries[i].membership.exclude == Some(Exclude::All);
+            let excluded = entries[i].all_excluded;
             for (counter, page) in pages.iter().enumerate() {
                 if (counter == 0 || add_all) && !excluded {
                     added.push(page.clone());
