@@ -2796,12 +2796,31 @@ fn build_once(
     // templates (Eleventy.js emits them before `writer.write()` globs the input folder), so
     // what they write into the input folder is built. A survey or dry run writes nothing, so
     // it runs none.
-    let events =
-        opts.config.js_events.as_ref().filter(|_| {
-            opts.js.mode == crate::options::JsData::Node && !mode.dry_run && !mode.survey
-        });
-    if let Some(e) = events
-        && let Some(started) = &opts.config.js_started
+    // One decision for both the before and the after events: with handlers registered and
+    // pages to write, they run, or the build is refused by name. Only a dry run or a survey
+    // (which write nothing) skips them.
+    let events = match opts
+        .config
+        .js_events
+        .as_ref()
+        .filter(|_| !mode.dry_run && !mode.survey)
+    {
+        None => None,
+        Some(e) => match &opts.config.js_started {
+            Some(started) if opts.js.mode == crate::options::JsData::Node => Some((e, started)),
+            _ => {
+                report.problems.push(
+                    Problem::error(
+                        codes::CONFIG_ERROR,
+                        "the config registers eleventy.before / eleventy.after handlers (`eleventyConfig.on`), which need JavaScript to run, and JavaScript data is off",
+                    )
+                    .with_help("Run with `--js-data node` (or `config.set_js_data(\"node\")`). Nothing was written."),
+                );
+                return finish(report, strict, start);
+            }
+        },
+    };
+    if let Some((e, started)) = events
         && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
     {
         report
@@ -2809,6 +2828,7 @@ fn build_once(
             .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
         return finish(report, strict, start);
     }
+    let events = events.map(|(e, _)| e);
 
     let discovery = match discover(opts) {
         Ok(d) => d,
