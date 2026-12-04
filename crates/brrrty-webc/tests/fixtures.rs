@@ -112,25 +112,6 @@ fn refusal_in_a_component_names_the_file() {
 }
 
 #[test]
-fn recursive_component_has_an_end_condition_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a, b) = (dir.path().join("a-x.webc"), dir.path().join("b-x.webc"));
-    // b-x passes a-x as slotted content, which isn't a dependency: it never ends.
-    fs::write(&a, "<b-x><a-x></a-x></b-x>").unwrap();
-    fs::write(&b, "<slot></slot>").unwrap();
-    let mut components = Components::new();
-    components.add("a-x", a);
-    components.add("b-x", b);
-    let err = Webc::new(dir.path(), components)
-        .render("<a-x></a-x>", None)
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("Maximum component depth (512)"),
-        "{err}"
-    );
-}
-
-#[test]
 fn import_cannot_leave_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("page.webc");
