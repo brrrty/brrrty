@@ -143,6 +143,18 @@ fn html_to_absolute_urls_without_a_base_errors_like_the_plugin() {
 }
 
 #[test]
+fn html_to_absolute_urls_returns_empty_for_falsy_input_before_checking_the_base() {
+    let e = engine(&[], true);
+    let data = value(&serde_json::json!({"z": 0, "n": null, "f": false, "e": ""}));
+    for input in ["nope", "z", "n", "f", "e", "''"] {
+        for args in ["", "('https://e.com')"] {
+            let t = format!("[{{{{ {input} | htmlToAbsoluteUrls{args} }}}}]");
+            assert_eq!(render(&e, &t, &data).unwrap(), "[]", "{t}");
+        }
+    }
+}
+
+#[test]
 fn config_filters_work_and_replace_nunjucks_ones() {
     let upcase: brrrty_liquid::ArgsFilterFn = Arc::new(|input, args, _| {
         Ok(Value::String(
