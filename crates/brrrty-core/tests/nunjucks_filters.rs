@@ -119,18 +119,26 @@ fn html_to_absolute_urls_makes_urls_absolute() {
     let e = engine(&[], true);
     let out = render(
         &e,
-        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') }}",
+        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') | safe }}|{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') }}",
         &Value::Null,
     )
     .unwrap();
-    assert_eq!(out, "<a href=\"https://e.com/x\">y</a>");
+    // The result is a plain string, so autoescape applies without `| safe`.
+    assert_eq!(
+        out,
+        "<a href=\"https://e.com/x\">y</a>|&lt;a href=&quot;https://e.com/x&quot;&gt;y&lt;/a&gt;"
+    );
 }
 
 #[test]
 fn html_to_absolute_urls_without_a_base_errors_like_the_plugin() {
     let e = engine(&[], true);
-    let err = render(&e, "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls }}", &Value::Null)
-        .unwrap_err();
+    let err = render(
+        &e,
+        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls }}",
+        &Value::Null,
+    )
+    .unwrap_err();
     assert!(err.message.contains("full URL base"), "{err}");
 }
 
