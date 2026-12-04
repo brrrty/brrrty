@@ -62,6 +62,8 @@ const JS_RUNS: &[&str] = &[
     "setTemplateFormats",
     "addTemplateFormats",
     "addPlugin",
+    "on",
+    "once",
     "setInputDirectory",
     "setOutputDirectory",
     "setIncludesDirectory",

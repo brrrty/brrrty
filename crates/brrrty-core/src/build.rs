@@ -3343,6 +3343,23 @@ fn build_once(
         rayon::broadcast(move |_| JsCalls::install_here(c.clone()));
     }
     let _uninstall = UninstallCalls;
+    // The config's `beforeBuild` and `eleventy.before` handlers run before 11ty reads the
+    // templates. A survey or dry run writes nothing, so it runs none.
+    let events = opts
+        .config
+        .js_events
+        .as_ref()
+        .filter(|_| js_calls.is_some() && !mode.dry_run && !mode.survey);
+    if let Some(e) = events
+        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None)
+    {
+        report.problems.push(
+            Problem::error(codes::CONFIG_ERROR, why).with_help(
+                "11ty stops the build when an event handler throws. Nothing was written.",
+            ),
+        );
+        return finish(report, strict, start);
+    }
     // JavaScript data is on, but there is no Node to run it in.
     if let Some(missing) = js.missing()
         && (!js_keys.is_empty()
@@ -4339,7 +4356,11 @@ fn build_once(
     }
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
-    let _closing = js_calls.as_ref().map(|c| c.close());
+    // With `after` handlers to run, it stays up until the pages are written.
+    let mut _closing = js_calls
+        .as_ref()
+        .filter(|_| events.is_none())
+        .map(|c| c.close());
     // Which pages 11ty writes differently on every build.
     let mut ready = ready;
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
@@ -4527,6 +4548,20 @@ fn build_once(
     report.problems.extend(pt.problems);
     report.complete = true;
     report.js_files = std::mem::take(&mut js.files);
+    // `afterBuild` and `eleventy.after`: once every page is written, with the pages (11ty's
+    // `results`). 11ty doesn't emit them when the build failed.
+    if let Some(e) = events {
+        if !report.has_errors() {
+            let results = event_results(&report, &out, &root);
+            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results)) {
+                report.problems.push(
+                    Problem::error(codes::CONFIG_ERROR, why)
+                        .with_help("11ty stops the build when an event handler throws."),
+                );
+            }
+        }
+        _closing = js_calls.as_ref().map(|c| c.close());
+    }
     let js_keys: BTreeMap<String, PathBuf> = shared
         .withheld
         .iter()
@@ -4551,6 +4586,46 @@ fn build_once(
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
+}
+
+/// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its
+/// `inputPath`, `outputPath` and `url` as 11ty names them (`./`-relative to the project folder)
+/// and its `content`, read back from the file.
+fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js::Value> {
+    use brrrty_js::Value;
+    let dotted = |p: &Path| {
+        let p = p.strip_prefix(root).unwrap_or(p);
+        if p.is_absolute() {
+            p.display().to_string()
+        } else {
+            format!("./{}", p.display())
+        }
+    };
+    report
+        .pages
+        .iter()
+        .map(|page| {
+            let file = out.join(&page.output);
+            let content = fs::read(&file)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let mut o = indexmap::IndexMap::new();
+            o.insert(
+                "inputPath".to_string(),
+                Value::String(dotted(&page.source).as_str().into()),
+            );
+            o.insert(
+                "outputPath".to_string(),
+                Value::String(dotted(&file).as_str().into()),
+            );
+            o.insert("url".to_string(), Value::String(page.url.as_str().into()));
+            o.insert(
+                "content".to_string(),
+                Value::String(content.as_str().into()),
+            );
+            Value::Object(Arc::new(o))
+        })
+        .collect()
 }
 
 /// What a page's layout render did that makes it random, and the pages
