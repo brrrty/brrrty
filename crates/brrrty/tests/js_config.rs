@@ -3884,3 +3884,35 @@ fn event_handlers_are_refused_by_name_in_serve() {
     assert!(all.contains("on(eleventy.after) in serve"), "{all}");
     assert!(!t.path().join("_serve/a/index.html").exists(), "{all}");
 }
+
+/// With JavaScript data off the handlers can't run, and a build that skipped them would write
+/// less than 11ty does: it refuses by name instead, and writes nothing.
+#[test]
+fn event_handlers_with_js_data_off_refuse_the_build_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (flags, rhai) in [
+        (&["--js-data", "off"][..], ""),
+        (&[][..], "config.set_js_data(\"off\");\n"),
+    ] {
+        let t = site(&[
+            (
+                "brrrty.config.rhai",
+                &format!("config.set_js_config(\"node\");\n{rhai}"),
+            ),
+            ("eleventy.config.js", THROWING_EVENT),
+            ("src/a.md", "hi\n"),
+        ]);
+        let mut args = vec![];
+        args.extend_from_slice(flags);
+        let o = run(t.path(), "build", &args);
+        let out = text(&o);
+        assert!(!o.status.success(), "{flags:?} {rhai}: {out}");
+        assert!(
+            out.contains("eleventy.after") && out.contains("--js-data"),
+            "{out}"
+        );
+        assert!(!t.path().join("_site").exists(), "{out}");
+    }
+}
