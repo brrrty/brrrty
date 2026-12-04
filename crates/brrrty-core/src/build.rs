@@ -209,8 +209,8 @@ struct Templ {
     /// Relative to the input folder.
     rel: PathBuf,
     membership: Membership,
-    /// Computed data sets `tags` or `eleventyExcludeFromCollections`, which
-    /// Brrrty can't follow into the collections yet.
+    /// Computed data sets `tags` or `eleventyExcludeFromCollections` on a
+    /// template that waits for the collections, which Brrrty can't follow.
     computed_membership: bool,
     /// What decides when 11ty adds the template to its map (see
     /// [`crate::order`]).
@@ -1580,11 +1580,30 @@ fn load_page_inner(
         added_last: feed.is_some(),
         js: js.is_some(),
     };
-    let templ = |pages| {
+    let templ = |pages: Pages| {
+        // Computed data that sets `tags` or `eleventyExcludeFromCollections`
+        // has run on a placed page, as 11ty's first pass does before the
+        // collections: its result decides the membership. A template that
+        // waits for the collections can't be followed.
+        let mut membership = membership.clone();
+        let mut unfollowed = computed_membership;
+        if computed_membership {
+            match &pages {
+                Pages::Ready(p) => {
+                    if let Some(first) = p.first() {
+                        let placed = Membership::of(&first.data);
+                        membership.tags = placed.tags;
+                        membership.exclude = placed.exclude;
+                    }
+                    unfollowed = false;
+                }
+                Pages::Deferred(_) => {}
+            }
+        }
         Ok(Loaded::Template(Box::new(Templ {
             rel: rel.to_path_buf(),
-            membership: membership.clone(),
-            computed_membership,
+            membership,
+            computed_membership: unfollowed,
             order: order_template.clone(),
             order_layouts: order_layouts.clone(),
             js_data,
