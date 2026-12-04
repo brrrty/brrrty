@@ -1,0 +1,5 @@
+# Built by 11ty 3.1.8 (fixtures-refresh): what an `eleventy.before` handler writes into the input
+# folder (a template and a data file) is built, because 11ty emits `eleventy.before` before it
+# reads the input folder. Both files are written by the handler, not checked in.
+node = true
+input = "src"

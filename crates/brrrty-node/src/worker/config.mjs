@@ -596,6 +596,54 @@ function configRecorder() {
     return out;
   };
   methods.versionCheck = () => {};
+  // `on(event, handler)` and `once`: the handlers of the two events a build emits around
+  // writing (Eleventy.js `executeBuild`: `beforeBuild` and `eleventy.before` before, `afterBuild`
+  // and `eleventy.after` after) are run by `runEvents`. Events 11ty only emits in watch and serve
+  // mode never fire in a build. Any other event is recorded as unsupported, naming it.
+  const handlers = new Map();
+  const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
+  const onEvent = (event, fn) => {
+    if (typeof fn !== "function") return notedAt("on");
+    if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
+      // `serve` writes into a staging folder of its own and serves from it, not from the output
+      // folder the handlers are told: refused by name until the two are one.
+      if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
+      if (!handlers.has(event)) handlers.set(event, []);
+      handlers.get(event).push(fn);
+    } else if (!NEVER_IN_A_BUILD.has(event)) {
+      notedAt(`on(${String(event)})`);
+    }
+    return proxy;
+  };
+  methods.on = onEvent;
+  methods.once = onEvent;
+  // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
+  // and awaited together (its default `parallel` handler mode), `beforeBuild` before
+  // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
+  // `incremental`, and for the after events `results`).
+  const runEvents = async (names, extra) => {
+    const given = { ...(extra || {}) };
+    const dirs = {
+      input: dirValue("input") ?? ".",
+      includes: dirValue("includes") ?? "_includes",
+      data: dirValue("data") ?? "_data",
+      output: dirValue("output") ?? "_site",
+      layouts: dirValue("layouts"),
+    };
+    const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
+    for (const name of names) {
+      try {
+        await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+      } catch (e) {
+        // A throwing handler stops the build: report which event, what and where.
+        const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
+        const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
+        const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
+        return { failed: { event: name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
+      }
+    }
+    return {};
+  };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
     methods[method] = (dir) => {
       (values.dir ||= {})[key] = dir;
@@ -733,6 +781,7 @@ function configRecorder() {
         if (typeof data === "function") values.globalData[name] = await data();
       }
       values.ignores = [...ignores];
+      if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

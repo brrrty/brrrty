@@ -513,3 +513,35 @@ fn js_glob_matcher_agrees_with_the_picomatch_table() {
     assert!(text.contains(&format!("\"n\":{want_rows}")), "{text}");
     assert!(text.contains("\"bad\":[]"), "JS matcher disagrees: {text}");
 }
+
+#[test]
+fn event_handlers_for_a_build_are_kept_and_other_events_are_named_unsupported() {
+    let Some(node) = node() else { return };
+    let cfg = r#"
+module.exports = (c) => {
+  c.on("eleventy.before", () => {});
+  c.on("afterBuild", () => {});
+  c.on("eleventy.beforeWatch", () => {});
+  c.on("eleventy.contentMap", () => {});
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        list(get(&d.value, "functions"))
+            .iter()
+            .any(|f| get(f, "kind") == &s("eventRunner")),
+        "{:?}",
+        d.value
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert_eq!(methods, vec![&s("on(eleventy.contentMap)")]);
+}

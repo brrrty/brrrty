@@ -3834,3 +3834,85 @@ fn template_formats_accept_webc() {
         assert!(!t.path().join("_site/_components").exists(), "{cfg}");
     }
 }
+
+const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_throwing_event_handler_names_the_event_and_the_place() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", THROWING_EVENT),
+        ("src/a.md", "hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("eleventy.after handler threw Error: boom (eleventy.config.js:2:"),
+        "{out}"
+    );
+    assert!(!out.contains("JavaScript data"), "{out}");
+    assert_eq!(out.matches("11ty stops").count(), 0, "{out}");
+}
+
+#[test]
+fn event_handlers_are_refused_by_name_in_serve() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", THROWING_EVENT),
+        ("src/a.md", "hi\n"),
+    ]);
+    let flags = brrrty::options::Flags {
+        serve: true,
+        ..Default::default()
+    };
+    let mut opts = brrrty::options::build_options(t.path(), &flags).expect("options");
+    opts.run_mode = brrrty_core::RunMode::Serve;
+    opts.write_to = Some(t.path().join("_serve"));
+    let report = brrrty_core::build(&opts, &brrrty_markdown::MarkdownIt::new());
+    let all = format!("{:?}", report.problems);
+    assert!(all.contains("on(eleventy.after) in serve"), "{all}");
+    assert!(!t.path().join("_serve/a/index.html").exists(), "{all}");
+}
+
+/// With JavaScript data off the handlers can't run, and a build that skipped them would write
+/// less than 11ty does: it refuses by name instead, and writes nothing.
+#[test]
+fn event_handlers_with_js_data_off_refuse_the_build_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (flags, rhai) in [
+        (&["--js-data", "off"][..], ""),
+        (&[][..], "config.set_js_data(\"off\");\n"),
+    ] {
+        let t = site(&[
+            (
+                "brrrty.config.rhai",
+                &format!("config.set_js_config(\"node\");\n{rhai}"),
+            ),
+            ("eleventy.config.js", THROWING_EVENT),
+            ("src/a.md", "hi\n"),
+        ]);
+        let mut args = vec![];
+        args.extend_from_slice(flags);
+        let o = run(t.path(), "build", &args);
+        let out = text(&o);
+        assert!(!o.status.success(), "{flags:?} {rhai}: {out}");
+        assert!(
+            out.contains("eleventy.after") && out.contains("--js-data"),
+            "{out}"
+        );
+        assert!(!t.path().join("_site").exists(), "{out}");
+    }
+}

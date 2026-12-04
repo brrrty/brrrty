@@ -256,6 +256,9 @@ pub struct ConfigOptions {
     pub js_posthtml: Option<JsPosthtml>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
+    /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
+    /// run in Node around the build.
+    pub js_events: Option<JsEvents>,
     /// The Node that loaded the JS config, when it did.
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
@@ -683,6 +686,29 @@ impl std::fmt::Debug for JsPreprocessors {
         f.debug_struct("JsPreprocessors")
             .field("entries", &self.entries)
             .finish_non_exhaustive()
+    }
+}
+
+/// The handlers the JS config registered for the events a build emits.
+#[derive(Clone)]
+pub struct JsEvents {
+    /// `run(events, results, started)`: emit those events in order (`beforeBuild` then `eleventy.before`,
+    /// or `afterBuild` then `eleventy.after`) with 11ty's arguments; `results` is what the
+    /// after events get. `Err` is why a handler failed: 11ty stops the build there.
+    pub run: EventsFn,
+}
+
+/// `(events, results, started) -> ()`. With `started` (before the data runtime takes the
+/// config's Node over) the handlers run in that runtime; without it, through the installed one.
+pub type EventsFn = std::sync::Arc<
+    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>, Option<&StartedJs>) -> Result<(), String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsEvents").finish_non_exhaustive()
     }
 }
 
