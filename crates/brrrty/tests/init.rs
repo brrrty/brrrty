@@ -224,11 +224,11 @@ fn sets_up_an_esm_site() {
         assert!(rhai.contains(want), "missing {want:?} in:\n{rhai}");
     }
     assert!(
-        stdout(&out).contains("has 2 TODO(brrrty) markers"),
+        stdout(&out).contains("has 1 TODO(brrrty) marker"),
         "{}",
         stdout(&out)
     );
-    // The config loads, though the feed's collection is a TODO still.
+    // The config loads, though the glob is a TODO still; the collection runs in Node.
     brrrty_config::load(dir.path()).expect("the written config loads");
 }
 
@@ -671,10 +671,10 @@ fn a_helper_module_is_followed_and_recorded() {
     let dir = site(&[
         (
             "package.json",
-            "{\n  \"devDependencies\": { \"@11ty/eleventy\": \"3.1.8\" }\n}\n",
+            "{\n  \"scripts\": { \"build\": \"eleventy --config=site.config.js\" },\n  \"devDependencies\": { \"@11ty/eleventy\": \"3.1.8\" }\n}\n",
         ),
         (
-            "eleventy.config.js",
+            "site.config.js",
             "const setup = require(\"./lib/setup\");\n\nmodule.exports = function (eleventyConfig) {\n  setup(eleventyConfig);\n  if (process.env.ELEVENTY_ENV === \"production\") {\n    eleventyConfig.addCollection(\"prod\", () => []);\n  }\n  return { dir: { input: \"src\" } };\n};\n",
         ),
         (

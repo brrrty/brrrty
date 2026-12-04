@@ -170,11 +170,11 @@ fn a_todo_init_left_blocks_every_page_and_comes_first() {
     let dir = site(&[
         (
             "package.json",
-            "{\"devDependencies\":{\"@11ty/eleventy\":\"3.1.8\"}}\n",
+            "{\"scripts\":{\"build\":\"eleventy --pathprefix=/blog/\"},\"devDependencies\":{\"@11ty/eleventy\":\"3.1.8\"}}\n",
         ),
         (
             "eleventy.config.js",
-            "module.exports = function (eleventyConfig) {\n  eleventyConfig.addPassthroughCopy(\"src/style.css\");\n  eleventyConfig.addPreprocessor(\"shout\", \"md\", function (data, content) {\n    return content.toUpperCase();\n  });\n  return { dir: { input: \"src\" } };\n};\n",
+            "module.exports = function (eleventyConfig) {\n  eleventyConfig.addPassthroughCopy(\"src/style.css\");\n  return { dir: { input: \"src\" } };\n};\n",
         ),
         ("src/index.md", "# hi\n"),
         ("src/other.njk", "{{ 1 | usd }}\n"),
@@ -191,7 +191,7 @@ fn a_todo_init_left_blocks_every_page_and_comes_first() {
     assert_eq!(groups[0]["cause"]["code"], "config-todo");
     assert_eq!(groups[0]["pages"], 2);
     assert_eq!(groups[0]["locations"][0]["path"], "brrrty.config.rhai");
-    assert_eq!(groups[0]["locations"][0]["line"], 8);
+    assert_eq!(groups[0]["locations"][0]["line"], 9);
     assert_eq!(groups[1]["cause"]["name"], "usd");
 
     let built = run(dir.path(), &["build"]);

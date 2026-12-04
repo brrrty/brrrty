@@ -360,8 +360,9 @@ pub fn plan(dir: &Path) -> Result<Plan, Refusal> {
                     };
                     let text = src.strip_prefix(BOM).unwrap_or(&src);
                     let mut p = port::port_site(text, name, site);
-                    // What Rhai can't hold, the JS config runs in the site's own Node.
-                    if p.todos > 0 {
+                    // What Rhai can't hold, the JS config runs in the site's own Node, which
+                    // only loads the config files 11ty looks for (not one named by `--config`).
+                    if p.todos > 0 && crate::js_config::CONFIG_FILES.contains(&name.as_str()) {
                         let js = port::port_site(text, name, port::Site { js: true, ..site });
                         if js.js && js.todos < p.todos {
                             p = js;
