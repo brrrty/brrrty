@@ -1,0 +1,1 @@
+{{ page.lang }}|{{ "/about/" | locale_url }}{% assign links = page.url | locale_links %}{% for l in links %}|{{ l.lang }},{{ l.label }},{{ l.url }}{% endfor %}
