@@ -332,6 +332,9 @@ pub fn convert(engine: Engine, json: &str) -> Result<Imported, String> {
 pub fn run(artifact: &Path, root: &Path) -> Result<bool, String> {
     for (engine, dir) in [(Engine::Liquid, "liquid"), (Engine::Nunjucks, "nunjucks")] {
         let src = artifact.join(format!("{dir}.json"));
+        if !src.is_file() && artifact.join("eleventy.json").is_file() {
+            continue;
+        }
         let json = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
         let got = convert(engine, &json).map_err(|e| format!("{dir}: {e}"))?;
         let dest = root
@@ -342,6 +345,17 @@ pub fn run(artifact: &Path, root: &Path) -> Result<bool, String> {
         println!("{dir}: {} cases imported to {}", got.cases, dest.display());
         for (option, n) in &got.skipped {
             println!("  skipped {n}: {option}");
+        }
+    }
+    if let Some(got) = crate::upstream_builds::run(artifact, root)? {
+        println!(
+            "eleventy {}: {} builds recorded, {} imported as tests/fixtures/upstream-*",
+            got.version,
+            got.recorded,
+            got.imported.len()
+        );
+        for (reason, n) in &got.skipped {
+            println!("  skipped {n}: {reason}");
         }
     }
     Ok(true)

@@ -1,0 +1,4 @@
+# 11ty builds Brrrty doesn't match yet: `name | reason`.
+# Remove a line when its fixture passes.
+upstream-stubs-142 | date: git Last Modified depends on the recorded repo's commit time
+upstream-stubs-2224 | date: git Created depends on the recorded repo's commit time

@@ -7,6 +7,7 @@ mod corpus_report;
 mod fixtures;
 mod settings;
 mod upstream;
+mod upstream_builds;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -117,7 +118,8 @@ enum Cmd {
         out: PathBuf,
     },
     /// Turn the recorded LiquidJS and Nunjucks cases (`liquid.json`, `nunjucks.json`
-    /// in the folder) into `tests/conformance/*/upstream.toml`.
+    /// in the folder) into `tests/conformance/*/upstream.toml`, and 11ty's recorded
+    /// builds (`eleventy.json`) into `tests/fixtures/upstream-*`.
     UpstreamImport {
         /// The folder holding the `upstream-cases` artifact.
         artifact: PathBuf,
