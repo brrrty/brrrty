@@ -5967,6 +5967,20 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn js_mode_runs_a_local_module_in_node_without_a_todo() {
+        let src = "const helper = require(\"./lib/helper.js\");\nconst other = require(\"./lib/other.js\");\nmodule.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n};\n";
+        let files = [
+            ("lib/helper.js", "console.log('loaded');\nmodule.exports = {};\n"),
+            ("lib/other.js", "module.exports = 1;\n"),
+        ];
+        let p = port_js(src, &files);
+        assert!(p.js, "{}", p.text);
+        assert_eq!(p.todos, 0, "{}", p.text);
+        assert!(!p.text.contains("TODO(brrrty"), "{}", p.text);
+        assert!(p.text.contains("config.set_js_config(\"node\");"), "{}", p.text);
+    }
+
+    #[test]
     fn js_mode_is_off_when_nothing_needed_it() {
         let p = port_js(
             "module.exports = (c) => { c.addPassthroughCopy('a'); };",
