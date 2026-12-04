@@ -500,6 +500,26 @@ mod tests {
     }
 
     #[test]
+    fn permalink_false_pages_share_one_key_and_the_last_wins() {
+        // 11ty's `urlToInputPath` is keyed by URL, so every `permalink: false`
+        // page is the one key "false", and only the last one stays.
+        let pages: Vec<(String, String)> = [
+            ("false", "./src/en/p.njk"),
+            ("false", "./src/es/p.njk"),
+            ("/fr/p/", "./src/fr/p.njk"),
+        ]
+        .iter()
+        .map(|(u, i)| (u.to_string(), i.to_string()))
+        .collect();
+        let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
+        let m = LocaleMap::new(options("strict"), &templates, &pages, &[]);
+        let Value::Array(links) = m.locale_links("/fr/p/") else {
+            panic!("not an array")
+        };
+        assert_eq!(links.len(), 1, "{links:?}");
+    }
+
+    #[test]
     fn language_codes_are_iso_639_1_with_a_well_formed_tag() {
         for ok in ["en", "es", "en-US", "en-us", "zh-Hant-TW", "it", "no"] {
             assert!(is_lang_code(ok), "{ok}");
