@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-04
+
+- Milestone: the first site in the compatibility corpus builds byte-identical to Eleventy 3.1.8. In the corpus run of 2026-12-03, `11ty/eleventy-base-blog` built all 15 pages, and all 21 files it writes (pages, feed, sitemap, and eleventy-img's encoded images) match Eleventy's byte for byte. Brrrty ran the site's own `eleventy.config.js` in Node (`config.set_js_config("node")`) with no changes to the site. Next (0.3.0): the same site with its config ported to Rhai, so no Node.
 
 - With `set_js_config("node")`, `addPlugin(EleventyI18nPlugin, { defaultLanguage })` now builds instead of stopping the config with `eleventyConfig.benchmarkManager.get is not a function`. `page.lang` is the plugin's own computed data, and Brrrty runs `locale_url`, `locale_links` and `locale_page` (under the names in the plugin's `filters` option), and the locale-aware `getCollectionItem`, `getPreviousCollectionItem` and `getNextCollectionItem`, in Nunjucks, Liquid and JavaScript templates, with the plugin's `errorMode` errors (#317).
 - The syntax highlighter has Prism's `powershell`, `django` (`njk`, `nunjucks`, `jinja2`), `ignore` (`gitignore`, `hgignore`, `npmignore`) and `scss` grammars, with the `django` and `jinja2` template hooks. Fences in those languages used to refuse the page with `syntax-highlight-unsupported` (#305).
