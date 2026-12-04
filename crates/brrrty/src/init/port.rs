@@ -3575,7 +3575,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                         self.todo(
                             a,
                             b,
-                            "port these template formats to config.set_template_formats or config.add_template_formats; Brrrty builds liquid, md, njk, html and 11ty.js",
+                            "port these template formats to config.set_template_formats or config.add_template_formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
                             format!("{DOCS}#what-the-script-returns"),
                         );
                         false
@@ -4153,7 +4153,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                     None => self.returned_todo(
                         x,
                         y,
-                        "port these template formats; Brrrty builds liquid, md, njk, html and 11ty.js",
+                        "port these template formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
                         link.clone(),
                     ),
                 },
@@ -4190,7 +4190,7 @@ fn template_format_names(l: &Lit) -> Option<Vec<String>> {
         .all(|n| {
             matches!(
                 n.as_str(),
-                "liquid" | "md" | "njk" | "html" | "11ty.js" | "11ty.cjs" | "11ty.mjs"
+                "liquid" | "md" | "njk" | "html" | "webc" | "11ty.js" | "11ty.cjs" | "11ty.mjs"
             )
         })
         .then_some(names)

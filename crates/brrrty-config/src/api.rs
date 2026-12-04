@@ -926,7 +926,7 @@ pub fn resolve_global_data(
 
 /// The template formats Brrrty builds, in 11ty's default order.
 const KNOWN_FORMATS: &[&str] = &[
-    "liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs",
+    "liquid", "md", "njk", "html", "webc", "11ty.js", "11ty.cjs", "11ty.mjs",
 ];
 
 /// A list of template formats: an array of names, or one string of names
@@ -988,7 +988,7 @@ pub fn normalize_template_formats_with(
         }
         if !KNOWN_FORMATS.contains(&n.as_str()) && !extra.contains(&n) {
             return Err(format!(
-                "{what}: `{n}` is not a template format Brrrty builds; it builds liquid, md, njk, html and 11ty.js"
+                "{what}: `{n}` is not a template format Brrrty builds; it builds liquid, md, njk, html, webc and 11ty.js"
             ));
         }
         if !out.contains(&n) {
