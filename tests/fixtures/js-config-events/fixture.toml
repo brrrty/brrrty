@@ -1,0 +1,5 @@
+# Built by 11ty 3.1.8 (fixtures-refresh): `eleventy.before` and `eleventy.after` handlers from the
+# config run with 11ty's arguments; the files they write into the output folder are output
+# (`events-before.txt` from `before`, `events-after.txt` from the `results` of `after`).
+node = true
+input = "src"
