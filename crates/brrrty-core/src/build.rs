@@ -209,9 +209,14 @@ struct Templ {
     /// Relative to the input folder.
     rel: PathBuf,
     membership: Membership,
-    /// Computed data sets `tags` or `eleventyExcludeFromCollections` on a
-    /// template that waits for the collections, which Brrrty can't follow.
-    computed_membership: bool,
+    /// The template stays out of `collections.all`: 11ty reads the computed
+    /// `eleventyExcludeFromCollections` of a template that isn't paginated
+    /// and the raw value of one that is (its pages' computed data never
+    /// reaches the template's own).
+    all_excluded: bool,
+    /// Computed data sets `tags`, which Brrrty can't follow into the
+    /// collections yet.
+    computed_tags: bool,
     /// What decides when 11ty adds the template to its map (see
     /// [`crate::order`]).
     order: OrderTemplate,
@@ -1522,9 +1527,10 @@ fn load_page_inner(
         traps: traps.clone(),
         feed: feed.map(|f| f.template.clone()),
     });
-    let computed_membership = plan
-        .as_ref()
-        .is_some_and(|p| p.sets_root("tags") || p.sets_root("eleventyExcludeFromCollections"));
+    let values_paginated = values.contains_key("pagination");
+    // Computed `tags` decide membership per page; Brrrty can't follow them
+    // into the collection graph yet (`eleventyExcludeFromCollections` it can).
+    let computed_tags = plan.as_ref().is_some_and(|p| p.sets_root("tags"));
     let spec = Spec::new(&values).map_err(|p| {
         pagination_problem(p, from("pagination"), key_line(&text, "pagination"), &shown)
     })?;
@@ -1581,29 +1587,18 @@ fn load_page_inner(
         js: js.is_some(),
     };
     let templ = |pages: Pages| {
-        // Computed data that sets `tags` or `eleventyExcludeFromCollections`
-        // has run on a placed page, as 11ty's first pass does before the
-        // collections: its result decides the membership. A template that
-        // waits for the collections can't be followed.
-        let mut membership = membership.clone();
-        let mut unfollowed = computed_membership;
-        if computed_membership {
-            match &pages {
-                Pages::Ready(p) => {
-                    if let Some(first) = p.first() {
-                        let placed = Membership::of(&first.data);
-                        membership.tags = placed.tags;
-                        membership.exclude = placed.exclude;
-                    }
-                    unfollowed = false;
-                }
-                Pages::Deferred(_) => {}
-            }
-        }
+        let raw = membership.exclude == Some(collections::Exclude::All);
+        let all_excluded = match &pages {
+            Pages::Ready(p) if !values_paginated => p.first().map_or(raw, |first| {
+                collections::exclude_of(&first.data) == Some(collections::Exclude::All)
+            }),
+            _ => raw,
+        };
         Ok(Loaded::Template(Box::new(Templ {
             rel: rel.to_path_buf(),
-            membership,
-            computed_membership: unfollowed,
+            membership: membership.clone(),
+            all_excluded,
+            computed_tags,
             order: order_template.clone(),
             order_layouts: order_layouts.clone(),
             js_data,
@@ -3439,7 +3434,7 @@ fn build_once(
     let mut gap = collections_gap(
         unbuilt,
         javascript.len(),
-        templates.iter().any(|t| t.computed_membership),
+        templates.iter().any(|t| t.computed_tags),
         js_data_unrun,
         js_wanted,
     )
@@ -3478,6 +3473,7 @@ fn build_once(
         entries.push(Entry {
             input_path,
             membership: t.membership,
+            all_excluded: t.all_excluded,
             pages,
             poison,
         });
@@ -4823,7 +4819,7 @@ fn imports_gap(
 fn collections_gap(
     unbuilt: usize,
     javascript: usize,
-    computed: bool,
+    computed_tags: bool,
     js_data_unrun: usize,
     js_on: bool,
 ) -> Option<Gap> {
@@ -4883,8 +4879,11 @@ fn collections_gap(
             ))
         });
     }
-    computed.then(|| {
-        root("computed data sets `tags` or `eleventyExcludeFromCollections`, which Brrrty can't follow into the collections yet".to_string())
+    computed_tags.then(|| {
+        root(
+            "computed data sets `tags`, which Brrrty can't follow into the collections yet"
+                .to_string(),
+        )
     })
 }
 
