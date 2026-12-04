@@ -1,0 +1,4 @@
+from = "test/InputPathToUrlPluginTest.js:82"
+input = "test/stubs-pathtourl"
+options = '{"configPath":false}'
+version = "v3.1.8"

@@ -1,0 +1,3 @@
+from = "test/EleventyTest.js:592"
+input = "test/stubs-2224"
+version = "v3.1.8"
