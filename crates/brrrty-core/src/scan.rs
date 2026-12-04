@@ -164,6 +164,8 @@ impl<'a> Scanner<'a> {
                     Ok(t) => nunjucks::nodes(&t.nodes, &mut found),
                     Err(_) => continue,
                 },
+                // WebC strings have no filters or partials to find.
+                Lang::Webc => continue,
             }
             let place = |p: Problem| {
                 let p = p.with_path(shown);
@@ -231,6 +233,8 @@ impl<'a> Scanner<'a> {
         };
         let name = shown.display().to_string();
         let found = match lang {
+            // WebC components don't read data through filters or partials Brrrty could follow.
+            Lang::Webc => return out,
             Lang::Liquid => match self.langs.liquid.parse_unchecked(&name, body) {
                 Ok(t) => {
                     let mut f = Found::default();
@@ -287,6 +291,7 @@ impl<'a> Scanner<'a> {
         let loader = match lang {
             Lang::Liquid => self.langs.liquid_loader,
             Lang::Nunjucks => self.langs.nunjucks_loader,
+            Lang::Webc => return out,
         };
         for partial in &found.partials {
             let mut names = vec![partial.clone()];

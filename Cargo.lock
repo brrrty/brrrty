@@ -265,6 +265,7 @@ dependencies = [
  "brrrty-markdown",
  "brrrty-nunjucks",
  "brrrty-prism",
+ "brrrty-webc",
  "chrono",
  "entities",
  "globset",

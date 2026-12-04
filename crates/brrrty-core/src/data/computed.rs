@@ -758,6 +758,11 @@ fn symbols_of(engine: DataEngine, s: &str, name: &str) -> Result<Vec<String>, Pr
                 p
             })
         }
+        // WebC strings are not parsed for symbols here: `webc.*` names run JavaScript.
+        Some(Lang::Webc) => Err(unsupported(
+            format!("computed value `{name}` can't be ordered: its page's template language is WebC, whose computed values Brrrty doesn't follow yet"),
+            "Move the computed values to a `.liquid` or `.njk` page, or into a data file.".to_string(),
+        )),
         // Without a preprocessor, 11ty finds what a value reads by
         // rendering it; a value nothing renders reads nothing.
         None if engine.lang.is_none() => Ok(Vec::new()),

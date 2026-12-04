@@ -61,6 +61,7 @@ fn default_engines(ext: &str, config: TemplateEngines) -> (Engines, String) {
             None => (Engines::Raw, "html".to_string()),
         },
         "njk" => (Engines::Template(Lang::Nunjucks), "njk".to_string()),
+        "webc" => (Engines::Template(Lang::Webc), "webc".to_string()),
         _ => (Engines::Template(Lang::Liquid), "liquid".to_string()),
     }
 }
@@ -230,6 +231,7 @@ impl DataEngine {
             "md" => config.markdown,
             "html" => config.html,
             "njk" => Some(Lang::Nunjucks),
+            "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
         };
         let lang = match over {
@@ -243,6 +245,7 @@ impl DataEngine {
         let check = match ext {
             "md" | "html" => None,
             "njk" => Some(Lang::Nunjucks),
+            "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
         };
         Ok(DataEngine {
@@ -265,6 +268,17 @@ impl DataEngine {
         let Some(lang) = self.lang else {
             return Ok(false);
         };
+        if lang == Lang::Webc {
+            // WebC has no `{{ }}`: a string that uses it needs the dynamic engine.
+            if s.contains("{{") || s.contains("{%") {
+                return Err(Problem::error(
+                    codes::COMPUTED_UNSUPPORTED,
+                    "a permalink or computed value with `{{ }}` or `{% %}` on a page whose template language is WebC: Brrrty doesn't follow how 11ty renders it yet",
+                )
+                .with_help("Write the value without template syntax, or set `templateEngineOverride` on the page."));
+            }
+            return Ok(false);
+        }
         let ours = has_tags(lang, s);
         let first = self.check.is_none_or(|c| has_tags(c, s));
         if ours && !first && repeated {

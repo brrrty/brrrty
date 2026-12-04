@@ -425,6 +425,8 @@ impl<'a> Layouts<'a> {
             Language::Template(Some(Lang::Liquid))
         } else if lower.ends_with(".njk") {
             Language::Template(Some(Lang::Nunjucks))
+        } else if lower.ends_with(".webc") {
+            Language::Template(Some(Lang::Webc))
         } else if lower.ends_with(".html") {
             Language::Template(self.config.html)
         } else if lower.ends_with(".md") {
