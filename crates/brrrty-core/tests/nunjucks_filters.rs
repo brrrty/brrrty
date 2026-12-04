@@ -115,16 +115,23 @@ fn rss_filters_are_in_nunjucks_only_when_the_plugin_is_on() {
 }
 
 #[test]
-fn html_to_absolute_urls_is_refused_as_an_async_filter() {
+fn html_to_absolute_urls_makes_urls_absolute() {
     let e = engine(&[], true);
-    let err = render(
+    let out = render(
         &e,
         "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') }}",
         &Value::Null,
     )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
-    assert!(err.message.contains("async filter"), "{err}");
+    .unwrap();
+    assert_eq!(out, "<a href=\"https://e.com/x\">y</a>");
+}
+
+#[test]
+fn html_to_absolute_urls_without_a_base_errors_like_the_plugin() {
+    let e = engine(&[], true);
+    let err = render(&e, "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls }}", &Value::Null)
+        .unwrap_err();
+    assert!(err.message.contains("full URL base"), "{err}");
 }
 
 #[test]
