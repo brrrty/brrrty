@@ -3735,3 +3735,33 @@ fn a_global_data_function_is_called_once_and_its_computed_function_runs() {
         "es|ES|/p/"
     );
 }
+
+#[test]
+fn a_config_computed_exclusion_decides_collection_membership() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"type":"module"}"#),
+        (
+            "eleventy.config.js",
+            "export default function (c) { c.addGlobalData('eleventyComputed.eleventyExcludeFromCollections', function () { return data => (data.draft ? true : (data.eleventyExcludeFromCollections ?? false)); }); return { dir: { input: 'src' } }; }\n",
+        ),
+        ("src/a.md", "---\ntags: post\ntitle: A\n---\n"),
+        ("src/b.md", "---\ntags: post\ndraft: true\ntitle: B\n---\n"),
+        (
+            "src/index.njk",
+            "{% for p in collections.post %}{{ p.data.title }};{% endfor %}",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "A;"
+    );
+}
