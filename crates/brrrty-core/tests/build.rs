@@ -1254,3 +1254,53 @@ fn a_pagination_alias_of_layout_is_refused() {
     assert!(!root.join("_site/p/1/index.html").exists());
     assert!(root.join("_site/ok/index.html").exists());
 }
+
+/// 11ty joins a layout name onto the layouts folder, so a leading `/` is
+/// not an absolute path: `/partials/post.njk` is `_includes/partials/post.njk`.
+#[test]
+fn a_leading_slash_layout_name_resolves_inside_the_layouts_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/_includes/post.njk",
+        "<main>{{ content | safe }}</main>",
+    );
+    write(
+        root,
+        "src/_includes/partials/post.njk",
+        "<p>{{ content | safe }}</p>",
+    );
+    write(root, "src/a.md", "---\nlayout: /post.njk\n---\nhi\n");
+    write(
+        root,
+        "src/b.md",
+        "---\nlayout: /partials/post.njk\n---\nhi\n",
+    );
+    write(root, "src/dir/c.md", "hi\n");
+    write(
+        root,
+        "src/dir/dir.json",
+        "{\"layout\": \"/partials/post.njk\"}",
+    );
+    let r = build(&opts(root), &MarkdownIt::new());
+    assert!(!r.has_errors(), "{:#?}", r.problems);
+    assert_eq!(
+        read(root.join("_site/a/index.html")),
+        "<main><p>hi</p>\n</main>"
+    );
+    assert_eq!(read(root.join("_site/b/index.html")), "<p><p>hi</p>\n</p>");
+    assert_eq!(
+        read(root.join("_site/dir/c/index.html")),
+        "<p><p>hi</p>\n</p>"
+    );
+
+    // A `..` that climbs out of the folder still refuses.
+    write(root, "src/e.md", "---\nlayout: /../../x.njk\n---\nhi\n");
+    let r = build(&opts(root), &MarkdownIt::new());
+    assert!(
+        r.problems
+            .iter()
+            .any(|p| p.message.contains("outside the input folder"))
+    );
+}
