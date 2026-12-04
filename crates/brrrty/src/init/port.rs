@@ -4420,12 +4420,20 @@ impl Out<'_> {
                 i => i,
             })
             .collect();
+        // In js mode, a local module's code runs in Node when the config loads it.
+        let mut ran_in_node = false;
         let items: Vec<Item> = std::mem::take(&mut self.items)
             .into_iter()
             .chain(loaded)
             .chain(todos_after)
+            .filter(|i| {
+                let on_load = js && matches!(i, Item::Decl { why, .. } if *why == RUNS_ON_LOAD);
+                ran_in_node |= on_load;
+                !on_load
+            })
             .filter_map(Out::settle)
             .collect();
+        self.js_ran |= ran_in_node;
         for item in &items {
             match item {
                 Item::Rhai(line) => {
@@ -5970,14 +5978,21 @@ module.exports = function (eleventyConfig) {
     fn js_mode_runs_a_local_module_in_node_without_a_todo() {
         let src = "const helper = require(\"./lib/helper.js\");\nconst other = require(\"./lib/other.js\");\nmodule.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n};\n";
         let files = [
-            ("lib/helper.js", "console.log('loaded');\nmodule.exports = {};\n"),
+            (
+                "lib/helper.js",
+                "console.log('loaded');\nmodule.exports = {};\n",
+            ),
             ("lib/other.js", "module.exports = 1;\n"),
         ];
         let p = port_js(src, &files);
         assert!(p.js, "{}", p.text);
         assert_eq!(p.todos, 0, "{}", p.text);
         assert!(!p.text.contains("TODO(brrrty"), "{}", p.text);
-        assert!(p.text.contains("config.set_js_config(\"node\");"), "{}", p.text);
+        assert!(
+            p.text.contains("config.set_js_config(\"node\");"),
+            "{}",
+            p.text
+        );
     }
 
     #[test]
