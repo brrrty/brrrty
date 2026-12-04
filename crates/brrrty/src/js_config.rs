@@ -619,8 +619,15 @@ fn add_filters(
     let mut preprocessors: Vec<(String, Vec<String>, Value)> = Vec::new();
     let mut preprocess_runner = None;
     let mut events_runner = None;
+    let mut markdown_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
+            Some("markdownRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    markdown_runner = Some(*h);
+                }
+                continue;
+            }
             Some("eventRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     events_runner = Some(*h);
@@ -850,6 +857,13 @@ fn add_filters(
             run,
         });
     }
+    if let Some(runner) = markdown_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("markdown", "markdown"));
+        config.js_functions.push(stats.clone());
+        config.js_markdown = Some(brrrty_core::JsMarkdown {
+            run: markdown_run(runner, shown, stats),
+        });
+    }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
         preprocessors.sort_by_key(|(n, _, _)| index(n).map_or((1, 0), |i| (0, i)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
@@ -1066,6 +1080,43 @@ fn posthtml_run(
                 other.to_js_string()
             ))),
             Err(why) => Err(fail(why)),
+        }
+    })
+}
+
+/// The site's markdown-it, called in Node for each page's Markdown (see `markdownRunner` in the
+/// worker).
+fn markdown_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::MarkdownFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(move |source: &str, page: Option<&Value>| {
+        let fail = |why: String| {
+            format!(
+                "{}{why} (markdown-it from {shown})",
+                brrrty_js::REFUSAL_PREFIX
+            )
+        };
+        let Some(caller) = brrrty_js::functions::installed() else {
+            return Err(fail("Node isn't running".to_string()));
+        };
+        let args = [
+            Value::String(source.into()),
+            page.cloned().unwrap_or(Value::Undefined),
+        ];
+        let started = std::time::Instant::now();
+        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+        stats.record(started.elapsed());
+        match called {
+            Ok(Value::String(s)) => Ok(s.to_string()),
+            Ok(other) => Err(fail(format!(
+                "render() gave {}, not text",
+                other.to_js_string()
+            ))),
+            Err(why) => Err(why),
         }
     })
 }

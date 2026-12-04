@@ -284,6 +284,7 @@ impl SiteConfig {
             js_liquid_shortcodes: Vec::new(),
             js_transforms: Vec::new(),
             js_posthtml: None,
+            js_markdown: None,
             js_preprocessors: None,
             js_events: None,
             js_bundles: Vec::new(),
