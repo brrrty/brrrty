@@ -59,6 +59,10 @@ fn unsupported_constructs_name_themselves() {
         ("<p @raw=\"x\"></p>", "`@raw`"),
         ("<p @attributes=\"x\"></p>", "`@attributes`"),
         ("<p :class=\"x\"></p>", "dynamic attribute `:class`"),
+        (
+            "<p webc:raw :class=\"x\"></p>",
+            "dynamic attribute `:class`",
+        ),
         ("<p webc:if=\"x\"></p>", "`webc:if`"),
         ("<p webc:elseif=\"x\"></p>", "`webc:elseif`"),
         ("<p webc:else></p>", "`webc:else`"),
@@ -111,8 +115,9 @@ fn refusal_in_a_component_names_the_file() {
 fn recursive_component_has_an_end_condition_error() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a-x.webc"), dir.path().join("b-x.webc"));
-    fs::write(&a, "<b-x></b-x>").unwrap();
-    fs::write(&b, "<a-x></a-x>").unwrap();
+    // b-x passes a-x as slotted content, which isn't a dependency: it never ends.
+    fs::write(&a, "<b-x><a-x></a-x></b-x>").unwrap();
+    fs::write(&b, "<slot></slot>").unwrap();
     let mut components = Components::new();
     components.add("a-x", a);
     components.add("b-x", b);
