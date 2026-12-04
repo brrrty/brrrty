@@ -200,8 +200,21 @@ impl LocaleMap {
                 .push(url.clone());
         }
         // `getLocaleUrlsMap`; every page's group number is 0 (11ty never sets another).
+        // `urlToInputPath` is keyed by URL, so pages sharing a URL (every
+        // `permalink: false` one is "false") leave only the last.
+        let last: HashMap<&str, usize> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, (u, _))| (u.as_str(), i))
+            .collect();
+        let kept: Vec<&(String, String)> = pages
+            .iter()
+            .enumerate()
+            .filter(|(i, (url, _))| last[url.as_str()] == *i)
+            .map(|(_, p)| p)
+            .collect();
         let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
-        for (url, input) in pages {
+        for (url, input) in kept {
             let stem = remove_extension(input, custom);
             let key = format!("{}_group:0", swap_no_check(stem, "__11ty_i18n"));
             let lang = lang_from_input_path(input)

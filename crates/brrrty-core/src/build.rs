@@ -3027,6 +3027,7 @@ fn build_once(
         initial.insert("eleventy".to_string(), v.clone());
     }
     let initial = js_object(&initial);
+    let i18n_own = i18n_filters(opts.config.i18n.as_ref(), &i18n_map);
     let js_names: Vec<String> = {
         let mut names: Vec<String> = ELEVENTY_JS_FUNCTIONS
             .iter()
@@ -3042,7 +3043,10 @@ fn build_once(
         let plugin = plugin_filters(rss, opts.config.html_base)
             .into_iter()
             .map(|(n, _)| n.to_string());
-        for n in config.chain(plugin) {
+        // The names come from the same list the table is built from, so a
+        // filter in the table is always on `this`.
+        let i18n = i18n_own.iter().map(|(n, _)| n.clone());
+        for n in i18n.chain(config).chain(plugin) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -3054,7 +3058,7 @@ fn build_once(
         rss,
         opts.config.html_base,
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
-        i18n_filters(opts.config.i18n.as_ref(), &i18n_map),
+        i18n_own,
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
     js.filters = Some((js_names, js_filter_fns.clone()));
