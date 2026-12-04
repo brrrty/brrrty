@@ -253,11 +253,9 @@ impl<'a> Layouts<'a> {
     }
 
     /// `name` in the layouts folder, relative to the input folder, with `..`
-    /// resolved; `None` when it is absolute or leaves the boundary.
+    /// resolved; `None` when it leaves the boundary. Like 11ty, a leading `/`
+    /// does not make the name absolute: it is joined onto the folder.
     fn in_dir(&self, name: &str) -> Option<PathBuf> {
-        if name.starts_with('/') || Path::new(name).is_absolute() {
-            return None;
-        }
         let climb = self.climb();
         // Parts below the boundary, after the folder's leading `..`.
         let mut parts: Vec<String> = self
