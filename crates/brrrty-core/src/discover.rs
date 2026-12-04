@@ -52,8 +52,8 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
     let includes = crate::options::normalize(&input.join(opts.config.includes_dir()));
     let layouts = crate::options::normalize(&input.join(opts.config.layouts_dir()));
     let data = crate::options::normalize(&input.join(opts.config.data_dir()));
-    // The WebC plugin's default components folder: registered, never written as pages.
-    let components = crate::options::normalize(&root.join("_components"));
+    // The WebC plugin's components: their `.webc` files are registered, never written.
+    let components = opts.config.webc_components_dir(&root);
 
     let out_dir = output.clone();
     let filter_rules = Arc::clone(&rules);
@@ -65,12 +65,7 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             let p = e.path();
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());
             if is_dir
-                && (p == output
-                    || p == write_dir
-                    || p == includes
-                    || p == layouts
-                    || p == data
-                    || p == components)
+                && (p == output || p == write_dir || p == includes || p == layouts || p == data)
             {
                 return false;
             }
@@ -124,7 +119,10 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             // A custom extension (`addExtension`) runs in Node, as a JavaScript template does.
             found.unsupported.push(rel);
         } else if name.ends_with(".webc") && opts.config.webc_enabled() {
-            found.templates.push(rel);
+            let path = crate::options::normalize(entry.path());
+            if !components.as_ref().is_some_and(|c| path.starts_with(c)) {
+                found.templates.push(rel);
+            }
         } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
             found.plugin_only.push(rel);
         } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))

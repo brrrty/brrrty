@@ -2981,11 +2981,17 @@ fn build_once(
     );
     let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone());
     let mut webc_components = brrrty_webc::Components::new();
-    if opts.config.webc_enabled() {
-        let dir = root.join("_components");
-        if dir.is_dir() {
-            let _ = webc_components.add_dir(&dir);
-        }
+    if let Some(dir) = opts.config.webc_components_dir(&root)
+        && dir.is_dir()
+        && let Err(e) = webc_components.add_dir(&dir)
+    {
+        report.problems.push(
+            Problem::error(
+                crate::problem::codes::WEBC_RENDER,
+                format!("could not read the WebC components folder: {e}"),
+            )
+            .with_path(crate::options::root_relative(&root, &dir)),
+        );
     }
     let webc = brrrty_webc::Webc::new(root.clone(), webc_components);
     let langs = Langs {

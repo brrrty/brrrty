@@ -309,6 +309,14 @@ impl ConfigOptions {
             || self.template_engines.markdown == Some(TemplateLanguage::Webc)
     }
 
+    /// The WebC plugin's components folder, which discovery and the build both
+    /// read from here: `None` unless WebC is on. Its `.webc` files are registered
+    /// as components, never written as pages.
+    pub fn webc_components_dir(&self, root: &Path) -> Option<PathBuf> {
+        self.webc_enabled()
+            .then(|| normalize(&root.join("_components")))
+    }
+
     /// Whether `format` (`md`, `njk`, `11ty.js`...) is one of the template formats.
     pub fn has_format(&self, format: &str) -> bool {
         match &self.template_formats {
