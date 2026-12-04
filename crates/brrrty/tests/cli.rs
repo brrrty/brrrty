@@ -1040,3 +1040,30 @@ fn front_matter_excerpt_applies_to_layouts() {
     let m = std::fs::read_to_string(dir.path().join("_site/m/index.html")).unwrap();
     assert_eq!(m, "layout pre\n[layout pre\n]<p>no separator</p>\n");
 }
+
+/// `webc` is a template format: `add_template_formats("webc")` turns WebC on.
+#[test]
+fn rhai_template_formats_accept_webc() {
+    for cfg in [
+        "config.add_template_formats(\"webc\");\n",
+        "config.set_template_formats([\"webc\", \"md\"]);\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("brrrty.config.rhai", cfg),
+            ("_components/my-card.webc", "<b><slot></slot></b>"),
+            ("index.webc", "<my-card>hi</my-card>"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let o = run_in(d.path(), &["build", "--quiet"]);
+        assert!(o.status.success(), "{cfg}: {}", stderr(&o));
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("_site/index.html")).unwrap(),
+            "<b>hi</b>"
+        );
+        assert!(!d.path().join("_site/_components").exists());
+    }
+}
