@@ -559,24 +559,19 @@ fn a_permalink_reading_collections_is_refused() {
     );
 }
 
-/// Computed `tags` decide membership in a way Brrrty doesn't follow yet.
+/// Computed `tags` decide membership, as 11ty's first computed pass does.
 #[test]
-fn computed_tags_block_collections() {
-    let t = site("{{ collections.all | size }}");
+fn computed_tags_join_collections() {
+    let t = site("{{ collections.zed | size }}|{{ collections.all | size }}");
     write(
         t.path(),
         "src/c.md",
-        "---\ndate: 2020-01-03\neleventyComputed:\n  tags: \"{{ title }}\"\n---\nc\n",
+        "---\ndate: 2020-01-03\ntitle: zed\neleventyComputed:\n  tags: \"{{ title }}\"\n---\nc\n",
     );
     let r = run(t.path());
-    let errs = errors(&r);
-    assert_eq!(errs.len(), 1, "{:#?}", r.problems);
-    assert!(
-        errs[0].message.contains("computed data sets `tags`"),
-        "{}",
-        errs[0].message
-    );
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(read(t.path(), "c/index.html"), "<p>c</p>\n");
+    assert_eq!(read(t.path(), "report.txt"), "1|3");
 }
 
 /// Layouts and includes see `collections` like the page does.
