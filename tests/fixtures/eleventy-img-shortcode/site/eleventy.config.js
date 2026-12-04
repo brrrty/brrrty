@@ -13,22 +13,24 @@ export default function (eleventyConfig) {
     return Image.generateHTML(metadata, { alt, sizes: sizes || "100vw" });
   });
 
-  // Image.statsSync reports the files without waiting for them to be written.
-  eleventyConfig.addShortcode("imageCount", function (src) {
-    let stats = Image.statsSync(path.join("src", src), {
+  // statsSync was removed in eleventy-img 7.0: statsOnly reports the files without writing them.
+  eleventyConfig.addAsyncShortcode("imageCount", async function (src) {
+    let stats = await Image(path.join("src", src), {
       widths: [32, "auto"],
       formats: ["webp", "auto"],
       outputDir: path.join(eleventyConfig.directories.output, "img/"),
       urlPath: "/img/",
+      statsOnly: true,
     });
     return String(stats.webp.length + stats.png.length);
   });
-  eleventyConfig.addFilter("imageUrls", function (src) {
-    let stats = Image.statsSync(path.join("src", src), {
+  eleventyConfig.addAsyncFilter("imageUrls", async function (src) {
+    let stats = await Image(path.join("src", src), {
       widths: [32],
       formats: ["webp"],
       outputDir: path.join(eleventyConfig.directories.output, "img/"),
       urlPath: "/img/",
+      statsOnly: true,
     });
     return stats.webp.map((f) => f.url).join(",");
   });
