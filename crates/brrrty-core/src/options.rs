@@ -692,15 +692,18 @@ impl std::fmt::Debug for JsPreprocessors {
 /// The handlers the JS config registered for the events a build emits.
 #[derive(Clone)]
 pub struct JsEvents {
-    /// `run(events, results)`: emit those events in order (`beforeBuild` then `eleventy.before`,
+    /// `run(events, results, started)`: emit those events in order (`beforeBuild` then `eleventy.before`,
     /// or `afterBuild` then `eleventy.after`) with 11ty's arguments; `results` is what the
     /// after events get. `Err` is why a handler failed: 11ty stops the build there.
     pub run: EventsFn,
 }
 
-/// `(events, results) -> ()`.
+/// `(events, results, started) -> ()`. With `started` (before the data runtime takes the
+/// config's Node over) the handlers run in that runtime; without it, through the installed one.
 pub type EventsFn = std::sync::Arc<
-    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>) -> Result<(), String> + Send + Sync,
+    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>, Option<&StartedJs>) -> Result<(), String>
+        + Send
+        + Sync,
 >;
 
 impl std::fmt::Debug for JsEvents {

@@ -2792,6 +2792,24 @@ fn build_once(
         }
     };
 
+    // The config's `beforeBuild` and `eleventy.before` handlers run before 11ty reads the
+    // templates (Eleventy.js emits them before `writer.write()` globs the input folder), so
+    // what they write into the input folder is built. A survey or dry run writes nothing, so
+    // it runs none.
+    let events =
+        opts.config.js_events.as_ref().filter(|_| {
+            opts.js.mode == crate::options::JsData::Node && !mode.dry_run && !mode.survey
+        });
+    if let Some(e) = events
+        && let Some(started) = &opts.config.js_started
+        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
+    {
+        report
+            .problems
+            .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
+        return finish(report, strict, start);
+    }
+
     let discovery = match discover(opts) {
         Ok(d) => d,
         Err(p) => {
@@ -3343,23 +3361,6 @@ fn build_once(
         rayon::broadcast(move |_| JsCalls::install_here(c.clone()));
     }
     let _uninstall = UninstallCalls;
-    // The config's `beforeBuild` and `eleventy.before` handlers run before 11ty reads the
-    // templates. A survey or dry run writes nothing, so it runs none.
-    let events = opts
-        .config
-        .js_events
-        .as_ref()
-        .filter(|_| js_calls.is_some() && !mode.dry_run && !mode.survey);
-    if let Some(e) = events
-        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None)
-    {
-        report.problems.push(
-            Problem::error(codes::CONFIG_ERROR, why).with_help(
-                "11ty stops the build when an event handler throws. Nothing was written.",
-            ),
-        );
-        return finish(report, strict, start);
-    }
     // JavaScript data is on, but there is no Node to run it in.
     if let Some(missing) = js.missing()
         && (!js_keys.is_empty()
@@ -4553,10 +4554,10 @@ fn build_once(
     if let Some(e) = events {
         if !report.has_errors() {
             let results = event_results(&report, &out, &root);
-            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results)) {
+            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
-                        .with_help("11ty stops the build when an event handler throws."),
+                        .with_help("The pages were written before the handler failed."),
                 );
             }
         }

@@ -1070,8 +1070,6 @@ fn posthtml_run(
     })
 }
 
-/// The preprocessors of the config, called in Node as 11ty's `Template.runPreprocessors` does,
-/// with `this = { inputPath }` and `(data, content)`.
 /// Emit the build events to the handlers the config registered (see `runEvents` in the worker).
 fn events_run(
     runner: brrrty_js::FnHandle,
@@ -1080,36 +1078,73 @@ fn events_run(
 ) -> brrrty_core::EventsFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |events: &[&str], results: Option<Vec<Value>>| {
-        let fail = |why: String| format!("an event handler (from {shown}) failed: {why}");
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let mut extra = indexmap::IndexMap::new();
-        extra.insert(
-            "runMode".to_string(),
-            Value::String(run_mode.as_str().into()),
-        );
-        extra.insert("outputMode".to_string(), Value::String("fs".into()));
-        extra.insert("incremental".to_string(), Value::Bool(false));
-        if let Some(r) = results {
-            extra.insert("results".to_string(), Value::Array(std::sync::Arc::new(r)));
-        }
-        let names = Value::Array(std::sync::Arc::new(
-            events.iter().map(|e| Value::String((*e).into())).collect(),
-        ));
-        caller
-            .call(
-                runner,
-                This::Value(&Value::Undefined),
-                &[names, Value::Object(std::sync::Arc::new(extra))],
-                Settle::Await,
-            )
-            .map(|_| ())
-            .map_err(fail)
-    })
+    std::sync::Arc::new(
+        move |events: &[&str],
+              results: Option<Vec<Value>>,
+              started: Option<&brrrty_core::StartedJs>| {
+            let fail = |why: String| {
+                format!(
+                    "{} handler (from {shown}) failed: {why}",
+                    events[events.len() - 1]
+                )
+            };
+            let mut extra = indexmap::IndexMap::new();
+            extra.insert(
+                "runMode".to_string(),
+                Value::String(run_mode.as_str().into()),
+            );
+            extra.insert("outputMode".to_string(), Value::String("fs".into()));
+            extra.insert("incremental".to_string(), Value::Bool(false));
+            if let Some(r) = results {
+                extra.insert("results".to_string(), Value::Array(std::sync::Arc::new(r)));
+            }
+            let names = Value::Array(std::sync::Arc::new(
+                events.iter().map(|e| Value::String((*e).into())).collect(),
+            ));
+            let args = [names, Value::Object(std::sync::Arc::new(extra))];
+            let reply = match started {
+                Some(started) => {
+                    let mut slot = started.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(rt) = slot.as_mut() else {
+                        return Err(fail("Node isn't running".to_string()));
+                    };
+                    match rt.call(runner, This::Value(&Value::Undefined), &args, Settle::Await) {
+                        brrrty_js::runtime::JsResult::Ok(d) => Ok(d.value),
+                        brrrty_js::runtime::JsResult::Thrown(e) => Err(e.message),
+                        brrrty_js::runtime::JsResult::Refused(r) => Err(r.why),
+                        brrrty_js::runtime::JsResult::Failed(f) => Err(f.message),
+                    }
+                }
+                None => match brrrty_js::functions::installed() {
+                    Some(caller) => {
+                        caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await)
+                    }
+                    None => Err("Node isn't running".to_string()),
+                },
+            }
+            .map_err(fail)?;
+            // A handler that threw is reported in the reply, with the event and place.
+            if let Some(Value::Object(f)) = get(&reply, "failed") {
+                let field = |k: &str| text(f.get(k)).unwrap_or_default();
+                let at = field("at");
+                let at = if at.is_empty() {
+                    at
+                } else {
+                    format!(" ({at})")
+                };
+                return Err(format!(
+                    "{} handler threw {}{at}",
+                    field("event"),
+                    field("error")
+                ));
+            }
+            Ok(())
+        },
+    )
 }
 
+/// The preprocessors of the config, called in Node as 11ty's `Template.runPreprocessors` does,
+/// with `this = { inputPath }` and `(data, content)`.
 fn preprocess_run(
     runner: brrrty_js::FnHandle,
     shown: &Path,

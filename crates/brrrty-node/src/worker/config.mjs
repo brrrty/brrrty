@@ -605,6 +605,9 @@ function configRecorder() {
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
     if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
+      // `serve` writes into a staging folder of its own and serves from it, not from the output
+      // folder the handlers are told: refused by name until the two are one.
+      if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
     } else if (!NEVER_IN_A_BUILD.has(event)) {
@@ -629,8 +632,17 @@ function configRecorder() {
     };
     const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
     for (const name of names) {
-      await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+      try {
+        await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+      } catch (e) {
+        // A throwing handler stops the build: report which event, what and where.
+        const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
+        const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
+        const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
+        return { failed: { event: name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
+      }
     }
+    return {};
   };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
     methods[method] = (dir) => {
