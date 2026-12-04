@@ -116,14 +116,23 @@ fn absolute_url_filter(input: &Value, args: &[Value], env: &FilterEnv) -> Result
     })
 }
 
+/// `htmlToAbsoluteUrls(html, base)`. 11ty registers it as an async filter;
+/// the result is the same string, so it runs synchronously here.
 fn html_to_absolute_urls_filter(
-    _input: &Value,
-    _args: &[Value],
-    _env: &FilterEnv,
+    input: &Value,
+    args: &[Value],
+    env: &FilterEnv,
 ) -> Result<Value, String> {
-    Err(format!(
-        "{REFUSE}can't run `htmlToAbsoluteUrls` yet: Eleventy adds it to Nunjucks as an async filter, and Brrrty doesn't run those"
-    ))
+    // The plugin returns "" for any falsy input before it looks at the base.
+    if !input.js_truthy() {
+        return Ok(Value::String("".into()));
+    }
+    let html = input.to_js_string_in(env.timezone);
+    let base = match args.first() {
+        None | Some(Value::Undefined | Value::Null) => String::new(),
+        Some(b) => b.to_js_string_in(env.timezone),
+    };
+    super::html_to_absolute_urls(&html, &base).map(|s| Value::String(s.into()))
 }
 
 fn removed(message: &'static str) -> FilterFn {

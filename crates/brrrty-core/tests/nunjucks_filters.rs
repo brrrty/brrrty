@@ -115,16 +115,43 @@ fn rss_filters_are_in_nunjucks_only_when_the_plugin_is_on() {
 }
 
 #[test]
-fn html_to_absolute_urls_is_refused_as_an_async_filter() {
+fn html_to_absolute_urls_makes_urls_absolute() {
+    let e = engine(&[], true);
+    let out = render(
+        &e,
+        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') | safe }}|{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') }}",
+        &Value::Null,
+    )
+    .unwrap();
+    // The result is a plain string, so autoescape applies without `| safe`.
+    assert_eq!(
+        out,
+        "<a href=\"https://e.com/x\">y</a>|&lt;a href=&quot;https://e.com/x&quot;&gt;y&lt;/a&gt;"
+    );
+}
+
+#[test]
+fn html_to_absolute_urls_without_a_base_errors_like_the_plugin() {
     let e = engine(&[], true);
     let err = render(
         &e,
-        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls('https://e.com') }}",
+        "{{ '<a href=\"/x\">y</a>' | htmlToAbsoluteUrls }}",
         &Value::Null,
     )
     .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
-    assert!(err.message.contains("async filter"), "{err}");
+    assert!(err.message.contains("full URL base"), "{err}");
+}
+
+#[test]
+fn html_to_absolute_urls_returns_empty_for_falsy_input_before_checking_the_base() {
+    let e = engine(&[], true);
+    let data = value(&serde_json::json!({"z": 0, "n": null, "f": false, "e": ""}));
+    for input in ["nope", "z", "n", "f", "e", "''"] {
+        for args in ["", "('https://e.com')"] {
+            let t = format!("[{{{{ {input} | htmlToAbsoluteUrls{args} }}}}]");
+            assert_eq!(render(&e, &t, &data).unwrap(), "[]", "{t}");
+        }
+    }
 }
 
 #[test]
