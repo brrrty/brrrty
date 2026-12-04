@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-04
+
+- `brrrty init` no longer leaves `TODO(brrrty)` markers for config code that runs in Node. When the Rhai port can't hold the config, init writes `config.set_js_config("node")` and leaves the rest to Node: local modules, helper functions, collections, `amendLibrary` and the like each get a non-blocking note. If Node mode can't run something, the build refuses it with the exact API and line (for example `eleventy.config.js:57: eleventyConfig.setLibrary`) instead of one vague `config-todo` for the whole config. Markers stay only for what Node mode doesn't run: glob passthroughs, 11ty's own errors, flags in build scripts, and configs loaded with `--config` (#325).
+
 ## 0.2.0 - 2026-12-04
 
 - Milestone: the first site in the compatibility corpus builds byte-identical to Eleventy 3.1.8. In the corpus run of 2026-12-03, `11ty/eleventy-base-blog` built all 15 pages, and all 21 files it writes (pages, feed, sitemap, and eleventy-img's encoded images) match Eleventy's byte for byte. Brrrty ran the site's own `eleventy.config.js` in Node (`config.set_js_config("node")`) with no changes to the site. Next (0.3.0): the same site with its config ported to Rhai, so no Node.
