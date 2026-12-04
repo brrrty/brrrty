@@ -123,6 +123,10 @@ fn html_to_absolute_urls_filter(
     args: &[Value],
     env: &FilterEnv,
 ) -> Result<Value, String> {
+    // The plugin returns "" for any falsy input before it looks at the base.
+    if !input.js_truthy() {
+        return Ok(Value::String("".into()));
+    }
     let html = input.to_js_string_in(env.timezone);
     let base = match args.first() {
         None | Some(Value::Undefined | Value::Null) => String::new(),
