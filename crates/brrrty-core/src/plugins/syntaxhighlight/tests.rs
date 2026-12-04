@@ -70,7 +70,7 @@ fn unknown_languages_and_text_are_written_as_they_are() {
 fn languages_brrrty_lacks_and_object_keys_are_refused() {
     let p = plugin();
     let mut page = p.page();
-    for lang in ["haskell", "njk", "meta", "constructor", "diff-haskell"] {
+    for lang in ["haskell", "meta", "constructor", "diff-haskell"] {
         assert!(
             matches!(page.markdown("x", lang), Err(Error::Unsupported(_))),
             "{lang}"
@@ -155,5 +155,38 @@ fn an_upper_case_diff_prefix_is_an_unknown_language() {
             page.markdown("- x\n", "Diff-javascript").unwrap(),
             r#"<pre class="language-Diff-javascript"><code class="language-Diff-javascript">- x</code></pre>"#
         );
+    }
+}
+
+/// Output of Prism 1.30.0 through the plugin (`tools/gen-grammars.cjs` pins it),
+/// for languages added for brrrty#305.
+#[test]
+fn powershell_django_ignore_and_scss_match_prism() {
+    let p = plugin();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "powershell",
+            "# hi\nGet-ChildItem -Path \"C:\\x\" | Where-Object { $_.Length -gt 10 }\n",
+            "<pre class=\"language-powershell\"><code class=\"language-powershell\"><span class=\"token comment\"># hi</span>\n<span class=\"token function\">Get-ChildItem</span> <span class=\"token operator\">-</span>Path <span class=\"token string\">\"C:\\x\"</span> <span class=\"token punctuation\">|</span> <span class=\"token function\">Where-Object</span> <span class=\"token punctuation\">{</span> <span class=\"token variable\">$_</span><span class=\"token punctuation\">.</span>Length <span class=\"token operator\">-gt</span> 10 <span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "njk",
+            "{% for p in posts %}{{ p.title | upper }}{% endfor %}\n",
+            "<pre class=\"language-njk\"><code class=\"language-njk\"><span class=\"token delimiter punctuation\">{%</span> <span class=\"token tag keyword\">for</span> <span class=\"token variable\">p</span> <span class=\"token keyword\">in</span> <span class=\"token variable\">posts</span> <span class=\"token operator\">%</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">{</span><span class=\"token punctuation\">{</span> <span class=\"token variable\">p</span><span class=\"token punctuation\">.</span><span class=\"token variable\">title</span> <span class=\"token operator\">|</span> <span class=\"token variable\">upper</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">{</span><span class=\"token operator\">%</span> <span class=\"token variable\">endfor</span> <span class=\"token operator\">%</span><span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "gitignore",
+            "# c\nnode_modules/\n!keep.txt\n",
+            "<pre class=\"language-gitignore\"><code class=\"language-gitignore\"><span class=\"token comment\"># c</span>\n<span class=\"token entry string\">node_modules<span class=\"token punctuation\">/</span></span>\n<span class=\"token entry string\"><span class=\"token operator\">!</span>keep.txt</span></code></pre>",
+        ),
+        (
+            "scss",
+            "$c: #fff;\n.a { &:hover { color: darken($c, 10%); } }\n",
+            "<pre class=\"language-scss\"><code class=\"language-scss\"><span class=\"token property\"><span class=\"token variable\">$c</span></span><span class=\"token punctuation\">:</span> #fff<span class=\"token punctuation\">;</span>\n<span class=\"token selector\">.a </span><span class=\"token punctuation\">{</span> <span class=\"token selector\"><span class=\"token parent important\">&amp;</span>:hover </span><span class=\"token punctuation\">{</span> <span class=\"token property\">color</span><span class=\"token punctuation\">:</span> <span class=\"token function\">darken</span><span class=\"token punctuation\">(</span><span class=\"token variable\">$c</span><span class=\"token punctuation\">,</span> 10%<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span> <span class=\"token punctuation\">}</span></code></pre>",
+        ),
+    ];
+    for (lang, code, html) in cases {
+        let mut page = p.page();
+        assert_eq!(page.markdown(code, lang).as_deref(), Ok(*html), "{lang}");
     }
 }
