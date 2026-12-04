@@ -52,6 +52,8 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
     let includes = crate::options::normalize(&input.join(opts.config.includes_dir()));
     let layouts = crate::options::normalize(&input.join(opts.config.layouts_dir()));
     let data = crate::options::normalize(&input.join(opts.config.data_dir()));
+    // The WebC plugin's default components folder: registered, never written as pages.
+    let components = crate::options::normalize(&root.join("_components"));
 
     let out_dir = output.clone();
     let filter_rules = Arc::clone(&rules);
@@ -63,7 +65,12 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             let p = e.path();
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());
             if is_dir
-                && (p == output || p == write_dir || p == includes || p == layouts || p == data)
+                && (p == output
+                    || p == write_dir
+                    || p == includes
+                    || p == layouts
+                    || p == data
+                    || p == components)
             {
                 return false;
             }

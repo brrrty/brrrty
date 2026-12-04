@@ -299,13 +299,12 @@ impl ConfigOptions {
         self.includes.as_deref().unwrap_or("_includes")
     }
 
-    /// Whether `.webc` files are templates: the WebC plugin adds the format, or an
+    /// Whether `.webc` files are templates: `templateFormats` lists `webc`, or an
     /// engine setting names `webc`.
     pub fn webc_enabled(&self) -> bool {
         self.template_formats
             .as_ref()
             .is_some_and(|f| f.iter().any(|x| x == "webc"))
-            || self.added_template_formats.iter().any(|x| x == "webc")
             || self.template_engines.html == Some(TemplateLanguage::Webc)
             || self.template_engines.markdown == Some(TemplateLanguage::Webc)
     }

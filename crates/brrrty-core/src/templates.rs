@@ -204,20 +204,11 @@ impl Langs<'_> {
                 }
             }
             Compiled::Webc(w) => {
-                // A layout's page content reaches it as `content`, in its default slot.
-                let content = match data {
-                    Value::Object(o) => match o.get("content") {
-                        Some(Value::String(s)) => Some(s.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let r = crate::contain::catch(|| match &content {
-                    Some(c) => self
-                        .webc
-                        .render_with_content(&w.source, w.path.as_deref(), c),
-                    None => self.webc.render(&w.source, w.path.as_deref()),
-                });
+                // 11ty's plugin compiles pages and layouts with no slots: a layout's
+                // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
+                // (refused by the engine for now).
+                let _ = data;
+                let r = crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref()));
                 match r {
                     Ok(Ok(output)) => Ok(Rendered {
                         output,

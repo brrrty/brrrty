@@ -52,26 +52,10 @@ impl Webc {
     /// as a bare component. `page_path` is where the source lives: it
     /// anchors `webc:import` and names the source in errors.
     pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
-        self.render_page(source, page_path, None)
+        self.render_page(source, page_path)
     }
 
-    /// Like [`Webc::render`], with `content` (markup, written as is) as the
-    /// default slot of `source`: how a layout gets the page it wraps.
-    pub fn render_with_content(
-        &self,
-        source: &str,
-        page_path: Option<&Path>,
-        content: &str,
-    ) -> Result<String, WebcError> {
-        self.render_page(source, page_path, Some(content))
-    }
-
-    fn render_page(
-        &self,
-        source: &str,
-        page_path: Option<&Path>,
-        content: Option<&str>,
-    ) -> Result<String, WebcError> {
+    fn render_page(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
         let key = page_path.map_or_else(|| FAKE_FS_PATH.to_string(), key_of);
         let renderer = Renderer {
             webc: self,
@@ -90,11 +74,13 @@ impl Webc {
             ..Options::default()
         };
         let mut out = String::new();
-        let mut slots = Slots::default();
-        if let Some(content) = content.filter(|c| !c.is_empty()) {
-            slots.default.push(Rc::new(Node::Raw(content.to_string())));
-        }
-        renderer.compile_children(&page.nodes, &Rc::new(slots), &opts, false, &mut out)?;
+        renderer.compile_children(
+            &page.nodes,
+            &Rc::new(Slots::default()),
+            &opts,
+            false,
+            &mut out,
+        )?;
         Ok(out)
     }
 }
@@ -559,7 +545,6 @@ impl Renderer<'_> {
                     out.push_str(&escape_text(text));
                 }
             }
-            Node::Raw(markup) => out.push_str(markup),
             Node::Comment(data) => {
                 // Three dashes (or more) make a server-only comment.
                 if !(data.starts_with('-') && data.ends_with('-')) {

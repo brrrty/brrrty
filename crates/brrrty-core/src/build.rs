@@ -2980,7 +2980,14 @@ fn build_once(
         input_rel.clone(),
     );
     let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone());
-    let webc = brrrty_webc::Webc::new(root.clone(), brrrty_webc::Components::new());
+    let mut webc_components = brrrty_webc::Components::new();
+    if opts.config.webc_enabled() {
+        let dir = root.join("_components");
+        if dir.is_dir() {
+            let _ = webc_components.add_dir(&dir);
+        }
+    }
+    let webc = brrrty_webc::Webc::new(root.clone(), webc_components);
     let langs = Langs {
         webc: &webc,
         liquid: &engine,
