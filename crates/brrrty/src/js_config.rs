@@ -12,7 +12,7 @@ use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
 
 /// 11ty 3.1.8's config file lookup order (`src/TemplateConfig.js`): `.eleventy.js` first.
-const CONFIG_FILES: &[&str] = &[
+pub(crate) const CONFIG_FILES: &[&str] = &[
     ".eleventy.js",
     "eleventy.config.js",
     "eleventy.config.mjs",

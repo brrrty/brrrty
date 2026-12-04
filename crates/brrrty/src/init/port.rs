@@ -4301,6 +4301,32 @@ impl Out<'_> {
         }
     }
 
+    /// In js mode: a blocking TODO becomes a note that Node runs it, unless 11ty
+    /// itself stops there. Says whether it changed.
+    fn left_to_node(item: Item) -> (Item, bool) {
+        match item {
+            Item::Todo {
+                why,
+                link,
+                at,
+                marker: true,
+            } if !why.starts_with("11ty stops here")
+                && !why.starts_with("Brrrty copies files and folders, not globs") =>
+            {
+                (
+                    Item::Todo {
+                        why: JS_RUNS_WHY.to_string(),
+                        link,
+                        at,
+                        marker: false,
+                    },
+                    true,
+                )
+            }
+            item => (item, false),
+        }
+    }
+
     fn finish(mut self, main: &Rc<Module>) -> Port {
         let file = &main.file;
         let mut out = if self.no_config {
@@ -4398,40 +4424,24 @@ impl Out<'_> {
         let mut todos = 0;
         let mut last_single = false;
         let mut body = String::new();
-        // Code that runs when a module loads runs in Node, too.
+        // In js mode Node runs the real config, modules and all: nothing it runs is a
+        // blocking TODO. Every item passes this one step, so none can slip past it.
         let js = self.site.js;
-        let loaded: Vec<Item> = std::mem::take(&mut self.loaded_items)
-            .into_iter()
-            .map(|i| match i {
-                Item::Todo {
-                    link,
-                    at,
-                    marker: true,
-                    ..
-                } if js => {
-                    self.js_ran = true;
-                    Item::Todo {
-                        why: JS_RUNS_WHY.to_string(),
-                        link,
-                        at,
-                        marker: false,
-                    }
-                }
-                i => i,
-            })
-            .collect();
-        // In js mode, a local module's code runs in Node when the config loads it.
         let mut ran_in_node = false;
         let items: Vec<Item> = std::mem::take(&mut self.items)
             .into_iter()
-            .chain(loaded)
+            .chain(std::mem::take(&mut self.loaded_items))
             .chain(todos_after)
-            .filter(|i| {
-                let on_load = js && matches!(i, Item::Decl { why, .. } if *why == RUNS_ON_LOAD);
-                ran_in_node |= on_load;
-                !on_load
-            })
             .filter_map(Out::settle)
+            .map(|i| {
+                if js {
+                    let (i, ran) = Out::left_to_node(i);
+                    ran_in_node |= ran;
+                    i
+                } else {
+                    i
+                }
+            })
             .collect();
         self.js_ran |= ran_in_node;
         for item in &items {
@@ -5936,11 +5946,11 @@ module.exports = function (eleventyConfig) {
 
     #[test]
     fn js_mode_keeps_todos_for_what_the_js_config_does_not_run() {
-        let src = "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addCollection(\"all2\", (api) => api.getAll());\n};\n";
+        let src = "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addPlugin(require(\"@11ty/eleventy-plugin-rss\"));\n  c.addPassthroughCopy(\"@(a|b).png\");\n};\n";
         let p = port_js(src, &[]);
         assert!(p.js, "{}", p.text);
         assert_eq!(todos(&p).len(), 1, "{}", p.text);
-        assert!(todos(&p)[0].contains("collection"), "{}", p.text);
+        assert!(todos(&p)[0].contains("not globs"), "{}", p.text);
     }
 
     #[test]
@@ -5972,6 +5982,19 @@ module.exports = function (eleventyConfig) {
             "e.js",
         );
         assert_eq!(off.todos, 1, "{}", off.text);
+    }
+
+    #[test]
+    fn js_mode_has_no_todo_marker_for_what_node_runs() {
+        let src = "const missing = require(\"./lib/missing.js\");\nconst helper = require(\"./lib/helper.js\");\nfunction shout(s) { return missing(s).toUpperCase(); }\nmodule.exports = function (c) {\n  c.addCollection(\"posts\", (api) => api.getFilteredByGlob(\"posts/*.md\").reverse());\n  c.amendLibrary(\"md\", (md) => md.disable(\"code\"));\n  c.addFilter(\"shout\", shout);\n  c.addShortcode(\"h\", () => helper.h());\n};\n";
+        let files = [(
+            "lib/helper.js",
+            "console.log('loaded');\nmodule.exports = {};\n",
+        )];
+        let p = port_js(src, &files);
+        assert!(p.js, "{}", p.text);
+        assert_eq!(p.todos, 0, "{}", p.text);
+        assert!(!p.text.contains("TODO(brrrty"), "{}", p.text);
     }
 
     #[test]
