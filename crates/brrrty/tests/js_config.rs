@@ -3806,3 +3806,31 @@ fn a_config_computed_exclusion_decides_collection_membership() {
         "A;"
     );
 }
+
+/// `webc` is a template format: listing it turns WebC on, as the plugin does in 11ty.
+#[test]
+fn template_formats_accept_webc() {
+    if !has_node() {
+        return;
+    }
+    for cfg in [
+        r#"export default function (c) { c.setTemplateFormats(["webc", "md"]); }"#,
+        r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        r#"export default function () { return { templateFormats: ["webc", "md"] }; }"#,
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", cfg),
+            ("_components/my-card.webc", "<b><slot></slot></b>"),
+            ("index.webc", "<my-card>hi</my-card>"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{cfg}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "<b>hi</b>",
+            "{cfg}"
+        );
+        assert!(!t.path().join("_site/_components").exists(), "{cfg}");
+    }
+}
