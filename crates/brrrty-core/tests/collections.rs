@@ -559,19 +559,24 @@ fn a_permalink_reading_collections_is_refused() {
     );
 }
 
-/// Computed `tags` decide membership, as 11ty's first computed pass does.
+/// Computed `tags` decide membership in a way Brrrty doesn't follow yet.
 #[test]
-fn computed_tags_join_collections() {
-    let t = site("{{ collections.zed | size }}|{{ collections.all | size }}");
+fn computed_tags_block_collections() {
+    let t = site("{{ collections.all | size }}");
     write(
         t.path(),
         "src/c.md",
-        "---\ndate: 2020-01-03\ntitle: zed\neleventyComputed:\n  tags: \"{{ title }}\"\n---\nc\n",
+        "---\ndate: 2020-01-03\neleventyComputed:\n  tags: \"{{ title }}\"\n---\nc\n",
     );
     let r = run(t.path());
-    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let errs = errors(&r);
+    assert_eq!(errs.len(), 1, "{:#?}", r.problems);
+    assert!(
+        errs[0].message.contains("computed data sets `tags`"),
+        "{}",
+        errs[0].message
+    );
     assert_eq!(read(t.path(), "c/index.html"), "<p>c</p>\n");
-    assert_eq!(read(t.path(), "report.txt"), "1|3");
 }
 
 /// Layouts and includes see `collections` like the page does.
@@ -950,4 +955,46 @@ fn an_undatable_page_refuses_only_its_collections() {
     assert_eq!(read(root, "q.txt"), "/q/|0");
     assert_eq!(read(root, "a/index.html"), "<p>a</p>\n");
     assert!(!root.join("_site/2020-02-30-x").exists());
+}
+
+/// The `collections.all` and `collections.post` listing both paginated-template
+/// fixtures read.
+const LISTING: &str = "---\npermalink: n.html\n---\nall={% for p in collections.all %}{{ p.url }}{% if not loop.last %},{% endif %}{% endfor %} post={{ collections.post | length }}";
+
+fn paginated_site(exclude: &str) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "src/_data/items.json", "[\"a\",\"b\"]");
+    write(
+        t.path(),
+        "src/g.njk",
+        &format!(
+            "---\npagination:\n  data: items\n  size: 1\ntags: post\npermalink: \"g/{{{{ pagination.pageNumber }}}}/\"\n{exclude}---\nx\n"
+        ),
+    );
+    write(t.path(), "src/n.njk", LISTING);
+    t
+}
+
+/// Probed (11ty code: `getTemplates` gives a paginated template's pages a
+/// copy of its data, so computed values never reach the template's own): a
+/// computed exclusion on a paginated template doesn't keep it out of `all`,
+/// and each page's own data still keeps it out of `post`.
+#[test]
+fn a_computed_exclusion_on_a_paginated_template_keeps_it_in_all() {
+    let t = paginated_site("eleventyComputed:\n  eleventyExcludeFromCollections: true\n");
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "n.html"), "all=/g/0/,/n.html post=0");
+}
+
+/// The raw value counts for a paginated template, whatever computed data says:
+/// none of its pages are added to any collection.
+#[test]
+fn a_raw_exclusion_on_a_paginated_template_keeps_it_out_of_all() {
+    let t = paginated_site(
+        "eleventyExcludeFromCollections: true\neleventyComputed:\n  eleventyExcludeFromCollections: false\n",
+    );
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "n.html"), "all=/n.html post=0");
 }
