@@ -37,7 +37,7 @@ fn webc_formats() -> ConfigOptions {
     config
 }
 
-const LAYOUT: &str = "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main><slot></slot></main></body></html>\n";
+const LAYOUT: &str = "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main><slot>fallback</slot></main></body></html>\n";
 
 #[test]
 fn a_webc_page_in_a_webc_layout() {
@@ -53,7 +53,7 @@ fn a_webc_page_in_a_webc_layout() {
     assert!(!r.has_errors(), "{:?}", r.problems);
     assert_eq!(
         fs::read_to_string(root.join("_site/index.html")).unwrap(),
-        "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main><p>Hello <b>world</b></p>\n</main>\n</body>\n</html>"
+        "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>fallback</main>\n</body>\n</html>"
     );
 }
 
@@ -70,7 +70,7 @@ fn a_markdown_page_in_a_webc_layout() {
     let r = run(root, webc_formats());
     assert!(!r.has_errors(), "{:?}", r.problems);
     let out = fs::read_to_string(root.join("_site/post/index.html")).unwrap();
-    assert!(out.contains("<main><h1>Hi</h1>\n<br />\n</main>"), "{out}");
+    assert!(out.contains("<main>fallback</main>"), "{out}");
 }
 
 #[test]
@@ -103,10 +103,7 @@ fn html_template_engine_webc_runs_html_pages_and_layouts() {
     let r = run(root, config);
     assert!(!r.has_errors(), "{:?}", r.problems);
     let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
-    assert!(
-        out.contains("<main><p>{{ not liquid }}</p>\n</main>"),
-        "{out}"
-    );
+    assert!(out.contains("<main>fallback</main>"), "{out}");
 }
 
 #[test]
@@ -119,4 +116,49 @@ fn a_dynamic_construct_is_refused_naming_it() {
     let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
     assert!(p.message.contains("@text"), "{}", p.message);
     assert_eq!(p.path.as_deref(), Some(Path::new("src/index.webc")));
+}
+
+#[test]
+fn a_layout_slot_shows_its_fallback_not_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/_includes/layouts/default.webc", LAYOUT);
+    write(
+        root,
+        "src/index.webc",
+        "---\nlayout: default\n---\n<p>page</p>\n",
+    );
+    let r = run(root, webc_formats());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
+    assert!(out.contains("<main>fallback</main>"), "{out}");
+    assert!(!out.contains("page"), "{out}");
+}
+
+#[test]
+fn the_components_folder_is_registered_not_written() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "_components/my-card.webc",
+        "<div class=\"card\"><slot></slot></div>\n",
+    );
+    write(root, "index.webc", "<my-card>hi</my-card>\n");
+    let opts = BuildOptions {
+        write_to: None,
+        run_mode: Default::default(),
+        root: root.to_path_buf(),
+        input: PathBuf::from("."),
+        output: PathBuf::from("_site"),
+        passthrough: Vec::new(),
+        strict: false,
+        config: webc_formats(),
+        js: Default::default(),
+    };
+    let r = build(&opts, &MarkdownIt::new());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert!(!root.join("_site/_components").exists());
+    let out = fs::read_to_string(root.join("_site/index.html")).unwrap();
+    assert!(out.contains("<div class=\"card\">hi</div>"), "{out}");
 }
