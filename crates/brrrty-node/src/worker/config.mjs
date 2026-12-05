@@ -414,14 +414,23 @@ function configRecorder() {
     "@11ty/eleventy/inputpath-to-url-plugin": "InputPathToUrl.js",
     "@11ty/eleventy/i18n-plugin": "I18nPlugin.js",
   };
+  const htmlBaseStandIn = function eleventyHtmlBasePlugin(c, options = {}) {
+    c.addFilter("addPathPrefixToFullUrl", (url) => url);
+    c.htmlTransformer.addUrlTransform(["html"], (url) => url, { priority: -1, options });
+  };
+  htmlBaseStandIn.eleventyPackage = "@11ty/eleventy/html-base-plugin";
   methods.resolvePlugin = (name) => {
     const file = BUNDLED[name];
     if (!file) throw new Error(`Invalid name "${name}" passed to resolvePlugin. Valid options: ${Object.keys(BUNDLED).join(", ")}`);
+    // Without 11ty's own file (not installed, or not loadable on this Node) the HTML base plugin
+    // is Brrrty's stand-in: `nativePlugin` knows it by name and source, and with options it runs
+    // and records `addUrlTransform` as unsupported, as the real one would.
+    const standIn = () => (name === "@11ty/eleventy/html-base-plugin" ? htmlBaseStandIn : notedAt(`resolvePlugin ("${name}")`));
     let dir;
     try {
       dir = path.join(path.dirname(requireHere.resolve("@11ty/eleventy")), "Plugins");
     } catch {
-      return notedAt("resolvePlugin (@11ty/eleventy isn't installed)");
+      return standIn();
     }
     const target = path.join(dir, file);
     const pick = (m) => (m && m.default ? m.default : m);
@@ -429,7 +438,7 @@ function configRecorder() {
     try {
       return pick(createRequire(target)(target));
     } catch {
-      return notedAt(`resolvePlugin ("${name}")`);
+      return standIn();
     }
   };
   // 11ty's `getFilter(name)`: the filter a config added (the last of that name), else
