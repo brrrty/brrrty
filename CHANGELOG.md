@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.16 - 2026-12-05
+
+- With `set_js_config("node")`, Brrrty now loads the 11ty config that 11ty itself reads: the file the build script names with `--config`, else the default names. Before, a `--config` file outside the default names was never loaded, so its filters and shortcodes were missing. `brrrty init` now ports such sites to JS mode too, instead of leaving TODOs. JS mode with no config file to load now refuses every page (`config-todo`) instead of warning and building without the config (#332).
+
 ## 0.2.15 - 2026-12-05
 
 - 11ty's own `renderTransforms` filter now works in a site's own Nunjucks and Liquid templates, as in 11ty's default config, not only inside the RSS plugin's built-in feeds. A feed template that calls `content | renderTransforms(page, base)` on each entry now builds instead of being refused with an unknown filter. Each entry gets the site's transforms, bundles and heading ids, then the HTML `<base>` URL step with that base. A call with no base URL, or on a site without the HTML base or RSS plugin, is still refused by name. So is `this.renderTransforms` in JavaScript templates (#330).
