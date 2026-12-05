@@ -1,0 +1,11 @@
+{
+  "name": "js-config-markdown-library-highlight-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "dependencies": {
+    "@11ty/eleventy": "3.1.8",
+    "@11ty/eleventy-plugin-syntaxhighlight": "5.0.2",
+    "markdown-it": "14.1.0"
+  }
+}
