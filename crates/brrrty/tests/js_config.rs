@@ -657,21 +657,21 @@ fn the_kept_node_runs_in_the_builds_run_mode() {
 
 const THIS_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addFilter("shout", (s) => String(s).toUpperCase());
-  eleventyConfig.addFilter("readCtx", function () { return this.ctx; });
+  eleventyConfig.addFilter("writeCtx", function () { this.ctx.x = 1; return "w"; });
   eleventyConfig.addFilter("readEnv", function () { return this.env; });
   return { dir: { input: "src" } };
 };
 "#;
 
 #[test]
-fn this_ctx_and_this_env_refuse_naming_the_filter() {
+fn this_env_and_a_write_to_this_ctx_refuse_naming_the_filter() {
     if !has_node() {
         return;
     }
     let (t, o) = build_with(
         &[
             ("eleventy.config.js", THIS_CONFIG),
-            ("src/a.njk", "{{ '' | readCtx }}"),
+            ("src/a.njk", "{{ '' | writeCtx }}"),
             ("src/b.njk", "{{ '' | readEnv }}"),
             ("src/ok.njk", "fine"),
         ],
@@ -680,7 +680,7 @@ fn this_ctx_and_this_env_refuse_naming_the_filter() {
     let s = text(&o);
     assert!(s.contains("this.ctx"), "{s}");
     assert!(s.contains("this.env"), "{s}");
-    assert!(s.contains("readCtx"), "{s}");
+    assert!(s.contains("writeCtx"), "{s}");
     assert!(!t.path().join("_site/a/index.html").exists());
     assert!(!t.path().join("_site/b/index.html").exists());
 }
@@ -704,6 +704,43 @@ fn a_safestring_given_to_a_config_filter_refuses_naming_it() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/ok/index.html")).unwrap(),
         "X"
+    );
+}
+
+const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addShortcode("where", function () {
+    return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;
+  });
+  eleventyConfig.addPairedShortcode("pwhere", function (body) {
+    return `${body}@${this.ctx.page.url}`;
+  });
+  eleventyConfig.addFilter("vars", function (s) {
+    const v = this.getVariables();
+    return `${s}:${v.title}:${v.page.url}:${this.ctx.local}`;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", CTX_CONFIG),
+            (
+                "src/a.njk",
+                "---\ntitle: T\n---\n{% set local = \"L\" %}{% where %}|{% pwhere %}b{% endpwhere %}|{{ \"x\" | vars }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "/a/|T|L|/a/|b@/a/|x:T:/a/:L"
     );
 }
 
