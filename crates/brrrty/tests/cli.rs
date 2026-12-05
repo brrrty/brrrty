@@ -1093,7 +1093,10 @@ fn a_feed_template_of_the_sites_own_can_call_render_transforms() {
     let out = run_in(dir.path(), &["build", "--input", "src"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     for name in ["feed.xml", "liquid.xml"] {
-        let feed = std::fs::read_to_string(dir.path().join("_site").join(name)).unwrap();
+        // Nunjucks escapes a filter's output; Liquid doesn't.
+        let feed = std::fs::read_to_string(dir.path().join("_site").join(name))
+            .unwrap()
+            .replace("&quot;", "\"");
         assert!(
             feed.contains("href=\"https://example.com/about/\""),
             "{name}: {feed}"

@@ -2956,6 +2956,17 @@ fn build_once(
         "inputPathToUrl",
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
     );
+    // 11ty's own `renderTransforms` filter runs the site's transforms on any string; the build
+    // opens the hook once the transforms can run.
+    let transforms_hook = crate::plugins::render_transforms::Hook::default();
+    let transforms_filter = || {
+        crate::plugins::render_transforms::filter(
+            transforms_hook.clone(),
+            opts.config.rss_filters || !opts.config.feeds.is_empty() || opts.config.html_base,
+            opts.config.path_prefix.clone(),
+        )
+    };
+    engine.register_args_filter("renderTransforms", transforms_filter());
     for (name, f) in crate::plugins::collection_item::filters() {
         engine.register_args_filter(name, f);
     }
@@ -3049,6 +3060,10 @@ fn build_once(
             "inputPathToUrl",
             crate::plugins::input_path_to_url::filter(shared_map.clone()),
         ),
+    );
+    nunjucks.register_filter(
+        "renderTransforms",
+        crate::filters::shared("renderTransforms", transforms_filter()),
     );
     for (name, f) in crate::plugins::collection_item::filters() {
         nunjucks.register_filter(name, crate::filters::shared(name, f));
@@ -4124,6 +4139,12 @@ fn build_once(
         engines: template_engines,
     };
     let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
+    let transforms_run = |html: &str, page: &Value, base: &str| {
+        entry_fn(html, page, base).map_err(|e| match e {
+            FeedError::Failed(why) | FeedError::Unsupported { why, .. } => why,
+        })
+    };
+    let _transforms_guard = transforms_hook.open(&transforms_run);
     // Each JavaScript template's first page's `page`, which 11ty's first
     // render of it keeps as `this.page` for every page.
     let mut first_pages: HashMap<*const Source, &Value> = HashMap::new();
