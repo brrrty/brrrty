@@ -1,0 +1,4 @@
+# `addExtension("css", { outputFileExtension: "css" })`: the page object of a `.css` template has
+# `page.outputFileExtension` "css", the same extension its output file is written with.
+node = true
+input = "src"
