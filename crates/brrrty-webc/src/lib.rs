@@ -19,6 +19,7 @@ mod assets;
 mod dom;
 mod graph;
 mod render;
+mod scoped;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
