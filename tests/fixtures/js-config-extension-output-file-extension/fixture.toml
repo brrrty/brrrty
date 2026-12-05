@@ -1,0 +1,5 @@
+# `addExtension("css", { outputFileExtension: "css" })`: the page object of a `.css` template has
+# `page.outputFileExtension` "css", the same extension its output file is written with.
+# Expected output from real 11ty 3.1.8 (fixtures-refresh run 47505207035).
+node = true
+input = "src"
