@@ -1335,15 +1335,15 @@ fn an_unlisted_output_changing_method_blocks_the_build() {
             ),
             (
                 "node_modules/eleventy-helpers/index.js",
-                r#"module.exports = function (c) { c.addFilter("shout", s => s.toUpperCase()); c.addNunjucksGlobal("site", () => "Hello"); };"#,
+                r#"module.exports = function (c) { c.addFilter("shout", s => s.toUpperCase()); c.setLibrary("liquid", {}); };"#,
             ),
-            ("src/index.njk", r#"{{ site() }}|{{ "x" | shout }}"#),
+            ("src/index.njk", r#"{{ "x" | shout }}"#),
         ],
         &[],
     );
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(s.contains("addNunjucksGlobal"), "{s}");
+    assert!(s.contains("setLibrary"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
