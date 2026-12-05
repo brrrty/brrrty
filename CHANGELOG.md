@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 - 2026-12-04
+
+- With `set_js_config("node")`, a config that calls `setLibrary("md", lib)` or `amendLibrary("md", fn)` now has its Markdown rendered in Node by the site's own markdown-it, as 11ty 3.1.8 does: the instance `setLibrary` gave (else `markdownIt({ html: true })`), `disable("code")`, then each amendment once, in order. Plugins such as `markdown-it-anchor` give the same HTML as 11ty. Before this, either call refused every page with `config-todo`. Native Markdown stays the default when the config doesn't touch the library. Known limits: the library's `env` holds only `page`, and combining it with the syntax highlighting plugin or Rhai `amend_library` rules refuses each Markdown page by name. Other engines' `setLibrary` / `amendLibrary` stay refused (#327).
+
 ## 0.2.2 - 2026-12-04
 
 - With `set_js_config("node")`, the config's `eleventyConfig.on` / `once` handlers for `beforeBuild`, `eleventy.before`, `afterBuild` and `eleventy.after` now run in Node at the points 11ty 3.1.8 emits them, with 11ty's arguments (`directories`, `dir`, `runMode`, `outputMode`, `results`, ...). The before events run before the input folder is read, so templates and data files they write are built; files the after events write into the output folder are part of the output. Before this, any `eleventyConfig.on` refused every page with `config-todo`. A throwing handler fails the build naming the event. Handlers are refused by name in `brrrty serve` and when JavaScript data is off, and events 11ty emits only in watch/serve are ignored. Other events stay refused, now by name (`on(eleventy.contentMap)`) (#326).
