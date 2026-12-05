@@ -3267,6 +3267,22 @@ function guardedThis(target, guard) {
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
 const NEEDS_CTX = "\u0001needs-ctx";
+// Whether a function's source mentions `ctx` or `getVariables`: the only functions Brrrty sends
+// a Nunjucks template's variables to. Decided before the call, so a call never runs twice.
+const readsCtxCache = new WeakMap();
+function readsCtx(fn) {
+  if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
+  let r = readsCtxCache.get(fn);
+  if (r === undefined) {
+    let src = "";
+    try {
+      src = Function.prototype.toString.call(fn);
+    } catch {}
+    r = /\b(ctx|getVariables)\b/.test(src);
+    readsCtxCache.set(fn, r);
+  }
+  return r;
+}
 function nunjucksThis(target, guard, njk) {
   const base = guardedThis(target, guard);
   const withheld = new Map(njk.withheld);
@@ -3277,9 +3293,13 @@ function nunjucksThis(target, guard, njk) {
     throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
   if (njk.lazy) {
-    // Nothing was sent: a read asks Brrrty to send the variables and call again.
+    // Nothing was sent, and the function's source didn't mention `ctx` or `getVariables` (see
+    // `readsCtx`), so a read here is through something Brrrty can't see ahead of the call (a
+    // helper, `this["c"+"tx"]`). The call is never repeated: refuse.
     const need = () => {
-      throw refuse(NEEDS_CTX);
+      throw refuse(
+        "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
+      );
     };
     const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
     return new Proxy(base, {
@@ -3708,6 +3728,8 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
+      if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
         req.opaque !== undefined
           ? opaqueThis(req.opaque)
