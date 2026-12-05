@@ -210,8 +210,18 @@ impl Langs<'_> {
                 let _ = data;
                 let r = crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref()));
                 match r {
-                    Ok(Ok(output)) => Ok(Rendered {
-                        output,
+                    Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
+                        // 11ty puts these in the page's bundles; Brrrty doesn't yet,
+                        // and dropping them would write a page without its CSS/JS.
+                        error: brrrty_webc::WebcError::Unsupported {
+                            construct: "`<style>`/`<script>` bundling into page bundles"
+                                .to_string(),
+                            location: format!(" in {}", w.name),
+                        },
+                        template: w.name.clone(),
+                    }),
+                    Ok(Ok(r)) => Ok(Rendered {
+                        output: r.html,
                         undefined: Vec::new(),
                         reversed: false,
                     }),

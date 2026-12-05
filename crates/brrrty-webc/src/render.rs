@@ -49,6 +49,13 @@ pub struct Rendered {
     pub components: Vec<String>,
 }
 
+impl Rendered {
+    /// Whether the render hoisted any CSS or JS out of the HTML.
+    pub fn has_assets(&self) -> bool {
+        !self.css.is_empty() || !self.js.is_empty() || self.buckets.values().any(|b| !b.is_empty())
+    }
+}
+
 /// A WebC renderer: the components it knows and the project it stays in.
 #[derive(Debug, Clone)]
 pub struct Webc {
@@ -69,20 +76,11 @@ impl Webc {
     /// as a bare component. `page_path` is where the source lives: it
     /// anchors `webc:import` and names the source in errors.
     ///
-    /// Bundled CSS and JS are left out of the HTML: use
-    /// [`Webc::render_assets`] to get them.
-    pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
-        self.render_page(source, page_path).map(|r| r.html)
-    }
-
-    /// Like [`Webc::render`], and the CSS and JS the render hoisted out of
-    /// `<style>`, `<script>` and `<link rel="stylesheet">` (the bundler mode
-    /// `@11ty/eleventy-plugin-webc` turns on).
-    pub fn render_assets(
-        &self,
-        source: &str,
-        page_path: Option<&Path>,
-    ) -> Result<Rendered, WebcError> {
+    /// The HTML leaves out the CSS and JS hoisted from `<style>`, `<script>`
+    /// and `<link rel="stylesheet">` (the bundler mode
+    /// `@11ty/eleventy-plugin-webc` turns on): they come back in the
+    /// [`Rendered`], and the caller must place them or refuse.
+    pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<Rendered, WebcError> {
         self.render_page(source, page_path)
     }
 

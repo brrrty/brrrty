@@ -8,7 +8,7 @@
 //!
 //! `<style>`, `<script>` and `<link rel="stylesheet">` are bundled as in
 //! `@11ty/eleventy-plugin-webc` (`webc:bucket`, `webc:keep`, `webc:nobundle`):
-//! [`Webc::render_assets`] returns the code next to the HTML.
+//! [`Webc::render`] returns the code next to the HTML.
 //!
 //! Everything that needs JavaScript (`@text`, `@html`, `@raw`, `@attributes`,
 //! `:attr`, `webc:if`, `webc:elseif`, `webc:else`, `webc:for`, `webc:setup`)

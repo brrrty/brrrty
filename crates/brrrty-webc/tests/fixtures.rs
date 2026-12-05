@@ -13,14 +13,7 @@ fn fixtures() -> PathBuf {
 }
 
 fn render(dir: &Path) -> Result<String, WebcError> {
-    let mut components = Components::new();
-    let folder = dir.join("components");
-    if folder.is_dir() {
-        components.add_dir(&folder)?;
-    }
-    let input = dir.join("input.webc");
-    let source = fs::read_to_string(&input).unwrap();
-    Webc::new(dir, components).render(&source, Some(&input))
+    render_assets(dir).map(|r| r.html)
 }
 
 fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
@@ -31,7 +24,7 @@ fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
     }
     let input = dir.join("input.webc");
     let source = fs::read_to_string(&input).unwrap();
-    Webc::new(dir, components).render_assets(&source, Some(&input))
+    Webc::new(dir, components).render(&source, Some(&input))
 }
 
 /// The bundles `@11ty/webc` returns next to the HTML, in `tools/render.mjs`'s
@@ -84,7 +77,9 @@ fn fixtures_match_webc() {
 
 /// A page with no components and no file.
 fn render_str(source: &str) -> Result<String, WebcError> {
-    Webc::new("/", Components::new()).render(source, None)
+    Webc::new("/", Components::new())
+        .render(source, None)
+        .map(|r| r.html)
 }
 
 #[test]
@@ -118,7 +113,7 @@ fn unsupported_constructs_name_themselves() {
 }
 
 #[test]
-fn bundled_assets_are_dropped_by_plain_render() {
+fn bundled_assets_are_left_out_of_the_html() {
     let got = render_str("<p>x</p><style>p{}</style><script>1</script>");
     assert_eq!(got.unwrap(), "<p>x</p>");
 }
@@ -129,7 +124,7 @@ fn remote_and_escaping_asset_sources_fail_like_webc() {
     let input = dir.path().join("page.webc");
     let render = |source: &str| {
         Webc::new(dir.path(), Components::new())
-            .render_assets(source, Some(&input))
+            .render(source, Some(&input))
             .unwrap_err()
             .to_string()
     };
