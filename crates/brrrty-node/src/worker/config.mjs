@@ -736,10 +736,12 @@ function configRecorder() {
   // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
   // Handlers keep these objects and read them later, while pages render. A member Brrrty
   // doesn't model throws an Error naming it, whenever it is read, never a silent `undefined`.
+  // `then` (await) and `toJSON` (JSON.stringify) are protocol probes, not reads of a member:
+  // absent in 11ty too, so they stay `undefined`.
   const modelled = (name, own) =>
     new Proxy(own, {
       get(t, key, recv) {
-        if (typeof key === "symbol" || key === "then" || key in t) return Reflect.get(t, key, recv);
+        if (typeof key === "symbol" || key === "then" || key === "toJSON" || key in t) return Reflect.get(t, key, recv);
         throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
       },
     });
