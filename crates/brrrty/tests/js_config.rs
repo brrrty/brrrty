@@ -1218,6 +1218,37 @@ fn nunjucks_globals_reach_nunjucks_templates() {
     assert_eq!(fs::read_to_string(out.join("l/index.html")).unwrap(), "[]");
 }
 
+/// `addDateParsing` callbacks run in order on each page's `date` (undefined when it has none), with
+/// `this.page`; a truthy return replaces the value, which 11ty then reads as a string or a Date.
+#[test]
+fn add_date_parsing_callbacks_set_page_dates() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addDateParsing(function (v) { return typeof v === "string" && /^\d+\/\d+\/\d+$/.test(v) ? v.split("/").reverse().join("-") : undefined; });
+  c.addDateParsing(function (v) { return this.page.inputPath.endsWith("fixed.njk") ? new Date(Date.UTC(2001, 1, 3)) : undefined; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/a.njk", "---\ndate: 06/05/2020\n---\n{{ page.date.toISOString() }}"),
+            ("src/fixed.njk", "---\ndate: 2019-01-01\n---\n{{ page.date.toISOString() }}"),
+            ("src/plain.njk", "---\ndate: 2018-07-08\n---\n{{ page.date.toISOString() }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    let read = |p: &str| fs::read_to_string(out.join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "2020-05-06T00:00:00.000Z");
+    assert_eq!(read("fixed/index.html"), "2001-02-03T00:00:00.000Z");
+    assert_eq!(read("plain/index.html"), "2018-07-08T00:00:00.000Z");
+}
+
 /// Any unsupported method blocks unless it's known to leave the pages alone, not only a list of
 /// known bad ones.
 #[test]
