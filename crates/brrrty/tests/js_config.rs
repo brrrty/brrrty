@@ -1235,9 +1235,18 @@ fn add_date_parsing_callbacks_set_page_dates() {
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/a.njk", "---\ndate: 06/05/2020\n---\n{{ page.date.toISOString() }}"),
-            ("src/fixed.njk", "---\ndate: 2019-01-01\n---\n{{ page.date.toISOString() }}"),
-            ("src/plain.njk", "---\ndate: 2018-07-08\n---\n{{ page.date.toISOString() }}"),
+            (
+                "src/a.njk",
+                "---\ndate: 06/05/2020\n---\n{{ page.date.toISOString() }}",
+            ),
+            (
+                "src/fixed.njk",
+                "---\ndate: 2019-01-01\n---\n{{ page.date.toISOString() }}",
+            ),
+            (
+                "src/plain.njk",
+                "---\ndate: 2018-07-08\n---\n{{ page.date.toISOString() }}",
+            ),
         ],
         &[],
     );

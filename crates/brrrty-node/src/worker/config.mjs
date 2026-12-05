@@ -455,6 +455,32 @@ function configRecorder() {
     if (typeof value === "function" || holdsFunction(value)) return notedAt("addNunjucksGlobal (a function value)");
     (values.nunjucksGlobals ||= []).push({ name: String(name), value });
   };
+  // `addDateParsing(callback)`: 11ty's `Template.getMappedDate` calls each one with `this = { page }`
+  // and the page's `date` (undefined if it has none); a truthy return replaces it for the next.
+  // `runDateParsing` gives back the value to date the page by, as 11ty reads it next.
+  const dateParsers = [];
+  methods.addDateParsing = (callback) => {
+    if (typeof callback !== "function") throw new Error("addDateParsing expects a function argument.");
+    dateParsers.push(callback);
+  };
+  const runDateParsing = async (date, page, inputPath) => {
+    let value = date;
+    let changed = false;
+    for (const fn of dateParsers) {
+      let ret;
+      try {
+        ret = await fn.call({ page }, value);
+      } catch (e) {
+        throw new Error(`An \`addDateParsing\` callback encountered an error for ${inputPath}: ${e?.message ?? e}`);
+      }
+      if (ret) {
+        value = ret;
+        changed = true;
+      }
+    }
+    if (changed && value?.constructor?.name === "DateTime") value = value.toJSDate();
+    return changed ? { changed, value } : { changed };
+  };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
     values.globalData[name] = data;
@@ -831,6 +857,7 @@ function configRecorder() {
       }
       values.ignores = [...ignores];
       if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
+      if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments) });

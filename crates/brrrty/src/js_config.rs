@@ -628,11 +628,18 @@ fn add_filters(
     let mut preprocess_runner = None;
     let mut events_runner = None;
     let mut markdown_runner = None;
+    let mut date_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
             Some("markdownRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     markdown_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("dateParsingRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    date_runner = Some(*h);
                 }
                 continue;
             }
@@ -886,6 +893,16 @@ fn add_filters(
         let fns = preprocessors.into_iter().map(|(n, _, f)| (n, f)).collect();
         let run = preprocess_run(runner, shown, fns, stats);
         config.js_preprocessors = Some(brrrty_core::JsPreprocessors { entries, run });
+    }
+    if let Some(runner) = date_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
+            "date parsing",
+            "date parsing",
+        ));
+        config.js_functions.push(stats.clone());
+        config.js_date_parsing = Some(brrrty_core::JsDateParsing {
+            run: date_parsing_run(runner, shown, stats),
+        });
     }
     if let Some(runner) = events_runner {
         config.js_events = Some(brrrty_core::JsEvents {
@@ -1198,6 +1215,43 @@ fn events_run(
                 ));
             }
             Ok(())
+        },
+    )
+}
+
+/// The `addDateParsing` callbacks of the config, called in Node as 11ty's `Template.getMappedDate`
+/// does, with `this = { page }` and the page's `date`.
+fn date_parsing_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::DateParsingFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(
+        move |input_path: &str, date: Option<&Value>, page: &Value| {
+            let fail = |why: String| {
+                format!(
+                    "{}an addDateParsing callback (from {shown}) failed: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            let args = [
+                date.cloned().unwrap_or(Value::Undefined),
+                page.clone(),
+                Value::String(input_path.into()),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            let out = called.map_err(&fail)?;
+            match get(&out, "changed") {
+                Some(Value::Bool(true)) => Ok(get(&out, "value").cloned()),
+                _ => Ok(None),
+            }
         },
     )
 }

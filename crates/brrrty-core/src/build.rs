@@ -323,6 +323,8 @@ struct Shared<'a> {
     custom_extensions: &'a [crate::options::CustomExtension],
     /// `addPreprocessor` from the JS config.
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
+    /// `addDateParsing` from the JS config.
+    date_parsing: Option<&'a crate::options::JsDateParsing>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -1301,7 +1303,38 @@ fn load_page_inner(
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
     // the order, and only the collections it is in are refused.
-    let (date, date_problem) = match resolve_date(&data, &shown, created, changed) {
+    // 11ty's `addDateParsing` callbacks see the date first (`this.page` is what the page has by now),
+    // and what they return is the date value it reads.
+    let mut dated = std::borrow::Cow::Borrowed(&data);
+    if let Some(parsing) = shared.date_parsing {
+        let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
+        let mut page = match data.get("page") {
+            Some(Value::Object(own)) => js_object(own),
+            _ => IndexMap::new(),
+        };
+        let text_of = |s: String| Value::String(s.into());
+        page.insert("inputPath".into(), text_of(input_name.clone()));
+        page.insert("fileSlug".into(), text_of(file_slug(rel)));
+        page.insert("filePathStem".into(), text_of(file_path_stem(rel)));
+        let page = Value::Object(Arc::new(page));
+        let given = data.get("date");
+        match (parsing.run)(&input_name, given, &page) {
+            Ok(Some(value)) => {
+                dated.to_mut().insert("date".into(), value);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Err(Problem::error(
+                    codes::JS_DATA_FUNCTION,
+                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                        .unwrap_or(&why)
+                        .to_string(),
+                )
+                .with_path(&shown));
+            }
+        }
+    }
+    let (date, date_problem) = match resolve_date(&dated, &shown, created, changed) {
         Ok(d) => (d, None),
         Err(p) => {
             let p = p.with_path(&shown);
@@ -3434,6 +3467,7 @@ fn build_once(
         warnings: Mutex::new(Vec::new()),
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
+        date_parsing: opts.config.js_date_parsing.as_ref(),
     };
 
     let loaded: Vec<Loaded> = loadable.par_iter().map(|rel| load(&shared, rel)).collect();
