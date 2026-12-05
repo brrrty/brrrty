@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7 - 2026-12-04
+
+- With `set_js_config("node")`, a config that returns a `pathPrefix` other than `/` (from the config function or an ESM `export const config`) now refuses every page with a `config-todo` error that names it, and `brrrty doctor` counts it as a blocker. Before, it was only a warning, and every page that used the prefix came out without it, with exit 0. Applying the prefix is still to come (#340).
+
 ## 0.2.6 - 2026-12-04
 
 - With `set_js_config("node")`, an `addNunjucksGlobal(name, value)` whose value is a function, or an object holding functions, is now callable from Nunjucks templates and includes (`{{ greet("Bo") }}`, `{{ util.twice(21) }}`), as in 11ty 3.1.8. The function runs in Node and gets the same guards as a function from JavaScript data: a page is refused by name if the function reads Nunjucks's render context (`this.ctx`), keeps state between pages, or is printed instead of called. Before this, a function value refused every page with `config-todo` (#328).
