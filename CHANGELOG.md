@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15 - 2026-12-05
+
+- 11ty's own `renderTransforms` filter now works in a site's own Nunjucks and Liquid templates, as in 11ty's default config, not only inside the RSS plugin's built-in feeds. A feed template that calls `content | renderTransforms(page, base)` on each entry now builds instead of being refused with an unknown filter. Each entry gets the site's transforms, bundles and heading ids, then the HTML `<base>` URL step with that base. A call with no base URL, or on a site without the HTML base or RSS plugin, is still refused by name. So is `this.renderTransforms` in JavaScript templates (#330).
+
 ## 0.2.14 - 2026-12-05
 
 - `brrrty init` now ports `markdownTemplateEngine: "webc"` and `htmlTemplateEngine: "webc"` from the 11ty config instead of leaving a TODO, so those sites build with WebC running before Markdown and in HTML pages, as in 11ty (#314).
