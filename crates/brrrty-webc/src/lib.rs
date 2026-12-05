@@ -19,6 +19,7 @@ mod assets;
 mod dom;
 mod graph;
 mod render;
+mod scoped;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ pub use render::{Rendered, Webc};
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
     #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or scoped CSS"
+        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation"
     )]
     Unsupported {
         /// The construct, e.g. "`@text`" or "`<style>` bundling".
