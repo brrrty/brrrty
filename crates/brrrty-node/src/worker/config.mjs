@@ -248,7 +248,7 @@ async function runPosthtml(html, context, entries) {
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
 // the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
 // gets undefined).
-function markdownRunner(library, amendments) {
+function markdownRunner(library, amendments, findHighlighter) {
   let lib;
   const make = () => {
     if (library === undefined) {
@@ -261,6 +261,10 @@ function markdownRunner(library, amendments) {
       }
       library = (markdownIt && markdownIt.default ? markdownIt.default : markdownIt)({ html: true });
     }
+    // 11ty's `setLibrary`: the plugin's `addMarkdownHighlighter` function is set as the
+    // library's `highlight` option first, then `disable("code")`, then the amendments.
+    const highlight = findHighlighter?.();
+    if (highlight && typeof library.set === "function") library.set({ highlight });
     if (typeof library.disable === "function") library.disable("code");
     for (const amend of amendments) amend(library);
     return library;
@@ -439,6 +443,19 @@ function configRecorder() {
   // Markdown, in Node (see `markdownRunner`). Other engines' libraries stay unsupported.
   let markdownLibrary;
   const markdownAmendments = [];
+  // Brrrty highlights fenced code natively when it runs the syntax highlighting plugin itself; the
+  // site's own markdown-it needs the plugin's own `highlight(str, lang)`, which this finds by
+  // running the installed plugin against a config that keeps only `addMarkdownHighlighter`.
+  let highlighterSource;
+  const findHighlighter = () => {
+    if (!highlighterSource) return undefined;
+    let found;
+    const stub = new Proxy({}, {
+      get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
+    });
+    highlighterSource(stub);
+    return found;
+  };
   methods.setLibrary = (name, lib) => {
     if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
     if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
@@ -844,6 +861,7 @@ function configRecorder() {
             (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
           } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
             (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+            if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
             continue;
           }
         }
@@ -861,7 +879,7 @@ function configRecorder() {
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
-        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments) });
+        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

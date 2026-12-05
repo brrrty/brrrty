@@ -1,0 +1,5 @@
+# setLibrary("md", markdownIt({...})) with @11ty/eleventy-plugin-syntaxhighlight 5.0.2: the
+# site's own markdown-it renders fences with the plugin's highlighter (#341). Expected output
+# is built by 11ty 3.1.8 (fixtures-refresh).
+node = true
+input = "src"

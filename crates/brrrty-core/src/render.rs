@@ -598,18 +598,13 @@ impl Pipeline<'_> {
         page: Option<&Value>,
     ) -> Result<String, Problem> {
         if let Some(js) = self.js_markdown {
-            // Both would change the same library: Brrrty can't say which wins as 11ty does.
-            let other = if self.highlight.is_some() {
-                Some("the syntax highlighting plugin")
-            } else if self.rules.is_some() {
-                Some("renderer rules from `amend_library(\"md\", ...)` in brrrty.config.rhai")
-            } else {
-                None
-            };
-            if let Some(other) = other {
+            // The syntax highlighting plugin's highlighter runs inside the site's library, in
+            // Node (see `markdownRunner`). Renderer rules would change the same library: Brrrty
+            // can't say which wins as 11ty does.
+            if self.rules.is_some() {
                 return Err(Problem::error(
                     codes::MARKDOWN_RENDER_FAILED,
-                    format!("Brrrty can't use {other} together with the markdown-it library from your 11ty config yet"),
+                    "Brrrty can't use renderer rules from `amend_library(\"md\", ...)` in brrrty.config.rhai together with the markdown-it library from your 11ty config yet",
                 )
                 .with_path(file)
                 .with_help("do the change in the 11ty config's own `amendLibrary(\"md\", ...)` instead, so it runs on the same library"));
