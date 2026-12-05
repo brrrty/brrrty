@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8 - 2026-12-05
+
+- With `set_js_config("node")`, a `pathPrefix` returned by the config is now applied by the `url` filter in Nunjucks, Liquid and JavaScript templates, as in 11ty: root-relative paths get the prefix, while absolute URLs, relative paths and `page.url` stay as they are, and a string argument (`url("/other/")`) still overrides it. A site that reads the prefix only through `url` now builds instead of being refused. If the HTML base plugin, the RSS plugin, the `inputPathToUrl` transform or the i18n plugin would also read the prefix, the pages are still refused, now naming that plugin, because Brrrty doesn't apply the prefix there yet. A `pathPrefix` that isn't a string is refused (#340).
+
 ## 0.2.7 - 2026-12-04
 
 - With `set_js_config("node")`, a config that returns a `pathPrefix` other than `/` (from the config function or an ESM `export const config`) now refuses every page with a `config-todo` error that names it, and `brrrty doctor` counts it as a blocker. Before, it was only a warning, and every page that used the prefix came out without it, with exit 0. Applying the prefix is still to come (#340).
