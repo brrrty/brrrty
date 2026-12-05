@@ -1015,7 +1015,9 @@ function pageKeyOf(page) {
     const x = ownDescriptor(page, name);
     return x && "value" in x ? `${typeof x.value}:${String(x.value)}` : "";
   };
-  return `${d.value}\0${text("url")}\0${text("outputPath")}`;
+  // `date`, `outputFileExtension` and `templateSyntax` are in the key too: the page `addDateParsing`
+  // callbacks see (no `date` yet) is not the page the preprocessors and templates get.
+  return `${d.value}\0${text("url")}\0${text("outputPath")}\0${text("date")}\0${text("outputFileExtension")}\0${text("templateSyntax")}`;
 }
 
 function pageObject(v) {

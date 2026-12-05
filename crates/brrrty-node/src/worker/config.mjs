@@ -469,6 +469,8 @@ function configRecorder() {
     for (const fn of dateParsers) {
       let ret;
       try {
+        // Awaited on purpose: 11ty doesn't await (an async callback makes it refuse the date), Brrrty
+        // builds the page, which is lenient where 11ty errors.
         ret = await fn.call({ page }, value);
       } catch (e) {
         throw new Error(`An \`addDateParsing\` callback encountered an error for ${inputPath}: ${e?.message ?? e}`);
