@@ -563,7 +563,21 @@ function configRecorder() {
   methods.setFrontMatterParsingOptions = (options) => {
     const yaml = options?.engines?.yaml;
     const parse = typeof yaml === "function" ? yaml : yaml?.parse;
-    const others = Object.keys(options || {}).filter((k) => k !== "engines");
+    // gray-matter's excerpt options: `excerpt` truthy (a function is not run), with the
+    // separator and alias as strings. They are applied by Brrrty itself.
+    const excerptOn = !!options?.excerpt && typeof options.excerpt !== "function";
+    const excerptKeys = excerptOn
+      ? ["excerpt", "excerpt_separator", "excerpt_alias"].filter(
+          (k) => k === "excerpt" || options[k] === undefined || typeof options[k] === "string",
+        )
+      : [];
+    if (excerptOn) {
+      const ex = {};
+      if (typeof options.excerpt_separator === "string") ex.separator = options.excerpt_separator;
+      if (typeof options.excerpt_alias === "string") ex.alias = options.excerpt_alias;
+      values.frontMatterExcerpt = ex;
+    }
+    const others = Object.keys(options || {}).filter((k) => k !== "engines" && !excerptKeys.includes(k));
     const engines = Object.keys(options?.engines || {}).filter((k) => k !== "yaml");
     if (typeof parse === "function") {
       // gray-matter wraps a function engine as `{ parse: fn }` and calls `engine.parse(str, opts)`.

@@ -396,6 +396,15 @@ pub fn apply(
         Some(Value::Number(n)) => Some(*n),
         _ => None,
     };
+    // A Rhai `set_front_matter_excerpt` wins.
+    if config.front_matter_excerpt.is_none()
+        && let Some(o @ Value::Object(_)) = val("frontMatterExcerpt")
+    {
+        config.front_matter_excerpt = Some(brrrty_core::FrontMatterExcerpt {
+            separator: text(get(o, "separator")),
+            alias: text(get(o, "alias")),
+        });
+    }
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
             .map_err(fmt_err)
