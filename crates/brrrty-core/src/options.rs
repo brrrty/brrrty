@@ -242,6 +242,8 @@ pub struct ConfigOptions {
     pub js_data: Option<(JsData, Option<usize>)>,
     /// `config.set_js_config(...)`: the mode and the line of the call.
     pub js_config: Option<(JsData, Option<usize>)>,
+    /// `addNunjucksGlobal` data values from the JS config, in the order added.
+    pub nunjucks_globals: Vec<(String, brrrty_js::Value)>,
     /// Filters from the JS config, in the order added.
     pub js_filters: Vec<JsConfigFilter>,
     /// Shortcodes from the JS config, in the order added.

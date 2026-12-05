@@ -1182,6 +1182,42 @@ fn an_unrun_output_changing_method_blocks_the_build() {
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// `addNunjucksGlobal` data values are Nunjucks globals: pages, includes and macros read them, and
+/// the page's own data hides them. Other engines do not see them.
+#[test]
+fn nunjucks_globals_reach_nunjucks_templates() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addNunjucksGlobal("site", "Hello");
+  c.addNunjucksGlobal("nav", { items: [1, 2], on: true });
+  c.addNunjucksGlobal("shadowed", "global");
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/index.njk",
+                "---\nshadowed: page\n---\n{{ site }}|{{ nav.items | join(\",\") }}|{{ shadowed }}|{% include \"part.njk\" %}",
+            ),
+            ("src/_includes/part.njk", "inc:{{ site }}"),
+            ("src/l.liquid", "[{{ site }}]"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "Hello|1,2|page|inc:Hello"
+    );
+    assert_eq!(fs::read_to_string(out.join("l/index.html")).unwrap(), "[]");
+}
+
 /// Any unsupported method blocks unless it's known to leave the pages alone, not only a list of
 /// known bad ones.
 #[test]
@@ -1197,9 +1233,9 @@ fn an_unlisted_output_changing_method_blocks_the_build() {
             ),
             (
                 "node_modules/eleventy-helpers/index.js",
-                r#"module.exports = function (c) { c.addFilter("shout", s => s.toUpperCase()); c.addNunjucksGlobal("site", "Hello"); };"#,
+                r#"module.exports = function (c) { c.addFilter("shout", s => s.toUpperCase()); c.addNunjucksGlobal("site", () => "Hello"); };"#,
             ),
-            ("src/index.njk", r#"{{ site }}|{{ "x" | shout }}"#),
+            ("src/index.njk", r#"{{ site() }}|{{ "x" | shout }}"#),
         ],
         &[],
     );

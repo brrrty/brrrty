@@ -361,6 +361,14 @@ pub fn apply(
         }
     }
 
+    if let Some(Value::Array(a)) = val("nunjucksGlobals") {
+        for g in a.iter() {
+            if let (Some(name), Some(x)) = (text(get(g, "name")), get(g, "value")) {
+                config.nunjucks_globals.push((name, x.clone()));
+            }
+        }
+    }
+
     // Template formats: a Rhai `set_template_formats` (or returned list) wins; otherwise the JS
     // set (or the defaults) plus both sides' additions.
     let fmt_err = |m: String| vec![problem(m, Some(&shown), None)];
