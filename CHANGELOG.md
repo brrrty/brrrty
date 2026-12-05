@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4 - 2026-12-04
+
+- With `set_js_config("node")`, `addNunjucksGlobal(name, value)` with a plain data value (string, number, array, object, `Date`) is now a Nunjucks global, as in 11ty 3.1.8: pages, includes, imported macros and Nunjucks permalinks can read it, page data and `{% set %}` hide it, and the last call for a name wins. Liquid and other engines don't see it. Before this, any `addNunjucksGlobal` refused every page with `config-todo`. A function value (or an object holding one) is still refused by name (#328).
+
 ## 0.2.3 - 2026-12-04
 
 - With `set_js_config("node")`, a config that calls `setLibrary("md", lib)` or `amendLibrary("md", fn)` now has its Markdown rendered in Node by the site's own markdown-it, as 11ty 3.1.8 does: the instance `setLibrary` gave (else `markdownIt({ html: true })`), `disable("code")`, then each amendment once, in order. Plugins such as `markdown-it-anchor` give the same HTML as 11ty. Before this, either call refused every page with `config-todo`. Native Markdown stays the default when the config doesn't touch the library. Known limits: the library's `env` holds only `page`, and combining it with the syntax highlighting plugin or Rhai `amend_library` rules refuses each Markdown page by name. Other engines' `setLibrary` / `amendLibrary` stay refused (#327).
