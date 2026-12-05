@@ -1258,6 +1258,36 @@ fn add_date_parsing_callbacks_set_page_dates() {
     assert_eq!(read("plain/index.html"), "2018-07-08T00:00:00.000Z");
 }
 
+/// `addDateParsing` together with `addPreprocessor`: the date callback sees `this.page` with the
+/// `addPage` keys (`templateSyntax`, no `date` yet), and the preprocessor gets the page as the build
+/// has it by then, `date` and `templateSyntax` included, so the page builds.
+#[test]
+fn add_date_parsing_with_a_preprocessor_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addPreprocessor("stamp", "*", function (data, content) { return data.page.date.toISOString() + " " + data.page.templateSyntax + " " + data.page.outputFileExtension; });
+  c.addDateParsing(function (v) { return this.page.templateSyntax === "njk" && !("date" in this.page) ? new Date(Date.UTC(2001, 1, 3)) : undefined; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/a.njk", "---\ndate: 2019-01-01\n---\nx"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "2001-02-03T00:00:00.000Z njk html"
+    );
+}
+
 /// Any unsupported method blocks unless it's known to leave the pages alone, not only a list of
 /// known bad ones.
 #[test]
