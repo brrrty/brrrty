@@ -139,7 +139,13 @@ impl Engine {
     /// `getPreviousCollectionItem`, `getNextCollectionItem`,
     /// `renderTransforms` (async).
     pub fn register_eleventy_filters(&mut self) {
-        for (name, f) in brrrty_js::eleventy_filters() {
+        self.register_eleventy_filters_with(None);
+    }
+
+    /// [`Engine::register_eleventy_filters`] for a config whose `pathPrefix`
+    /// is `path_prefix` (`None` is `/`).
+    pub fn register_eleventy_filters_with(&mut self, path_prefix: Option<&str>) {
+        for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
             if name == "slug" || name == "slugify" {
                 self.register_filter(
                     name,
@@ -153,7 +159,7 @@ impl Engine {
                     }),
                 );
             } else {
-                self.register_filter_impl(name, f);
+                self.register_filter(name, f);
             }
         }
     }

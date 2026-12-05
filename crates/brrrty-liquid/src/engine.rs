@@ -229,8 +229,19 @@ impl Engine {
     /// `slugify` replaces the standard Liquid filter of that name, as it
     /// does in Eleventy.
     pub fn register_eleventy_filters(&mut self) {
-        for (name, f) in brrrty_js::eleventy_filters() {
-            self.register_filter_impl(name, f);
+        self.register_eleventy_filters_with(None);
+    }
+
+    /// [`Engine::register_eleventy_filters`] for a config whose `pathPrefix`
+    /// is `path_prefix` (`None` is `/`).
+    pub fn register_eleventy_filters_with(&mut self, path_prefix: Option<&str>) {
+        for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
+            self.register_filter(
+                name,
+                Arc::new(move |input, args, _kwargs, ctx| {
+                    f(input, args, &brrrty_js::FilterEnv::new(ctx.timezone))
+                }),
+            );
         }
     }
 

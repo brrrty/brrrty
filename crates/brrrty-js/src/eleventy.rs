@@ -104,6 +104,21 @@ pub fn eleventy_filters() -> Vec<(&'static str, FilterImpl)> {
     ]
 }
 
+/// [`eleventy_filters`] for a config whose `pathPrefix` is `path_prefix`
+/// (`None` is 11ty's `/`): the one place the prefixed `url` filter is made.
+pub fn eleventy_filters_with(path_prefix: Option<&str>) -> Vec<(&'static str, FilterFn)> {
+    eleventy_filters()
+        .into_iter()
+        .map(|(name, f)| {
+            let f: FilterFn = match (name, path_prefix) {
+                ("url", Some(prefix)) => url_filter_for(prefix),
+                _ => Arc::new(f),
+            };
+            (name, f)
+        })
+        .collect()
+}
+
 fn string(s: String) -> Value {
     Value::String(Arc::from(s))
 }

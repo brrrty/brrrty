@@ -144,11 +144,11 @@ fn a_date_is_stringified_with_its_zone_name() {
 fn filters_for_a_path_prefix_have_one_prefixed_url() {
     let table = brrrty_js::eleventy_filters_with(Some("/sub/"));
     let url = &table.iter().find(|(n, _)| *n == "url").unwrap().1;
-    let got = url(&Value::from("/x/"), &[], &FilterEnv::new(Tz::Utc));
-    assert_eq!(got, Ok(Value::from("/sub/x/")));
+    let got = url(&Value::String("/x/".into()), &[], &FilterEnv::new(Tz::Utc));
+    assert_eq!(got, Ok(Value::String("/sub/x/".into())));
     // Without a prefix the table is 11ty's default one.
     let table = brrrty_js::eleventy_filters_with(None);
     let url = &table.iter().find(|(n, _)| *n == "url").unwrap().1;
-    let got = url(&Value::from("/x/"), &[], &FilterEnv::new(Tz::Utc));
-    assert_eq!(got, Ok(Value::from("/x/")));
+    let got = url(&Value::String("/x/".into()), &[], &FilterEnv::new(Tz::Utc));
+    assert_eq!(got, Ok(Value::String("/x/".into())));
 }

@@ -410,17 +410,10 @@ fn js_filters(
 ) -> crate::data::JsFilters {
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
-    for (name, f) in brrrty_js::eleventy_filters() {
+    for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
         let run: Run =
             Arc::new(move |input, args| f(input, args, &brrrty_js::FilterEnv::new(Tz::Local)));
         table.insert(name.to_string(), run);
-    }
-    if let Some(prefix) = path_prefix {
-        let f = brrrty_js::url_filter_for(prefix);
-        table.insert(
-            "url".to_string(),
-            Arc::new(move |input, args| f(input, args, &brrrty_js::FilterEnv::new(Tz::Local))),
-        );
     }
     // 11ty's own comes first, so the config's filter of the same name wins.
     for (name, f) in crate::plugins::collection_item::filters() {
@@ -2923,16 +2916,7 @@ fn build_once(
         timezone: Tz::Local,
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
-    engine.register_eleventy_filters();
-    if let Some(prefix) = &opts.config.path_prefix {
-        let url = brrrty_js::url_filter_for(prefix);
-        engine.register_filter(
-            "url",
-            Arc::new(move |input, args, _kwargs, ctx| {
-                url(input, args, &brrrty_js::FilterEnv::new(ctx.timezone))
-            }),
-        );
-    }
+    engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());
     }
