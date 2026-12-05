@@ -4173,3 +4173,32 @@ fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
     assert!(out.contains("pathPrefix"), "{out}");
     assert!(!t.path().join("_site/index.html").exists(), "{out}");
 }
+
+/// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
+/// carries no `pathPrefix`: a returned prefix doesn't change it and doesn't refuse the pages.
+#[test]
+fn a_returned_path_prefix_leaves_the_input_path_to_url_filter_alone() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"inputpathtourl\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = function () { return { pathPrefix: \"/sub/\", dir: { input: \"src\" } }; };\n",
+        ),
+        (
+            "src/index.njk",
+            "<a href=\"{{ 'about.njk' | inputPathToUrl }}\">a</a> <a href=\"{{ '/x/' | url }}\">x</a>",
+        ),
+        ("src/about.njk", "about"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let html = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(html, "<a href=\"/about/\">a</a> <a href=\"/sub/x/\">x</a>", "{out}");
+}
