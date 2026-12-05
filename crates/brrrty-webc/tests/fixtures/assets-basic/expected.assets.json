@@ -1,0 +1,18 @@
+{
+  "css": [
+    ".a { color: red }",
+    "page{}"
+  ],
+  "js": [
+    "console.log(1)",
+    "window.app = 1;"
+  ],
+  "buckets": {
+    "css": {
+      "defer": [
+        ".b{}"
+      ]
+    },
+    "js": {}
+  }
+}

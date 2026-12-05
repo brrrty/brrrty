@@ -225,3 +225,23 @@ fn an_unreadable_components_folder_is_a_problem_not_silence() {
         r.problems
     );
 }
+
+#[test]
+fn component_css_is_refused_not_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/_components/my-a.webc",
+        "<p>a</p><style>.a{}</style>",
+    );
+    write(
+        root,
+        "src/index.webc",
+        "<my-a webc:import=\"_components/my-a.webc\"></my-a>\n",
+    );
+    let r = run(root, webc_formats());
+    let p = r.problems.iter().find(|p| p.code == "webc-unsupported");
+    let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
+    assert!(p.message.contains("<style>"), "{}", p.message);
+}

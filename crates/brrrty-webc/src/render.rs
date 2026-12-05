@@ -3,11 +3,13 @@
 //! can be read side by side.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component as PathPart, Path, PathBuf};
 use std::rc::Rc;
 
+use crate::assets::Collected;
 use crate::dom::{self, Attr, Element, Node};
+use crate::graph::DepGraph;
 use crate::{Components, WebcError};
 
 const FAKE_FS_PATH: &str = "_webc_raw_input_string";
@@ -32,6 +34,28 @@ const UNSUPPORTED_ATTRS: &[&str] = &[
     "webc:scoped",
 ];
 
+/// Where `webc:bucket` code goes when a component names none.
+const DEFAULT_BUCKET: &str = "default";
+
+/// What `@11ty/webc` returns from a render in bundler mode.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    pub html: String,
+    pub css: Vec<String>,
+    pub js: Vec<String>,
+    pub buckets: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// The components the render used, the page last: the order the bundles
+    /// list their code in.
+    pub components: Vec<String>,
+}
+
+impl Rendered {
+    /// Whether the render hoisted any CSS or JS out of the HTML.
+    pub fn has_assets(&self) -> bool {
+        !self.css.is_empty() || !self.js.is_empty() || self.buckets.values().any(|b| !b.is_empty())
+    }
+}
+
 /// A WebC renderer: the components it knows and the project it stays in.
 #[derive(Debug, Clone)]
 pub struct Webc {
@@ -51,17 +75,23 @@ impl Webc {
     /// Render `source` as a page (it starts with a doctype or `<html>`) or
     /// as a bare component. `page_path` is where the source lives: it
     /// anchors `webc:import` and names the source in errors.
-    pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
+    ///
+    /// The HTML leaves out the CSS and JS hoisted from `<style>`, `<script>`
+    /// and `<link rel="stylesheet">` (the bundler mode
+    /// `@11ty/eleventy-plugin-webc` turns on): they come back in the
+    /// [`Rendered`], and the caller must place them or refuse.
+    pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<Rendered, WebcError> {
         self.render_page(source, page_path)
     }
 
-    fn render_page(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
+    fn render_page(&self, source: &str, page_path: Option<&Path>) -> Result<Rendered, WebcError> {
         let key = page_path.map_or_else(|| FAKE_FS_PATH.to_string(), key_of);
         let renderer = Renderer {
             webc: self,
             cache: RefCell::new(HashMap::new()),
             page_key: key.clone(),
             edges: RefCell::new(Vec::new()),
+            assets: RefCell::new(Collected::default()),
         };
         let page = renderer.parse_component(&key, source);
         renderer
@@ -70,7 +100,7 @@ impl Webc {
             .insert(key.clone(), page.clone());
         renderer.check_top_level(&page)?;
         let opts = Options {
-            closest_parent: key,
+            closest_parent: key.clone(),
             ..Options::default()
         };
         let mut out = String::new();
@@ -81,7 +111,21 @@ impl Webc {
             false,
             &mut out,
         )?;
-        Ok(out)
+        let mut graph = DepGraph::default();
+        graph.add_node(&key);
+        for (user, used) in renderer.edges.borrow().iter() {
+            graph.add_node(used);
+            graph.add_dependency(user, used);
+        }
+        let order = graph.overall_order();
+        let (css, js, buckets) = renderer.assets.borrow().bundle(&order);
+        Ok(Rendered {
+            html: out,
+            css,
+            js,
+            buckets,
+            components: order.into_iter().filter(|c| c != FAKE_FS_PATH).collect(),
+        })
     }
 }
 
@@ -132,6 +176,9 @@ struct Options {
     is_matching_slot_source: bool,
     closest_parent: String,
     host_attrs: Vec<Attr>,
+    /// `inheritedBuckets`: shared between an element and everything below it
+    /// (and, as in `@11ty/webc`, between its later siblings once it exists).
+    inherited_buckets: Option<Rc<RefCell<Vec<String>>>>,
 }
 
 struct Renderer<'a> {
@@ -141,6 +188,7 @@ struct Renderer<'a> {
     /// `(user, used)`: `options.components` in `@11ty/webc`, one graph for
     /// the whole render.
     edges: RefCell<Vec<(String, String)>>,
+    assets: RefCell<Collected>,
 }
 
 // ---- AstQuery -------------------------------------------------------------
@@ -172,6 +220,28 @@ fn is_link_stylesheet(tag: &str, el: &Element) -> bool {
 
 fn is_script(tag: &str, el: &Element) -> bool {
     tag == "script" && !el.has_attr("webc:setup")
+}
+
+/// `AstQuery.getExternalSource`.
+fn asset_source<'e>(tag: &str, el: &'e Element) -> Option<&'e str> {
+    let name = if is_link_stylesheet(tag, el) {
+        "href"
+    } else if is_script(tag, el) {
+        "src"
+    } else {
+        return None;
+    };
+    el.attr(name).filter(|v| !v.is_empty())
+}
+
+/// `new URL(source)` succeeds: it starts with a scheme.
+fn is_full_url(source: &str) -> bool {
+    let Some((scheme, _)) = source.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 fn is_declarative_shadow_dom(el: &Element) -> bool {
@@ -641,17 +711,6 @@ impl Renderer<'_> {
         }
 
         let tag = tag_name(el);
-        if !opts.raw_mode && !el.has_attr("webc:keep") && self.is_bundled_tag(el, tag, &opts) {
-            let what = if tag == "style" {
-                "`<style>` bundling"
-            } else if tag == "script" {
-                "`<script>` bundling"
-            } else {
-                "`<link rel=\"stylesheet\">` bundling"
-            };
-            return Err(self.unsupported(what, &opts.closest_parent));
-        }
-
         let page_mode = self.mode_page(&opts.closest_parent);
         let mut component = None;
         if root_mode_of(el).is_none() {
@@ -670,7 +729,13 @@ impl Renderer<'_> {
             opts.is_matching_slot_source = true;
         }
 
-        self.render_start_tag(el, tag, component.as_ref(), page_mode, &opts, out)?;
+        let attrs = self.render_start_tag(el, tag, component.as_ref(), page_mode, &opts, out)?;
+        let bucket = attrs
+            .iter()
+            .find(|a| a.name == "webc:bucket")
+            .map(|a| a.value.as_str())
+            .filter(|b| !b.is_empty());
+        self.add_to_inherited_buckets(bucket, el, tag, &mut opts);
 
         let mut definition_has_content: Option<bool> = None;
         if !opts.raw_mode
@@ -702,12 +767,17 @@ impl Renderer<'_> {
                 self.slot_content(el, slots, &mut opts, out)?;
             } else if let Some(content) = &el.template {
                 self.compile_children(content, slots, &opts, true, out)?;
-            } else if !el.children.is_empty() {
+            } else if !el.children.is_empty() || asset_source(tag, el).is_some() {
                 if definition_has_content == Some(false) {
                     opts.is_slottable_content = true;
                 }
                 let unescaped = unescaped_parent(tag);
-                self.compile_children(&el.children, slots, &opts, unescaped, out)?;
+                match self.asset_type(tag, el, &opts) {
+                    Some(kind) if !opts.raw_mode && !el.has_attr("webc:keep") => {
+                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs)?;
+                    }
+                    _ => self.compile_children(&el.children, slots, &opts, unescaped, out)?,
+                }
             }
         }
 
@@ -732,7 +802,7 @@ impl Renderer<'_> {
         page_mode: bool,
         opts: &Options,
         out: &mut String,
-    ) -> Result<(), WebcError> {
+    ) -> Result<Vec<FinalAttr>, WebcError> {
         // parse5 doesn't keep the whitespace around <html>, <head> and after </body>.
         if page_mode && tag == "head" {
             out.push('\n');
@@ -759,14 +829,112 @@ impl Renderer<'_> {
         }
         let shown = (opts.raw_mode && !el.has_attr("webc:nokeep"))
             || !self.is_tag_ignored(el, component, page_mode, opts)?;
+        let mut merged = merge_attributes(&attrs);
+        if opts.is_matching_slot_source {
+            merged.retain(|a| a.name != "slot");
+        }
         if shown {
-            let mut merged = merge_attributes(&attrs);
-            if opts.is_matching_slot_source {
-                merged.retain(|a| a.name != "slot");
-            }
             out.push_str(&format!("<{tag}{}>", attributes_string(&merged)));
         }
+        Ok(merged)
+    }
+
+    /// `addToInheritedBuckets`.
+    fn add_to_inherited_buckets(
+        &self,
+        bucket: Option<&str>,
+        el: &Element,
+        tag: &str,
+        opts: &mut Options,
+    ) {
+        let Some(bucket) = bucket else { return };
+        let inherited = opts
+            .inherited_buckets
+            .get_or_insert_with(|| Rc::new(RefCell::new(vec![DEFAULT_BUCKET.to_string()])))
+            .clone();
+        let mut buckets = inherited.borrow_mut();
+        if buckets.last().map(String::as_str) != Some(bucket) && !self.is_bundled_tag(el, tag, opts)
+        {
+            buckets.push(bucket.to_string());
+        }
+    }
+
+    /// `getAggregateAssetKey`: "css" or "js" when the bundler takes the tag.
+    fn asset_type(&self, tag: &str, el: &Element, opts: &Options) -> Option<&'static str> {
+        if opts.skip_bundle {
+            return None;
+        }
+        if tag == "style" || is_link_stylesheet(tag, el) {
+            Some("css")
+        } else if is_script(tag, el) {
+            Some("js")
+        } else {
+            None
+        }
+    }
+
+    /// The `getExternalSource` code, or the tag's own text, saved in the
+    /// buckets of the component it is written in.
+    fn bundle_asset(
+        &self,
+        kind: &str,
+        tag: &str,
+        el: &Element,
+        slots: &Rc<Slots>,
+        opts: &Options,
+        attrs: &[FinalAttr],
+    ) -> Result<(), WebcError> {
+        let content = match asset_source(tag, el) {
+            Some(source) => self.read_asset(source, &opts.closest_parent)?,
+            None => {
+                let mut text = String::new();
+                self.compile_children(&el.children, slots, opts, true, &mut text)?;
+                text
+            }
+        };
+        let mut buckets = match &opts.inherited_buckets {
+            Some(inherited) => inherited.borrow().clone(),
+            None => vec![DEFAULT_BUCKET.to_string()],
+        };
+        if let Some(own) = attrs
+            .iter()
+            .find(|a| a.name == "webc:bucket" && !a.value.is_empty())
+        {
+            if opts.inherited_buckets.is_none() {
+                buckets = vec![DEFAULT_BUCKET.to_string()];
+            }
+            buckets.push(own.value.clone());
+        }
+        self.assets
+            .borrow_mut()
+            .add(kind, &opts.closest_parent, &buckets, content);
         Ok(())
+    }
+
+    /// `FileSystemCache.read`: a file next to the component that names it.
+    fn read_asset(&self, source: &str, from: &str) -> Result<String, WebcError> {
+        if is_full_url(source) {
+            return Err(WebcError::Invalid(
+                "Full URLs in <script> and <link rel=\"stylesheet\"> are not yet supported without webc:keep."
+                    .to_string(),
+            ));
+        }
+        let dir = if from == FAKE_FS_PATH {
+            self.webc.root.clone()
+        } else {
+            Path::new(from)
+                .parent()
+                .unwrap_or(Path::new(""))
+                .to_path_buf()
+        };
+        let path = normalize(&dir.join(source));
+        if !path.starts_with(&self.webc.root) {
+            return Err(WebcError::Invalid(format!(
+                "Invalid path {} is not in the working directory.",
+                path.display()
+            )));
+        }
+        std::fs::read_to_string(&path).map_err(|source| WebcError::Io { path, source })
     }
 
     /// `getContentForSlotNode`.

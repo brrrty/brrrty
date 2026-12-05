@@ -6,26 +6,31 @@
 //! slots with fallback content, and `webc:nokeep`, `webc:keep`, `webc:raw`,
 //! `webc:root`, `webc:is`, `webc:import`, `webc:ignore` and `webc:nobundle`.
 //!
-//! Everything that needs JavaScript or the asset bundler (`@text`, `@html`,
-//! `@raw`, `@attributes`, `:attr`, `webc:if`, `webc:elseif`, `webc:else`,
-//! `webc:for`, `webc:setup`, `webc:type`, `webc:scoped`, and `<style>`,
-//! `<script>` and `<link rel="stylesheet">` bundling) returns
+//! `<style>`, `<script>` and `<link rel="stylesheet">` are bundled as in
+//! `@11ty/eleventy-plugin-webc` (`webc:bucket`, `webc:keep`, `webc:nobundle`):
+//! [`Webc::render`] returns the code next to the HTML.
+//!
+//! Everything that needs JavaScript (`@text`, `@html`, `@raw`, `@attributes`,
+//! `:attr`, `webc:if`, `webc:elseif`, `webc:else`, `webc:for`, `webc:setup`)
+//! or a CSS rewriter (`webc:type`, `webc:scoped`) returns
 //! [`WebcError::Unsupported`] naming the construct.
 
+mod assets;
 mod dom;
+mod graph;
 mod render;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use render::Webc;
+pub use render::{Rendered, Webc};
 
 /// Why a WebC render failed.
 #[derive(Debug, thiserror::Error)]
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
     #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or asset bundling"
+        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or scoped CSS"
     )]
     Unsupported {
         /// The construct, e.g. "`@text`" or "`<style>` bundling".

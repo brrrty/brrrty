@@ -1,0 +1,4 @@
+<my-a></my-a>
+<my-b></my-b>
+<style>page{}</style>
+<script src="app.js"></script>
