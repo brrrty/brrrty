@@ -630,10 +630,21 @@ fn filter_this(eleventy: &Value) -> Value {
 /// The parts of a filter's `this` Brrrty can't give, per engine. Nunjucks's filter `this` is
 /// its render `Context`: `ctx` (the template's variables) and `env` (the `Environment`).
 /// LiquidJS's is its filter context: `context` and `liquid`.
-const NUNJUCKS_THIS: &[(&str, &str)] = &[
-    ("ctx", "Nunjucks's render context"),
+/// `this.ctx` and `this.getVariables()` it does give (see [`brrrty_js::functions::NunjucksThis`]).
+const NUNJUCKS_FILTER_THIS: &[(&str, &str)] = &[
     ("env", "the Nunjucks environment"),
+    ("blocks", "Nunjucks's template blocks"),
+    ("exported", "Nunjucks's exported names"),
+    ("lookup", "Nunjucks's variable lookup"),
+    ("setVariable", "Nunjucks's variable setter"),
+    ("addBlock", "Nunjucks's template blocks"),
+    ("getBlock", "Nunjucks's template blocks"),
+    ("getSuper", "Nunjucks's template blocks"),
+    ("addExport", "Nunjucks's exported names"),
+    ("getExported", "Nunjucks's exported names"),
 ];
+/// A shortcode's `this` is `{ ctx, env, page, eleventy }`.
+const NUNJUCKS_SHORTCODE_THIS: &[(&str, &str)] = &[("env", "the Nunjucks environment")];
 const LIQUID_THIS: &[(&str, &str)] = &[
     ("context", "LiquidJS's variable scope"),
     ("liquid", "the LiquidJS engine"),
@@ -799,8 +810,10 @@ fn add_filters(
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
+        // `Some(filter)` for Nunjucks, where `this` carries the template's variables.
         let make = |settle: Settle,
-                    guard: &'static [(&'static str, &'static str)]|
+                    guard: &'static [(&'static str, &'static str)],
+                    nunjucks: Option<bool>|
          -> brrrty_liquid::ShortcodeFn {
             let (h, n, eleventy, shown, what, stats) = (
                 *h,
@@ -810,7 +823,9 @@ fn add_filters(
                 what,
                 stats.clone(),
             );
-            std::sync::Arc::new(move |all: &[Value], _| {
+            // Whether this function has been seen to read `this.ctx`.
+            let reads_ctx = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            std::sync::Arc::new(move |all: &[Value], fctx| {
                 let Some(caller) = brrrty_js::functions::installed() else {
                     return Err(format!(
                         "{}the {what} `{n}` (from {shown}) can't run: Node isn't running",
@@ -819,7 +834,44 @@ fn add_filters(
                 };
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
-                let result = caller.call(h, This::Guarded(&this, guard), all, settle);
+                let result = match nunjucks {
+                    Some(filter) => {
+                        let call = |vars: Option<&brrrty_js::TemplateVars>| {
+                            caller.call(
+                                h,
+                                This::Nunjucks(&brrrty_js::functions::NunjucksThis {
+                                    base: &this,
+                                    guard,
+                                    vars,
+                                    filter,
+                                }),
+                                all,
+                                settle,
+                            )
+                        };
+                        let build = || {
+                            fctx.vars
+                                .as_ref()
+                                .map(brrrty_js::VarsSource::build)
+                                .unwrap_or_default()
+                        };
+                        // Most functions never read `this.ctx`: send the variables only to
+                        // one that did. The first read answers `NEEDS_CTX`; call again with
+                        // them, and from then on send them up front.
+                        if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) {
+                            call(Some(&build()))
+                        } else {
+                            match call(None) {
+                                Err(why) if why.contains(brrrty_js::functions::NEEDS_CTX) => {
+                                    reads_ctx.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    call(Some(&build()))
+                                }
+                                other => other,
+                            }
+                        }
+                    }
+                    None => caller.call(h, This::Guarded(&this, guard), all, settle),
+                };
                 stats.record(started.elapsed());
                 result.map_err(|why| {
                     format!(
@@ -846,7 +898,15 @@ fn add_filters(
             })
         };
         if engine != FilterEngine::Liquid {
-            let run = make(njk, NUNJUCKS_THIS);
+            let run = make(
+                njk,
+                if shortcode.is_some() {
+                    NUNJUCKS_SHORTCODE_THIS
+                } else {
+                    NUNJUCKS_FILTER_THIS
+                },
+                Some(shortcode.is_none()),
+            );
             match shortcode {
                 // Nunjucks calls a shortcode as a filter of its input and arguments.
                 Some(paired) => config.js_shortcodes.push(JsConfigShortcode {
@@ -865,7 +925,7 @@ fn add_filters(
             }
         }
         if engine != FilterEngine::Nunjucks {
-            let run = make(Settle::Await, LIQUID_THIS);
+            let run = make(Settle::Await, LIQUID_THIS, None);
             match shortcode {
                 Some(paired) => {
                     config

@@ -1283,6 +1283,55 @@ impl Worker {
                         }
                         text.push(']');
                     }
+                    This::Nunjucks(n) => {
+                        let mut o = match n.base {
+                            Value::Object(o) => (**o).clone(),
+                            _ => Default::default(),
+                        };
+                        if let Some(vars) = n.vars {
+                            o.insert(
+                                "ctx".to_string(),
+                                Value::Object(Arc::new(vars.values.clone())),
+                            );
+                        }
+                        text.push_str(",\"this\":");
+                        // The variables may hold `collections`, which a function may be handed.
+                        self.table.argument(
+                            &Value::Object(Arc::new(o)),
+                            true,
+                            &mut text,
+                            &mut added,
+                        )?;
+                        text.push_str(",\"guard\":[");
+                        for (i, (k, what)) in n.guard.iter().enumerate() {
+                            if i > 0 {
+                                text.push(',');
+                            }
+                            text.push('[');
+                            crate::wire::string(&mut text, k);
+                            text.push(',');
+                            crate::wire::string(&mut text, what);
+                            text.push(']');
+                        }
+                        let _ = write!(
+                            text,
+                            "],\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
+                            n.filter,
+                            n.vars.is_none()
+                        );
+                        let withheld = n.vars.map_or(&[][..], |v| &v.withheld[..]);
+                        for (i, (k, why)) in withheld.iter().enumerate() {
+                            if i > 0 {
+                                text.push(',');
+                            }
+                            text.push('[');
+                            crate::wire::string(&mut text, k);
+                            text.push(',');
+                            crate::wire::string(&mut text, why);
+                            text.push(']');
+                        }
+                        text.push_str("]}");
+                    }
                     This::Opaque(what) => {
                         text.push_str(",\"opaque\":");
                         crate::wire::string(&mut text, what);

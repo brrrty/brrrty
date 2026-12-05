@@ -1,0 +1,11 @@
+---
+title: A
+---
+{% v "pageurl" %} {% v "later" %}
+{% set top = "TOP" %}{% v "top" %} {% v "title" %} {{ "f" | fv("top") }} {{ "u" | fv("page") }}
+{% for i in [1] %}{% set inloop = "LOOP" %}{% v "inloop" %} {% v "i" %} {% v "loop" %}{% endfor %} {% v "inloop" %}
+{% if true %}{% set inif = "IF" %}{% endif %}{% v "inif" %}
+{% macro m() %}{% v "top" %}{% endmacro %}{{ m() }}
+{% include "inc.njk" %} {% v "incset" %}
+{% pv "top" %}body{% endpv %}
+{% set later = "LATER" %}

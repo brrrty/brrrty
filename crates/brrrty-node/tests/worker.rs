@@ -689,3 +689,99 @@ fn calls_run_once_and_changing_their_arguments_is_refused() {
     ));
     assert!(r.why.contains("templateContent"), "{}", r.why);
 }
+
+#[test]
+fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
+    use brrrty_js::TemplateVars;
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "quiet.js",
+            "module.exports = (s) => String(s).toUpperCase();",
+        ),
+        (
+            "loud.js",
+            "module.exports = function () { return this.ctx.title; };",
+        ),
+        (
+            "vars.js",
+            "module.exports = function () { return Object.keys(this.getVariables()).join(); };",
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+    let mut vars = TemplateVars::default();
+    vars.values
+        .insert("title".into(), Value::String("T".into()));
+    let mut call = |file: &str, vars: Option<&TemplateVars>| {
+        let f = ok(w.load(&t.path().join(file), false)).functions[0].1;
+        let this = NunjucksThis {
+            base: &base,
+            guard: &[],
+            vars,
+            filter: true,
+        };
+        w.call(
+            f,
+            This::Nunjucks(&this),
+            &[Value::String("a".into())],
+            Settle::AsIs,
+        )
+    };
+    // A function that never reads `this.ctx` runs with none sent.
+    assert_eq!(ok(call("quiet.js", None)).value, Value::String("A".into()));
+    // One that does is told to ask again with them, and then runs.
+    for file in ["loud.js", "vars.js"] {
+        match call(file, None) {
+            JsResult::Refused(r) => assert!(
+                format!("{r:?}").contains(&NEEDS_CTX.escape_debug().to_string()),
+                "{file}: {r:?}"
+            ),
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+    assert_eq!(
+        ok(call("loud.js", Some(&vars))).value,
+        Value::String("T".into())
+    );
+    assert_eq!(
+        ok(call("vars.js", Some(&vars))).value,
+        Value::String("title".into())
+    );
+}
+
+#[test]
+fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
+    use brrrty_js::TemplateVars;
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    let Some(node) = node() else { return };
+    let t = site(&[(
+        "count.js",
+        "let n = 0; module.exports = function () { n++; return n + ':' + this.ctx.title; };",
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+    let mut vars = TemplateVars::default();
+    vars.values
+        .insert("title".into(), Value::String("T".into()));
+    let f = ok(w.load(&t.path().join("count.js"), false)).functions[0].1;
+    let mut call = |vars: Option<&TemplateVars>| {
+        let this = NunjucksThis {
+            base: &base,
+            guard: &[],
+            vars,
+            filter: false,
+        };
+        w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)
+    };
+    // Asked for again before its body ran, so the count starts at 1.
+    match call(None) {
+        JsResult::Refused(r) => {
+            assert!(format!("{r:?}").contains(&NEEDS_CTX.escape_debug().to_string()))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(ok(call(Some(&vars))).value, Value::String("1:T".into()));
+    assert_eq!(ok(call(Some(&vars))).value, Value::String("2:T".into()));
+}
