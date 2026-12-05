@@ -4050,6 +4050,7 @@ fn build_once(
         markdown,
         highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
         rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
+        js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
     };
     let nested = crate::plugins::render::Nested {

@@ -380,6 +380,9 @@ pub(crate) struct Pipeline<'a> {
     pub highlight: Option<&'a crate::plugins::syntaxhighlight::SyntaxHighlight>,
     /// Renderer rules on 11ty's library (`amendLibrary("md", ...)`).
     pub rules: Option<&'a (dyn brrrty_markdown::RenderRules + Send + Sync)>,
+    /// The site's own markdown-it, in Node, which renders every page's Markdown instead of
+    /// `markdown`.
+    pub js_markdown: Option<&'a crate::options::JsMarkdown>,
     /// A feed entry's `renderTransforms`, when the site has transforms of its own.
     pub entry_transforms: Option<&'a crate::plugins::rss::feed::EntryTransforms<'a>>,
 }
@@ -495,11 +498,14 @@ impl Pipeline<'_> {
                 // A line in the page is only known when the template
                 // language changed nothing.
                 let line = (source == job.body).then_some(job.body_line);
-                self.render_markdown(&source, job.shown, line)?
+                self.render_markdown(&source, job.shown, line, job.data.get("page"))?
             }
-            Engines::Markdown { pre: None } => {
-                self.render_markdown(job.body, job.shown, Some(job.body_line))?
-            }
+            Engines::Markdown { pre: None } => self.render_markdown(
+                job.body,
+                job.shown,
+                Some(job.body_line),
+                job.data.get("page"),
+            )?,
         };
         Ok(Output {
             html,
@@ -558,7 +564,7 @@ impl Pipeline<'_> {
                         Some(t) => self.render(t, &layout_data, &mut undefined, job, mode)?.0,
                         None => layout.body.clone(),
                     };
-                    text(self.render_markdown(&out, &layout.shown, None)?)
+                    text(self.render_markdown(&out, &layout.shown, None, job.data.get("page"))?)
                 }
                 Kind::Raw => text(layout.body.clone()),
                 Kind::Js(id) => js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?,
@@ -589,7 +595,38 @@ impl Pipeline<'_> {
         source: &str,
         file: &Path,
         line: Option<usize>,
+        page: Option<&Value>,
     ) -> Result<String, Problem> {
+        if let Some(js) = self.js_markdown {
+            // Both would change the same library: Brrrty can't say which wins as 11ty does.
+            let other = if self.highlight.is_some() {
+                Some("the syntax highlighting plugin")
+            } else if self.rules.is_some() {
+                Some("renderer rules from `amend_library(\"md\", ...)` in brrrty.config.rhai")
+            } else {
+                None
+            };
+            if let Some(other) = other {
+                return Err(Problem::error(
+                    codes::MARKDOWN_RENDER_FAILED,
+                    format!("Brrrty can't use {other} together with the markdown-it library from your 11ty config yet"),
+                )
+                .with_path(file)
+                .with_help("do the change in the 11ty config's own `amendLibrary(\"md\", ...)` instead, so it runs on the same library"));
+            }
+            return (js.run)(source, page).map_err(|why| {
+                let why = why
+                    .strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                    .unwrap_or(&why)
+                    .to_string();
+                Problem::error(
+                    codes::MARKDOWN_RENDER_FAILED,
+                    format!("the markdown-it library from your 11ty config failed on this file: {why}"),
+                )
+                .with_path(file)
+                .with_help("11ty stops the build when its Markdown library throws; fix the library or the Markdown it chokes on")
+            });
+        }
         // `Err(Ok(why))` is a construct the Markdown library refuses; `Err(Err(p))` a highlight
         // problem or a renderer rule that failed.
         let rule_failed = |why: String| {

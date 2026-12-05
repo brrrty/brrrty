@@ -106,7 +106,7 @@ impl Nested<'_> {
         };
         let markdown = |source: &str| -> Result<String, String> {
             self.pipeline
-                .render_markdown(source, Path::new("renderTemplate"), None)
+                .render_markdown(source, Path::new("renderTemplate"), None, None)
                 .map_err(|p| p.message)
         };
         match engines {

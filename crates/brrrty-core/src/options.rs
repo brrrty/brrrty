@@ -254,6 +254,9 @@ pub struct ConfigOptions {
     pub js_transforms: Vec<JsConfigTransform>,
     /// Posthtml plugins from the JS config (`htmlTransformer.addPosthtmlPlugin`), run in Node.
     pub js_posthtml: Option<JsPosthtml>,
+    /// The site's markdown-it from the JS config (`setLibrary("md", ...)`, `amendLibrary("md", ...)`):
+    /// it renders every page's Markdown, in Node.
+    pub js_markdown: Option<JsMarkdown>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
@@ -709,6 +712,23 @@ pub type EventsFn = std::sync::Arc<
 impl std::fmt::Debug for JsEvents {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsEvents").finish_non_exhaustive()
+    }
+}
+
+/// The markdown-it library the JS config set or amended.
+#[derive(Clone)]
+pub struct JsMarkdown {
+    /// `run(source, page)`: the library's `render(source, { page })`.
+    pub run: MarkdownFn,
+}
+
+/// `(markdown source, the page's `page` object) -> html`.
+pub type MarkdownFn =
+    std::sync::Arc<dyn Fn(&str, Option<&brrrty_js::Value>) -> Result<String, String> + Send + Sync>;
+
+impl std::fmt::Debug for JsMarkdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsMarkdown").finish_non_exhaustive()
     }
 }
 

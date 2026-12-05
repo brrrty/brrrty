@@ -242,6 +242,35 @@ async function runPosthtml(html, context, entries) {
   return result.html;
 }
 
+// 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
+// gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
+// then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
+// added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
+// the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
+// gets undefined).
+function markdownRunner(library, amendments) {
+  let lib;
+  const make = () => {
+    if (library === undefined) {
+      let markdownIt;
+      try {
+        const eleventyDir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+        markdownIt = createRequire(path.join(eleventyDir, "brrrty-resolve.js"))("markdown-it");
+      } catch {
+        markdownIt = requireHere("markdown-it");
+      }
+      library = (markdownIt && markdownIt.default ? markdownIt.default : markdownIt)({ html: true });
+    }
+    if (typeof library.disable === "function") library.disable("code");
+    for (const amend of amendments) amend(library);
+    return library;
+  };
+  return (source, page) => {
+    lib ||= make();
+    return lib.render(source, { page });
+  };
+}
+
 // 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
@@ -405,6 +434,20 @@ function configRecorder() {
   methods.addLayoutAlias = function (from, to) {
     (values.layoutAliases ||= {})[String(from)] = String(to);
     return this;
+  };
+  // `setLibrary("md", lib)` and `amendLibrary("md", fn)`: the site's markdown-it renders its
+  // Markdown, in Node (see `markdownRunner`). Other engines' libraries stay unsupported.
+  let markdownLibrary;
+  const markdownAmendments = [];
+  methods.setLibrary = (name, lib) => {
+    if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
+    if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
+    markdownLibrary = lib;
+  };
+  methods.amendLibrary = (name, fn) => {
+    if (String(name).toLowerCase() !== "md") return notedAt("amendLibrary");
+    if (typeof fn !== "function") throw new Error('amendLibrary("md", fn): fn must be a function');
+    markdownAmendments.push(fn);
   };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
@@ -783,6 +826,9 @@ function configRecorder() {
       values.ignores = [...ignores];
       if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
+      if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
+        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments) });
+      }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };
     },

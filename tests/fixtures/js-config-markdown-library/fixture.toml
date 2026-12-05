@@ -1,0 +1,4 @@
+# setLibrary("md", markdownIt({...}).use(markdownItAnchor)) plus an amendLibrary callback: the
+# site's own markdown-it renders the Markdown, in Node (#327).
+node = true
+input = "src"

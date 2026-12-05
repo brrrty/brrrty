@@ -1170,7 +1170,7 @@ fn an_unrun_output_changing_method_blocks_the_build() {
             ),
             (
                 "node_modules/eleventy-helpers/index.js",
-                r#"module.exports = function (c) { c.addFilter("shout", s => s); c.amendLibrary("md", md => md.disable("emphasis")); };"#,
+                r#"module.exports = function (c) { c.addFilter("shout", s => s); c.setLibrary("liquid", {}); };"#,
             ),
             ("src/index.md", "*x*"),
         ],
@@ -1178,7 +1178,7 @@ fn an_unrun_output_changing_method_blocks_the_build() {
     );
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(s.contains("amendLibrary"), "{s}");
+    assert!(s.contains("setLibrary"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
@@ -3915,4 +3915,98 @@ fn event_handlers_with_js_data_off_refuse_the_build_by_name() {
         );
         assert!(!t.path().join("_site").exists(), "{out}");
     }
+}
+
+/// A markdown library the config sets with `setLibrary("md", ...)` renders the site's Markdown,
+/// in Node, with the page as `env.page` (11ty calls `mdLib.render(str, data)`).
+#[test]
+fn set_library_md_renders_the_sites_markdown_in_node() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (src, env) => "<stub " + env.page.inputPath + ">" + src.trim() + "</stub>\n" });
+  c.amendLibrary("md", (md) => { md.amended = true; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "*hello*"),
+            ("src/two.md", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(
+        !s.contains("setLibrary") && !s.contains("amendLibrary"),
+        "{s}"
+    );
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<stub ./src/index.md>*hello*</stub>\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("two/index.html")).unwrap(),
+        "<stub ./src/two.md>1</stub>\n"
+    );
+}
+
+/// A library that throws fails that page by name; the other pages still build.
+#[test]
+fn a_markdown_library_that_throws_fails_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (src) => { if (src.includes("boom")) throw new Error("kaboom"); return "ok"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "fine"),
+            ("src/bad.md", "boom"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("kaboom"), "{s}");
+    assert!(s.contains("bad.md"), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "ok"
+    );
+}
+
+/// Renderer rules in `brrrty.config.rhai` and a markdown library from the 11ty config would both
+/// change the same library, so each page is refused by name.
+#[test]
+fn rhai_markdown_rules_and_a_js_markdown_library_refuse_pages() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.amend_library(\"md\", |md| { md.renderer.rules.link_open = |tokens, idx, options, env, renderer| renderer.render_token(tokens, idx, options); });\n",
+        ),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setLibrary("md", { render: () => "x" }); return { dir: { input: "src" } }; };"#,
+        ),
+        ("src/index.md", "hi"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("amend_library"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
