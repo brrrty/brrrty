@@ -4148,3 +4148,32 @@ fn rhai_markdown_rules_and_a_js_markdown_library_refuse_pages() {
     assert!(s.contains("amend_library"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
+
+#[test]
+fn a_returned_path_prefix_refuses_the_pages_instead_of_building_them_wrong() {
+    if !has_node() {
+        return;
+    }
+    let cfg = |prefix: &str| {
+        site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                "eleventy.config.js",
+                &format!(
+                    "module.exports = function () {{ return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }}; }};\n"
+                ),
+            ),
+            ("src/index.njk", "<a href=\"{{ \"/x/\" | url }}\">x</a>"),
+        ])
+    };
+    let t = cfg("/sub/");
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("pathPrefix"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    // The default prefix is fine.
+    let t = cfg("/");
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+}
