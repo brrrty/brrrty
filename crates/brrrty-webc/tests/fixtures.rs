@@ -176,3 +176,11 @@ fn import_cannot_leave_the_project() {
         "{err}"
     );
 }
+
+#[test]
+fn refused_scoped_declaration_does_not_claim_scoped_css_is_unsupported() {
+    let err = render_str("<style webc:scoped>a{b:solid #fff}</style>").unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("a{b:solid #fff}"), "{text}");
+    assert!(!text.contains("or scoped CSS"), "{text}");
+}

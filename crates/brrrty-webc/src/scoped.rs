@@ -172,6 +172,19 @@ fn join_value(value: &str) -> Option<String> {
     Some(out)
 }
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Token {
+    Ident,
+    Number,
+    Dimension,
+    Percentage,
+    Hash,
+}
+
+fn classify(_word: &str) -> Option<Token> {
+    None
+}
+
 fn declarations(body: &str) -> Result<String, String> {
     let mut out = Vec::new();
     for declaration in body.split(';') {
@@ -225,7 +238,8 @@ mod tests {
             "a{--x:1}",
             // Pairs whose generator spacing isn't known.
             "a{b:50% 50%}",
-            "a{b:c -1px}",
+            "a{b:c -1px d}",
+            "a{b:solid #fff}",
         ] {
             assert!(prefix_css(css, "wx").is_err(), "{css}");
         }
@@ -237,5 +251,43 @@ mod tests {
         assert_eq!(h.len(), 9);
 
         assert_eq!(hash_of_all(&["a", "b"]), hash_of_all(&["ab"]));
+    }
+
+    #[test]
+    fn classifies_words_like_the_css_tokenizer() {
+        use Token::*;
+        for (word, kind) in [
+            ("inf", Some(Ident)),
+            ("nan", Some(Ident)),
+            ("Infinity", Some(Ident)),
+            ("-x", Some(Ident)),
+            ("1e3", Some(Number)),
+            ("1E3", Some(Number)),
+            ("1e-3", Some(Number)),
+            (".5", Some(Number)),
+            ("-1", Some(Number)),
+            ("-1px", Some(Dimension)),
+            ("1e", Some(Dimension)),
+            ("10%", Some(Percentage)),
+            ("#fff", Some(Hash)),
+            ("1.", None),
+            ("-", None),
+            ("1.e3", None),
+            ("#", None),
+        ] {
+            assert_eq!(classify(word), kind, "{word}");
+        }
+    }
+
+    #[test]
+    fn idents_before_signed_numbers_keep_their_space() {
+        for (css, out) in [
+            ("a{b:inf -1px}", "a{b:inf -1px}"),
+            ("a{b:nan -1px;c:infinity -2px}", "a{b:nan -1px;c:infinity -2px}"),
+            ("a{b:0 -1px}", "a{b:0-1px}"),
+            ("a{b:1E3 -1px}", "a{b:1E3-1px}"),
+        ] {
+            assert_eq!(prefix_css(css, "w").unwrap(), format!(".w {out}"), "{css}");
+        }
     }
 }
