@@ -4,7 +4,7 @@ const path = require("node:path");
 module.exports = function (eleventyConfig) {
   const seen = [];
   eleventyConfig.on("eleventy.directories", (directories) => {
-    seen.push(["directories", directories.input, directories.includes, directories.data].join("|"));
+    seen.push(["directories", directories.input, directories.includes, directories.data, JSON.stringify(directories, ["input", "includes"])].join("|"));
   });
   eleventyConfig.on("eleventy.config", (cfg) => {
     // 11ty hands this handler its TemplateConfig; the UserConfig is `cfg.userConfig`.
