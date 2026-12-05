@@ -139,34 +139,44 @@ fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
 
 /// A value's whitespace as css-tree's generator writes it: whitespace around
 /// commas goes, and between two words it stays only where the tokenizer needs
-/// it to keep them apart (a name character or digit on both sides). A number
-/// followed by a `-` led number joins (`0 -1px` is `0-1px`). Any other pair
-/// with whitespace between it is `None`: not known, so not guessed.
+/// it to keep them apart. Each word is classified by the CSS tokenizer's
+/// grammar (css-syntax-3 §4.3) and the join decided by the token pair:
+/// - a name or number followed by a name or number: a space;
+/// - an ident or dimension followed by a `-` led word: a space (without it
+///   the `-` would continue the name);
+/// - a number followed by a `-` led number, dimension or percentage: joined
+///   (`0 -1px` is `0-1px`).
+///
+/// Any other pair with whitespace between it, and any word the classifier
+/// doesn't know, is `None`: not known, so not guessed.
 fn join_value(value: &str) -> Option<String> {
+    use Token::*;
     let mut out = String::new();
     for (i, part) in value.split(',').enumerate() {
         if i > 0 {
             out.push(',');
         }
-        let mut prev: Option<&str> = None;
+        let mut prev: Option<(&str, Token)> = None;
         for word in part.split_whitespace() {
-            if let Some(prev) = prev {
-                let ends_name = prev.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-                let starts_name = word.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-                let is_number = |w: &str| w.parse::<f64>().is_ok() && !w.ends_with('.');
-                if ends_name && starts_name {
+            let kind = classify(word)?;
+            if let Some((_, prev_kind)) = prev {
+                let signed = word.starts_with('-');
+                let named = |k: Token| matches!(k, Ident | Number | Dimension);
+                if signed && matches!(prev_kind, Ident | Dimension) {
                     out.push(' ');
-                } else if is_number(prev)
-                    && word.starts_with('-')
-                    && word[1..].starts_with(|c: char| c.is_ascii_digit())
+                } else if signed
+                    && prev_kind == Number
+                    && matches!(kind, Number | Dimension | Percentage)
                 {
                     // joined
+                } else if !signed && named(prev_kind) && named(kind) {
+                    out.push(' ');
                 } else {
                     return None;
                 }
             }
             out.push_str(word);
-            prev = Some(word);
+            prev = Some((word, kind));
         }
     }
     Some(out)
@@ -181,8 +191,61 @@ enum Token {
     Hash,
 }
 
-fn classify(_word: &str) -> Option<Token> {
-    None
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// The length of the number at the start of `s` (optional sign, digits,
+/// optional `.digits`, optional exponent), as css-syntax-3 consumes one.
+fn number_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let int = digits(i);
+    i += int;
+    let mut has_digits = int > 0;
+    if b.get(i) == Some(&b'.') && digits(i + 1) > 0 {
+        i += 1 + digits(i + 1);
+        has_digits = true;
+    }
+    if !has_digits {
+        return None;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        let exp = digits(i + 1 + sign);
+        if exp > 0 {
+            i += 1 + sign + exp;
+        }
+    }
+    Some(i)
+}
+
+/// The token a whole word is, or `None` when it's more than one token or
+/// not one this port knows (so a stray `.` or `-` is refused, not guessed).
+fn classify(word: &str) -> Option<Token> {
+    if let Some(len) = number_len(word) {
+        let rest = &word[len..];
+        let mut chars = rest.chars();
+        return match chars.next() {
+            None => Some(Token::Number),
+            Some('%') if rest.len() == 1 => Some(Token::Percentage),
+            Some(c) if is_name_start(c) && rest.chars().all(is_name) => Some(Token::Dimension),
+            _ => None,
+        };
+    }
+    if let Some(hash) = word.strip_prefix('#') {
+        return (!hash.is_empty() && hash.chars().all(is_name)).then_some(Token::Hash);
+    }
+    let name = word.strip_prefix('-').unwrap_or(word);
+    let first = name.chars().next()?;
+    ((is_name_start(first) || (first == '-' && name.len() > 1 && word.starts_with('-')))
+        && name.chars().all(is_name))
+    .then_some(Token::Ident)
 }
 
 fn declarations(body: &str) -> Result<String, String> {
@@ -238,7 +301,6 @@ mod tests {
             "a{--x:1}",
             // Pairs whose generator spacing isn't known.
             "a{b:50% 50%}",
-            "a{b:c -1px d}",
             "a{b:solid #fff}",
         ] {
             assert!(prefix_css(css, "wx").is_err(), "{css}");
@@ -283,7 +345,10 @@ mod tests {
     fn idents_before_signed_numbers_keep_their_space() {
         for (css, out) in [
             ("a{b:inf -1px}", "a{b:inf -1px}"),
-            ("a{b:nan -1px;c:infinity -2px}", "a{b:nan -1px;c:infinity -2px}"),
+            (
+                "a{b:nan -1px;c:infinity -2px}",
+                "a{b:nan -1px;c:infinity -2px}",
+            ),
             ("a{b:0 -1px}", "a{b:0-1px}"),
             ("a{b:1E3 -1px}", "a{b:1E3-1px}"),
         ] {

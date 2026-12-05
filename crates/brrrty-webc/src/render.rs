@@ -873,11 +873,12 @@ impl Renderer<'_> {
         if parent.as_ref().is_some_and(|p| p.ignore_root_tag)
             && root_mode_of(el).as_deref() == Some("override")
         {
-            attrs.extend(opts.host_attrs.iter().cloned());
-            // `renderStartTag` also gives the override root the scoped class.
+            // `renderStartTag` gives the override root the scoped class
+            // before the host's attributes are merged in.
             if let Some(hash) = parent.as_ref().and_then(|p| p.scoped_hash.clone()) {
                 attrs.push(("class".to_string(), hash));
             }
+            attrs.extend(opts.host_attrs.iter().cloned());
         }
         let shown = (opts.raw_mode && !el.has_attr("webc:nokeep"))
             || !self.is_tag_ignored(el, component, page_mode, opts)?;
