@@ -8,8 +8,7 @@
 //! guess at what css-tree would write.
 
 use sha2::{Digest, Sha256};
-/// `getDigest` over the style texts, hashed one after the other: `w` and the
-/// first 8 characters of the lowercased base64url SHA-256.
+
 /// The hash of several style texts, hashed one after the other.
 pub(crate) fn hash_of_all(texts: &[&str]) -> String {
     let mut hasher = Sha256::new();
@@ -19,6 +18,8 @@ pub(crate) fn hash_of_all(texts: &[&str]) -> String {
     digest(&mut hasher)
 }
 
+/// `getDigest`: `w` and the first 8 characters of the lowercased base64url
+/// SHA-256.
 fn digest(hasher: &mut Sha256) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let bytes = hasher.clone().finalize();
@@ -136,6 +137,41 @@ fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
     Ok(format!(".{prefix} {}", compounds.concat()))
 }
 
+/// A value's whitespace as css-tree's generator writes it: whitespace around
+/// commas goes, and between two words it stays only where the tokenizer needs
+/// it to keep them apart (a name character or digit on both sides). A number
+/// followed by a `-` led number joins (`0 -1px` is `0-1px`). Any other pair
+/// with whitespace between it is `None`: not known, so not guessed.
+fn join_value(value: &str) -> Option<String> {
+    let mut out = String::new();
+    for (i, part) in value.split(',').enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let mut prev: Option<&str> = None;
+        for word in part.split_whitespace() {
+            if let Some(prev) = prev {
+                let ends_name = prev.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                let starts_name = word.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                let is_number = |w: &str| w.parse::<f64>().is_ok() && !w.ends_with('.');
+                if ends_name && starts_name {
+                    out.push(' ');
+                } else if is_number(prev)
+                    && word.starts_with('-')
+                    && word[1..].starts_with(|c: char| c.is_ascii_digit())
+                {
+                    // joined
+                } else {
+                    return None;
+                }
+            }
+            out.push_str(word);
+            prev = Some(word);
+        }
+    }
+    Some(out)
+}
+
 fn declarations(body: &str) -> Result<String, String> {
     let mut out = Vec::new();
     for declaration in body.split(';') {
@@ -160,12 +196,7 @@ fn declarations(body: &str) -> Result<String, String> {
         if value.is_empty() || !value.chars().all(allowed) {
             return Err(unsupported());
         }
-        // Whitespace around commas goes; other runs become one space.
-        let value = value
-            .split(',')
-            .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect::<Vec<_>>()
-            .join(",");
+        let value = join_value(value).ok_or_else(unsupported)?;
         out.push(format!("{property}:{value}{important}"));
     }
     Ok(out.join(";"))
@@ -192,6 +223,9 @@ mod tests {
             "a:not(.b){c:d}",
             "a{b:calc(1px + 2px)}",
             "a{--x:1}",
+            // Pairs whose generator spacing isn't known.
+            "a{b:50% 50%}",
+            "a{b:c -1px}",
         ] {
             assert!(prefix_css(css, "wx").is_err(), "{css}");
         }
