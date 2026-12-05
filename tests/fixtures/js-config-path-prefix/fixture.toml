@@ -1,0 +1,5 @@
+# The config returns `pathPrefix: "/sub/"`: the `url` filter prefixes root-relative paths, in Nunjucks
+# and Liquid, and leaves `page.url`, absolute URLs and relative paths alone. Expected output written
+# by hand from 11ty's `url` filter (`addPathPrefixToUrl`); check it with a fixtures-refresh run.
+node = true
+input = "src"

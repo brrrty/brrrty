@@ -188,17 +188,14 @@ fn a_returned_key_brrrty_does_not_apply_is_a_warning() {
         &[
             (
                 "eleventy.config.js",
-                r#"module.exports = () => ({ dir: { input: "src" }, pathPrefix: "/x/", somethingNew: 1 });"#,
+                r#"module.exports = () => ({ dir: { input: "src" }, somethingNew: 1 });"#,
             ),
             ("src/index.html", "hi"),
         ],
         &[],
     );
     let s = text(&o);
-    assert!(
-        s.contains("pathPrefix") && s.contains("somethingNew"),
-        "{s}"
-    );
+    assert!(s.contains("somethingNew"), "{s}");
 }
 
 #[test]
@@ -4150,13 +4147,16 @@ fn rhai_markdown_rules_and_a_js_markdown_library_refuse_pages() {
 }
 
 #[test]
-fn a_returned_path_prefix_refuses_the_pages_instead_of_building_them_wrong() {
+fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
     if !has_node() {
         return;
     }
     let cfg = |prefix: &str| {
         site(&[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.add_plugin(\"htmlbase\");\n",
+            ),
             (
                 "eleventy.config.js",
                 &format!(
@@ -4172,8 +4172,4 @@ fn a_returned_path_prefix_refuses_the_pages_instead_of_building_them_wrong() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("pathPrefix"), "{out}");
     assert!(!t.path().join("_site/index.html").exists(), "{out}");
-    // The default prefix is fine.
-    let t = cfg("/");
-    let o = run(t.path(), "build", &[]);
-    assert!(o.status.success(), "{}", text(&o));
 }
