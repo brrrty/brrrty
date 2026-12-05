@@ -1,0 +1,8 @@
+<feed>
+<entry><h2 id="a-heading">A heading</h2>
+<p>See <a href="https://example.com/about/">about</a>, <a href="https://example.com/posts/two/">two</a> and <a href="https://other.example/x">elsewhere</a>.</p>
+<p><img src="https://example.com/posts/one/pic.png" alt="pic"></p>
+<!--/posts/one/--></entry>
+<entry><p>Back to <a href="https://example.com/posts/one/#a-heading">one</a>.</p>
+<!--/posts/two/--></entry>
+</feed>
