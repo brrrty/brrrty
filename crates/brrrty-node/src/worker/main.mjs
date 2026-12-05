@@ -3263,6 +3263,71 @@ function guardedThis(target, guard) {
   });
 }
 
+// `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
+// (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
+// `this` has `getVariables()`, which gives the same object.
+const NEEDS_CTX = "\u0001needs-ctx";
+// Whether a function's source mentions `ctx` or `getVariables`: the only functions Brrrty sends
+// a Nunjucks template's variables to. Decided before the call, so a call never runs twice.
+const readsCtxCache = new WeakMap();
+function readsCtx(fn) {
+  if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
+  let r = readsCtxCache.get(fn);
+  if (r === undefined) {
+    let src = "";
+    try {
+      src = Function.prototype.toString.call(fn);
+    } catch {}
+    r = /\b(ctx|getVariables)\b/.test(src);
+    readsCtxCache.set(fn, r);
+  }
+  return r;
+}
+function nunjucksThis(target, guard, njk) {
+  const base = guardedThis(target, guard);
+  const withheld = new Map(njk.withheld);
+  const readOnly = (what) => () => {
+    throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
+  };
+  const failKey = (k) => {
+    throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
+  };
+  if (njk.lazy) {
+    // Nothing was sent, and the function's source didn't mention `ctx` or `getVariables` (see
+    // `readsCtx`), so a read here is through something Brrrty can't see ahead of the call (a
+    // helper, `this["c"+"tx"]`). The call is never repeated: refuse.
+    const need = () => {
+      throw refuse(
+        "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
+      );
+    };
+    const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
+    return new Proxy(base, {
+      get: (t, k, r) => (k === "ctx" ? absent : njk.filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
+      has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+    });
+  }
+  const ctx = new Proxy(target.ctx, {
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : Reflect.get(t, k, r)),
+    has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
+    ownKeys: (t) => {
+      if (withheld.size) failKey([...withheld.keys()][0]);
+      return Reflect.ownKeys(t);
+    },
+    set: readOnly("writes to"),
+    deleteProperty: readOnly("deletes from"),
+    defineProperty: readOnly("defines a property on"),
+    setPrototypeOf: readOnly("changes the prototype of"),
+  });
+  const getVariables = function getVariables() {
+    return ctx;
+  };
+  return new Proxy(base, {
+    get: (t, k, r) => (k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
+    has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+  });
+}
+
 // Where a function is defined, as `file:line:column` relative to the
 // project, found with the inspector (only when a message needs it).
 function fnPlace(fn) {
@@ -3663,10 +3728,14 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
+      if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
         req.opaque !== undefined
           ? opaqueThis(req.opaque)
-          : req.guard !== undefined
+          : req.njk !== undefined
+            ? nunjucksThis(fromWire(req.this), req.guard, req.njk)
+            : req.guard !== undefined
             ? guardedThis(fromWire(req.this), req.guard)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));

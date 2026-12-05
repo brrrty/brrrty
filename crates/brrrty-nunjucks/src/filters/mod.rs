@@ -197,6 +197,12 @@ fn run_user(
     }
     env.page = page(scope);
     env.eleventy = top_object(scope, "eleventy");
+    {
+        let (scope, name) = (scope.clone(), name.to_string());
+        env.vars = Some(brrrty_js::VarsSource::new(move || {
+            template_vars(&scope, &name)
+        }));
+    }
     let input = values.first().cloned().unwrap_or(Value::Undefined);
     let rest = values.get(1..).unwrap_or(&[]);
     let out = f(&input, rest, &env).map_err(|m| {
@@ -252,6 +258,37 @@ fn run_user(
 /// `this`, so it is the context's `page`.
 fn page(scope: &Rc<Scope>) -> Option<Value> {
     top_object(scope, "page")
+}
+
+/// The template's variables as `this.ctx`: the data and what the template set at its top level.
+/// One that can't be a plain [`Value`] is withheld, so that reading it refuses.
+fn template_vars(scope: &Rc<Scope>, filter: &str) -> brrrty_js::TemplateVars {
+    let vars = scope.tpl.context.vars.borrow();
+    let mut out = brrrty_js::TemplateVars::default();
+    if let Value::Object(base) = &vars.base {
+        for (k, v) in base.iter() {
+            if !vars.own.contains_key(k) {
+                out.values.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let mut own: Vec<_> = vars.own.iter().collect();
+    own.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in own {
+        match crate::render::grow(|| to_value(v, filter, "`this.ctx`", 0, false)) {
+            Ok(v) => {
+                out.values.insert(k.clone(), v);
+            }
+            Err(_) => {
+                out.values.shift_remove(k);
+                out.withheld.push((
+                    k.clone(),
+                    "set by the template to a macro, a function or a SafeString".to_string(),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// The context's object `name`, if it has one.

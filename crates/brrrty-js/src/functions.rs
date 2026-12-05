@@ -29,9 +29,31 @@ pub enum This<'a> {
     /// An object as the page sees it, but reading any of these keys (`key`, and what it is in
     /// 11ty) refuses the page: parts of 11ty's `this` Brrrty doesn't model.
     Guarded(&'a Value, &'a [(&'a str, &'a str)]),
+    /// Nunjucks's `this` in a config filter or shortcode: an object as the page sees it, with
+    /// `ctx` (the template's variables, read-only) and, for a filter, `getVariables()`.
+    Nunjucks(&'a NunjucksThis<'a>),
     /// Something Brrrty doesn't model (Nunjucks's render context, 11ty's
     /// filter collection): reading any property of it refuses the page.
     Opaque(&'static str),
+}
+
+/// What a refusal says when a function read `this.ctx` and none was sent.
+pub const NEEDS_CTX: &str = "\u{1}needs-ctx";
+
+/// What `this` is for a function Nunjucks calls: a filter (`filter`) gets 11ty's whole
+/// `Context`, a shortcode a small object.
+#[derive(Debug, Clone, Copy)]
+pub struct NunjucksThis<'a> {
+    /// `page` and `eleventy`.
+    pub base: &'a Value,
+    /// Keys whose read refuses: parts of 11ty's `this` Brrrty doesn't model.
+    pub guard: &'a [(&'a str, &'a str)],
+    /// The template's variables, as `this.ctx`.
+    /// `None` when the function hasn't been seen to read `this.ctx`: nothing is sent, and a
+    /// read answers [`NEEDS_CTX`] so the caller can retry with them.
+    pub vars: Option<&'a crate::eleventy::TemplateVars>,
+    /// A filter's `this` is a `Context`, which has `getVariables()`.
+    pub filter: bool,
 }
 
 /// How a call's result is used.

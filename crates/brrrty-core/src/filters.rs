@@ -30,7 +30,9 @@ pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn) -> FilterFn {
                 brrrty_js::REFUSAL_PREFIX
             ));
         }
-        f(input, args, &brrrty_liquid::FilterCtx::new(env.timezone))
+        let mut ctx = brrrty_liquid::FilterCtx::new(env.timezone);
+        ctx.vars = env.vars.clone();
+        f(input, args, &ctx)
     })
 }
 
