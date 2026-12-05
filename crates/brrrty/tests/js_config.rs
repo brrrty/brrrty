@@ -1218,6 +1218,38 @@ fn nunjucks_globals_reach_nunjucks_templates() {
     assert_eq!(fs::read_to_string(out.join("l/index.html")).unwrap(), "[]");
 }
 
+/// `addNunjucksGlobal` functions are callable from Nunjucks templates, with their arguments, and
+/// a function inside an object global is callable as a method.
+#[test]
+fn nunjucks_global_functions_are_callable() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addNunjucksGlobal("greet", (name, n) => "Hi " + name + " x" + n);
+  c.addNunjucksGlobal("util", { twice: (x) => x * 2 });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/index.njk",
+                r#"{{ greet("Bo", 2) }}|{{ util.twice(21) }}|{% include "part.njk" %}"#,
+            ),
+            ("src/_includes/part.njk", r#"inc:{{ greet("In", 1) }}"#),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "Hi Bo x2|42|inc:Hi In x1"
+    );
+}
+
 /// `addDateParsing` callbacks run in order on each page's `date` (undefined when it has none), with
 /// `this.page`; a truthy return replaces the value, which 11ty then reads as a string or a Date.
 #[test]
