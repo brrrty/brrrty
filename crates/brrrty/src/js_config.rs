@@ -479,7 +479,8 @@ pub fn apply(
                 match v {
                     Value::String(s) if s.is_empty() || &**s == "/" => {}
                     // The `url` filter applies it. What else reads it (the HTML `<base>`
-                    // plugin, feeds, the `inputPathToUrl` transform) is refused with it.
+                    // plugin, feeds, i18n) is refused with it. 11ty's `inputPathToUrl`
+                    // filter and transform return `page.url`, which has no prefix.
                     Value::String(s) => {
                         let users = [
                             (config.html_base, "the HTML base plugin"),
@@ -487,7 +488,6 @@ pub fn apply(
                                 config.rss_filters || !config.feeds.is_empty(),
                                 "the RSS plugin",
                             ),
-                            (config.input_path_to_url, "the inputPathToUrl transform"),
                             (config.i18n.is_some(), "the i18n plugin"),
                         ];
                         for (on, what) in users {

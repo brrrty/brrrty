@@ -4200,5 +4200,8 @@ fn a_returned_path_prefix_leaves_the_input_path_to_url_filter_alone() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     let html = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert_eq!(html, "<a href=\"/about/\">a</a> <a href=\"/sub/x/\">x</a>", "{out}");
+    assert_eq!(
+        html, "<a href=\"/about/\">a</a> <a href=\"/sub/x/\">x</a>",
+        "{out}"
+    );
 }
