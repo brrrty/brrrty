@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11 - 2026-12-05
+
+- With `set_js_config("node")`, a page from a custom template format added with `addExtension` now has `page.outputFileExtension` set to that extension's `outputFileExtension` (for example `css`), as in 11ty, instead of always `html`. A template that filters `collections.all` on it, such as a sitemap that keeps only HTML pages, no longer picks up those pages (#344).
+
 ## 0.2.10 - 2026-12-05
 
 - With `set_js_config("node")`, a site that sets or amends its markdown-it library (`setLibrary("md", ...)` / `amendLibrary("md", ...)`) and also adds `@11ty/eleventy-plugin-syntaxhighlight` now builds its Markdown pages instead of having them refused. As in 11ty, the plugin's highlighter is set as the library's `highlight` option before `disable("code")` and the amendments run (#341).
