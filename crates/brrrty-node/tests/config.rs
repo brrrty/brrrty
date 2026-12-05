@@ -545,3 +545,91 @@ module.exports = (c) => {
         .collect();
     assert_eq!(methods, vec![&s("on(eleventy.contentMap)")]);
 }
+
+/// `eleventyConfig.resolvePlugin(name)` returns 11ty's own bundled plugin, so a plugin that
+/// adds it (the RSS plugin does) is recorded by name, not refused.
+#[test]
+fn resolve_plugin_returns_the_built_in_plugin() {
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","main":"src/Eleventy.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/Eleventy.js",
+            "module.exports = {};",
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/Plugins/HtmlBasePlugin.js",
+            r#"module.exports = function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+};
+module.exports.default = module.exports;"#,
+        ),
+        (
+            "eleventy.config.js",
+            r#"module.exports = (c) => {
+  c.addPlugin(c.resolvePlugin("@11ty/eleventy/html-base-plugin"));
+  let threw = "";
+  try { c.resolvePlugin("nope"); } catch (e) { threw = e.message; }
+  c.addGlobalData("threw", threw);
+  return {};
+};
+"#,
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+}
+
+/// The issue's repro: no `@11ty/eleventy` installed, a plugin still resolves the HTML base plugin.
+#[test]
+fn resolve_plugin_without_eleventy_installed() {
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "node_modules/my-plugin/package.json",
+            r#"{"name":"my-plugin","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/my-plugin/index.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(c.resolvePlugin("@11ty/eleventy/html-base-plugin"), {});
+  c.addFilter("x", (s) => s);
+};"#,
+        ),
+        (
+            "eleventy.config.js",
+            r#"const p = require("my-plugin");
+module.exports = (c) => { c.addPlugin(p); return {}; };"#,
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+}

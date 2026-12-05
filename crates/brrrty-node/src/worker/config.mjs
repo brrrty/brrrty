@@ -405,6 +405,42 @@ function configRecorder() {
     if (options && options.immediate) return runPlugin(fn, options);
     queue.push({ fn, options });
   };
+  // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
+  // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
+  // `addPlugin` tells them apart by `nativePlugin`.
+  const BUNDLED = {
+    "@11ty/eleventy/html-base-plugin": "HtmlBasePlugin.js",
+    "@11ty/eleventy/render-plugin": "RenderPlugin.js",
+    "@11ty/eleventy/inputpath-to-url-plugin": "InputPathToUrl.js",
+    "@11ty/eleventy/i18n-plugin": "I18nPlugin.js",
+  };
+  const htmlBaseStandIn = function eleventyHtmlBasePlugin(c, options = {}) {
+    c.addFilter("addPathPrefixToFullUrl", (url) => url);
+    c.htmlTransformer.addUrlTransform(["html"], (url) => url, { priority: -1, options });
+  };
+  htmlBaseStandIn.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+  methods.resolvePlugin = (name) => {
+    const file = BUNDLED[name];
+    if (!file) throw new Error(`Invalid name "${name}" passed to resolvePlugin. Valid options: ${Object.keys(BUNDLED).join(", ")}`);
+    // Without 11ty's own file (not installed, or not loadable on this Node) the HTML base plugin
+    // is Brrrty's stand-in: `nativePlugin` knows it by name and source, and with options it runs
+    // and records `addUrlTransform` as unsupported, as the real one would.
+    const standIn = () => (name === "@11ty/eleventy/html-base-plugin" ? htmlBaseStandIn : notedAt(`resolvePlugin ("${name}")`));
+    let dir;
+    try {
+      dir = path.join(path.dirname(requireHere.resolve("@11ty/eleventy")), "Plugins");
+    } catch {
+      return standIn();
+    }
+    const target = path.join(dir, file);
+    const pick = (m) => (m && m.default ? m.default : m);
+    if (name.endsWith("i18n-plugin")) return import(pathToFileURL(target).href).then(pick);
+    try {
+      return pick(createRequire(target)(target));
+    } catch {
+      return standIn();
+    }
+  };
   // 11ty's `getFilter(name)`: the filter a config added (the last of that name), else
   // 11ty's own `slugify` (`@sindresorhus/slugify` with `decamelize: false`, as `@11ty/eleventy`
   // resolves it); undefined for any other name, as 11ty returns for an unknown filter.
