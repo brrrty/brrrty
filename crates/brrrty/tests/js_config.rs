@@ -4290,3 +4290,47 @@ fn a_returned_path_prefix_leaves_the_input_path_to_url_filter_alone() {
         "{out}"
     );
 }
+
+/// A build script's `--config` names a config outside the root: Node mode loads that one.
+#[test]
+fn node_mode_loads_the_config_the_build_script_names() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "package.json",
+            "{\"scripts\":{\"build\":\"eleventy --config apps/site/eleventy.config.js\"},\"devDependencies\":{\"@11ty/eleventy\":\"3.1.8\"}}\n",
+        ),
+        (
+            "apps/site/eleventy.config.js",
+            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => s.toUpperCase());\n  return { dir: { input: \"apps/site/src\" } };\n};\n",
+        ),
+        ("apps/site/src/index.njk", "{{ \"hi\" | shout }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "HI"
+    );
+}
+
+/// Node mode with no config to load: pages are refused, not built without the config.
+#[test]
+fn node_mode_without_a_config_file_refuses_pages() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{}"),
+        ("index.njk", "{{ \"hi\" | shout }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("config-todo"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
