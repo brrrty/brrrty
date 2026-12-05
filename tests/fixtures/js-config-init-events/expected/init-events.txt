@@ -1,0 +1,3 @@
+config|true|function|/|./src/
+extensionmap|function|md
+directories|./src/|./src/_includes/|./src/_data/
