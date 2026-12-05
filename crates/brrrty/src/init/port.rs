@@ -4063,7 +4063,7 @@ impl<'o, 'l> Reader<'o, 'l> {
     /// A TODO for a setting the config returns; in js mode, the JS config applies it.
     fn returned_todo(&mut self, a: usize, b: usize, why: &str, link: String) {
         let refused = why.starts_with("Brrrty doesn't support this setting yet")
-            || why.starts_with("Brrrty runs Liquid or Nunjucks here");
+            || why.starts_with("Brrrty runs Liquid, Nunjucks or WebC here");
         if self.out.site.js && !refused {
             self.js_note(a, b);
         } else {
@@ -4116,7 +4116,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                     };
                     let at = Some(self.src(x, y));
                     match self.lit(scope, p.value) {
-                        Some(Lit::Str(e)) if e == "liquid" || e == "njk" => {
+                        Some(Lit::Str(e)) if matches!(e.as_str(), "liquid" | "njk" | "webc") => {
                             self.out.settings.push(Setting {
                                 key,
                                 value: js::rhai_string(&e),
@@ -4133,7 +4133,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                         _ => self.returned_todo(
                             x,
                             y,
-                            "Brrrty runs Liquid or Nunjucks here, or nothing (false)",
+                            "Brrrty runs Liquid, Nunjucks or WebC here, or nothing (false)",
                             link.clone(),
                         ),
                     }
@@ -4599,6 +4599,20 @@ module.exports = function (eleventyConfig) {
         // The watcher setting is left out, not a TODO: it changes nothing 11ty writes.
         assert_eq!(p.todos, 2, "{t}");
         assert_eq!(p.input.as_deref(), Some("src"));
+    }
+
+    #[test]
+    fn ports_webc_as_a_template_engine() {
+        let src = "module.exports = function (eleventyConfig) {\n  return {\n    dir: { input: \"src\" },\n    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n  };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(
+            t.contains(
+                "    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n"
+            ),
+            "{t}"
+        );
+        assert_eq!(p.todos, 0, "{t}");
     }
 
     #[test]
