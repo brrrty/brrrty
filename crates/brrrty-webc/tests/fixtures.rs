@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brrrty_webc::{Components, Webc, WebcError};
+use brrrty_webc::{Components, Rendered, Webc, WebcError};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -21,6 +21,42 @@ fn render(dir: &Path) -> Result<String, WebcError> {
     let input = dir.join("input.webc");
     let source = fs::read_to_string(&input).unwrap();
     Webc::new(dir, components).render(&source, Some(&input))
+}
+
+fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
+    let mut components = Components::new();
+    let folder = dir.join("components");
+    if folder.is_dir() {
+        components.add_dir(&folder)?;
+    }
+    let input = dir.join("input.webc");
+    let source = fs::read_to_string(&input).unwrap();
+    Webc::new(dir, components).render_assets(&source, Some(&input))
+}
+
+/// The bundles `@11ty/webc` returns next to the HTML, in `tools/render.mjs`'s
+/// JSON shape.
+fn assets_json(r: &Rendered) -> serde_json::Value {
+    serde_json::json!({ "css": r.css, "js": r.js, "buckets": r.buckets })
+}
+
+#[test]
+fn asset_fixtures_match_webc() {
+    let mut count = 0;
+    for entry in fs::read_dir(fixtures()).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(expected) = fs::read_to_string(dir.join("expected.assets.json")) else {
+            continue;
+        };
+        count += 1;
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let expected: serde_json::Value = serde_json::from_str(&expected).unwrap();
+        let got = render_assets(&dir).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(assets_json(&got), expected, "{name}: bundles");
+        let html = fs::read_to_string(dir.join("expected.html")).unwrap();
+        assert_eq!(got.html, html, "{name}: html");
+    }
+    assert!(count >= 2, "asset fixtures went missing");
 }
 
 #[test]
@@ -70,12 +106,6 @@ fn unsupported_constructs_name_themselves() {
         ("<script webc:setup>let a = 1</script>", "`webc:setup`"),
         ("<template webc:type=\"md\">x</template>", "`webc:type`"),
         ("<style webc:scoped>p{}</style>", "`webc:scoped`"),
-        ("<style>p{}</style>", "`<style>` bundling"),
-        ("<script>1</script>", "`<script>` bundling"),
-        (
-            "<link rel=\"stylesheet\" href=\"a.css\">",
-            "`<link rel=\"stylesheet\">` bundling",
-        ),
     ];
     for (source, construct) in cases {
         match render_str(source) {
@@ -85,6 +115,31 @@ fn unsupported_constructs_name_themselves() {
             other => panic!("{source}: expected a refusal, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn bundled_assets_are_dropped_by_plain_render() {
+    let got = render_str("<p>x</p><style>p{}</style><script>1</script>");
+    assert_eq!(got.unwrap(), "<p>x</p>");
+}
+
+#[test]
+fn remote_and_escaping_asset_sources_fail_like_webc() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("page.webc");
+    let render = |source: &str| {
+        Webc::new(dir.path(), Components::new())
+            .render_assets(source, Some(&input))
+            .unwrap_err()
+            .to_string()
+    };
+    let remote = render("<script src=\"https://example.com/a.js\"></script>");
+    assert!(remote.contains("without webc:keep"), "{remote}");
+    let outside = render("<link rel=\"stylesheet\" href=\"../a.css\">");
+    assert!(
+        outside.contains("not in the working directory"),
+        "{outside}"
+    );
 }
 
 #[test]

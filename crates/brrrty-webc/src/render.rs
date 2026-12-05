@@ -3,7 +3,7 @@
 //! can be read side by side.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component as PathPart, Path, PathBuf};
 use std::rc::Rc;
 
@@ -32,6 +32,15 @@ const UNSUPPORTED_ATTRS: &[&str] = &[
     "webc:scoped",
 ];
 
+/// What `@11ty/webc` returns from a render in bundler mode.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    pub html: String,
+    pub css: Vec<String>,
+    pub js: Vec<String>,
+    pub buckets: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
 /// A WebC renderer: the components it knows and the project it stays in.
 #[derive(Debug, Clone)]
 pub struct Webc {
@@ -53,6 +62,18 @@ impl Webc {
     /// anchors `webc:import` and names the source in errors.
     pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {
         self.render_page(source, page_path)
+    }
+
+    pub fn render_assets(
+        &self,
+        source: &str,
+        page_path: Option<&Path>,
+    ) -> Result<Rendered, WebcError> {
+        let html = self.render_page(source, page_path)?;
+        Ok(Rendered {
+            html,
+            ..Rendered::default()
+        })
     }
 
     fn render_page(&self, source: &str, page_path: Option<&Path>) -> Result<String, WebcError> {

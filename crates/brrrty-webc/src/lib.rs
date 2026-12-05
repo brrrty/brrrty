@@ -18,7 +18,7 @@ mod render;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use render::Webc;
+pub use render::{Rendered, Webc};
 
 /// Why a WebC render failed.
 #[derive(Debug, thiserror::Error)]

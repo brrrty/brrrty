@@ -1,0 +1,3 @@
+<p>b</p>
+<style webc:bucket="defer">.b{}</style>
+<script>console.log(1)</script>

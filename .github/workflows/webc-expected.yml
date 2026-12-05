@@ -41,5 +41,8 @@ jobs:
           for dir in "$RUNNER_TEMP"/webc-expected/*/; do
             name=$(basename "$dir")
             diff -u "crates/brrrty-webc/tests/fixtures/$name/expected.html" "$dir/expected.html" || status=1
+            if [ -f "$dir/expected.assets.json" ]; then
+              diff -u "crates/brrrty-webc/tests/fixtures/$name/expected.assets.json" "$dir/expected.assets.json" || status=1
+            fi
           done
           exit $status
