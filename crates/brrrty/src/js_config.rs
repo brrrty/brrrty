@@ -72,17 +72,22 @@ pub fn apply(
     order_check: bool,
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
-    let Some(file) = CONFIG_FILES
-        .iter()
-        .map(|f| root.join(f))
-        .find(|f| f.is_file())
+    // The config 11ty reads: the build script's `--config`, else the first default name.
+    let named = brrrty_config::eleventy_cli::current_config(root);
+    let Some(file) = named
+        .as_deref()
+        .map(|n| root.join(n))
+        .filter(|f| f.is_file())
     else {
-        config.problems.push(
-            Problem::warning(
-                codes::CONFIG_UNSUPPORTED,
-                "config.set_js_config(\"node\") is on, but there is no 11ty config file here",
+        config.unported = Some(
+            Problem::error(
+                codes::CONFIG_TODO,
+                "config.set_js_config(\"node\") is on, but there is no 11ty config file to run",
             )
-            .with_help(format!("looked for {}", CONFIG_FILES.join(", "))),
+            .with_help(format!(
+                "looked for the file package.json's build script names with `--config`, else {}; the parts of the config that `brrrty init` left to Node run nowhere, so every page is refused",
+                CONFIG_FILES.join(", ")
+            )),
         );
         return Ok(());
     };

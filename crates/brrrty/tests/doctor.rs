@@ -147,7 +147,7 @@ fn a_config_init_could_not_port_blocks_every_page() {
     );
     assert!(text.contains("   brrrty.config.rhai:6:1: "), "{text}");
     assert!(
-        text.ends_with("0 of 1 page will build; 1 blocker, grouped below.\n"),
+        text.contains("0 of 1 page will build; 1 blocker, grouped below."),
         "{text}"
     );
     let json: Value =
@@ -627,7 +627,6 @@ fn the_build_scripts_flags_are_ported_or_marked() {
     for want in [
         "// Written by `brrrty init` from site.config.js",
         "// Ported from: site.config.js sha256:",
-        "// TODO(brrrty): port this to Rhai.",
         "// TODO(brrrty): `--pathprefix=/blog/` sets 11ty's `pathPrefix`",
         "// package.json, scripts.build:11ty:\n//     eleventy --input=src --config=site.config.js --pathprefix=/blog/\n",
         "#{\n    dir: #{\n        input: \"src\",\n    },\n}\n",
@@ -637,9 +636,9 @@ fn the_build_scripts_flags_are_ported_or_marked() {
     let out = run(dir.path(), &["doctor"]);
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("has 2 `TODO(brrrty)` markers"), "{text}");
+    assert!(text.contains("has 1 `TODO(brrrty)` marker"), "{text}");
     assert!(
-        text.ends_with("0 of 1 page will build; 1 blocker, grouped below.\n"),
+        text.contains("0 of 1 page will build; 2 blockers, grouped below."),
         "{text}"
     );
     // `--strict` stops too, and nothing is written.

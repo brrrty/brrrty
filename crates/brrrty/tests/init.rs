@@ -664,6 +664,27 @@ fn script_values_are_printed_escaped() {
     );
 }
 
+/// A site whose build script passes `--config` gets JS mode, with no TODO left.
+#[test]
+fn a_config_flag_site_ports_to_js_mode() {
+    let dir = site(&[
+        (
+            "package.json",
+            "{\"scripts\":{\"build\":\"eleventy --config apps/site/eleventy.config.js\"},\"devDependencies\":{\"@11ty/eleventy\":\"3.1.8\"}}\n",
+        ),
+        (
+            "apps/site/eleventy.config.js",
+            "module.exports = function (c) {\n  c.addFilter(\"shout\", (s) => s.toUpperCase());\n  return { dir: { input: \"apps/site/src\" } };\n};\n",
+        ),
+        ("apps/site/src/index.njk", "{{ \"hi\" | shout }}"),
+    ]);
+    let out = run_in(dir.path(), &["init", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rhai = read(dir.path(), "brrrty.config.rhai");
+    assert!(rhai.contains("config.set_js_config(\"node\");"), "{rhai}");
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
+}
+
 /// A helper module the config hands its config object to is followed, its
 /// hash is recorded, and a change to it afterwards warns.
 #[test]
@@ -687,7 +708,9 @@ fn a_helper_module_is_followed_and_recorded() {
     let out = run_in(dir.path(), &["init", "--yes"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let rhai = read(dir.path(), "brrrty.config.rhai");
-    assert!(!rhai.contains("set_js_config"), "{rhai}");
+    // The `--config` file runs in Node: the conditional is no TODO.
+    assert!(rhai.contains("config.set_js_config(\"node\");"), "{rhai}");
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
     assert!(
         rhai.contains("// Also ported from: lib/setup.js sha256:"),
         "{rhai}"
@@ -696,14 +719,10 @@ fn a_helper_module_is_followed_and_recorded() {
         rhai.contains("config.add_passthrough_copy(\"src/img\");"),
         "{rhai}"
     );
-    assert!(
-        rhai.contains("// TODO(brrrty): 11ty runs this only when `process.env.ELEVENTY_ENV === \"production\"`"),
-        "{rhai}"
-    );
-    // Once the conditional is judged (here: the production build isn't compared), it builds.
+    // This check is about the port's hashes, not Node: build from the ported lines alone.
     let judged: String = rhai
         .lines()
-        .filter(|l| !l.contains("TODO(brrrty)"))
+        .filter(|l| !l.contains("set_js_config"))
         .map(|l| format!("{l}\n"))
         .collect();
     fs::write(dir.path().join("brrrty.config.rhai"), judged).unwrap();
