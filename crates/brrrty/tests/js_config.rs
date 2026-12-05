@@ -744,6 +744,54 @@ fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
     );
 }
 
+/// A function that reads `this.ctx` runs once per call, as in 11ty: work it does before the
+/// read (a counter) isn't repeated.
+#[test]
+fn a_function_reading_this_ctx_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  let n = 0;
+  eleventyConfig.addShortcode("c", function () { n++; return n + ":" + this.ctx.page.url; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{% c %} {% c %}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "1:/ 2:/"
+    );
+}
+
+/// Reading `this.ctx` where the function's source doesn't name it can't be seen ahead of the
+/// call, so it refuses rather than guess.
+#[test]
+fn reading_this_ctx_through_a_helper_refuses() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const get = (t, k) => t[k];
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addShortcode("h", function () { return get(this, "c" + "tx").title; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[("eleventy.config.js", config), ("src/index.njk", "{% h %}")],
+        &[],
+    );
+    assert!(text(&o).contains("this.ctx"), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
 const SHORTCODE_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("sum", (a, b) => a + b);
   eleventyConfig.addShortcode("greet", function (name, o) {

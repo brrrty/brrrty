@@ -750,3 +750,38 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
         Value::String("title".into())
     );
 }
+
+#[test]
+fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
+    use brrrty_js::TemplateVars;
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    let Some(node) = node() else { return };
+    let t = site(&[(
+        "count.js",
+        "let n = 0; module.exports = function () { n++; return n + ':' + this.ctx.title; };",
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+    let mut vars = TemplateVars::default();
+    vars.values
+        .insert("title".into(), Value::String("T".into()));
+    let f = ok(w.load(&t.path().join("count.js"), false)).functions[0].1;
+    let mut call = |vars: Option<&TemplateVars>| {
+        let this = NunjucksThis {
+            base: &base,
+            guard: &[],
+            vars,
+            filter: false,
+        };
+        w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)
+    };
+    // Asked for again before its body ran, so the count starts at 1.
+    match call(None) {
+        JsResult::Refused(r) => {
+            assert!(format!("{r:?}").contains(&NEEDS_CTX.escape_debug().to_string()))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(ok(call(Some(&vars))).value, Value::String("1:T".into()));
+    assert_eq!(ok(call(Some(&vars))).value, Value::String("2:T".into()));
+}
