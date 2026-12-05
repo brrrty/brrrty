@@ -254,3 +254,28 @@ fn this_config_dir_and_path_prefix_are_the_resolved_values() {
         "inc|_site|/"
     );
 }
+
+#[test]
+fn page_output_file_extension_follows_the_extensions_output_file_extension() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addTemplateFormats("css");
+  c.addExtension("css", { outputFileExtension: "css", compile: async (src) => async () => src });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/main.css", "a { color: red }\n"),
+        (
+            "src/list.njk",
+            "{% for item in collections.all %}{{ item.page.url }} {{ item.page.outputFileExtension }}\n{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let list = fs::read_to_string(t.path().join("_site/list/index.html")).unwrap();
+    assert!(list.contains("/main.css css\n"), "{list}");
+    assert!(list.contains("/list/ html\n"), "{list}");
+}
