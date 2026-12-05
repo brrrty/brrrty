@@ -823,6 +823,8 @@ fn add_filters(
                 what,
                 stats.clone(),
             );
+            // Whether this function has been seen to read `this.ctx`.
+            let reads_ctx = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             std::sync::Arc::new(move |all: &[Value], fctx| {
                 let Some(caller) = brrrty_js::functions::installed() else {
                     return Err(format!(
@@ -832,19 +834,42 @@ fn add_filters(
                 };
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
-                let none = brrrty_js::TemplateVars::default();
                 let result = match nunjucks {
-                    Some(filter) => caller.call(
-                        h,
-                        This::Nunjucks(&brrrty_js::functions::NunjucksThis {
-                            base: &this,
-                            guard,
-                            vars: fctx.vars.as_deref().unwrap_or(&none),
-                            filter,
-                        }),
-                        all,
-                        settle,
-                    ),
+                    Some(filter) => {
+                        let call = |vars: Option<&brrrty_js::TemplateVars>| {
+                            caller.call(
+                                h,
+                                This::Nunjucks(&brrrty_js::functions::NunjucksThis {
+                                    base: &this,
+                                    guard,
+                                    vars,
+                                    filter,
+                                }),
+                                all,
+                                settle,
+                            )
+                        };
+                        let build = || {
+                            fctx.vars
+                                .as_ref()
+                                .map(brrrty_js::VarsSource::build)
+                                .unwrap_or_default()
+                        };
+                        // Most functions never read `this.ctx`: send the variables only to
+                        // one that did. The first read answers `NEEDS_CTX`; call again with
+                        // them, and from then on send them up front.
+                        if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) {
+                            call(Some(&build()))
+                        } else {
+                            match call(None) {
+                                Err(why) if why.contains(brrrty_js::functions::NEEDS_CTX) => {
+                                    reads_ctx.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    call(Some(&build()))
+                                }
+                                other => other,
+                            }
+                        }
+                    }
                     None => caller.call(h, This::Guarded(&this, guard), all, settle),
                 };
                 stats.record(started.elapsed());

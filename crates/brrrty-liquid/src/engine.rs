@@ -43,7 +43,7 @@ pub struct FilterCtx {
     /// The data's `eleventy`.
     pub eleventy: Option<Value>,
     /// A Nunjucks template's variables (`this.ctx`); Liquid has none.
-    pub vars: Option<Arc<brrrty_js::TemplateVars>>,
+    pub vars: Option<brrrty_js::VarsSource>,
 }
 
 impl FilterCtx {

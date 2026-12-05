@@ -1288,10 +1288,12 @@ impl Worker {
                             Value::Object(o) => (**o).clone(),
                             _ => Default::default(),
                         };
-                        o.insert(
-                            "ctx".to_string(),
-                            Value::Object(Arc::new(n.vars.values.clone())),
-                        );
+                        if let Some(vars) = n.vars {
+                            o.insert(
+                                "ctx".to_string(),
+                                Value::Object(Arc::new(vars.values.clone())),
+                            );
+                        }
                         text.push_str(",\"this\":");
                         // The variables may hold `collections`, which a function may be handed.
                         self.table.argument(
@@ -1311,8 +1313,14 @@ impl Worker {
                             crate::wire::string(&mut text, what);
                             text.push(']');
                         }
-                        let _ = write!(text, "],\"njk\":{{\"filter\":{},\"withheld\":[", n.filter);
-                        for (i, (k, why)) in n.vars.withheld.iter().enumerate() {
+                        let _ = write!(
+                            text,
+                            "],\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
+                            n.filter,
+                            n.vars.is_none()
+                        );
+                        let withheld = n.vars.map_or(&[][..], |v| &v.withheld[..]);
+                        for (i, (k, why)) in withheld.iter().enumerate() {
                             if i > 0 {
                                 text.push(',');
                             }

@@ -45,6 +45,28 @@ pub struct TemplateVars {
     pub withheld: Vec<(String, String)>,
 }
 
+/// Builds a template's [`TemplateVars`] when a call needs them: most functions never read
+/// `this.ctx`, so nothing is built (or sent to Node) until one does.
+#[derive(Clone)]
+pub struct VarsSource(std::rc::Rc<dyn Fn() -> TemplateVars>);
+
+impl VarsSource {
+    pub fn new(f: impl Fn() -> TemplateVars + 'static) -> Self {
+        Self(std::rc::Rc::new(f))
+    }
+
+    /// The variables, built now.
+    pub fn build(&self) -> TemplateVars {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for VarsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VarsSource")
+    }
+}
+
 /// What an engine-neutral filter can see of the build and of the call.
 ///
 /// Liquid builds one with [`FilterEnv::new`], which leaves everything past
@@ -62,7 +84,7 @@ pub struct FilterEnv {
     pub eleventy: Option<Value>,
     /// The template's variables, which a Nunjucks JavaScript filter or shortcode reads as
     /// `this.ctx`.
-    pub vars: Option<std::sync::Arc<TemplateVars>>,
+    pub vars: Option<VarsSource>,
     /// The keyword arguments of the call, in the order written. Nunjucks
     /// also passes them as a last object argument, with `__keywords: true`,
     /// which stays in the arguments a filter gets; this is the same data

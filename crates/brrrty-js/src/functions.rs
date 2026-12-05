@@ -37,6 +37,9 @@ pub enum This<'a> {
     Opaque(&'static str),
 }
 
+/// What a refusal says when a function read `this.ctx` and none was sent.
+pub const NEEDS_CTX: &str = "\u{1}needs-ctx";
+
 /// What `this` is for a function Nunjucks calls: a filter (`filter`) gets 11ty's whole
 /// `Context`, a shortcode a small object.
 #[derive(Debug, Clone, Copy)]
@@ -46,7 +49,9 @@ pub struct NunjucksThis<'a> {
     /// Keys whose read refuses: parts of 11ty's `this` Brrrty doesn't model.
     pub guard: &'a [(&'a str, &'a str)],
     /// The template's variables, as `this.ctx`.
-    pub vars: &'a crate::eleventy::TemplateVars,
+    /// `None` when the function hasn't been seen to read `this.ctx`: nothing is sent, and a
+    /// read answers [`NEEDS_CTX`] so the caller can retry with them.
+    pub vars: Option<&'a crate::eleventy::TemplateVars>,
     /// A filter's `this` is a `Context`, which has `getVariables()`.
     pub filter: bool,
 }

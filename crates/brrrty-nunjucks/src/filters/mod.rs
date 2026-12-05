@@ -197,7 +197,12 @@ fn run_user(
     }
     env.page = page(scope);
     env.eleventy = top_object(scope, "eleventy");
-    env.vars = Some(Arc::new(template_vars(scope, name)));
+    {
+        let (scope, name) = (scope.clone(), name.to_string());
+        env.vars = Some(brrrty_js::VarsSource::new(move || {
+            template_vars(&scope, &name)
+        }));
+    }
     let input = values.first().cloned().unwrap_or(Value::Undefined);
     let rest = values.get(1..).unwrap_or(&[]);
     let out = f(&input, rest, &env).map_err(|m| {

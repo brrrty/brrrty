@@ -3266,6 +3266,7 @@ function guardedThis(target, guard) {
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
+const NEEDS_CTX = "\u0001needs-ctx";
 function nunjucksThis(target, guard, njk) {
   const base = guardedThis(target, guard);
   const withheld = new Map(njk.withheld);
@@ -3275,6 +3276,17 @@ function nunjucksThis(target, guard, njk) {
   const failKey = (k) => {
     throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
+  if (njk.lazy) {
+    // Nothing was sent: a read asks Brrrty to send the variables and call again.
+    const need = () => {
+      throw refuse(NEEDS_CTX);
+    };
+    const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
+    return new Proxy(base, {
+      get: (t, k, r) => (k === "ctx" ? absent : njk.filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
+      has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+    });
+  }
   const ctx = new Proxy(target.ctx, {
     get: (t, k, r) => (withheld.has(k) ? failKey(k) : Reflect.get(t, k, r)),
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
