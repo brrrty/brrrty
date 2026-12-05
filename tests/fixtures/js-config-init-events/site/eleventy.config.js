@@ -11,8 +11,9 @@ module.exports = function (eleventyConfig) {
     seen.push(["config", cfg.userConfig === eleventyConfig, typeof cfg.userConfig.addFilter, cfg.getPathPrefix(), cfg.inputDir].join("|"));
   });
   eleventyConfig.on("eleventy.extensionmap", (map) => {
-    seen.push(["extensionmap", typeof map.getExtensionsFromKey, map.getExtensionsFromKey("md").join(",")].join("|"));
+    seen.push(["extensionmap", typeof map.getExtensionsFromKey, ["md", "11ty.js", "nope", "foo"].map((k) => map.getExtensionsFromKey(k).join(",")).join(";")].join("|"));
   });
+  eleventyConfig.addExtension("foo", { outputFileExtension: "html", compile: () => () => "" });
   eleventyConfig.on("eleventy.before", ({ directories }) => {
     fs.mkdirSync(directories.output, { recursive: true });
     fs.writeFileSync(path.join(directories.output, "init-events.txt"), seen.join("\n") + "\n");
