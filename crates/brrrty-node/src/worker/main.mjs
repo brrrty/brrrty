@@ -3263,6 +3263,39 @@ function guardedThis(target, guard) {
   });
 }
 
+// `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
+// (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
+// `this` has `getVariables()`, which gives the same object.
+function nunjucksThis(target, guard, njk) {
+  const base = guardedThis(target, guard);
+  const withheld = new Map(njk.withheld);
+  const readOnly = (what) => () => {
+    throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
+  };
+  const failKey = (k) => {
+    throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
+  };
+  const ctx = new Proxy(target.ctx, {
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : Reflect.get(t, k, r)),
+    has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
+    ownKeys: (t) => {
+      if (withheld.size) failKey([...withheld.keys()][0]);
+      return Reflect.ownKeys(t);
+    },
+    set: readOnly("writes to"),
+    deleteProperty: readOnly("deletes from"),
+    defineProperty: readOnly("defines a property on"),
+    setPrototypeOf: readOnly("changes the prototype of"),
+  });
+  const getVariables = function getVariables() {
+    return ctx;
+  };
+  return new Proxy(base, {
+    get: (t, k, r) => (k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
+    has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+  });
+}
+
 // Where a function is defined, as `file:line:column` relative to the
 // project, found with the inspector (only when a message needs it).
 function fnPlace(fn) {
@@ -3666,7 +3699,9 @@ async function handle(req) {
       const thisArg =
         req.opaque !== undefined
           ? opaqueThis(req.opaque)
-          : req.guard !== undefined
+          : req.njk !== undefined
+            ? nunjucksThis(fromWire(req.this), req.guard, req.njk)
+            : req.guard !== undefined
             ? guardedThis(fromWire(req.this), req.guard)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));

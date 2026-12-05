@@ -42,6 +42,8 @@ pub struct FilterCtx {
     pub page: Option<Value>,
     /// The data's `eleventy`.
     pub eleventy: Option<Value>,
+    /// A Nunjucks template's variables (`this.ctx`); Liquid has none.
+    pub vars: Option<Arc<brrrty_js::TemplateVars>>,
 }
 
 impl FilterCtx {
@@ -52,6 +54,7 @@ impl FilterCtx {
             timezone,
             page: None,
             eleventy: None,
+            vars: None,
         }
     }
 }

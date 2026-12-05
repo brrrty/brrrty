@@ -34,6 +34,17 @@ pub type FilterImpl = fn(&Value, &[Value], &FilterEnv) -> Result<Value, String>;
 pub type FilterFn =
     Arc<dyn Fn(&Value, &[Value], &FilterEnv) -> Result<Value, String> + Send + Sync>;
 
+/// A Nunjucks template's variables as 11ty's `this.ctx` holds them: the data plus what the
+/// template set at its top level.
+#[derive(Debug, Clone, Default)]
+pub struct TemplateVars {
+    /// The variables Brrrty can hand over.
+    pub values: indexmap::IndexMap<String, Value>,
+    /// Variables it can't (a macro, or a `SafeString` inside an object): the name and why.
+    /// Reading one refuses the page.
+    pub withheld: Vec<(String, String)>,
+}
+
 /// What an engine-neutral filter can see of the build and of the call.
 ///
 /// Liquid builds one with [`FilterEnv::new`], which leaves everything past
@@ -49,6 +60,9 @@ pub struct FilterEnv {
     pub page: Option<Value>,
     /// The page's `eleventy` data.
     pub eleventy: Option<Value>,
+    /// The template's variables, which a Nunjucks JavaScript filter or shortcode reads as
+    /// `this.ctx`.
+    pub vars: Option<std::sync::Arc<TemplateVars>>,
     /// The keyword arguments of the call, in the order written. Nunjucks
     /// also passes them as a last object argument, with `__keywords: true`,
     /// which stays in the arguments a filter gets; this is the same data
@@ -68,6 +82,7 @@ impl FilterEnv {
             timezone,
             page: None,
             eleventy: None,
+            vars: None,
             kwargs: Vec::new(),
             input_safe: false,
             args_safe: Vec::new(),
