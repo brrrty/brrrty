@@ -9,7 +9,6 @@ module.exports = function (eleventyConfig) {
   eleventyConfig.on("eleventy.config", (cfg) => {
     // 11ty hands this handler its TemplateConfig; the UserConfig is `cfg.userConfig`.
     seen.push(["config", cfg.userConfig === eleventyConfig, typeof cfg.userConfig.addFilter, cfg.getPathPrefix(), cfg.inputDir].join("|"));
-    cfg.userConfig.addFilter("fromInit", (v) => `init:${v}`);
   });
   eleventyConfig.on("eleventy.extensionmap", (map) => {
     seen.push(["extensionmap", typeof map.getExtensionsFromKey, map.getExtensionsFromKey("md").join(",")].join("|"));
