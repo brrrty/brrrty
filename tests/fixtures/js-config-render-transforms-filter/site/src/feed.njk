@@ -1,0 +1,9 @@
+---
+permalink: /feed.xml
+eleventyExcludeFromCollections: true
+---
+<feed>
+{%- for post in collections.posts %}
+<entry><content type="html">{{ post.content | renderTransforms(post.data.page, "https://example.com/blog/") }}</content></entry>
+{%- endfor %}
+</feed>

@@ -1067,3 +1067,39 @@ fn rhai_template_formats_accept_webc() {
         assert!(!d.path().join("_site/_components").exists());
     }
 }
+
+// 11ty's own `renderTransforms` filter (defaultConfig.js) is there for every template, not only
+// inside the RSS plugin's feeds: a site's own feed template calls it on each entry (#330).
+#[test]
+fn a_feed_template_of_the_sites_own_can_call_render_transforms() {
+    let dir = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n#{ dir: #{ input: \"src\" } }\n",
+        ),
+        (
+            "src/posts/a.md",
+            "---\ntags: post\ndate: 2024-01-15\n---\nSee [about](/about/).\n",
+        ),
+        (
+            "src/feed.njk",
+            "---\npermalink: /feed.xml\neleventyExcludeFromCollections: true\n---\n{%- for post in collections.post %}{{ post.content | renderTransforms(post.data.page, 'https://example.com/blog/') }}{% endfor %}",
+        ),
+        (
+            "src/feed.liquid",
+            "---\npermalink: /liquid.xml\neleventyExcludeFromCollections: true\n---\n{%- for post in collections.post %}{{ post.content | renderTransforms: post.data.page, 'https://example.com/blog/' }}{% endfor %}",
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for name in ["feed.xml", "liquid.xml"] {
+        // Nunjucks escapes a filter's output; Liquid doesn't.
+        let feed = std::fs::read_to_string(dir.path().join("_site").join(name))
+            .unwrap()
+            .replace("&quot;", "\"");
+        assert!(
+            feed.contains("href=\"https://example.com/about/\""),
+            "{name}: {feed}"
+        );
+    }
+}

@@ -1,0 +1,9 @@
+---
+permalink: /liquid.xml
+eleventyExcludeFromCollections: true
+---
+<feed>
+{%- for post in collections.posts %}
+<entry>{{ post.content | renderTransforms: post.data.page, "https://example.com/blog/" }}</entry>
+{%- endfor %}
+</feed>

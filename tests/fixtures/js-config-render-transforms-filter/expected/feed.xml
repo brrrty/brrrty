@@ -1,0 +1,8 @@
+<feed>
+<entry><content type="html">&lt;h2 id=&quot;a-heading&quot;&gt;A heading&lt;/h2&gt;
+&lt;p&gt;See &lt;a href=&quot;https://example.com/about/&quot;&gt;about&lt;/a&gt;, &lt;a href=&quot;https://example.com/posts/two/&quot;&gt;two&lt;/a&gt; and &lt;a href=&quot;https://other.example/x&quot;&gt;elsewhere&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;img src=&quot;https://example.com/posts/one/pic.png&quot; alt=&quot;pic&quot;&gt;&lt;/p&gt;
+&lt;!--/posts/one/--&gt;</content></entry>
+<entry><content type="html">&lt;p&gt;Back to &lt;a href=&quot;https://example.com/posts/one/#a-heading&quot;&gt;one&lt;/a&gt;.&lt;/p&gt;
+&lt;!--/posts/two/--&gt;</content></entry>
+</feed>
