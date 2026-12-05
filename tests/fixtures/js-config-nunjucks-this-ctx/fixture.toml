@@ -1,0 +1,5 @@
+# A Nunjucks JS shortcode's and filter's `this.ctx`, and a filter's `this.getVariables()`: the page's
+# data plus what the template set at its top level (in an `if`, before the call), but not what it
+# set in a `for` loop or a `{% block %}`; an include gets a copy of its parent's.
+node = true
+input = "src"
