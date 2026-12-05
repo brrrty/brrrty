@@ -4602,6 +4602,18 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn ports_webc_as_a_template_engine() {
+        let src = "module.exports = function (eleventyConfig) {\n  return {\n    dir: { input: \"src\" },\n    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n  };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(
+            t.contains("    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n"),
+            "{t}"
+        );
+        assert_eq!(p.todos, 0, "{t}");
+    }
+
+    #[test]
     fn ports_a_passthrough_glob_with_a_target() {
         let src = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addPassthroughCopy({ "src/posts/**/*.png": "img" });
