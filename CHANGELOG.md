@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10 - 2026-12-05
+
+- With `set_js_config("node")`, a site that sets or amends its markdown-it library (`setLibrary("md", ...)` / `amendLibrary("md", ...)`) and also adds `@11ty/eleventy-plugin-syntaxhighlight` now builds its Markdown pages instead of having them refused. As in 11ty, the plugin's highlighter is set as the library's `highlight` option before `disable("code")` and the amendments run (#341).
+
 ## 0.2.9 - 2026-12-05
 
 - With `set_js_config("node")`, a returned `pathPrefix` no longer refuses pages that use the `inputPathToUrl` filter or transform. As in 11ty, they return the page's URL without the prefix, so those pages now build. The HTML base plugin, the RSS plugin and the i18n plugin still refuse the pages when a prefix is set (#340).
