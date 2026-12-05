@@ -257,6 +257,7 @@ impl SiteConfig {
             feeds: self.feeds.clone(),
             rss_filters: self.rss_filters,
             html_base: self.html_base,
+            path_prefix: None,
             id_attribute: self.id_attribute,
             input_path_to_url: self.input_path_to_url,
             render_plugin: self.render_plugin,

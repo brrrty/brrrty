@@ -243,14 +243,30 @@ fn drop_contraction_apostrophes(s: &str) -> String {
 // ---- url ----
 
 fn url_filter(input: &Value, args: &[Value], env: &FilterEnv) -> Result<Value, String> {
+    url_filter_with(input, args, env, "/")
+}
+
+/// The `url` filter for a config whose `pathPrefix` is `configured`, which
+/// replaces the filter [`eleventy_filters`] has (it assumes `/`).
+pub fn url_filter_for(configured: &str) -> FilterFn {
+    let configured = configured.to_string();
+    Arc::new(move |input, args, env| url_filter_with(input, args, env, &configured))
+}
+
+fn url_filter_with(
+    input: &Value,
+    args: &[Value],
+    env: &FilterEnv,
+    configured: &str,
+) -> Result<Value, String> {
     // The registered filter takes a truthy string argument as the path
-    // prefix, and uses the configured one, `/`, otherwise. A `SafeString`
+    // prefix, and uses the configured one otherwise. A `SafeString`
     // is an object, not a string.
     let prefix = match args.first() {
         Some(Value::String(s)) if !s.is_empty() && !env.args_safe.first().is_some_and(|x| *x) => {
             s.to_string()
         }
-        _ => "/".to_string(),
+        _ => configured.to_string(),
     };
     if env.input_safe {
         // A `SafeString` is truthy. `new URL(it)` and `startsWith` read its

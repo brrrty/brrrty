@@ -475,12 +475,44 @@ pub fn apply(
     if let Some(Value::Object(o)) = js_returned {
         for (k, v) in o.iter() {
             // `pathPrefix` changes every URL 11ty writes, so a prefix refuses the pages.
-            if k == "pathPrefix" && !matches!(v, Value::String(s) if s.is_empty() || &**s == "/") {
-                blocking.push(format!("{}: the returned pathPrefix", shown.display()));
+            if k == "pathPrefix" {
+                match v {
+                    Value::String(s) if s.is_empty() || &**s == "/" => {}
+                    // The `url` filter applies it. What else reads it (the HTML `<base>`
+                    // plugin, feeds, the `inputPathToUrl` transform) is refused with it.
+                    Value::String(s) => {
+                        let users = [
+                            (config.html_base, "the HTML base plugin"),
+                            (
+                                config.rss_filters || !config.feeds.is_empty(),
+                                "the RSS plugin",
+                            ),
+                            (config.input_path_to_url, "the inputPathToUrl transform"),
+                            (config.i18n.is_some(), "the i18n plugin"),
+                        ];
+                        for (on, what) in users {
+                            if on {
+                                blocking.push(format!(
+                                    "{}: the returned pathPrefix with {what}, which Brrrty doesn't apply it to yet",
+                                    shown.display()
+                                ));
+                            }
+                        }
+                        config.path_prefix = Some(s.to_string());
+                    }
+                    _ => blocking.push(format!(
+                        "{}: the returned pathPrefix, which isn't a string",
+                        shown.display()
+                    )),
+                }
             }
             if !matches!(
                 k.as_str(),
-                "dir" | "templateFormats" | "markdownTemplateEngine" | "htmlTemplateEngine"
+                "dir"
+                    | "templateFormats"
+                    | "markdownTemplateEngine"
+                    | "htmlTemplateEngine"
+                    | "pathPrefix"
             ) {
                 let why = if k == "dataTemplateEngine" {
                     "11ty 3 doesn't read it"
