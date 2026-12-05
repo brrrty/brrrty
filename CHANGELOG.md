@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17 - 2026-12-05
+
+- With `set_js_config("node")`, `eleventyConfig.resolvePlugin(name)` now works as in 11ty 3.1.8. It returns 11ty's bundled HTML base, Render, InputPath-to-URL or I18n plugin by its import path, and throws 11ty's error for any other name. Plugins that call it, such as `@11ty/eleventy-plugin-rss`, no longer stop the site at `config-todo`, and the returned plugin is run natively like the one 11ty exports. If `@11ty/eleventy` isn't installed, the HTML base plugin still resolves to Brrrty's own (#333).
+
 ## 0.2.16 - 2026-12-05
 
 - With `set_js_config("node")`, Brrrty now loads the 11ty config that 11ty itself reads: the file the build script names with `--config`, else the default names. Before, a `--config` file outside the default names was never loaded, so its filters and shortcodes were missing. `brrrty init` now ports such sites to JS mode too, instead of leaving TODOs. JS mode with no config file to load now refuses every page (`config-todo`) instead of warning and building without the config (#332).
