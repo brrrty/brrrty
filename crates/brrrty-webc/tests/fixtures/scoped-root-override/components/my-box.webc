@@ -1,0 +1,1 @@
+<div webc:root="override"><slot></slot></div><style webc:scoped>p { color: red }</style>
