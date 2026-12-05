@@ -730,10 +730,43 @@ function configRecorder() {
   // and `eleventy.after` after) are run by `runEvents`. Events 11ty only emits in watch and serve
   // mode never fire in a build. Any other event is recorded as unsupported, naming it.
   const handlers = new Map();
+  // 11ty 3.1.8 `Eleventy.init()` emits these once, in this order, after the config loaded.
+  const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
+  // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
+  // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
+  // Members Brrrty doesn't model are recorded as unsupported when read, never undefined.
+  const modelled = (name, own) =>
+    new Proxy(own, {
+      get(t, key, recv) {
+        if (typeof key === "symbol" || key === "then" || key in t) return Reflect.get(t, key, recv);
+        notedAt(`${name}.${key}`);
+        return () => {};
+      },
+    });
+  const runInitEvents = async () => {
+    const templateConfig = modelled("eleventy.config event argument", {
+      userConfig: proxy,
+      get inputDir() { return directories.input; },
+      getPathPrefix: () => proxy.pathPrefix,
+    });
+    // `getExtensionsFromKey(key)`: the file extensions of a template format key.
+    const extensionMap = modelled("eleventy.extensionmap event argument", {
+      getExtensionsFromKey: (key) => [String(key)],
+    });
+    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": directories };
+    for (const event of INIT_EVENTS) {
+      for (const fn of handlers.get(event) || []) await fn.call(proxy, args[event]);
+      handlers.delete(event);
+    }
+  };
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
-    if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
+    if (INIT_EVENTS.includes(event)) {
+      // Emitted once by `runInitEvents`, right after the config loads.
+      if (!handlers.has(event)) handlers.set(event, []);
+      handlers.get(event).push(fn);
+    } else if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
       // `serve` writes into a staging folder of its own and serves from it, not from the output
       // folder the handlers are told: refused by name until the two are one.
       if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
@@ -868,6 +901,7 @@ function configRecorder() {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
     },
+    runInitEvents,
     async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
         const { fn, options, native } = queue[i];
@@ -999,5 +1033,6 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
+  await rec.runInitEvents();
   return await rec.done(returned);
 }
