@@ -8,10 +8,8 @@
 //! guess at what css-tree would write.
 
 use sha2::{Digest, Sha256};
-
-/// `getDigest`: `w` and the first 8 characters of the lowercased base64url
-/// SHA-256 of the style text.
-
+/// `getDigest` over the style texts, hashed one after the other: `w` and the
+/// first 8 characters of the lowercased base64url SHA-256.
 /// The hash of several style texts, hashed one after the other.
 pub(crate) fn hash_of_all(texts: &[&str]) -> String {
     let mut hasher = Sha256::new();
