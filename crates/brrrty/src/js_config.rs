@@ -470,9 +470,14 @@ pub fn apply(
             }
         }
     }
+    let mut blocking: Vec<String> = Vec::new();
     // Every other returned key is skipped loudly.
     if let Some(Value::Object(o)) = js_returned {
-        for (k, _) in o.iter() {
+        for (k, v) in o.iter() {
+            // `pathPrefix` changes every URL 11ty writes, so a prefix refuses the pages.
+            if k == "pathPrefix" && !matches!(v, Value::String(s) if s.is_empty() || &**s == "/") {
+                blocking.push(format!("{}: the returned pathPrefix", shown.display()));
+            }
             if !matches!(
                 k.as_str(),
                 "dir" | "templateFormats" | "markdownTemplateEngine" | "htmlTemplateEngine"
@@ -525,7 +530,6 @@ pub fn apply(
     config.layouts = dir.layouts.clone();
     config.data_folder = dir.data.clone();
 
-    let mut blocking: Vec<String> = Vec::new();
     if let Some(Value::Array(un)) = get(v, "unsupported") {
         for u in un.iter() {
             let method = text(get(u, "method")).unwrap_or_default();
