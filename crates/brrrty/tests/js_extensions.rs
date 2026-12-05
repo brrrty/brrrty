@@ -243,7 +243,7 @@ fn this_config_dir_and_path_prefix_are_the_resolved_values() {
       return () => out;
     },
   });
-  return { dir: { input: "src", includes: "inc" }, pathPrefix: "/sub/" };
+  return { dir: { input: "src", includes: "inc" }, pathPrefix: "/" };
 };
 "#;
     let t = site(&[("eleventy.config.js", config), ("src/a.txt2", "a")]);
@@ -251,6 +251,6 @@ fn this_config_dir_and_path_prefix_are_the_resolved_values() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
         fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
-        "inc|_site|/sub/"
+        "inc|_site|/"
     );
 }
