@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5 - 2026-12-04
+
+- With `set_js_config("node")`, `addDateParsing(callback)` callbacks now run in Node when a page's date is read, as in 11ty 3.1.8's `Template.getMappedDate`. They run in order, with `this.page` (`inputPath`, `fileSlug`, `filePathStem`, `outputFileExtension`, `templateSyntax`; no `date` yet) and the page's `date` value, or `undefined` when there is none. A truthy return replaces the value, which is then read as a string, a `Date` or a luxon `DateTime`. Preprocessors and templates see the page with its final `date`. Before this, `addDateParsing` refused every page with `config-todo`. An async callback is awaited, where 11ty refuses the date (#328).
+
 ## 0.2.4 - 2026-12-04
 
 - With `set_js_config("node")`, `addNunjucksGlobal(name, value)` with a plain data value (string, number, array, object, `Date`) is now a Nunjucks global, as in 11ty 3.1.8: pages, includes, imported macros and Nunjucks permalinks can read it, page data and `{% set %}` hide it, and the last call for a name wins. Liquid and other engines don't see it. Before this, any `addNunjucksGlobal` refused every page with `config-todo`. A function value (or an object holding one) is still refused by name (#328).
