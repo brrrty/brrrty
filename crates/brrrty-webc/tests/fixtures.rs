@@ -100,7 +100,7 @@ fn unsupported_constructs_name_themselves() {
         ("<p webc:for=\"x of y\"></p>", "`webc:for`"),
         ("<script webc:setup>let a = 1</script>", "`webc:setup`"),
         ("<template webc:type=\"md\">x</template>", "`webc:type`"),
-        ("<style webc:scoped>p{}</style>", "`webc:scoped`"),
+        ("<link rel=\"stylesheet\" href=\"a.css\" webc:scoped>", "`webc:scoped`"),
     ];
     for (source, construct) in cases {
         match render_str(source) {
