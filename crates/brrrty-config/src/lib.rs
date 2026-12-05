@@ -265,6 +265,7 @@ impl SiteConfig {
             layouts: self.dir.layouts.clone(),
             data_folder: self.dir.data.clone(),
             layout_aliases: self.layout_aliases.clone(),
+            nunjucks_globals: Vec::new(),
             front_matter_excerpt: self.front_matter_excerpt.clone(),
             template_engines: self.template_engines,
             template_formats: self.template_formats.clone(),

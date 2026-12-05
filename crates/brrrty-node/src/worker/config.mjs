@@ -449,6 +449,12 @@ function configRecorder() {
     if (typeof fn !== "function") throw new Error('amendLibrary("md", fn): fn must be a function');
     markdownAmendments.push(fn);
   };
+  // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. Plain
+  // data is applied; a function is not run by Brrrty yet, so it is recorded as unsupported.
+  methods.addNunjucksGlobal = (name, value) => {
+    if (typeof value === "function" || holdsFunction(value)) return notedAt("addNunjucksGlobal (a function value)");
+    (values.nunjucksGlobals ||= []).push({ name: String(name), value });
+  };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
     values.globalData[name] = data;

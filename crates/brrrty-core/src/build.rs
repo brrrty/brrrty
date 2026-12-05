@@ -3008,6 +3008,9 @@ fn build_once(
         b.register(&mut nunjucks);
     }
     crate::filters::register_nunjucks_shortcodes(&mut nunjucks, &opts.config.js_shortcodes);
+    for (name, value) in &opts.config.nunjucks_globals {
+        nunjucks.add_global(name, value.clone());
+    }
     let includes_rel = opts.config.includes_dir();
     let includes = input.join(includes_rel);
     let includes = includes.canonicalize().unwrap_or(includes);
