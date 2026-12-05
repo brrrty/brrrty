@@ -323,6 +323,8 @@ struct Shared<'a> {
     custom_extensions: &'a [crate::options::CustomExtension],
     /// `addPreprocessor` from the JS config.
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
+    /// `addDateParsing` from the JS config.
+    date_parsing: Option<&'a crate::options::JsDateParsing>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -1110,6 +1112,32 @@ fn load_page(shared: &Shared<'_>, rel: &Path) -> Result<Loaded, Problem> {
     }
 }
 
+/// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
+/// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
+/// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
+fn add_page_keys(
+    data: &Data,
+    input_name: &str,
+    rel: &Path,
+    syntax: &str,
+    date: Option<chrono::DateTime<chrono::Utc>>,
+) -> IndexMap<String, Value> {
+    let mut page = match data.get("page") {
+        Some(Value::Object(own)) => js_object(own),
+        _ => IndexMap::new(),
+    };
+    let string = |s: String| Value::String(s.into());
+    page.insert("inputPath".into(), string(input_name.to_string()));
+    page.insert("fileSlug".into(), string(file_slug(rel)));
+    page.insert("filePathStem".into(), string(file_path_stem(rel)));
+    page.insert("outputFileExtension".into(), string("html".into()));
+    page.insert("templateSyntax".into(), string(syntax.to_string()));
+    if let Some(date) = date {
+        page.insert("date".into(), Value::Date(date.fixed_offset()));
+    }
+    page
+}
+
 fn load_page_inner(
     shared: &Shared<'_>,
     rel: &Path,
@@ -1299,29 +1327,6 @@ fn load_page_inner(
         }
         None => (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH),
     };
-    // A page Brrrty can't date is refused on its own: it keeps its place in
-    // the order, and only the collections it is in are refused.
-    let (date, date_problem) = match resolve_date(&data, &shown, created, changed) {
-        Ok(d) => (d, None),
-        Err(p) => {
-            let p = p.with_path(&shown);
-            let p = if front.get("date").is_some_and(Value::js_truthy) {
-                at(p, key_line(&text, "date"))
-            } else if let Some(from) = data
-                .get("date")
-                .filter(|v| v.js_truthy())
-                .and_then(|_| source("date"))
-            {
-                Problem {
-                    message: format!("{} (`date` from {from})", p.message),
-                    ..p
-                }
-            } else {
-                p
-            };
-            (chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, Some(p))
-        }
-    };
     let ext = rel
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -1346,6 +1351,58 @@ fn load_page_inner(
         }
         Some(t) => (Engines::Js(t.id), "11ty.js".to_string()),
         None => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
+    };
+    // A page Brrrty can't date is refused on its own: it keeps its place in
+    // the order, and only the collections it is in are refused.
+    // 11ty's `addDateParsing` callbacks see the date first (`this.page` is what the page has by now),
+    // and what they return is the date value it reads.
+    let mut dated = std::borrow::Cow::Borrowed(&data);
+    if let Some(parsing) = shared.date_parsing {
+        let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
+        let page = Value::Object(Arc::new(add_page_keys(
+            &data,
+            &input_name,
+            rel,
+            &syntax,
+            None,
+        )));
+        let given = data.get("date");
+        match (parsing.run)(&input_name, given, &page) {
+            Ok(Some(value)) => {
+                dated.to_mut().insert("date".into(), value);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Err(Problem::error(
+                    codes::JS_DATA_FUNCTION,
+                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                        .unwrap_or(&why)
+                        .to_string(),
+                )
+                .with_path(&shown));
+            }
+        }
+    }
+    let (date, date_problem) = match resolve_date(&dated, &shown, created, changed) {
+        Ok(d) => (d, None),
+        Err(p) => {
+            let p = p.with_path(&shown);
+            let p = if front.get("date").is_some_and(Value::js_truthy) {
+                at(p, key_line(&text, "date"))
+            } else if let Some(from) = data
+                .get("date")
+                .filter(|v| v.js_truthy())
+                .and_then(|_| source("date"))
+            {
+                Problem {
+                    message: format!("{} (`date` from {from})", p.message),
+                    ..p
+                }
+            } else {
+                p
+            };
+            (chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, Some(p))
+        }
     };
     if let Some(log) = shared.survey {
         log.lang(
@@ -1407,20 +1464,10 @@ fn load_page_inner(
             // 11ty's `addPage` has filled in these `page` keys by now (not `url` or
             // `outputPath`), so the preprocessors read them.
             let own_page = data.get("page").cloned();
-            let mut given_page = match &own_page {
-                Some(Value::Object(own)) => js_object(own),
-                _ => IndexMap::new(),
-            };
-            let text_of = |s: String| Value::String(s.into());
-            given_page.insert("inputPath".into(), text_of(input_name.clone()));
-            given_page.insert("fileSlug".into(), text_of(file_slug(rel)));
-            given_page.insert("filePathStem".into(), text_of(file_path_stem(rel)));
-            given_page.insert("outputFileExtension".into(), text_of("html".into()));
-            given_page.insert("templateSyntax".into(), text_of(syntax.clone()));
             // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
             let ms = date.timestamp_millis();
             let date_ms = chrono::DateTime::from_timestamp_millis(ms).unwrap_or(date);
-            given_page.insert("date".into(), Value::Date(date_ms.fixed_offset()));
+            let given_page = add_page_keys(&data, &input_name, rel, &syntax, Some(date_ms));
             let given_page = Value::Object(Arc::new(given_page));
             let mut given = data.clone();
             given.insert("page".into(), given_page.clone());
@@ -1479,18 +1526,8 @@ fn load_page_inner(
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
-    let mut page = match data.get("page") {
-        Some(Value::Object(own)) => js_object(own),
-        _ => IndexMap::new(),
-    };
     let string = |s: String| Value::String(s.into());
-    let input_path = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
-    page.insert("inputPath".into(), string(input_path));
-    page.insert("fileSlug".into(), string(file_slug(rel)));
-    page.insert("filePathStem".into(), string(file_path_stem(rel)));
-    page.insert("outputFileExtension".into(), string("html".into()));
-    page.insert("templateSyntax".into(), string(syntax));
-    page.insert("date".into(), Value::Date(date.fixed_offset()));
+    let mut page = add_page_keys(&data, &input_name, rel, &syntax, Some(date));
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
     page.insert(
@@ -3434,6 +3471,7 @@ fn build_once(
         warnings: Mutex::new(Vec::new()),
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
+        date_parsing: opts.config.js_date_parsing.as_ref(),
     };
 
     let loaded: Vec<Loaded> = loadable.par_iter().map(|rel| load(&shared, rel)).collect();

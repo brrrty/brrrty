@@ -287,6 +287,7 @@ impl SiteConfig {
             js_posthtml: None,
             js_markdown: None,
             js_preprocessors: None,
+            js_date_parsing: None,
             js_events: None,
             js_bundles: Vec::new(),
             js_started: None,

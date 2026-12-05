@@ -261,6 +261,8 @@ pub struct ConfigOptions {
     pub js_markdown: Option<JsMarkdown>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
+    /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
+    pub js_date_parsing: Option<JsDateParsing>,
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
     /// run in Node around the build.
     pub js_events: Option<JsEvents>,
@@ -638,6 +640,31 @@ impl std::fmt::Debug for JsConfigTransform {
         f.debug_struct("JsConfigTransform")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+/// The `addDateParsing` callbacks of the JS config.
+#[derive(Clone)]
+pub struct JsDateParsing {
+    /// `run(input_path, date, page)`: the date value 11ty reads after the callbacks, or `None` when
+    /// none of them returned anything (the page's own `date` stands).
+    pub run: DateParsingFn,
+}
+
+/// `(input path, date or undefined, page) -> Some(the date to read instead)`.
+pub type DateParsingFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            Option<&brrrty_js::Value>,
+            &brrrty_js::Value,
+        ) -> Result<Option<brrrty_js::Value>, String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsDateParsing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsDateParsing").finish_non_exhaustive()
     }
 }
 
