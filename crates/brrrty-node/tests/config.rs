@@ -554,9 +554,12 @@ fn resolve_plugin_returns_the_built_in_plugin() {
     let t = site(&[
         (
             "node_modules/@11ty/eleventy/package.json",
-            r#"{"name":"@11ty/eleventy","main":"index.js"}"#,
+            r#"{"name":"@11ty/eleventy","main":"src/Eleventy.js"}"#,
         ),
-        ("node_modules/@11ty/eleventy/index.js", "module.exports = {};"),
+        (
+            "node_modules/@11ty/eleventy/src/Eleventy.js",
+            "module.exports = {};",
+        ),
         (
             "node_modules/@11ty/eleventy/src/Plugins/HtmlBasePlugin.js",
             r#"module.exports = function eleventyHtmlBasePlugin(c, options = {}) {
@@ -587,5 +590,8 @@ module.exports.default = module.exports;"#,
         .map(|u| get(u, "method"))
         .collect();
     assert!(methods.is_empty(), "{methods:?}");
-    assert_eq!(list(get(get(&d.value, "values"), "nativePlugins")), [s("htmlbase")]);
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
 }
