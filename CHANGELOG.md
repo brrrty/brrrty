@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13 - 2026-12-05
+
+- `<style>`, `<script>` and `<link rel="stylesheet">` in WebC pages and components are now hoisted into buckets, as in `@11ty/webc` in bundler mode: `webc:bucket` (inherited by child components), `webc:keep`, `webc:nobundle`, external `src`/`href` files, ordering by the component graph, and a duplicate moving up to the parent bucket. In a build, a page that uses component CSS or JS is still refused, naming the construct, because Brrrty doesn't add it to the page's bundles yet. The page isn't written without its CSS. A bundled tag with no content is now removed, as in 11ty, where before it refused the page. `webc:scoped`, `webc:type` and `getCss`/`getJs` are still to come (#312).
+
 ## 0.2.12 - 2026-12-05
 
 - With `set_js_config("node")`, a JavaScript Nunjucks shortcode or filter can read `this.ctx`, and a filter can call `this.getVariables()`, as in 11ty 3.1.8. Both give the template's variables: the page's data plus what the template set at its top level, read-only. Before, these pages were refused. A function gets the variables only if its own source mentions `ctx` or `getVariables`. One that reads `this.ctx` some other way (through a helper) is refused by name. Writing to `this.ctx`, reading a variable Brrrty can't hand over (a macro, a function or a SafeString), and the rest of Nunjucks's `Context` (`env`, `lookup`, `setVariable`, ...) are also refused by name. Async Nunjucks filters still refuse `this.ctx` (#367) (#329).
