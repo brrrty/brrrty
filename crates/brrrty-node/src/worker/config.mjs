@@ -734,13 +734,13 @@ function configRecorder() {
   const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
   // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
   // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
-  // Members Brrrty doesn't model are recorded as unsupported when read, never undefined.
+  // Handlers keep these objects and read them later, while pages render. A member Brrrty
+  // doesn't model throws an Error naming it, whenever it is read, never a silent `undefined`.
   const modelled = (name, own) =>
     new Proxy(own, {
       get(t, key, recv) {
         if (typeof key === "symbol" || key === "then" || key in t) return Reflect.get(t, key, recv);
-        notedAt(`${name}.${key}`);
-        return () => {};
+        throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
       },
     });
   const runInitEvents = async () => {
@@ -749,11 +749,19 @@ function configRecorder() {
       get inputDir() { return directories.input; },
       getPathPrefix: () => proxy.pathPrefix,
     });
-    // `getExtensionsFromKey(key)`: the file extensions of a template format key.
+    // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
+    // key, from 11ty's table of built-ins plus the `addExtension` entries (a key with no
+    // extension gives `[]`). The `11ty.js` format has three; the others are their own key.
+    const builtIns = { md: ["md"], html: ["html"], njk: ["njk"], liquid: ["liquid"], "11ty.js": ["11ty.js", "11ty.cjs", "11ty.mjs"] };
     const extensionMap = modelled("eleventy.extensionmap event argument", {
-      getExtensionsFromKey: (key) => [String(key)],
+      getExtensionsFromKey: (key) => {
+        const k = String(key);
+        if (Object.hasOwn(builtIns, k)) return [...builtIns[k]];
+        const custom = [...customExtensions.values()].filter((e) => e.key === k).map((e) => String(e.extension));
+        return custom;
+      },
     });
-    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": directories };
+    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
     for (const event of INIT_EVENTS) {
       for (const fn of handlers.get(event) || []) await fn.call(proxy, args[event]);
       handlers.delete(event);
