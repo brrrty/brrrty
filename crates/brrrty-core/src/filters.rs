@@ -47,10 +47,7 @@ pub fn register_nunjucks_filters(
     html_base: bool,
     path_prefix: Option<&str>,
 ) {
-    engine.register_eleventy_filters();
-    if let Some(prefix) = path_prefix {
-        engine.register_filter("url", brrrty_js::url_filter_for(prefix));
-    }
+    engine.register_eleventy_filters_with(path_prefix);
     for f in js {
         if f.engine != FilterEngine::Liquid {
             engine.register_filter(&f.name, shared(&f.name, f.run.clone()));
