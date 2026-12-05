@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14 - 2026-12-05
+
+- `brrrty init` now ports `markdownTemplateEngine: "webc"` and `htmlTemplateEngine: "webc"` from the 11ty config instead of leaving a TODO, so those sites build with WebC running before Markdown and in HTML pages, as in 11ty (#314).
+
 ## 0.2.13 - 2026-12-05
 
 - `<style>`, `<script>` and `<link rel="stylesheet">` in WebC pages and components are now hoisted into buckets, as in `@11ty/webc` in bundler mode: `webc:bucket` (inherited by child components), `webc:keep`, `webc:nobundle`, external `src`/`href` files, ordering by the component graph, and a duplicate moving up to the parent bucket. In a build, a page that uses component CSS or JS is still refused, naming the construct, because Brrrty doesn't add it to the page's bundles yet. The page isn't written without its CSS. A bundled tag with no content is now removed, as in 11ty, where before it refused the page. `webc:scoped`, `webc:type` and `getCss`/`getJs` are still to come (#312).
