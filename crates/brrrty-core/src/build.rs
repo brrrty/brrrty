@@ -1113,6 +1113,16 @@ fn load_page(shared: &Shared<'_>, rel: &Path) -> Result<Loaded, Problem> {
     }
 }
 
+/// The `page.outputFileExtension` of the template at `rel`: its custom extension's
+/// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
+fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
+    shared
+        .custom_extensions
+        .iter()
+        .find(|c| rel_has_extension(rel, &c.name))
+        .map_or("html", |c| c.output.as_str())
+}
+
 /// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
 /// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
@@ -1121,6 +1131,7 @@ fn add_page_keys(
     input_name: &str,
     rel: &Path,
     syntax: &str,
+    output_ext: &str,
     date: Option<chrono::DateTime<chrono::Utc>>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
@@ -1131,7 +1142,7 @@ fn add_page_keys(
     page.insert("inputPath".into(), string(input_name.to_string()));
     page.insert("fileSlug".into(), string(file_slug(rel)));
     page.insert("filePathStem".into(), string(file_path_stem(rel)));
-    page.insert("outputFileExtension".into(), string("html".into()));
+    page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
     if let Some(date) = date {
         page.insert("date".into(), Value::Date(date.fixed_offset()));
@@ -1365,6 +1376,7 @@ fn load_page_inner(
             &input_name,
             rel,
             &syntax,
+            page_output_ext(shared, rel),
             None,
         )));
         let given = data.get("date");
@@ -1468,7 +1480,14 @@ fn load_page_inner(
             // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
             let ms = date.timestamp_millis();
             let date_ms = chrono::DateTime::from_timestamp_millis(ms).unwrap_or(date);
-            let given_page = add_page_keys(&data, &input_name, rel, &syntax, Some(date_ms));
+            let given_page = add_page_keys(
+                &data,
+                &input_name,
+                rel,
+                &syntax,
+                page_output_ext(shared, rel),
+                Some(date_ms),
+            );
             let given_page = Value::Object(Arc::new(given_page));
             let mut given = data.clone();
             given.insert("page".into(), given_page.clone());
@@ -1528,7 +1547,14 @@ fn load_page_inner(
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
     let string = |s: String| Value::String(s.into());
-    let mut page = add_page_keys(&data, &input_name, rel, &syntax, Some(date));
+    let mut page = add_page_keys(
+        &data,
+        &input_name,
+        rel,
+        &syntax,
+        page_output_ext(shared, rel),
+        Some(date),
+    );
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
     page.insert(
@@ -1575,12 +1601,7 @@ fn load_page_inner(
             .flatten(),
         subdir: None,
         traps: &traps,
-        output_ext: shared
-            .custom_extensions
-            .iter()
-            .find(|c| rel_has_extension(rel, &c.name))
-            .map(|c| c.output.as_str())
-            .filter(|o| *o != "html"),
+        output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
