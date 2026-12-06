@@ -32,7 +32,21 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 /// pinned. The Node worker that runs config JS inherits `NODE_OPTIONS`, so
 /// the preloaded shim freezes its clock the way 11ty's is.
 pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new(brrrty);
+    brrrty_build_in(brrrty, root, false)
+}
+
+/// `brrrty_build`, and with `offline` inside a network namespace with no
+/// network (`unshare -rn`), where 11ty's reference builds run. A site's own
+/// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
+/// then fails as it does for 11ty, rather than succeeding and differing.
+pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+    let mut c = if offline {
+        let mut c = std::process::Command::new("unshare");
+        c.arg("-rn").arg(brrrty);
+        c
+    } else {
+        std::process::Command::new(brrrty)
+    };
     pin_env(&mut c)
         .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
         .env("NODE_OPTIONS", node_options(root));
