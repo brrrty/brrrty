@@ -279,3 +279,67 @@ fn page_output_file_extension_follows_the_extensions_output_file_extension() {
     assert!(list.contains("/main.css css\n"), "{list}");
     assert!(list.contains("/list/ html\n"), "{list}");
 }
+
+const GETDATA_CONFIG: &str = r#"const parse = (s) => Object.fromEntries(s.trim().split("\n").map((l) => l.split(": ")));
+module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("yaml");
+  eleventyConfig.addExtension("yaml", {
+    key: "yaml",
+    compile: async (inputContent) => { const d = parse(inputContent); return async () => d.bio || ""; },
+    getData: async (inputPath) => parse(await require("fs/promises").readFile(inputPath, "utf-8")),
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+
+#[test]
+fn a_getdata_function_gives_the_file_its_data_before_the_permalink() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", GETDATA_CONFIG),
+        (
+            "src/a.yaml",
+            "github: some-user\nbio: hello\npermalink: people/some-user/index.html\n",
+        ),
+        (
+            "src/b.yaml",
+            "github: other-one\nbio: bye\npermalink: people/other-one/index.html\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("people/some-user/index.html")).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("people/other-one/index.html")).unwrap(),
+        "bye"
+    );
+}
+
+#[test]
+fn getdata_true_reads_the_data_of_the_instance_the_entry_makes() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    getData: true,
+    getInstanceFromInputPath: async (inputPath) => ({ data: async () => ({ title: "from " + require("path").basename(inputPath), permalink: "out/x.html" }) }),
+    compile: () => (data) => `<${data.title}>`,
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/p.txt2", "ignored")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out/x.html")).unwrap(),
+        "<from p.txt2>"
+    );
+}
