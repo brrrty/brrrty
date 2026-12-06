@@ -63,6 +63,47 @@ impl Drop for TempFolder {
     }
 }
 
+/// Removes, when dropped, what a run added to a folder: the folder itself if it was not there
+/// before, else the entries that were not.
+pub struct NewFilesGuard {
+    dir: PathBuf,
+    before: Option<std::collections::HashSet<std::ffi::OsString>>,
+}
+
+impl NewFilesGuard {
+    pub fn new(dir: PathBuf) -> NewFilesGuard {
+        let before = std::fs::read_dir(&dir)
+            .ok()
+            .map(|r| r.filter_map(|e| e.ok().map(|e| e.file_name())).collect());
+        NewFilesGuard { dir, before }
+    }
+}
+
+impl Drop for NewFilesGuard {
+    fn drop(&mut self) {
+        match &self.before {
+            None => {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+            Some(before) => {
+                let Ok(entries) = std::fs::read_dir(&self.dir) else {
+                    return;
+                };
+                for e in entries.flatten() {
+                    if !before.contains(&e.file_name()) {
+                        let p = e.path();
+                        let _ = if p.is_dir() {
+                            std::fs::remove_dir_all(&p)
+                        } else {
+                            std::fs::remove_file(&p)
+                        };
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn kill_group(pid: u32) {
     if let Ok(pid) = i32::try_from(pid) {

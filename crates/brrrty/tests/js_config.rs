@@ -4623,3 +4623,80 @@ fn an_async_nunjucks_filter_reading_this_env_reports_its_own_refusal() {
     assert!(!s.contains("js-data-impure"), "{s}");
     assert!(!s.contains("brrrty-worker"), "{s}");
 }
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+
+/// Every file under `dir` outside `node_modules`, relative to it, sorted.
+fn files_outside_node_modules(dir: &Path, rel: &Path, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if name == "node_modules" {
+            continue;
+        }
+        let r = rel.join(&name);
+        if e.file_type().unwrap().is_dir() {
+            files_outside_node_modules(&e.path(), &r, out);
+        } else {
+            out.push(r.display().to_string());
+        }
+    }
+    out.sort();
+}
+
+/// `brrrty doctor` writes nothing: a site with `eleventyImageTransformPlugin` and a remote
+/// `<img>` leaves no `.cache` (eleventy-fetch) and no image files in the output folder.
+#[test]
+fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    if !has_node() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img");
+    let png = fs::read(fixture.join("expected/img/sFuQdgu1q2-32.png")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let png = png.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&png);
+            });
+        }
+    });
+    let t = tempfile::tempdir().unwrap();
+    copy_tree(&fixture.join("site"), t.path());
+    fs::write(
+        t.path().join("src/remote.njk"),
+        format!("<img src=\"http://127.0.0.1:{port}/a.png\" alt=\"\">\n"),
+    )
+    .unwrap();
+    let mut before = Vec::new();
+    files_outside_node_modules(t.path(), Path::new(""), &mut before);
+    let o = run(t.path(), "doctor", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let mut after = Vec::new();
+    files_outside_node_modules(t.path(), Path::new(""), &mut after);
+    assert_eq!(before, after, "doctor wrote files:\n{s}");
+}
