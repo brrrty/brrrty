@@ -1005,7 +1005,12 @@ impl Caller for JsCalls {
         match r {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
-                None => Ok(d.value),
+                None => {
+                    if d.safe {
+                        brrrty_js::functions::mark_safe_result();
+                    }
+                    Ok(d.value)
+                }
             },
             JsResult::Thrown(e) => {
                 let place = match (&e.file, e.line) {

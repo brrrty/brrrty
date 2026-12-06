@@ -20,7 +20,17 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         value: Value::Undefined,
         functions: Vec::new(),
         refused: Vec::new(),
+        safe: false,
     };
+    // A Nunjucks filter's SafeString result: its text, marked safe.
+    if let Json::Object(o) = json
+        && o.len() == 1
+        && let Some(Json::String(s)) = o.get("$s")
+    {
+        d.value = Value::String(s.as_str().into());
+        d.safe = true;
+        return Ok(d);
+    }
     let mut path = Vec::new();
     d.value = value(json, &mut path, &mut d, false, refs)?;
     Ok(d)

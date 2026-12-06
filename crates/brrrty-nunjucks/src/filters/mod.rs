@@ -247,6 +247,11 @@ fn run_user(
         }
         return Ok(Val::safe(out.to_js_string_in(ops.tz)));
     }
+    if env.did_return_safe()
+        && let Value::String(s) = &out
+    {
+        return Ok(Val::safe(s.to_string()));
+    }
     if env.did_return_input() && env.input_safe {
         // `return input`: the `SafeString` itself.
         return Ok(args[0].clone());

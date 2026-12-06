@@ -2287,6 +2287,7 @@ impl JsRuntime for Worker {
                         .iter()
                         .filter_map(|(at, w)| under(at).map(|a| (a, w.clone())))
                         .collect(),
+                    safe: false,
                 },
             ));
         }

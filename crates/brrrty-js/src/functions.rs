@@ -80,6 +80,21 @@ pub trait Caller: Send + Sync {
 }
 
 thread_local! {
+    static SAFE_RESULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The call that just returned gave the text of a Nunjucks `SafeString`: its caller says so
+/// to the filter's engine (see [`take_safe_result`]).
+pub fn mark_safe_result() {
+    SAFE_RESULT.with(|s| s.set(true));
+}
+
+/// Whether the last call returned a `SafeString`'s text; clears the mark.
+pub fn take_safe_result() -> bool {
+    SAFE_RESULT.with(|s| s.take())
+}
+
+thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
     static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
 }

@@ -44,9 +44,20 @@ pub struct FilterCtx {
     pub eleventy: Option<Value>,
     /// A Nunjucks template's variables (`this.ctx`); Liquid has none.
     pub vars: Option<brrrty_js::VarsSource>,
+    returned_safe: std::cell::Cell<bool>,
 }
 
 impl FilterCtx {
+    /// A filter calls this when what it returns is the text of a Nunjucks `SafeString`.
+    pub fn returns_safe(&self) {
+        self.returned_safe.set(true);
+    }
+
+    /// Whether the filter called [`FilterCtx::returns_safe`].
+    pub fn did_return_safe(&self) -> bool {
+        self.returned_safe.get()
+    }
+
     /// The context a filter sees when Liquid's time zone is `timezone`,
     /// for calling a filter outside a render.
     pub fn new(timezone: Tz) -> Self {
@@ -55,6 +66,7 @@ impl FilterCtx {
             page: None,
             eleventy: None,
             vars: None,
+            returned_safe: std::cell::Cell::new(false),
         }
     }
 }
