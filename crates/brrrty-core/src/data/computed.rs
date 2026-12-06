@@ -229,15 +229,7 @@ impl Plan {
         );
 
         let names: Vec<String> = leaves.iter().map(|l| l.path.join(".")).collect();
-        // The page's data with every entry's value replaced by a marker naming it.
-        let mut marked = data.clone();
-        marked.shift_remove("eleventyComputed");
-        for (leaf, name) in leaves.iter().zip(&names) {
-            if leaf.page.is_none() {
-                let marker = Value::String(format!("{MARK_OPEN}{name}{MARK_CLOSE}").into());
-                let _ = set_path(&mut marked, &leaf.path, marker);
-            }
-        }
+        let marked = extension.as_ref().map(|_| marker_data(&leaves, &names));
         let mut reads = Vec::with_capacity(leaves.len());
         for (leaf, name) in leaves.iter().zip(&names) {
             if leaf.page.is_some() {
@@ -250,6 +242,16 @@ impl Plan {
                     continue;
                 }
                 Value::String(s) => vec![s.as_ref()],
+                Value::Array(_) if extension.is_some() => {
+                    // 11ty runs a list as one unit and finds no reads in it, then compiles the
+                    // marker output; Brrrty doesn't copy that.
+                    return Err(unsupported(
+                        format!(
+                            "`eleventyComputed` key `{name}` is a list on a page of a custom extension, which isn't supported yet"
+                        ),
+                        format!("Compute `{name}` as a string or a function."),
+                    ));
+                }
                 Value::Array(items) => items
                     .iter()
                     .filter_map(|v| match v {
@@ -261,11 +263,11 @@ impl Plan {
             };
             let mut symbols = Vec::new();
             for s in strings {
-                match &extension {
-                    Some((ext, file)) => {
-                        symbols.extend(marker_reads(ext, file, s, &marked, &names, shown))
+                match (&extension, &marked) {
+                    (Some((ext, file)), Some(marked)) => {
+                        symbols.extend(marker_reads(ext, file, s, marked, &names, shown))
                     }
-                    None => symbols.extend(symbols_of(engine, s, name)?),
+                    _ => symbols.extend(symbols_of(engine, s, name)?),
                 }
             }
             check_collections(name, &symbols)?;
@@ -787,6 +789,18 @@ fn reorder_along(root: &mut Data, path: &[String]) {
 
 const MARK_OPEN: &str = "(((11ty(((";
 const MARK_CLOSE: &str = ")))11ty)))";
+
+/// The data 11ty runs a computed string on to find what it reads: nothing of the page's own
+/// data, only a marker naming each entry, `page.url` and `page.outputPath` included
+/// (`ComputedDataTemplateString.getProxyData`).
+fn marker_data(leaves: &[Leaf], names: &[String]) -> Data {
+    let mut marked = Data::new();
+    for (leaf, name) in leaves.iter().zip(names) {
+        let marker = Value::String(format!("{MARK_OPEN}{name}{MARK_CLOSE}").into());
+        let _ = set_path(&mut marked, &leaf.path, marker);
+    }
+    marked
+}
 
 /// The entries a custom extension's `compile` of `s` reads: it runs on `marked` data, and the
 /// markers in its output name them. A run that fails or gives no string finds none (11ty's
