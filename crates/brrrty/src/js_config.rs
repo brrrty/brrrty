@@ -317,6 +317,11 @@ pub fn apply(
             }
         }
     }
+    // The site's own markdown-it is highlighted only by the JS config's `addPlugin`: a
+    // highlighter that only the Rhai file set can't reach it.
+    if let Some(md) = config.js_markdown.as_mut() {
+        md.rhai_highlight_unused = config.syntax_highlight.is_some() && !js_highlight;
+    }
     // A package Brrrty's own version doesn't cover (an untested version, an option it doesn't
     // read, a second call) runs as JS: say so.
     if let Some(Value::Array(a)) = val("untestedPlugins") {
@@ -978,6 +983,7 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
+            rhai_highlight_unused: false,
         });
     }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
