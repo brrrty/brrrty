@@ -190,13 +190,14 @@ fn send(w: &mut Worker, text: &str, feed: Option<&str>) -> Result<Frame, Failure
 
 fn failed(f: RuntimeFailure) -> Failure {
     if f.message.contains("longer than the first run allows") {
-        Failure::Differs(
-            format!(
-                "the replay check ran the JavaScript data again, and {}: the data or a function behaves differently when it runs again, so Brrrty can't check the pages' calls",
+        // Slow is not impure: nothing here shows a reply would differ.
+        Failure::Runtime(RuntimeFailure {
+            message: format!(
+                "the replay check gave up waiting: {}. The data or a function may only be slow when it runs again (a busy machine, work the first run did once), not impure: Brrrty can't tell which, so it couldn't check the pages' calls",
                 f.message
             ),
-            None,
-        )
+            ..f
+        })
     } else {
         Failure::Runtime(f)
     }

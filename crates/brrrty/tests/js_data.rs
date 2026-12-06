@@ -1380,6 +1380,14 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         "{}",
         text(&o)
     );
+    // A request that is only slow is not shown as impure data.
+    assert!(!text(&o).contains("js-data-impure"), "{}", text(&o));
+    assert!(
+        !text(&o).contains("behaves differently when it runs again"),
+        "{}",
+        text(&o)
+    );
+    assert!(text(&o).contains("may only be slow"), "{}", text(&o));
 }
 
 #[test]
