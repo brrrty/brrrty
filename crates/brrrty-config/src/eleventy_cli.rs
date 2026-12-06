@@ -1343,7 +1343,14 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
                         continue;
                     };
                     let chain = format!("{name} → {file}");
-                    if u.api {
+                    if u.api && is_ci(name) && !legacy {
+                        // A CI helper that drives 11ty's API (say to read the input
+                        // folder) isn't what builds the site: a note, not a TODO.
+                        notes.push(format!(
+                            "{} runs {file}, which uses 11ty's JavaScript API; Brrrty treats it as a CI helper, so check it doesn't write pages the site builds with other options",
+                            place(name)
+                        ));
+                    } else if u.api {
                         local_js.push((
                             name.clone(),
                             chain,
