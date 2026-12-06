@@ -1,0 +1,5 @@
+# Built by 11ty 3.1.8 (fixtures-refresh): the `eleventy.config`, `eleventy.extensionmap` and
+# `eleventy.directories` handlers run once at init with 11ty's arguments; an `eleventy.before`
+# handler writes what they received to `init-events.txt`.
+node = true
+input = "src"

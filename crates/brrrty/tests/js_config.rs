@@ -4334,3 +4334,52 @@ fn node_mode_without_a_config_file_refuses_pages() {
     assert!(out.contains("config-todo"), "{out}");
     assert!(!t.path().join("_site/index.html").exists(), "{out}");
 }
+
+/// The objects the `eleventy.config`, `eleventy.extensionmap` and `eleventy.directories`
+/// handlers receive are kept and read while pages render: a member Brrrty doesn't model
+/// refuses the page by name, never a silent `undefined` (brrrty#337).
+#[test]
+fn an_unmodelled_member_of_an_init_event_object_refuses_at_render_time() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  let cfg, map, dirs;
+  c.on("eleventy.config", (x) => { cfg = x; });
+  c.on("eleventy.extensionmap", (x) => { map = x; });
+  c.on("eleventy.directories", (x) => { dirs = x; });
+  c.addFilter("probe", (which) => String({ cfg, map, dirs }[which].neverModelled));
+  c.addFilter("keys", (k) => map.getExtensionsFromKey(k).join(","));
+  return { dir: { input: "src" } };
+};"#,
+        ),
+        (
+            "src/ok.njk",
+            "{{ 'x' | keys }}|{{ '11ty.js' | keys }}|[{{ 'nope' | keys }}]",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/ok/index.html")).unwrap(),
+        "|11ty.js,11ty.cjs,11ty.mjs|[]"
+    );
+    for which in ["cfg", "map", "dirs"] {
+        fs::write(
+            t.path().join("src/bad.njk"),
+            format!("{{{{ '{which}' | probe }}}}"),
+        )
+        .unwrap();
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{which}: {out}");
+        assert!(
+            out.contains("`neverModelled` is not supported by Brrrty yet"),
+            "{which}: {out}"
+        );
+    }
+}

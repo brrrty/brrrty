@@ -730,10 +730,53 @@ function configRecorder() {
   // and `eleventy.after` after) are run by `runEvents`. Events 11ty only emits in watch and serve
   // mode never fire in a build. Any other event is recorded as unsupported, naming it.
   const handlers = new Map();
+  // 11ty 3.1.8 `Eleventy.init()` emits these once, in this order, after the config loaded.
+  const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
+  // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
+  // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
+  // Handlers keep these objects and read them later, while pages render. A member Brrrty
+  // doesn't model throws an Error naming it, whenever it is read, never a silent `undefined`.
+  // `then` (await) and `toJSON` (JSON.stringify) are protocol probes, not reads of a member:
+  // absent in 11ty too, so they stay `undefined`.
+  const modelled = (name, own) =>
+    new Proxy(own, {
+      get(t, key, recv) {
+        if (typeof key === "symbol" || key === "then" || key === "toJSON" || key in t) return Reflect.get(t, key, recv);
+        throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
+      },
+    });
+  const runInitEvents = async () => {
+    const templateConfig = modelled("eleventy.config event argument", {
+      userConfig: proxy,
+      get inputDir() { return directories.input; },
+      getPathPrefix: () => proxy.pathPrefix,
+    });
+    // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
+    // key, from 11ty's table of built-ins plus the `addExtension` entries (a key with no
+    // extension gives `[]`). The `11ty.js` format has three; the others are their own key.
+    const builtIns = { md: ["md"], html: ["html"], njk: ["njk"], liquid: ["liquid"], "11ty.js": ["11ty.js", "11ty.cjs", "11ty.mjs"] };
+    const extensionMap = modelled("eleventy.extensionmap event argument", {
+      getExtensionsFromKey: (key) => {
+        const k = String(key);
+        if (Object.hasOwn(builtIns, k)) return [...builtIns[k]];
+        const custom = [...customExtensions.values()].filter((e) => e.key === k).map((e) => String(e.extension));
+        return custom;
+      },
+    });
+    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
+    for (const event of INIT_EVENTS) {
+      for (const fn of handlers.get(event) || []) await fn.call(proxy, args[event]);
+      handlers.delete(event);
+    }
+  };
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
-    if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
+    if (INIT_EVENTS.includes(event)) {
+      // Emitted once by `runInitEvents`, right after the config loads.
+      if (!handlers.has(event)) handlers.set(event, []);
+      handlers.get(event).push(fn);
+    } else if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
       // `serve` writes into a staging folder of its own and serves from it, not from the output
       // folder the handlers are told: refused by name until the two are one.
       if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
@@ -868,6 +911,7 @@ function configRecorder() {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
     },
+    runInitEvents,
     async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
         const { fn, options, native } = queue[i];
@@ -999,5 +1043,6 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
+  await rec.runInitEvents();
   return await rec.done(returned);
 }
