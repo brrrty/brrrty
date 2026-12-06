@@ -43,7 +43,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
     } else {
         brrrty_node::RunMode::Build
     };
-    let order_check = flags.order_check.or(config.order_check).unwrap_or(true);
+    let order_check = flags.order_check.or(config.order_check).unwrap_or(false);
     let cli_dirs = (
         flags
             .input
@@ -108,7 +108,7 @@ fn js_options(
     order_check: Option<bool>,
     cli_dirs: (Option<String>, Option<String>),
 ) -> JsOptions {
-    let order_check = order_check.or(config.order_check).unwrap_or(true);
+    let order_check = order_check.or(config.order_check).unwrap_or(false);
     let (mode, source) = match (flag, config.js_data) {
         (Some(m), _) => (m, JsDataSource::Flag),
         (None, Some((m, line))) => (
