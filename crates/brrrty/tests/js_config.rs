@@ -744,6 +744,31 @@ fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
     );
 }
 
+/// An async Nunjucks filter reads `this.ctx` like a sync one (brrrty#367).
+#[test]
+fn an_async_nunjucks_filter_gets_this_ctx() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addNunjucksAsyncFilter("af", function (s, cb) { cb(null, s + "@" + this.ctx.page.url); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ \"b\" | af }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "b@/"
+    );
+}
+
 /// A function that reads `this.ctx` runs once per call, as in 11ty: work it does before the
 /// read (a counter) isn't repeated.
 #[test]
