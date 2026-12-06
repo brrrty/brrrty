@@ -498,14 +498,11 @@ impl Pipeline<'_> {
                 // A line in the page is only known when the template
                 // language changed nothing.
                 let line = (source == job.body).then_some(job.body_line);
-                self.render_markdown(&source, job.shown, line, job.data.get("page"))?
+                self.render_markdown(&source, job.shown, line, Some(job.data))?
             }
-            Engines::Markdown { pre: None } => self.render_markdown(
-                job.body,
-                job.shown,
-                Some(job.body_line),
-                job.data.get("page"),
-            )?,
+            Engines::Markdown { pre: None } => {
+                self.render_markdown(job.body, job.shown, Some(job.body_line), Some(job.data))?
+            }
         };
         Ok(Output {
             html,
@@ -564,7 +561,7 @@ impl Pipeline<'_> {
                         Some(t) => self.render(t, &layout_data, &mut undefined, job, mode)?.0,
                         None => layout.body.clone(),
                     };
-                    text(self.render_markdown(&out, &layout.shown, None, job.data.get("page"))?)
+                    text(self.render_markdown(&out, &layout.shown, None, Some(job.data))?)
                 }
                 Kind::Raw => text(layout.body.clone()),
                 Kind::Js(id) => js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?,
@@ -595,7 +592,7 @@ impl Pipeline<'_> {
         source: &str,
         file: &Path,
         line: Option<usize>,
-        page: Option<&Value>,
+        data: Option<&IndexMap<String, Value>>,
     ) -> Result<String, Problem> {
         if let Some(js) = self.js_markdown {
             // The syntax highlighting plugin's highlighter runs inside the site's library, in
@@ -617,7 +614,10 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
-            return (js.run)(source, page).map_err(|why| {
+            let keys: Vec<&str> = data
+                .map(|d| d.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            return (js.run)(source, data.and_then(|d| d.get("page")), &keys).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
                     .unwrap_or(&why)

@@ -270,20 +270,22 @@ function markdownRunner(library, amendments, findHighlighter) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, page) => {
+  return (source, page, dataKeys) => {
     lib ||= make();
-    // 11ty gives the library the page's whole data; Brrrty passes only `page`. Any other key the
-    // library reads would be undefined here (a silent mismatch), so the page is refused instead.
-    // markdown-it and its common plugins keep their own state in `env` (and read it before they set it).
-    const own = new Set(["then", "toJSON", "references", "abbreviations", "footnotes", "docId"]);
+    // 11ty gives the library the page's whole data; Brrrty passes only `page`. A read of a key the
+    // page's data has (`dataKeys`) other than `page` would be undefined here (a silent mismatch),
+    // so the page is refused instead. A key the data doesn't have is undefined in 11ty too (a
+    // plugin's own state like `env.markdownItAnchor`, or `env.references`), so it reads the same.
+    const have = new Set(dataKeys);
+    have.delete("page");
     const unread = new Set();
     const env = new Proxy({ page }, {
       get: (target, key, receiver) => {
-        if (typeof key === "string" && !(key in target) && !own.has(key)) unread.add(key);
+        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
         return Reflect.get(target, key, receiver);
       },
       has: (target, key) => {
-        if (typeof key === "string" && !(key in target) && !own.has(key)) unread.add(key);
+        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
         return key in target;
       },
     });
