@@ -573,6 +573,7 @@ impl Plan {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         value: &Value,
