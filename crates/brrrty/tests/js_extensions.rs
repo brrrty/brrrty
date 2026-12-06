@@ -354,7 +354,7 @@ fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
     let config = r#"module.exports = (c) => {
   c.addTemplateFormats("yml2");
   c.addExtension("yml2", {
-    compile: (s) => async (data) => (s === "x" ? "t=" + data.t : "BODY"),
+    compile: (s) => async (data) => (s === "x" ? "t=" + data.t : "/out/b.html"),
     getData: async () => ({ github: "Some-One" }),
   });
   return { dir: { input: "src", output: "_site" } };
@@ -369,8 +369,8 @@ fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(t.path().join("_site/BODY")).unwrap(),
-        "t=BODY"
+        fs::read_to_string(t.path().join("_site/out/b.html")).unwrap(),
+        "t=/out/b.html"
     );
     assert!(!t.path().join("_site/people").exists());
 }

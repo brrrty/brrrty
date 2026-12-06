@@ -1576,7 +1576,19 @@ fn load_page_inner(
             _ => string(body.to_string()),
         },
     );
-    let plan = computed_plan(&data, &shown, &text, data_engine)?;
+    let mut plan = computed_plan(&data, &shown, &text, data_engine)?;
+    if let Some(plan) = plan.as_mut()
+        && js.is_some()
+        && let Some(c) = shared
+            .custom_extensions
+            .iter()
+            .find(|c| rel_has_extension(rel, &c.name))
+    {
+        // 11ty renders a computed string with the page's own engine: the extension's `compile`.
+        let full = shared.input.join(rel);
+        let full = full.canonicalize().unwrap_or(full);
+        plan.render_with_extension(&c.name, full);
+    }
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
     // 11ty puts `collections` here, after the page's own data and before

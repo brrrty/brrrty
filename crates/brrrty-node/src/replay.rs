@@ -884,6 +884,7 @@ fn difference(r: &Record, got: &str) -> String {
         "call" => "{fn}, which a template calls,",
         "pageCall" | "pageVars" => "{fn}, a computed or permalink function,",
         "render" => "a JavaScript template's render",
+        "renderString" => "a custom extension's compile",
         _ => "a function from JavaScript data",
     };
     let place = match where_(&r.label) {
