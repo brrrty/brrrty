@@ -44,6 +44,7 @@ function withCallback(fn) {
       if (r && r.then) r.then(fn.length <= args.length ? resolve : () => {}, reject);
     });
   };
+  Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
   return Object.defineProperty(wrapped, "name", { value: fn.name });
 }
 
