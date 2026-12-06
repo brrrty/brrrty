@@ -428,3 +428,29 @@ fn getdata_as_a_list_of_keys_merges_those_keys_of_the_instance() {
         "12undefined"
     );
 }
+
+#[test]
+fn computed_strings_of_an_extension_page_run_in_the_order_its_compile_reads() {
+    if !has_node() {
+        return;
+    }
+    // 11ty finds what a computed string reads by running the extension's `compile` on marker data,
+    // so `a` waits for `b` even though neither string is a template.
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: (s) => async (d) => s === "A" ? "a<" + d.b + ">" : s === "B" ? "b!" : "body:" + d.a });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/u/u.json", r#"{"eleventyComputed":{"a":"A","b":"B"}}"#),
+        ("src/u/a.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:a<b!>"
+    );
+}
