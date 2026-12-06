@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.25 - 2026-12-06
+
+- 11ty's `setUseGitIgnore` is now supported. `brrrty init` ports `setUseGitIgnore(true)` or `setUseGitIgnore(false)` to `config.set_use_gitignore(...)`, and a config run with `set_js_config("node")` reads it as 11ty does (`!!value`). With `false`, files listed in `.gitignore` are built, and `.eleventyignore` is still read. Before, the call left a TODO and every page was refused (#416).
+
 ## 0.2.24 - 2026-12-06
 
 - With `set_js_config("node")`, a markdown-it plugin that keeps its own state in `env` (markdown-it-anchor 10 sets `env.markdownItAnchor`) now works. Before, those pages were refused ("reads env.markdownItAnchor, which Brrrty doesn't pass yet"). A library that reads a key from the page's data through `env` is still refused, because Brrrty passes only `page` there (#410).
