@@ -813,6 +813,37 @@ fn unreadable_scripts_and_the_javascript_api_are_marked() {
     }
 }
 
+/// A CI workflow step that runs a helper script using 11ty's JavaScript API is a note, not
+/// a TODO that blocks every page (brrrty#406).
+#[test]
+fn ci_workflow_api_script_is_a_note_not_a_blocker() {
+    let dir = site(&[
+        (
+            "package.json",
+            "{\"devDependencies\":{\"@11ty/eleventy\":\"^3.0.0\"}}",
+        ),
+        (
+            "eleventy.config.js",
+            "export default (c) => ({ dir: { input: \"src\" } });\n",
+        ),
+        ("src/a.md", "# Hi\n"),
+        (
+            "plugins/run.js",
+            "import Eleventy from '@11ty/eleventy';\nconst e = new Eleventy('src','_site');\nawait e.write();\n",
+        ),
+        (
+            ".github/workflows/w.yml",
+            "name: w\non: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node ./plugins/run.js\n",
+        ),
+    ]);
+    let init = run(dir.path(), &["init", "--yes"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+    let rhai = std::fs::read_to_string(dir.path().join("brrrty.config.rhai")).unwrap();
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
+    let text = stdout(&run(dir.path(), &["doctor"]));
+    assert!(!text.contains("0 of 1 page"), "{text}");
+}
+
 /// Re-review: flags changed in package.json after init, and `--config` dropped from the
 /// script, now warn (`config-stale`).
 #[test]
