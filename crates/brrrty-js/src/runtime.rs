@@ -209,6 +209,14 @@ pub enum Op<'a> {
         first: Option<&'a Value>,
         traps: &'a [(String, String)],
     },
+    /// [`JsRuntime::render_string`].
+    RenderString {
+        ext: &'a str,
+        file: &'a Path,
+        content: &'a str,
+        data: &'a Value,
+        traps: &'a [(String, String)],
+    },
 }
 
 /// An operation begun (see [`JsRuntime::begin`]).
@@ -401,6 +409,13 @@ pub trait JsRuntime: Send {
                 first,
                 traps,
             } => vec![self.render(template, data, first, traps, filters)],
+            Op::RenderString {
+                ext,
+                file,
+                content,
+                data,
+                traps,
+            } => vec![self.render_string(ext, file, content, data, traps, filters)],
         };
         Begun::Done(Finished::Results {
             results,
@@ -542,6 +557,19 @@ pub trait JsRuntime: Send {
         template: TemplateId,
         data: &Value,
         first: Option<&Value>,
+        traps: &[(String, String)],
+        filters: &mut FilterCall<'_>,
+    ) -> JsResult<Decoded>;
+    /// Render `content` with the `compile` of the custom extension `ext` (`addExtension`), as
+    /// 11ty does an `eleventyComputed` string of a page of that extension: `compile(content,
+    /// file)` makes the render function (once per extension, file and content), which `data`
+    /// goes to.
+    fn render_string(
+        &mut self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
         traps: &[(String, String)],
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;

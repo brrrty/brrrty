@@ -869,12 +869,42 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
-        let (mut results, _) = self.run(Op::Render {
-            template: t,
-            data,
-            first,
-            traps,
-        });
+        self.finish_render(
+            Op::Render {
+                template: t,
+                data,
+                first,
+                traps,
+            },
+            shown,
+        )
+    }
+
+    /// Render `content`, an `eleventyComputed` string of a page of the custom extension `ext`,
+    /// with that extension's `compile` (see [`JsRuntime::render_string`]).
+    pub fn render_string(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        self.finish_render(
+            Op::RenderString {
+                ext,
+                file,
+                content,
+                data,
+                traps,
+            },
+            shown,
+        )
+    }
+
+    fn finish_render(&self, op: Op<'_>, shown: &Path) -> Result<Value, Problem> {
+        let (mut results, _) = self.run(op);
         let r = results
             .pop()
             .unwrap_or_else(|| JsResult::Failed(gone("a JavaScript template gave no reply")));

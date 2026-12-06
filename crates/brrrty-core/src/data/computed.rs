@@ -69,6 +69,9 @@ pub(crate) struct Plan {
     computed_permalink: bool,
     /// The order, when no entry is a function.
     order: Option<Vec<usize>>,
+    /// The page is of a custom extension (`addExtension`), whose `compile` renders every string
+    /// (11ty's `Custom.needsCompilation` is always true): its name and the page's file.
+    extension: Option<(String, std::path::PathBuf)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -168,6 +171,11 @@ fn unsupported(message: String, help: String) -> Problem {
 }
 
 impl Plan {
+    /// Render the strings with the `compile` of the custom extension `ext`, for the page `file`.
+    pub fn render_with_extension(&mut self, ext: &str, file: std::path::PathBuf) {
+        self.extension = Some((ext.to_string(), file));
+    }
+
     /// Whether an entry sets `root` at the top level of the data.
     pub fn sets_root(&self, root: &str) -> bool {
         self.leaves
@@ -251,6 +259,7 @@ impl Plan {
             reads,
             computed_permalink,
             order: None,
+            extension: None,
         };
         if plan.reads.iter().all(Option::is_some) {
             let reads: Vec<Vec<String>> = plan.reads.iter().flatten().cloned().collect();
@@ -491,7 +500,15 @@ impl Plan {
                     }
                 }
             } else {
-                self.render(&step.value, &key, langs, shown, &data, undefined)?
+                self.render(
+                    &step.value,
+                    &key,
+                    langs,
+                    shown,
+                    &data,
+                    undefined,
+                    locator.traps,
+                )?
             };
             if matches!(step.value, Value::Array(_))
                 && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
@@ -556,6 +573,7 @@ impl Plan {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         value: &Value,
@@ -564,8 +582,21 @@ impl Plan {
         shown: &Path,
         data: &IndexMap<String, Value>,
         undefined: &mut BTreeSet<String>,
+        traps: &[(String, String)],
     ) -> Result<Value, Problem> {
         match value {
+            Value::String(s) if self.extension.is_some() => {
+                let (ext, file) = self.extension.as_ref().expect("checked");
+                let calls = super::js_calls().ok_or_else(|| {
+                    Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        "this page's computed values are rendered by its extension's `compile`, and JavaScript data isn't running",
+                    )
+                    .with_path(shown)
+                })?;
+                let scope = Value::Object(Arc::new(data.clone()));
+                calls.render_string(ext, file, s, &scope, traps, shown)
+            }
             Value::String(s) => {
                 // 11ty skips the engine when there is nothing to compile.
                 let name = format!("eleventyComputed.{key}");
@@ -595,7 +626,7 @@ impl Plan {
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    out.push(self.render(item, key, langs, shown, data, undefined)?);
+                    out.push(self.render(item, key, langs, shown, data, undefined, traps)?);
                 }
                 Ok(Value::Array(Arc::new(out)))
             }
@@ -604,7 +635,7 @@ impl Plan {
                 for (k, v) in Value::js_entries(o) {
                     out.insert(
                         k.clone(),
-                        self.render(v, key, langs, shown, data, undefined)?,
+                        self.render(v, key, langs, shown, data, undefined, traps)?,
                     );
                 }
                 Ok(Value::Object(Arc::new(out)))

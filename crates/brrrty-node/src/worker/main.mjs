@@ -2908,6 +2908,9 @@ async function runCustomInit(entry) {
   await customInits.get(entry);
 }
 
+// The instances `renderString` made, by extension, file and string.
+const customStrings = new Map();
+
 function customInstance(ext, inputPath, content) {
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
@@ -4089,6 +4092,19 @@ async function handle(req) {
       const first = req.first === undefined ? undefined : fromWire(req.first);
       return renderTemplate(t, data, first);
     }
+    case "renderString": {
+      // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
+      // extension, file and string.
+      const key = JSON.stringify([req.ext, req.path, req.content]);
+      let t = customStrings.get(key);
+      if (!t) {
+        t = { inst: customInstance(req.ext, req.path, req.content), layout: false, pageSet: false };
+        customStrings.set(key, t);
+      }
+      const data = fromWire(req.data);
+      for (const [k, why] of req.traps || []) trapKey(data, k, why);
+      return renderTemplate(t, data, undefined);
+    }
     case "resetDefs":
       // The replay check: a call changed a kept value, so Brrrty sends
       // every definition again.
@@ -4242,6 +4258,9 @@ async function handleRequest(line) {
       checkAfterCall(() =>
         typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
       );
+    }
+    if (calling && req.op === "renderString") {
+      checkAfterCall(() => "a custom extension's compile");
     }
     if (calling && req.op === "render") {
       checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
