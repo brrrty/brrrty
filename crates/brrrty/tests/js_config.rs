@@ -4466,3 +4466,25 @@ fn an_unmodelled_member_of_an_init_event_object_refuses_at_render_time() {
         );
     }
 }
+
+#[test]
+fn an_async_nunjucks_filter_reading_this_env_reports_its_own_refusal() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  c.addNunjucksAsyncFilter(\"af\", function (s, cb) { cb(null, s + String(this.env)); });\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/index.njk", "{{ 'b' | af }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(s.contains("this.env"), "{s}");
+    assert!(s.contains("eleventy.config.js"), "{s}");
+    assert!(!s.contains("js-data-impure"), "{s}");
+    assert!(!s.contains("brrrty-worker"), "{s}");
+}
