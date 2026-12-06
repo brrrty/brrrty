@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.21 - 2026-12-06
+
+- With `set_js_config("node")`, a JS config filter or shortcode in a Nunjucks template now gets a `SafeString` (from `safe`, `escape` or a macro) as Nunjucks's own `SafeString` object, as in 11ty. If the filter returns it, its text stays unescaped. Before, these pages were refused ("can't give a SafeString ... to the filter"). The refusal stays if the site's `nunjucks` can't be loaded, and for filters Brrrty runs in Rust or Rhai (#396).
+
 ## 0.2.20 - 2026-12-06
 
 - With `set_js_config("node")`, a JS config filter that returns a Nunjucks `SafeString` (`new (require("nunjucks").runtime.SafeString)(...)`) now works in Nunjucks templates. Its text is written unescaped, as in 11ty. Before, the page was refused ("returned an object that isn't a plain object"). The same return from a Liquid template is still refused (#397) (#380).
