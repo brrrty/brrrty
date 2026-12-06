@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.30 - 2026-12-06
+
+- `eleventy.version`, `eleventy.generator` and `process.env.ELEVENTY_VERSION` now report the 11ty version the site has installed, as 11ty does: the nearest `node_modules/@11ty/eleventy` in the project or a parent folder (hoisted workspace installs). `eleventy.version` and the generator drop prerelease and build tags (`3.0.0-alpha.6` shows as `3.0.0`), while `ELEVENTY_VERSION` keeps the version as written. Without an installed 11ty, Brrrty still reports 3.1.8. Before, every site got 3.1.8, so a page that prints `{{ eleventy.generator }}` differed from 11ty with no error (#431).
+
 ## 0.2.29 - 2026-12-06
 
 - With `set_js_config("node")`, `eleventyComputed` strings of a custom-extension page (`addExtension` with `compile`) now run in the order 11ty uses. 11ty finds what each string reads by running the extension's `compile` on marker data, and Brrrty now does the same. Before, the order came from reading the strings as Liquid or Nunjucks, so a string that read another computed key could run before that key was set and print `undefined`. A list value in `eleventyComputed` on such a page is now refused with an error that names the key (#427).
