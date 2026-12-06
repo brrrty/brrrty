@@ -252,6 +252,27 @@ fn input_outside_the_root_builds_without_crashing() {
     assert!(!root.join("_site/drafts").exists());
 }
 
+/// 11ty reads `.gitignore` by default: a file it lists is not built, with or
+/// without a Rhai config that doesn't call `set_use_gitignore`.
+#[test]
+fn gitignore_ignores_files_by_default() {
+    for config in [None, Some("#{ dir: #{ input: \"src\" } }")] {
+        let mut files = vec![
+            (".gitignore", "src/ignored.md\n"),
+            ("src/index.md", "hi\n"),
+            ("src/ignored.md", "there\n"),
+        ];
+        if let Some(c) = config {
+            files.push(("brrrty.config.rhai", c));
+        }
+        let dir = site(&files);
+        let out = run_in(dir.path(), &["build", "--input", "src"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert!(dir.path().join("_site/index.html").exists());
+        assert!(!dir.path().join("_site/ignored/index.html").exists());
+    }
+}
+
 /// Eleventy's `slug` and `slugify` stringify a `Date` as JavaScript does,
 /// in the local zone and with the zone's name, and `url` throws on one.
 /// node with `@11ty/eleventy/src/Filters/{Slug,Slugify,Url}.js` on

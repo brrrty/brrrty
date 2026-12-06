@@ -4122,6 +4122,92 @@ fn watch_ignores_is_a_set_so_add_does_not_throw() {
     assert!(t.path().join("_site/index.html").exists());
 }
 
+/// `setUseGitIgnore(false)` in a config that runs in Node: files a `.gitignore` lists build.
+#[test]
+fn use_git_ignore_false_builds_files_a_gitignore_lists() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.setUseGitIgnore(false);
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (".gitignore", "src/ignored.md\n"),
+            ("src/index.md", "hi"),
+            ("src/ignored.md", "there"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/index.html").exists());
+    assert!(t.path().join("_site/ignored/index.html").exists());
+}
+
+/// With no `setUseGitIgnore` call, a config that runs in Node still honors `.gitignore`.
+#[test]
+fn use_git_ignore_defaults_to_reading_gitignore() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addGlobalData("x", 1);
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (".gitignore", "src/ignored.md\n"),
+            ("src/index.md", "hi"),
+            ("src/ignored.md", "there"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/index.html").exists());
+    assert!(!t.path().join("_site/ignored/index.html").exists());
+}
+
+/// 11ty sets `useGitIgnore = !!enabled`: a falsy non-boolean turns it off,
+/// a truthy one leaves it on, and no argument turns it off.
+#[test]
+fn use_git_ignore_coerces_its_argument_like_11ty() {
+    if !has_node() {
+        return;
+    }
+    for (arg, ignored_builds) in [
+        ("0", true),
+        ("", true),
+        ("\"yes\"", false),
+        ("process.env.NOPE_X", true),
+    ] {
+        let config = format!(
+            "module.exports = function (eleventyConfig) {{\n  eleventyConfig.setUseGitIgnore({arg});\n  return {{ dir: {{ input: \"src\" }} }};\n}};"
+        );
+        let (t, o) = build_with(
+            &[
+                (".eleventy.js", config.as_str()),
+                (".gitignore", "src/ignored.md\n"),
+                ("src/index.md", "hi"),
+                ("src/ignored.md", "there"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{arg}: {}", text(&o));
+        assert_eq!(
+            t.path().join("_site/ignored/index.html").exists(),
+            ignored_builds,
+            "setUseGitIgnore({arg})"
+        );
+    }
+}
+
 /// 11ty calls a function given to `addGlobalData` once and keeps its result:
 /// a function that returns a computed-data function (the official i18n
 /// plugin's `eleventyComputed.page.lang`) gives a computed `page.lang`.

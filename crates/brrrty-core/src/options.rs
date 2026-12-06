@@ -166,6 +166,8 @@ pub struct ConfigOptions {
     pub passthrough: Vec<PassthroughEntry>,
     /// `ignores.add` globs, relative to the root as 11ty reads them.
     pub ignores: Vec<String>,
+    /// `setUseGitIgnore`, when the config calls it: whether `.gitignore` ignores files.
+    pub use_gitignore: Option<bool>,
     /// `addGlobalData` values by name as given: `a.b` sets `b` inside `a`.
     pub global_data: Data,
     /// Warnings from reading the config, reported with the build's.
@@ -297,6 +299,11 @@ pub struct CustomExtension {
 }
 
 impl ConfigOptions {
+    /// Whether `.gitignore` ignores files (11ty's default is yes).
+    pub fn uses_gitignore(&self) -> bool {
+        self.use_gitignore.unwrap_or(true)
+    }
+
     /// The custom extension a file at `rel` has, when it is one of the template formats.
     pub fn custom_extension(&self, rel: &Path) -> Option<&CustomExtension> {
         let name = rel.file_name()?.to_string_lossy().to_lowercase();

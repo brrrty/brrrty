@@ -109,6 +109,8 @@ pub struct State {
     pub front_matter_excerpt: Option<brrrty_core::FrontMatterExcerpt>,
     /// `set_order_check(...)`: the last call's answer.
     pub order_check: Option<bool>,
+    /// `set_use_gitignore(...)`: the last call's answer.
+    pub use_gitignore: Option<bool>,
 }
 
 /// The `config` object.
@@ -415,6 +417,13 @@ pub fn engine_for(
         "set_order_check",
         |ctx: rhai::NativeCallContext, c: &mut Config, on: bool| {
             open(&c.0, "config.set_order_check", ctx.call_position()).order_check = Some(on);
+        },
+    );
+    // 11ty's `setUseGitIgnore(bool)`.
+    e.register_fn(
+        "set_use_gitignore",
+        |ctx: rhai::NativeCallContext, c: &mut Config, on: bool| {
+            open(&c.0, "config.set_use_gitignore", ctx.call_position()).use_gitignore = Some(on);
         },
     );
     // 11ty's `setFrontMatterParsingOptions({ excerpt: true, excerpt_separator, excerpt_alias })`.

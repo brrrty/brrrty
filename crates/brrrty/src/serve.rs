@@ -780,10 +780,9 @@ impl Session {
 
     /// Re-read what decides which changes count: the ignore files and the passthrough paths.
     fn refresh(&mut self, opts: &BuildOptions) {
-        self.rules = opts
-            .input_rel()
-            .ok()
-            .and_then(|rel| IgnoreRules::load(&self.root, &self.input, &rel).ok());
+        self.rules = opts.input_rel().ok().and_then(|rel| {
+            IgnoreRules::load(&self.root, &self.input, &rel, opts.config.uses_gitignore()).ok()
+        });
         let mut pt: Vec<PathBuf> = opts
             .config
             .passthrough

@@ -60,6 +60,7 @@ const JS_RUNS: &[&str] = &[
     "addBundle",
     "ignores",
     "setTemplateFormats",
+    "setUseGitIgnore",
     "addTemplateFormats",
     "addPlugin",
     "on",
@@ -3582,6 +3583,24 @@ impl<'o, 'l> Reader<'o, 'l> {
                         );
                         false
                     }
+                }
+            }
+            "setUseGitIgnore" => {
+                if let [one] = args
+                    && let Some(Lit::Bool(on)) = self.lit(scope, *one)
+                {
+                    self.out
+                        .items
+                        .push(Item::Rhai(format!("config.set_use_gitignore({on});")));
+                    true
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "port this to config.set_use_gitignore(true) or config.set_use_gitignore(false)",
+                        format!("{DOCS}#the-config-object"),
+                    );
+                    false
                 }
             }
             "setDataDeepMerge" => {
