@@ -693,7 +693,7 @@ impl Worker {
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
-            .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root))
+            .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
             .stdin(Stdio::piped());
         if let Some(why) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");

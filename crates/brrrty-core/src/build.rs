@@ -899,8 +899,8 @@ fn globals(opts: &BuildOptions, root: &Path, input_rel: &Path) -> (Data, String)
     directories.insert("output".into(), output_shown.clone().into());
     let eleventy_version = brrrty_js::eleventy_version(root);
     let eleventy = serde_json::json!({
-        "version": eleventy_version,
-        "generator": format!("Eleventy v{eleventy_version}"),
+        "version": eleventy_version.coerced(),
+        "generator": format!("Eleventy v{}", eleventy_version.coerced()),
         "env": {
             "source": "cli",
             "runMode": opts.run_mode.as_str(),
