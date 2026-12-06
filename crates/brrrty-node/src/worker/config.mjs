@@ -633,7 +633,7 @@ function configRecorder() {
         customExtensions.set(name, entry);
         (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });
         const permalink = entry.compileOptions?.permalink;
-        for (const [key, why] of [["getData", entry.getData !== undefined && entry.getData !== false], ["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
+        for (const [key, why] of [["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }
       }

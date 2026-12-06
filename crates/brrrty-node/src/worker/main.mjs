@@ -2831,7 +2831,7 @@ async function loadTemplate(req) {
   let made;
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content);
-    const root = {};
+    const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     loadedRoots.set(root, req.path);
     loadRecords.set(root, completeRecord(root, false));
     templates.push({ inst, file: req.path, layout: false, pageSet: false });
@@ -2869,8 +2869,44 @@ function customThisConfig() {
   });
 }
 
+// `Custom.getExtraDataFromFile`: the data the entry's `getData` reads from the input file, which
+// the page's front matter yields to. `getData: false` or none: nothing. A function: its result.
+// `true` or a list of keys: those keys (`data` for `true`) of the instance
+// `getInstanceFromInputPath` makes, read as `getJavaScriptData` reads them.
+async function customExtraData(ext, inputPath) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  if (entry.getData === false || !("getData" in entry)) return;
+  await runCustomInit(entry);
+  if (typeof entry.getData === "function") return entry.getData(inputPath);
+  let keys = new Set(entry.getData === true ? ["data"] : Array.isArray(entry.getData) ? entry.getData : []);
+  if (typeof entry.getInstanceFromInputPath !== "function") {
+    throw new Error(`\`getInstanceFromInputPath\` callback missing from '${entry.extension}' template engine plugin. It is required when \`getData\` is in use. You can set \`getData: false\` to opt-out of this.`);
+  }
+  const inst = await entry.getInstanceFromInputPath(inputPath);
+  if (inst && inst.eleventyDataKey) keys = new Set(inst.eleventyDataKey);
+  const mixins = filtersThis(false);
+  const results = await Promise.all([...keys].map(async (key) => {
+    if (!(inst && key in inst)) return;
+    const value = typeof inst[key] === "function" ? (Object.keys(mixins).length > 0 ? inst[key].call(mixins) : inst[key]()) : inst[key];
+    const result = await value;
+    if (key === "data" && typeof result !== "object") throw new Error(`Invalid data format returned from ${inputPath}: typeof ${typeof result}`);
+    return result;
+  }));
+  const data = {};
+  for (const r of results) Object.assign(data, r);
+  return data;
+}
+
 // One `init` per extension (11ty's `Custom._runningInit`), awaited by every file of it.
 const customInits = new Map();
+
+async function runCustomInit(entry) {
+  if (typeof entry.init !== "function") return;
+  if (!customInits.has(entry)) {
+    customInits.set(entry, Promise.resolve(entry.init.call({ config: customThisConfig(), bench: { get: () => ({ before() {}, after() {} }) } })));
+  }
+  await customInits.get(entry);
+}
 
 function customInstance(ext, inputPath, content) {
   const entry = customExtensions.get(String(ext).toLowerCase());
@@ -2878,12 +2914,7 @@ function customInstance(ext, inputPath, content) {
   return {
     async render(data) {
       if (!compiled) {
-        if (typeof entry.init === "function") {
-          if (!customInits.has(entry)) {
-            customInits.set(entry, Promise.resolve(entry.init.call({ config: customThisConfig(), bench: { get: () => ({ before() {}, after() {} }) } })));
-          }
-          await customInits.get(entry);
-        }
+        await runCustomInit(entry);
         const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer: undefined };
         compiled = Promise.resolve(entry.compile.call(self, content, inputPath)).then((fn) => {
           if (fn === undefined) return fn;
