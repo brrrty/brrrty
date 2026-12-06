@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.27 - 2026-12-06
+
+- With `set_js_config("node")`, an `addExtension` entry's `getData` now runs, as in 11ty. A function gets the input path and returns the page's data. `true` or a list of keys reads those keys of the instance `getInstanceFromInputPath` makes. The result overrides the file's front matter and is in place before the permalink. Before, every page of such an extension was refused ("addExtension (option `getData`)") (#422).
+
 ## 0.2.26 - 2026-12-06
 
 - With `set_js_config("node")`, a JS function that gets collection items (a filter, or an `addCollection` callback) can now call `item.template.read()`. It resolves to `{ content }`: the page's source without front matter, as it was before any `addPreprocessor` ran, as in 11ty. Before, those pages were refused ("reads `template` of a collection item"). Any other member of `template`, and `read().data` or `read().excerpt`, is still refused and named (#417).
