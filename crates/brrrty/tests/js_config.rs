@@ -4948,3 +4948,53 @@ fn reading_another_member_of_an_items_template_is_refused() {
         text(&o)
     );
 }
+
+/// `template.read()` gives the file as it is on disk, before any
+/// preprocessor changed the page's text (`page.rawInput` is after them).
+#[test]
+fn template_read_gives_the_source_before_preprocessors() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addPreprocessor("up", "md", (data, content) => content.toUpperCase());
+  c.addFilter("raw", async (all) => (await all[0].template.read()).content);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ntitle: A\n---\nhello\n"),
+            ("src/nav.njk", "{{ collections.all | raw }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let n = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
+    assert_eq!(n, "hello\n", "{n}");
+}
+
+/// A member of `read()`'s result Brrrty doesn't carry (`excerpt`) refuses
+/// the page, and names it.
+#[test]
+fn reading_an_uncarried_member_of_template_read_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("ex", async (all) => (await all[0].template.read()).excerpt);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.md", "a\n"),
+            ("src/nav.njk", "{{ collections.all | ex }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`template.read().excerpt`"), "{}", text(&o));
+}
