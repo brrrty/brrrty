@@ -60,6 +60,7 @@ const JS_RUNS: &[&str] = &[
     "addBundle",
     "ignores",
     "setTemplateFormats",
+    "setUseGitIgnore",
     "addTemplateFormats",
     "addPlugin",
     "on",
@@ -3584,6 +3585,34 @@ impl<'o, 'l> Reader<'o, 'l> {
                     }
                 }
             }
+            "setUseGitIgnore" => match args {
+                [one] => match self.lit(scope, *one) {
+                    Some(Lit::Bool(on)) => {
+                        self.out
+                            .items
+                            .push(Item::Rhai(format!("config.set_use_gitignore({on});")));
+                        true
+                    }
+                    _ => {
+                        self.todo(
+                                a,
+                                b,
+                                "port this to config.set_use_gitignore(true) or config.set_use_gitignore(false)",
+                                format!("{DOCS}#the-config-object"),
+                            );
+                        false
+                    }
+                },
+                _ => {
+                    self.todo(
+                            a,
+                            b,
+                            "port this to config.set_use_gitignore(true) or config.set_use_gitignore(false)",
+                            format!("{DOCS}#the-config-object"),
+                        );
+                    false
+                }
+            },
             "setDataDeepMerge" => {
                 // 11ty 3 deep-merges data by default, as Brrrty's cascade does.
                 if matches!(args, [one] if matches!(self.lit(scope, *one), Some(Lit::Bool(true)))) {

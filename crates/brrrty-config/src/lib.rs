@@ -238,6 +238,8 @@ pub struct SiteConfig {
     pub js_config: Option<(brrrty_core::JsData, Option<usize>)>,
     /// `config.set_order_check(...)`, when the config calls it.
     pub order_check: Option<bool>,
+    /// `config.set_use_gitignore(...)`, when the config calls it.
+    pub use_gitignore: Option<bool>,
 }
 
 impl SiteConfig {
@@ -247,6 +249,7 @@ impl SiteConfig {
             file: Some(self.file.clone()),
             passthrough: self.passthrough.clone(),
             ignores: self.ignores.clone(),
+            use_gitignore: self.use_gitignore,
             global_data: self.global_data.clone(),
             problems: self.problems.clone(),
             filters: self.filters.clone(),
@@ -552,6 +555,7 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         js_data: state.js_data,
         js_config: state.js_config,
         order_check: state.order_check,
+        use_gitignore: state.use_gitignore,
     })
 }
 

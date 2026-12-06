@@ -4122,6 +4122,32 @@ fn watch_ignores_is_a_set_so_add_does_not_throw() {
     assert!(t.path().join("_site/index.html").exists());
 }
 
+/// `setUseGitIgnore(false)` in a config that runs in Node: files a `.gitignore` lists build.
+#[test]
+fn use_git_ignore_false_builds_files_a_gitignore_lists() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.setUseGitIgnore(false);
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (".gitignore", "src/ignored.md\n"),
+            ("src/index.md", "hi"),
+            ("src/ignored.md", "there"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/index.html").exists());
+    assert!(t.path().join("_site/ignored/index.html").exists());
+}
+
 /// 11ty calls a function given to `addGlobalData` once and keeps its result:
 /// a function that returns a computed-data function (the official i18n
 /// plugin's `eleventyComputed.page.lang`) gives a computed `page.lang`.

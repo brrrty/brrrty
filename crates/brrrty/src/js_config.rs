@@ -174,6 +174,11 @@ pub fn apply(
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
 
+    if let Some(Value::Bool(on)) = val("useGitIgnore") {
+        // The Rhai config's call comes after, so it wins.
+        config.use_gitignore.get_or_insert(*on);
+    }
+
     let bundle_options = val("bundleOptions");
     for name in strings(val("bundles")) {
         if config.js_bundles.iter().any(|b| b.name == name) {

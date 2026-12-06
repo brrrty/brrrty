@@ -41,11 +41,19 @@ pub struct IgnoreRules {
 impl IgnoreRules {
     /// Read the ignore files. `root` and `input` are absolute real paths; `input_rel` is the
     /// input folder as spelled relative to the root (see `BuildOptions::input_rel`).
-    pub fn load(root: &Path, input: &Path, input_rel: &Path) -> Result<IgnoreRules, Problem> {
-        let mut files = vec![
-            (root.join(".gitignore"), PathBuf::new()),
-            (root.join(".eleventyignore"), PathBuf::new()),
-        ];
+    /// `use_gitignore` is `setUseGitIgnore`: with `false`, `.gitignore` is not read, and
+    /// `.eleventyignore` still is.
+    pub fn load(
+        root: &Path,
+        input: &Path,
+        input_rel: &Path,
+        use_gitignore: bool,
+    ) -> Result<IgnoreRules, Problem> {
+        let mut files = Vec::new();
+        if use_gitignore {
+            files.push((root.join(".gitignore"), PathBuf::new()));
+        }
+        files.push((root.join(".eleventyignore"), PathBuf::new()));
         if !input_rel.as_os_str().is_empty() {
             files.push((input.join(".eleventyignore"), input_rel.to_path_buf()));
         }
@@ -317,7 +325,7 @@ mod tests {
         }
         fs::write(t.path().join(".gitignore"), ignore).unwrap();
         let root = t.path().canonicalize().unwrap();
-        let rules = IgnoreRules::load(&root, &root.join("src"), Path::new("src")).unwrap();
+        let rules = IgnoreRules::load(&root, &root.join("src"), Path::new("src"), true).unwrap();
         (t, rules)
     }
 
@@ -365,7 +373,7 @@ mod tests {
         fs::write(t.path().join(".gitignore"), "ok\n[abc\n{a,b\n[]\nend\\\n").unwrap();
         fs::write(t.path().join("ok"), "x").unwrap();
         let root = t.path().canonicalize().unwrap();
-        let r = IgnoreRules::load(&root, &root.join("src"), Path::new("src")).unwrap();
+        let r = IgnoreRules::load(&root, &root.join("src"), Path::new("src"), true).unwrap();
         let lines: Vec<_> = r.warnings.iter().map(|w| w.line.unwrap()).collect();
         assert_eq!(lines, [2, 3, 4, 5]);
         let w = &r.warnings[0];

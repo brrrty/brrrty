@@ -39,7 +39,7 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
     let write_dir = opts.write_dir()?;
     let input_rel = opts.input_rel()?;
 
-    let mut rules = IgnoreRules::load(&root, &input, &input_rel)?;
+    let mut rules = IgnoreRules::load(&root, &input, &input_rel, opts.config.uses_gitignore())?;
     let config_file = opts.config.file.clone().unwrap_or_default();
     rules.add_config(&config_file, &opts.config.ignores);
     let mut found = Discovery {
