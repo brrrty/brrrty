@@ -1049,3 +1049,48 @@ fn ignore_component_parent_tag(
     }
     !has_declarative_shadow_dom
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Evaluator, PageScope};
+    use brrrty_js::Value;
+
+    /// Answers an expression that is a key of the scope it is handed.
+    struct Lookup;
+
+    impl Evaluator for Lookup {
+        fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
+            match scope {
+                Value::Object(o) => o
+                    .get(code)
+                    .cloned()
+                    .ok_or_else(|| format!("`{code}` is not defined")),
+                _ => Err("no scope".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_component_reads_the_page_data_and_its_own_variables_through_the_evaluator() {
+        let data = Value::from_json(&serde_json::json!({ "title": "hi", "n": 1 }));
+        let page = PageScope {
+            data: &data,
+            evaluator: &Lookup,
+        };
+        let webc = Webc::new(".", Components::new());
+        let renderer = Renderer::new(&webc, "page".to_string(), Some(page));
+        let mut local = BTreeMap::new();
+        local.insert("n".to_string(), Value::Number(2.0));
+        assert_eq!(
+            renderer.evaluate("title", &local),
+            Ok(Value::String("hi".into()))
+        );
+        // A variable of the component shadows the page's.
+        assert_eq!(renderer.evaluate("n", &local), Ok(Value::Number(2.0)));
+        assert!(renderer.evaluate("nope", &local).is_err());
+        // With no page data and no evaluator, an expression is refused.
+        let bare = Renderer::new(&webc, "page".to_string(), None);
+        assert!(bare.evaluate("title", &local).is_err());
+    }
+}

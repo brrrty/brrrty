@@ -2057,6 +2057,16 @@ impl JsRuntime for Worker {
         self.request(Request::new("frontMatter", text), &what)
     }
 
+    fn eval_expression(&mut self, code: &str, scope: &Value) -> JsResult<Decoded> {
+        let text = op_text("evalExpr", |t| {
+            t.push_str(",\"code\":");
+            crate::wire::string(t, code);
+            let _ = write!(t, ",\"scope\":{}", encode(scope));
+        });
+        self.earlier = None;
+        self.request(Request::new("evalExpr", text), "an expression")
+    }
+
     /// The YAML front matter `text` of `file`, parsed by the config's `engines.yaml.parse`.
     fn front_matter_yaml(
         &mut self,
