@@ -47,6 +47,9 @@ pub struct Rendered {
     /// The components the render used, the page last: the order the bundles
     /// list their code in.
     pub components: Vec<String>,
+    /// The components (or the page, as `<page>`'s own path) whose `<style>`,
+    /// `<script>` or stylesheet `<link>` gave the code in the bundles.
+    pub asset_sources: Vec<String>,
 }
 
 impl Rendered {
@@ -119,12 +122,21 @@ impl Webc {
         }
         let order = graph.overall_order();
         let (css, js, buckets) = renderer.assets.borrow().bundle(&order);
+        let asset_sources = renderer
+            .assets
+            .borrow()
+            .sources()
+            .iter()
+            .filter(|c| *c != FAKE_FS_PATH)
+            .cloned()
+            .collect();
         Ok(Rendered {
             html: out,
             css,
             js,
             buckets,
             components: order.into_iter().filter(|c| c != FAKE_FS_PATH).collect(),
+            asset_sources,
         })
     }
 }
