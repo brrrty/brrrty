@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.26 - 2026-12-06
+
+- With `set_js_config("node")`, a JS function that gets collection items (a filter, or an `addCollection` callback) can now call `item.template.read()`. It resolves to `{ content }`: the page's source without front matter, as it was before any `addPreprocessor` ran, as in 11ty. Before, those pages were refused ("reads `template` of a collection item"). Any other member of `template`, and `read().data` or `read().excerpt`, is still refused and named (#417).
+
 ## 0.2.25 - 2026-12-06
 
 - 11ty's `setUseGitIgnore` is now supported. `brrrty init` ports `setUseGitIgnore(true)` or `setUseGitIgnore(false)` to `config.set_use_gitignore(...)`, and a config run with `set_js_config("node")` reads it as 11ty does (`!!value`). With `false`, files listed in `.gitignore` are built, and `.eleventyignore` is still read. Before, the call left a TODO and every page was refused (#416).
