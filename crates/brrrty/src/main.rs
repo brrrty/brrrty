@@ -405,11 +405,28 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         brrrty::say_err!("Brrrty could not listen for Ctrl-C: {e}");
         return ExitCode::from(1);
     }
+    // Doctor writes nothing into the site. A plugin that writes where the build's output goes
+    // (eleventy-img does) writes into a folder of its own, removed at the end, unless the
+    // caller named one with `--output`.
+    let mut scratch: Option<brrrty::cleanup::TempFolder> = None;
+    if temp.is_none() && args.output.is_none() {
+        match brrrty::cleanup::TempFolder::new("brrrty-doctor-") {
+            Ok(t) => scratch = Some(t),
+            Err(e) => {
+                brrrty::say_err!("Brrrty could not make a folder in the system temp folder: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    // A plugin that caches under `.cache` (eleventy-fetch does, in the folder Node runs in)
+    // leaves nothing there either.
+    let _cache = brrrty::cleanup::NewFilesGuard::new(root.join(".cache"));
     let flags = Flags {
         input: args.input,
-        output: match &temp {
-            Some(t) => Some(t.path().join("brrrty")),
-            None => args.output,
+        output: match (&temp, &scratch) {
+            (Some(t), _) => Some(t.path().join("brrrty")),
+            (None, Some(s)) => Some(s.path().join("out")),
+            (None, None) => args.output,
         },
         passthrough: args.passthrough,
         strict: false,
