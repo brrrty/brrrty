@@ -410,3 +410,26 @@ fn js_front_matter_declarations_become_data() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn an_expression_is_evaluated_against_a_scope() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[]);
+    let mut w = start(&t, &[]);
+    let scope = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
+    let d = ok(w.eval_expression("title + \"!\"", &scope));
+    assert_eq!(d.value, Value::String("hi!".into()));
+    let d = ok(w.eval_expression("items.map(x => x * 2)", &scope));
+    let Value::Array(a) = &d.value else {
+        panic!("{:?}", d.value)
+    };
+    assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
+    // A global the scope doesn't give is a reference error, not a leak from the worker.
+    let why = match w.eval_expression("missing.x", &scope) {
+        JsResult::Refused(r) => r.why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("missing.x"), "{why}");
+}

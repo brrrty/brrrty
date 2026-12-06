@@ -208,7 +208,8 @@ impl Langs<'_> {
                 // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
                 // (refused by the engine for now).
                 let _ = data;
-                let r = crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref()));
+                let r =
+                    crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref(), None));
                 match r {
                     Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
                         // 11ty puts these in the page's bundles; Brrrty doesn't yet,

@@ -25,6 +25,23 @@ use std::path::{Path, PathBuf};
 
 pub use render::{Rendered, Webc};
 
+use brrrty_js::Value;
+
+/// Evaluates the JavaScript expressions in a component (`@text`, `:attr`,
+/// `webc:if`, `webc:for`): `code` with the keys of the object `scope` as its
+/// variables. `Err` is why it can't (a refusal, or a throw).
+pub trait Evaluator {
+    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String>;
+}
+
+/// What a page gives its components to read: its data, and the evaluator
+/// that runs their expressions against it.
+#[derive(Clone, Copy)]
+pub struct PageScope<'a> {
+    pub data: &'a Value,
+    pub evaluator: &'a dyn Evaluator,
+}
+
 /// Why a WebC render failed.
 #[derive(Debug, thiserror::Error)]
 pub enum WebcError {

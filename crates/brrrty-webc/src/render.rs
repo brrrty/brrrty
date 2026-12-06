@@ -10,7 +10,9 @@ use std::rc::Rc;
 use crate::assets::Collected;
 use crate::dom::{self, Attr, Element, Node};
 use crate::graph::DepGraph;
-use crate::{Components, WebcError};
+use brrrty_js::Value;
+
+use crate::{Components, PageScope, WebcError};
 
 const FAKE_FS_PATH: &str = "_webc_raw_input_string";
 
@@ -83,19 +85,26 @@ impl Webc {
     /// and `<link rel="stylesheet">` (the bundler mode
     /// `@11ty/eleventy-plugin-webc` turns on): they come back in the
     /// [`Rendered`], and the caller must place them or refuse.
-    pub fn render(&self, source: &str, page_path: Option<&Path>) -> Result<Rendered, WebcError> {
-        self.render_page(source, page_path)
+    ///
+    /// `page` is the page's data with the evaluator for expressions in the
+    /// components; without it, an expression is refused.
+    pub fn render(
+        &self,
+        source: &str,
+        page_path: Option<&Path>,
+        page: Option<PageScope<'_>>,
+    ) -> Result<Rendered, WebcError> {
+        self.render_page(source, page_path, page)
     }
 
-    fn render_page(&self, source: &str, page_path: Option<&Path>) -> Result<Rendered, WebcError> {
+    fn render_page(
+        &self,
+        source: &str,
+        page_path: Option<&Path>,
+        page: Option<PageScope<'_>>,
+    ) -> Result<Rendered, WebcError> {
         let key = page_path.map_or_else(|| FAKE_FS_PATH.to_string(), key_of);
-        let renderer = Renderer {
-            webc: self,
-            cache: RefCell::new(HashMap::new()),
-            page_key: key.clone(),
-            edges: RefCell::new(Vec::new()),
-            assets: RefCell::new(Collected::default()),
-        };
+        let renderer = Renderer::new(self, key.clone(), page);
         let page = renderer.parse_component(&key, source);
         renderer
             .cache
@@ -201,6 +210,41 @@ struct Renderer<'a> {
     /// the whole render.
     edges: RefCell<Vec<(String, String)>>,
     assets: RefCell<Collected>,
+    page: Option<PageScope<'a>>,
+}
+
+impl<'a> Renderer<'a> {
+    fn new(webc: &'a Webc, page_key: String, page: Option<PageScope<'a>>) -> Self {
+        Renderer {
+            webc,
+            cache: RefCell::new(HashMap::new()),
+            page_key,
+            edges: RefCell::new(Vec::new()),
+            assets: RefCell::new(Collected::default()),
+            page,
+        }
+    }
+
+    /// Evaluate `code` where the page's data is in scope and `local` (a
+    /// component's own variables, such as a `webc:for` item) shadows it.
+    // Nothing calls it until the directives that need it are built.
+    #[allow(dead_code)]
+    fn evaluate(&self, code: &str, local: &BTreeMap<String, Value>) -> Result<Value, String> {
+        let Some(page) = self.page else {
+            return Err(format!(
+                "cannot evaluate `{code}`: this render has no page data or evaluator"
+            ));
+        };
+        let mut scope = match page.data {
+            Value::Object(o) => (**o).clone(),
+            _ => Default::default(),
+        };
+        for (k, v) in local {
+            scope.insert(k.clone(), v.clone());
+        }
+        page.evaluator
+            .eval(code, &Value::Object(std::sync::Arc::new(scope)))
+    }
 }
 
 // ---- AstQuery -------------------------------------------------------------
@@ -1048,4 +1092,49 @@ fn ignore_component_parent_tag(
         }
     }
     !has_declarative_shadow_dom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Evaluator, PageScope};
+    use brrrty_js::Value;
+
+    /// Answers an expression that is a key of the scope it is handed.
+    struct Lookup;
+
+    impl Evaluator for Lookup {
+        fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
+            match scope {
+                Value::Object(o) => o
+                    .get(code)
+                    .cloned()
+                    .ok_or_else(|| format!("`{code}` is not defined")),
+                _ => Err("no scope".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_component_reads_the_page_data_and_its_own_variables_through_the_evaluator() {
+        let data = Value::from_json(&serde_json::json!({ "title": "hi", "n": 1 }));
+        let page = PageScope {
+            data: &data,
+            evaluator: &Lookup,
+        };
+        let webc = Webc::new(".", Components::new());
+        let renderer = Renderer::new(&webc, "page".to_string(), Some(page));
+        let mut local = BTreeMap::new();
+        local.insert("n".to_string(), Value::Number(2.0));
+        assert_eq!(
+            renderer.evaluate("title", &local),
+            Ok(Value::String("hi".into()))
+        );
+        // A variable of the component shadows the page's.
+        assert_eq!(renderer.evaluate("n", &local), Ok(Value::Number(2.0)));
+        assert!(renderer.evaluate("nope", &local).is_err());
+        // With no page data and no evaluator, an expression is refused.
+        let bare = Renderer::new(&webc, "page".to_string(), None);
+        assert!(bare.evaluate("title", &local).is_err());
+    }
 }

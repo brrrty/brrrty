@@ -3747,6 +3747,23 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    case "evalExpr": {
+      // A WebC expression: the scope's keys are its variables (sloppy mode, for `with`).
+      // A throw refuses, naming the expression.
+      cantVouch("an expression ran as JavaScript");
+      const code = String(req.code);
+      const scope = fromWire(req.scope);
+      let value;
+      try {
+        value = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) { return (\n${code}\n); }`)(scope);
+      } catch (e) {
+        if (e && e.brrrtyRefusal) return { refused: `the expression \`${code}\` reads something that ${e.brrrtyRefusal}` };
+        const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+        return { refused: `the expression \`${code}\` failed: ${msg}` };
+      }
+      encodedLive = false;
+      return { okText: JSON.stringify(encodeValue(value, register)) };
+    }
     case "frontMatterYaml": {
       // A page's YAML front matter through the config's `engines.yaml.parse`, as gray-matter
       // calls it: the block's text, then the options. A result that isn't an object is no data.
