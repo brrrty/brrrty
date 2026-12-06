@@ -3404,7 +3404,10 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeOk = false) {
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString) {
+  if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
+    throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
+  }
   refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
@@ -3457,10 +3460,17 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
   let text;
   try {
-    // A Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
-    const safe = safeOk ? safeStringText(result) : undefined;
+    // `keep`: a Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
+    // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
+    // carry the safe marking, so it is refused like any other object.
+    const safe = safeString === "refuse" ? undefined : safeStringText(result);
     const sent = safe === undefined ? undefined : encodeValue(safe, register);
-    text = typeof sent === "string" ? JSON.stringify({ $s: sent }) : JSON.stringify(encodeValue(result, register));
+    text =
+      typeof sent === "string"
+        ? safeString === "keep"
+          ? JSON.stringify({ $s: sent })
+          : JSON.stringify(sent)
+        : JSON.stringify(encodeValue(result, register));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
@@ -3795,7 +3805,7 @@ async function handle(req) {
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
       const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.njk !== undefined);
+      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       return { okText: r.okText };
     }
@@ -3953,7 +3963,7 @@ async function handle(req) {
       const p = getPage(req.page);
       const fn = getHandle(req.handle);
       // A computed value is set where it goes; a plain permalink isn't.
-      const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p);
+      const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       if (typeof req.set === "string") {
         if (throughList(p.data, req.set)) return { refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` };

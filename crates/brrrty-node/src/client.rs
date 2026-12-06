@@ -1295,6 +1295,14 @@ impl Worker {
                     f.0,
                     settle == Settle::Await
                 );
+                // What a SafeString the function returns becomes: Nunjucks keeps it safe,
+                // Liquid writes its text, any other caller refuses it.
+                let safe_string = match this {
+                    This::Nunjucks(_) => "keep",
+                    This::Guarded(..) => "text",
+                    This::Value(_) | This::Opaque(_) => "refuse",
+                };
+                let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -3069,7 +3077,7 @@ mod skipped_definition {
         let call = |w: &mut Worker, handle: u32, arg: u32| {
             w.exchange(
                 &format!(
-                    r#"{{"op":"call","handle":{handle},"await":false,"this":{{"$u":1}},"args":[{{"$R":{arg}}}]}}"#
+                    r#"{{"op":"call","handle":{handle},"await":false,"safeString":"refuse","this":{{"$u":1}},"args":[{{"$R":{arg}}}]}}"#
                 ),
                 None,
                 "a call",

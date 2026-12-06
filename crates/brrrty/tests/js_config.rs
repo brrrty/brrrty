@@ -783,6 +783,65 @@ module.exports = function (eleventyConfig) {
     );
 }
 
+/// LiquidJS writes a non-primitive output with `String(value)`, so a `SafeString` is its text.
+#[test]
+fn a_safestring_a_config_filter_returns_is_written_as_its_text_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("node_modules/nunjucks/index.js", NUNJUCKS_STANDIN),
+            (
+                "eleventy.config.js",
+                r#"const { SafeString } = require("nunjucks").runtime;
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("wrap", (s) => new SafeString("<b>" + s + "</b>"));
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/b.liquid", "{{ 'hi' | wrap }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/b/index.html")).unwrap(),
+        "<b>hi</b>"
+    );
+}
+
+/// Only a Nunjucks or Liquid filter call knows what a returned `SafeString` becomes: a computed
+/// value can't carry the safe marking, so it is refused, not written escaped.
+#[test]
+fn a_safestring_a_computed_value_returns_is_refused_not_written_escaped() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("node_modules/nunjucks/index.js", NUNJUCKS_STANDIN),
+            (
+                "eleventy.config.js",
+                r#"const { SafeString } = require("nunjucks").runtime;
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", { t: () => new SafeString("<b>hi</b>") });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/a.njk", "{{ t }}"),
+        ],
+        &[],
+    );
+    let written = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap_or_default();
+    assert!(
+        !written.contains("&lt;"),
+        "written escaped: {written}\n{}",
+        text(&o)
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+}
+
 const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("where", function () {
     return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;
