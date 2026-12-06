@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.19 - 2026-12-05
+
+- With `set_js_config("node")`, an async Nunjucks filter (`addNunjucksAsyncFilter`, or `addNunjucksFilter(name, fn, true)`) can now read `this.ctx` and call `this.getVariables()`, like a sync filter. Before, these pages were refused (`js-data-impure`). Errors from these filters now name the function the site wrote, not Brrrty's wrapper (#367).
+
 ## 0.2.18 - 2026-12-05
 
 - With `set_js_config("node")`, `eleventyConfig.on("eleventy.config" | "eleventy.extensionmap" | "eleventy.directories", ...)` handlers now run once after the config and its plugins load, in 11ty 3.1.8's order. Each handler gets what 11ty gives it: the TemplateConfig (`userConfig`, `inputDir`, `getPathPrefix()`), the extension map (`getExtensionsFromKey`, with the built-in formats and `addExtension` entries) and the userspace `directories`. Plugins that listen for these events, such as `@11ty/eleventy-plugin-webc` and `@photogabble/eleventy-plugin-interlinker`, no longer stop the site at `config-todo`. Handlers can keep these objects and read them later. Reading a member Brrrty doesn't model throws an error naming it, at any time, so it is never a silent `undefined` (#337).
