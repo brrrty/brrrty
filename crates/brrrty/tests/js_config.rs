@@ -4396,7 +4396,8 @@ fn a_markdown_library_setting_its_own_env_state_builds() {
 }
 
 /// markdown-it itself reads `env.references` without setting it (an unresolved `[label]`): with
-/// the real library and anchors, such a page and a page with headings still build.
+/// the real library, such a page still builds. (Plugin state is covered by
+/// `a_markdown_library_setting_its_own_env_state_builds`.)
 #[test]
 fn real_markdown_it_reading_env_state_it_never_sets_builds() {
     if !has_node() {
@@ -4404,7 +4405,11 @@ fn real_markdown_it_reading_env_state_it_never_sets_builds() {
     }
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/js-config-markdown-library-highlight/site");
-    if !fixture.join("node_modules/markdown-it").exists() {
+    // Every package the config requires must be installed, else skip.
+    if !["markdown-it"]
+        .iter()
+        .all(|p| fixture.join("node_modules").join(p).exists())
+    {
         return;
     }
     let t = tempfile::tempdir().unwrap();
@@ -4412,24 +4417,18 @@ fn real_markdown_it_reading_env_state_it_never_sets_builds() {
     fs::write(
         t.path().join("eleventy.config.js"),
         r#"const markdownIt = require("markdown-it");
-const anchor = require("markdown-it-anchor");
 module.exports = function (c) {
-  c.setLibrary("md", markdownIt({ html: true }).use(anchor));
+  c.setLibrary("md", markdownIt({ html: true }));
   return { dir: { input: "src" } };
 };"#,
     )
     .unwrap();
-    fs::write(
-        t.path().join("src/index.md"),
-        "# Head\n\nSee [note] here.\n",
-    )
-    .unwrap();
+    fs::write(t.path().join("src/index.md"), "See [note] here.\n").unwrap();
     let o = run(t.path(), "build", &[]);
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert!(html.contains("See [note] here."), "{html}");
-    assert!(html.contains("id=\"head\""), "{html}");
 }
 
 /// A library that defaults a key the page's data has (`env.title = env.title || ...`) would get
