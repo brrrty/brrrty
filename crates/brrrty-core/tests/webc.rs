@@ -247,6 +247,26 @@ fn component_css_is_refused_not_dropped() {
 }
 
 #[test]
+fn component_asset_refusal_names_the_component() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/_includes/components/my-a.webc",
+        "<p>a</p><style>.a{}</style>",
+    );
+    write(
+        root,
+        "src/index.webc",
+        "<my-a webc:import=\"_includes/components/my-a.webc\"></my-a>\n",
+    );
+    let r = run(root, webc_formats());
+    let p = r.problems.iter().find(|p| p.code == "webc-unsupported");
+    let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
+    assert!(p.message.contains("my-a.webc"), "{}", p.message);
+}
+
+#[test]
 fn markdown_template_engine_webc_runs_components_before_markdown() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();

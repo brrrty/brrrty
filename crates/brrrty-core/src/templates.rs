@@ -216,7 +216,11 @@ impl Langs<'_> {
                         error: brrrty_webc::WebcError::Unsupported {
                             construct: "`<style>`/`<script>` bundling into page bundles"
                                 .to_string(),
-                            location: format!(" in {}", w.name),
+                            location: if r.asset_sources.is_empty() {
+                                format!(" in {}", w.name)
+                            } else {
+                                format!(" in {} (from {})", w.name, r.asset_sources.join(", "))
+                            },
                         },
                         template: w.name.clone(),
                     }),

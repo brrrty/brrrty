@@ -22,10 +22,20 @@ pub(crate) struct Collected {
     /// `assets[type][file][bucket]`: code in the order it was found.
     code: HashMap<(String, String, String), Vec<String>>,
     pub bucket_graph: DepGraph,
+    /// The files (components or the page) that gave code, in the order found.
+    sources: Vec<String>,
 }
 
 impl Collected {
+    /// The files that gave CSS or JS, each once, in the order found.
+    pub fn sources(&self) -> &[String] {
+        &self.sources
+    }
+
     pub fn add(&mut self, asset_type: &str, file: &str, buckets: &[String], content: String) {
+        if !self.sources.iter().any(|s| s == file) {
+            self.sources.push(file.to_string());
+        }
         let mut last: Option<&String> = None;
         for bucket in buckets {
             if !self.bucket_graph.has_node(bucket) {
