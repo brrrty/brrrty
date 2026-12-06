@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, brrrty_doctor_in, pin_env, shim_path,
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, brrrty_doctor_in, shim_path,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.
@@ -1164,10 +1164,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         r.init_todos = parse_todos(&cfg);
     }
 
-    let mut c = Command::new(&ctx.brrrty);
-    pin_env(&mut c)
-        .args(["doctor", "--json"])
-        .current_dir(&host);
+    let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
+    c.args(["doctor", "--json"]).current_dir(&host);
     let log = d.logs.join("doctor.json");
     let step = run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"));
     match parse_doctor(&fs::read_to_string(&log).unwrap_or_default()) {

@@ -40,6 +40,20 @@ pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
 /// then fails as it does for 11ty, rather than succeeding and differing.
 pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+    let mut c = brrrty_in(brrrty, offline);
+    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+        .env("NODE_OPTIONS", node_options(root));
+    c
+}
+
+/// A `brrrty doctor` run: the same network as the builds. Doctor runs the site's
+/// JavaScript too, so online it would fetch remote images into `.cache` (and write image
+/// files), and the offline build after it would read them, rewriting tags 11ty kept.
+pub fn brrrty_doctor_in(brrrty: &Path, offline: bool) -> std::process::Command {
+    brrrty_in(brrrty, offline)
+}
+
+fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {
     let mut c = if offline {
         let mut c = std::process::Command::new("unshare");
         c.arg("-rn").arg(brrrty);
@@ -47,9 +61,7 @@ pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::proces
     } else {
         std::process::Command::new(brrrty)
     };
-    pin_env(&mut c)
-        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("NODE_OPTIONS", node_options(root));
+    pin_env(&mut c);
     c
 }
 
