@@ -3458,9 +3458,15 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   let text;
   try {
     // A Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
-    const safe = safeOk ? safeStringText(result) : undefined;
+    // Anywhere else (Liquid) it is just its text: LiquidJS writes `String(value)`.
+    const safe = safeStringText(result);
     const sent = safe === undefined ? undefined : encodeValue(safe, register);
-    text = typeof sent === "string" ? JSON.stringify({ $s: sent }) : JSON.stringify(encodeValue(result, register));
+    text =
+      typeof sent === "string"
+        ? safeOk
+          ? JSON.stringify({ $s: sent })
+          : JSON.stringify(sent)
+        : JSON.stringify(encodeValue(result, register));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
