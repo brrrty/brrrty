@@ -2553,7 +2553,11 @@ function fromMarker(w, tag, def) {
       // that awaiting it doesn't probe a `then`.
       const result = { content: w.$tpl };
       trapKey(result, "data", `reads \`template.read().data\` ${what}`);
-      return guarded({ read: async () => result }, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
+      // Any other member of 11ty's gray-matter result (`excerpt`, `orig`, ...) refuses. `then` is
+      // an own, hidden property so that awaiting the result doesn't count as reading a member.
+      Object.defineProperty(result, "then", { value: undefined, enumerable: false });
+      const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
+      return guarded({ read: async () => read }, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
     case "$o": {
       const o = {};

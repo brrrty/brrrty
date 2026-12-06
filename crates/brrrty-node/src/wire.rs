@@ -555,10 +555,16 @@ impl Writer<'_> {
             }
         };
         for (k, x) in o.iter() {
+            if k == brrrty_js::traps::UNPREPROCESSED {
+                continue;
+            }
             entry(out, k);
-            if let (true, "template", Some(Value::String(raw))) =
-                (matches!(x, Value::Undefined), k.as_str(), o.get("rawInput"))
-            {
+            if let (true, "template", Some(Value::String(raw))) = (
+                matches!(x, Value::Undefined),
+                k.as_str(),
+                o.get(brrrty_js::traps::UNPREPROCESSED)
+                    .or_else(|| o.get("rawInput")),
+            ) {
                 // An item's `template`: only `read()` is supported, which
                 // gives the raw source (see the worker's `$tpl`).
                 out.push_str("{\"$tpl\":");

@@ -391,7 +391,7 @@ pub(crate) struct Page {
 impl Page {
     /// The item for a page with `data` (which has its `page` filled in).
     /// `number` is the page's number when pagination made it.
-    pub fn new(data: &Data, number: Option<usize>) -> Page {
+    pub fn new(data: &Data, number: Option<usize>, unpreprocessed: Option<&str>) -> Page {
         let page = match data.get("page") {
             Some(Value::Object(p)) => p.clone(),
             _ => Arc::new(IndexMap::new()),
@@ -437,6 +437,13 @@ impl Page {
         item.insert("url".to_string(), field("url"));
         item.insert("templateContent".to_string(), Value::Undefined);
         item.insert("content".to_string(), Value::Undefined);
+        if let Some(raw) = unpreprocessed {
+            // Not a 11ty key: the worker reads it for `template.read()` and drops it.
+            item.insert(
+                brrrty_js::traps::UNPREPROCESSED.to_string(),
+                Value::String(raw.into()),
+            );
+        }
         Page {
             item: Value::Object(Arc::new(item)),
             date_ms,

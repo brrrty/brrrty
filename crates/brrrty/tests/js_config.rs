@@ -4996,5 +4996,9 @@ fn reading_an_uncarried_member_of_template_read_is_refused() {
         &[],
     );
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("`template.read().excerpt`"), "{}", text(&o));
+    assert!(
+        text(&o).contains("`template.read().excerpt`"),
+        "{}",
+        text(&o)
+    );
 }
