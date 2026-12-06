@@ -685,8 +685,39 @@ fn this_env_and_a_write_to_this_ctx_refuse_naming_the_filter() {
     assert!(!t.path().join("_site/b/index.html").exists());
 }
 
+/// A filter is handed the `SafeString` Nunjucks makes of `safe`, as in 11ty (brrrty#396).
 #[test]
-fn a_safestring_given_to_a_config_filter_refuses_naming_it() {
+fn a_safestring_given_to_a_config_filter_is_a_safestring() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("shout", (s) => String(s).toUpperCase());
+  c.addFilter("same", (s) => s);
+  c.addFilter("kind", (s, t) => (s instanceof String) + ":" + (t instanceof String) + ":" + typeof s);
+  return { dir: { input: "src" } };
+};"#;
+    let (t, o) = build_with(
+        &[
+            ("node_modules/nunjucks/index.js", NUNJUCKS_STANDIN),
+            ("eleventy.config.js", config),
+            (
+                "src/a.njk",
+                "{{ 'x' | safe | shout }}|{{ '<b>' | safe | same }}|{{ '<b>' | same }}|{{ 'a' | safe | kind('b' | safe) }}|{{ 'a' | kind('b') }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "X|<b>|&lt;b&gt;|true:true:object|false:false:string"
+    );
+}
+
+/// Without the site's `nunjucks` to build a `SafeString` with, the call is refused, naming it.
+#[test]
+fn a_safestring_given_to_a_config_filter_without_nunjucks_refuses_naming_it() {
     if !has_node() {
         return;
     }
