@@ -493,6 +493,7 @@ fn ported_fixtures_match_eleventy() {
         "nunjucks",
         "pagination",
         "rss-filters",
+        "use-gitignore-false",
     ] {
         assert!(
             compared.iter().any(|n| n == must),
