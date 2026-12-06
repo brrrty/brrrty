@@ -3251,16 +3251,30 @@ function opaqueThis(what) {
   });
 }
 
+// The guard lists a call named: sent once, under an id (`gid`), then by id. Each keeps the
+// Map of its keys and the proxy handler built from it, which every call shares.
+const guardSets = new Map();
+function guardFor(req) {
+  if (req.guard !== undefined) {
+    const what = new Map(req.guard);
+    const fail = (key) => {
+      throw refuse(`reads \`this.${key}\`, which is ${what.get(key)} in 11ty`);
+    };
+    guardSets.set(req.gid, {
+      handler: {
+        get: (t, k, r) => (what.has(k) ? fail(k) : Reflect.get(t, k, r)),
+        has: (t, k) => (what.has(k) ? fail(k) : Reflect.has(t, k)),
+      },
+    });
+  }
+  const set = guardSets.get(req.gid);
+  if (set === undefined) throw refuse("was called with a guard list the worker was never sent");
+  return set;
+}
+
 // `this` where only some keys are something Brrrty doesn't model: reading one refuses.
-function guardedThis(target, guard) {
-  const what = new Map(guard);
-  const fail = (key) => {
-    throw refuse(`reads \`this.${key}\`, which is ${what.get(key)} in 11ty`);
-  };
-  return new Proxy(target, {
-    get: (t, k, r) => (what.has(k) ? fail(k) : Reflect.get(t, k, r)),
-    has: (t, k) => (what.has(k) ? fail(k) : Reflect.has(t, k)),
-  });
+function guardedThis(target, set) {
+  return new Proxy(target, set.handler);
 }
 
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
@@ -3283,8 +3297,8 @@ function readsCtx(fn) {
   }
   return r;
 }
-function nunjucksThis(target, guard, njk) {
-  const base = guardedThis(target, guard);
+function nunjucksThis(target, set, njk) {
+  const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
   const readOnly = (what) => () => {
     throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
@@ -3728,15 +3742,17 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // Taken in first: a guard list is sent once, and this call may be answered before it runs.
+      const set = req.gid !== undefined ? guardFor(req) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
         req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
-            ? nunjucksThis(fromWire(req.this), req.guard, req.njk)
-            : req.guard !== undefined
-            ? guardedThis(fromWire(req.this), req.guard)
+            ? nunjucksThis(fromWire(req.this), set, req.njk)
+            : req.gid !== undefined
+            ? guardedThis(fromWire(req.this), set)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));
       let own = null;

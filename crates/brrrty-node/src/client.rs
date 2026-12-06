@@ -531,6 +531,8 @@ pub struct Worker {
     last_seq: u64,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
+    /// The guard lists the worker has been sent, by id (see [`Worker::guard_text`]).
+    guards: Vec<Vec<(String, String)>>,
     /// What the worker was started with, for the replay check.
     node: NodeInfo,
     run_mode: RunMode,
@@ -759,6 +761,7 @@ impl Worker {
             last_fixed: false,
             last_seq: 0,
             table: Table::with_refs(refs),
+            guards: Vec::new(),
             node: node.clone(),
             run_mode,
             decode,
@@ -1244,6 +1247,37 @@ impl Worker {
         }
     }
 
+    /// Name a guard list in a call's `text`: the keys a function's `this` refuses to read. The
+    /// lists are static per kind of function, so the worker is given one once, under an id
+    /// (`gid`), and later calls send the id alone.
+    fn guard_text(&mut self, keys: &[(&str, &str)], text: &mut String) {
+        let known = self.guards.iter().position(|g| {
+            g.len() == keys.len() && g.iter().zip(keys).all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+        });
+        let id = known.unwrap_or(self.guards.len());
+        let _ = write!(text, ",\"gid\":{id}");
+        if known.is_some() {
+            return;
+        }
+        self.guards.push(
+            keys.iter()
+                .map(|(k, w)| (k.to_string(), w.to_string()))
+                .collect(),
+        );
+        text.push_str(",\"guard\":[");
+        for (i, (k, what)) in keys.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            text.push('[');
+            crate::wire::string(text, k);
+            text.push(',');
+            crate::wire::string(text, what);
+            text.push(']');
+        }
+        text.push(']');
+    }
+
     /// The requests an operation makes, how its results are shaped, and
     /// the page it opens. `Err` when a value can't be handed over.
     fn op_requests(&mut self, op: Op<'_>) -> Result<Planned, String> {
@@ -1255,6 +1289,7 @@ impl Worker {
                 settle,
             } => {
                 let mut added = Added::default();
+                let mut guard: Option<&[(&str, &str)]> = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1270,18 +1305,7 @@ impl Worker {
                     This::Guarded(v, keys) => {
                         text.push_str(",\"this\":");
                         self.table.argument(v, false, &mut text, &mut added)?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in keys.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
-                        text.push(']');
+                        guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
                         let mut o = match n.base {
@@ -1302,20 +1326,10 @@ impl Worker {
                             &mut text,
                             &mut added,
                         )?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in n.guard.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
+                        guard = Some(n.guard);
                         let _ = write!(
                             text,
-                            "],\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
+                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
                             n.filter,
                             n.vars.is_none()
                         );
@@ -1361,6 +1375,11 @@ impl Worker {
                         text.push_str(",\"ownAt\":");
                         crate::wire::number(&mut text, n);
                     }
+                }
+                // Last, after everything that can fail: the worker is told a guard list
+                // only by the request that is sent.
+                if let Some(keys) = guard {
+                    self.guard_text(keys, &mut text);
                 }
                 text.push('}');
                 let req = Request {
