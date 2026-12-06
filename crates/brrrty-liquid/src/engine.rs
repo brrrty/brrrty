@@ -44,6 +44,8 @@ pub struct FilterCtx {
     pub eleventy: Option<Value>,
     /// A Nunjucks template's variables (`this.ctx`); Liquid has none.
     pub vars: Option<brrrty_js::VarsSource>,
+    /// The positions, input first, of the call's values that are Nunjucks `SafeString`s.
+    pub safe: Vec<usize>,
     returned_safe: std::cell::Cell<bool>,
 }
 
@@ -66,6 +68,7 @@ impl FilterCtx {
             page: None,
             eleventy: None,
             vars: None,
+            safe: Vec::new(),
             returned_safe: std::cell::Cell::new(false),
         }
     }

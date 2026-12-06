@@ -20,11 +20,12 @@ use crate::plugins::rss;
 ///
 /// A `SafeString` (from `safe`, `escape` or a macro) is an object in
 /// JavaScript, which a filter written in Rhai or Rust can't tell from a
-/// string, so a call that passes one is refused.
-pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn) -> FilterFn {
+/// string, so a call that passes one is refused, unless the filter is a JavaScript one
+/// (`takes_safe`), which is handed a `SafeString` object as 11ty does.
+pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn, takes_safe: bool) -> FilterFn {
     let name = name.to_string();
     Arc::new(move |input, args, env| {
-        if env.any_safe() {
+        if !takes_safe && env.any_safe() {
             return Err(format!(
                 "{}can't give a SafeString (from `safe`, `escape` or a macro) to the filter `{name}`: JavaScript would pass an object, not a string",
                 brrrty_js::REFUSAL_PREFIX
@@ -32,6 +33,11 @@ pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn) -> FilterFn {
         }
         let mut ctx = brrrty_liquid::FilterCtx::new(env.timezone);
         ctx.vars = env.vars.clone();
+        ctx.safe = std::iter::once(env.input_safe)
+            .chain(env.args_safe.iter().copied())
+            .enumerate()
+            .filter_map(|(i, s)| s.then_some(i))
+            .collect();
         let out = f(input, args, &ctx);
         if ctx.did_return_safe() {
             env.returns_safe();
@@ -56,22 +62,22 @@ pub fn register_nunjucks_filters(
     engine.register_eleventy_filters_with(path_prefix);
     for f in js {
         if f.engine != FilterEngine::Liquid {
-            engine.register_filter(&f.name, shared(&f.name, f.run.clone()));
+            engine.register_filter(&f.name, shared(&f.name, f.run.clone(), true));
         }
     }
     for f in config {
-        engine.register_filter(&f.name, shared(&f.name, f.run.clone()));
+        engine.register_filter(&f.name, shared(&f.name, f.run.clone(), false));
     }
     if rss {
         for (name, f) in rss::universal_filters() {
-            engine.register_filter(name, shared(name, f));
+            engine.register_filter(name, shared(name, f, false));
         }
         for (name, f) in rss::nunjucks_filters() {
             engine.register_filter(name, f);
         }
     } else if html_base {
         for (name, f) in rss::html_base_filters() {
-            engine.register_filter(name, shared(name, f));
+            engine.register_filter(name, shared(name, f, false));
         }
     }
 }
@@ -81,7 +87,7 @@ pub fn register_nunjucks_filters(
 pub fn register_nunjucks_shortcodes(engine: &mut Engine, shortcodes: &[JsConfigShortcode]) {
     for s in shortcodes {
         if s.engine != FilterEngine::Liquid {
-            engine.register_shortcode(&s.name, s.paired, shared(&s.name, s.run.clone()));
+            engine.register_shortcode(&s.name, s.paired, shared(&s.name, s.run.clone(), true));
         }
     }
 }

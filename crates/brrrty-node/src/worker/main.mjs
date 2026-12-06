@@ -3772,6 +3772,23 @@ async function handle(req) {
             ? guardedThis(fromWire(req.this), set)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));
+      if (Array.isArray(req.safe) && req.safe.length > 0) {
+        // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
+        // it with the site's own `nunjucks`, which 11ty depends on.
+        let SafeString;
+        try {
+          SafeString = requireHere("nunjucks").runtime.SafeString;
+        } catch {
+          // Not installed.
+        }
+        if (typeof SafeString !== "function") {
+          return {
+            refused:
+              "Brrrty can't give a SafeString (from `safe`, `escape` or a macro) to a JavaScript filter: it can't load the site's `nunjucks` to make one",
+          };
+        }
+        for (const i of req.safe) if (typeof args[i] === "string") args[i] = new SafeString(args[i]);
+      }
       let own = null;
       if (req.own !== undefined) {
         const key = pageKeyOf(fromWire(req.own));

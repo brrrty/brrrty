@@ -1364,6 +1364,17 @@ impl Worker {
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
+                let safe = brrrty_js::functions::take_safe_args();
+                if !safe.is_empty() {
+                    text.push_str(",\"safe\":[");
+                    for (i, p) in safe.iter().enumerate() {
+                        if i > 0 {
+                            text.push(',');
+                        }
+                        let _ = write!(text, "{p}");
+                    }
+                    text.push(']');
+                }
                 // Whose template is calling: the worker finds that page's
                 // own data among the collections' items by it.
                 if let Some((page, number)) = brrrty_js::functions::own_page() {
