@@ -3076,3 +3076,67 @@ mod skipped_definition {
         );
     }
 }
+
+#[cfg(test)]
+mod guard_once {
+    use super::*;
+    use brrrty_js::functions::NunjucksThis;
+
+    const GUARD: &[(&str, &str)] = &[
+        ("env", "the Nunjucks environment"),
+        ("blocks", "Nunjucks's template blocks"),
+        ("exported", "Nunjucks's exported names"),
+        ("lookup", "Nunjucks's variable lookup"),
+        ("setVariable", "Nunjucks's variable setter"),
+        ("addBlock", "Nunjucks's template blocks"),
+        ("getBlock", "Nunjucks's template blocks"),
+        ("getSuper", "Nunjucks's template blocks"),
+        ("addExport", "Nunjucks's exported names"),
+        ("getExported", "Nunjucks's exported names"),
+    ];
+
+    /// A lazy Nunjucks filter call, `this` guard and all, is no bigger on the wire than a
+    /// `Guarded` call with a two-entry guard (the size before #366), whatever the guard's
+    /// length: the worker is sent a guard list once and later calls name it.
+    #[test]
+    fn a_nunjucks_calls_request_does_not_repeat_the_guard_list() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut text = |this: This<'_>| {
+            let (reqs, ..) = w
+                .op_requests(Op::Call {
+                    f: FnHandle(0),
+                    this,
+                    args: &[Value::String("a".into())],
+                    settle: Settle::AsIs,
+                })
+                .expect("plans");
+            reqs[0].text.clone()
+        };
+        let nunjucks = |guard| NunjucksThis {
+            base: &base,
+            guard,
+            vars: None,
+            filter: true,
+        };
+        let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
+        text(This::Nunjucks(&nunjucks(GUARD)));
+        let later = text(This::Nunjucks(&nunjucks(GUARD)));
+        assert!(!later.contains("setVariable"), "{later}");
+        // The fixed extras: the guard id and `njk`.
+        assert!(
+            later.len() <= old_guarded + 100,
+            "{} vs {old_guarded}: {later}",
+            later.len()
+        );
+    }
+}
