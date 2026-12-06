@@ -4082,6 +4082,21 @@ async function handle(req) {
       return { ok: null, consumed };
     }
     case "render": {
+      if (req.custom) {
+        // A permalink or computed string on a custom extension's page: 11ty compiles it with
+        // the extension's `compile`, the way it compiles the page's own content.
+        const file = String(req.custom.path);
+        const lower = file.toLowerCase();
+        let ext;
+        for (const key of customExtensions.keys()) {
+          if (lower.endsWith("." + key) && (ext === undefined || key.length > ext.length)) ext = key;
+        }
+        if (ext === undefined) throw new Error(`no custom extension for ${file}`);
+        const inst = customInstance(ext, file, req.custom.content);
+        const cdata = fromWire(req.data);
+        for (const [k, why] of req.traps || []) trapKey(cdata, k, why);
+        return renderTemplate({ inst, file, layout: false, pageSet: false }, cdata, undefined);
+      }
       const t = templates[req.template];
       if (!t) throw new Error(`no template ${req.template}`);
       const data = fromWire(req.data);

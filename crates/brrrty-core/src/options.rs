@@ -296,6 +296,9 @@ pub struct CustomExtension {
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,
+    /// `compileOptions.permalink` is `"raw"`: a `permalink` string is used as written, not
+    /// compiled (computed values still are).
+    pub permalink_raw: bool,
 }
 
 impl ConfigOptions {

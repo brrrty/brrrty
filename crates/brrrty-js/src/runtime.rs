@@ -209,6 +209,13 @@ pub enum Op<'a> {
         first: Option<&'a Value>,
         traps: &'a [(String, String)],
     },
+    /// [`JsRuntime::render_custom`].
+    RenderCustom {
+        file: &'a Path,
+        content: &'a str,
+        data: &'a Value,
+        traps: &'a [(String, String)],
+    },
 }
 
 /// An operation begun (see [`JsRuntime::begin`]).
@@ -401,6 +408,12 @@ pub trait JsRuntime: Send {
                 first,
                 traps,
             } => vec![self.render(template, data, first, traps, filters)],
+            Op::RenderCustom {
+                file,
+                content,
+                data,
+                traps,
+            } => vec![self.render_custom(file, content, data, traps, filters)],
         };
         Begun::Done(Finished::Results {
             results,
@@ -542,6 +555,17 @@ pub trait JsRuntime: Send {
         template: TemplateId,
         data: &Value,
         first: Option<&Value>,
+        traps: &[(String, String)],
+        filters: &mut FilterCall<'_>,
+    ) -> JsResult<Decoded>;
+    /// Compile `content` with the `compile` of the custom extension (`addExtension`) `file`
+    /// belongs to, as 11ty does for a permalink or computed string on such a page, and call
+    /// what it makes with `data`.
+    fn render_custom(
+        &mut self,
+        file: &Path,
+        content: &str,
+        data: &Value,
         traps: &[(String, String)],
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;

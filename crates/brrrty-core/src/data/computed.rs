@@ -491,7 +491,15 @@ impl Plan {
                     }
                 }
             } else {
-                self.render(&step.value, &key, langs, shown, &data, undefined)?
+                self.render(
+                    &step.value,
+                    &key,
+                    langs,
+                    shown,
+                    &data,
+                    undefined,
+                    locator.traps,
+                )?
             };
             if matches!(step.value, Value::Array(_))
                 && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
@@ -556,6 +564,7 @@ impl Plan {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         value: &Value,
@@ -564,6 +573,7 @@ impl Plan {
         shown: &Path,
         data: &IndexMap<String, Value>,
         undefined: &mut BTreeSet<String>,
+        traps: &[(String, String)],
     ) -> Result<Value, Problem> {
         match value {
             Value::String(s) => {
@@ -576,6 +586,24 @@ impl Plan {
                     }
                     .with_path(shown)
                 })?;
+                if self.engine.custom {
+                    // The page's extension compiles the string; `compile`'s function is
+                    // called with the data.
+                    let calls = super::js_calls().ok_or_else(|| {
+                        Problem::error(
+                            codes::JS_DATA_FUNCTION,
+                            "this page's extension compiles its computed data, and JavaScript isn't running",
+                        )
+                        .with_path(shown)
+                    })?;
+                    let scope = Value::Object(Arc::new(data.clone()));
+                    return calls
+                        .render_custom(s, &scope, traps, shown)
+                        .map_err(|mut p| {
+                            p.message = format!("{} (in `{name}`)", p.message);
+                            p
+                        });
+                }
                 let Some(lang) = self.engine.lang.filter(|_| compiles) else {
                     return Ok(value.clone());
                 };
@@ -595,7 +623,7 @@ impl Plan {
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    out.push(self.render(item, key, langs, shown, data, undefined)?);
+                    out.push(self.render(item, key, langs, shown, data, undefined, traps)?);
                 }
                 Ok(Value::Array(Arc::new(out)))
             }
@@ -604,7 +632,7 @@ impl Plan {
                 for (k, v) in Value::js_entries(o) {
                     out.insert(
                         k.clone(),
-                        self.render(v, key, langs, shown, data, undefined)?,
+                        self.render(v, key, langs, shown, data, undefined, traps)?,
                     );
                 }
                 Ok(Value::Object(Arc::new(out)))

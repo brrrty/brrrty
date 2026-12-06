@@ -395,6 +395,7 @@ pub fn apply(
                 Some(brrrty_core::CustomExtension {
                     name: text(get(e, "name"))?,
                     output: text(get(e, "output"))?,
+                    permalink_raw: matches!(get(e, "permalinkRaw"), Some(Value::Bool(true))),
                 })
             })
             .collect(),

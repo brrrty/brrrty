@@ -202,9 +202,24 @@ pub(crate) struct DataEngine {
     /// (`parseForSymbols` of the page's preprocessor engine), or `None`
     /// when that engine has none.
     pub symbols: Option<Lang>,
+    /// The page is of a custom extension (`addExtension`): 11ty compiles every permalink and
+    /// computed string with the extension's `compile`, and calls what that makes with the data.
+    pub custom: bool,
+    /// For a custom extension: `compileOptions.permalink` is `"raw"`, so a `permalink` string
+    /// is not compiled.
+    pub raw_permalink: bool,
 }
 
 impl DataEngine {
+    /// The engine of a page of a custom extension.
+    pub fn custom(raw_permalink: bool) -> DataEngine {
+        DataEngine {
+            custom: true,
+            raw_permalink,
+            ..DataEngine::raw()
+        }
+    }
+
     /// The engine of a JavaScript template: 11ty's JavaScript engine makes
     /// a template of a string that gives it back as written, so permalink
     /// and computed strings aren't compiled.
@@ -213,6 +228,8 @@ impl DataEngine {
             lang: None,
             check: None,
             symbols: None,
+            custom: false,
+            raw_permalink: false,
         }
     }
 
@@ -252,7 +269,18 @@ impl DataEngine {
             lang,
             check,
             symbols: by_ext(ext),
+            custom: false,
+            raw_permalink: false,
         })
+    }
+
+    /// Whether 11ty compiles the `permalink` string `s` (`permalinkNeedsCompilation`).
+    pub fn permalink_compiles(&self, s: &str, repeated: bool) -> Result<bool, Problem> {
+        // A falsy permalink isn't rendered: 11ty gives the page its default one.
+        if self.custom && (self.raw_permalink || s.is_empty()) {
+            return Ok(false);
+        }
+        self.compiles(s, repeated)
     }
 
     /// Whether 11ty compiles `s` (`needsCompilation`). A string with none
@@ -265,6 +293,10 @@ impl DataEngine {
     /// which way it goes depends on the order 11ty renders them, so it is
     /// refused.
     pub fn compiles(&self, s: &str, repeated: bool) -> Result<bool, Problem> {
+        if self.custom {
+            // `Custom.needsCompilation` is always true.
+            return Ok(true);
+        }
         let Some(lang) = self.lang else {
             return Ok(false);
         };

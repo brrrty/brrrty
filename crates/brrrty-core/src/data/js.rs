@@ -878,6 +878,34 @@ impl JsCalls {
         let r = results
             .pop()
             .unwrap_or_else(|| JsResult::Failed(gone("a JavaScript template gave no reply")));
+        self.rendered(r, shown)
+    }
+
+    /// Compile `content` with the `compile` of the custom extension the page `shown` is of,
+    /// and call what it makes with `data`: how 11ty renders a permalink or computed string on
+    /// such a page.
+    pub fn render_custom(
+        &self,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        let file = self.root.join(shown);
+        let file = file.canonicalize().unwrap_or(file);
+        let (mut results, _) = self.run(Op::RenderCustom {
+            file: &file,
+            content,
+            data,
+            traps,
+        });
+        let r = results
+            .pop()
+            .unwrap_or_else(|| JsResult::Failed(gone("a custom extension gave no reply")));
+        self.rendered(r, shown)
+    }
+
+    fn rendered(&self, r: JsResult<Decoded>, shown: &Path) -> Result<Value, Problem> {
         let d = match r {
             JsResult::Ok(d) => d,
             JsResult::Thrown(e) => {

@@ -1489,6 +1489,29 @@ impl Worker {
                 };
                 (vec![req], Shape::List, None, "a JavaScript template")
             }
+            Op::RenderCustom {
+                file,
+                content,
+                data,
+                traps,
+            } => {
+                let mut added = Added::default();
+                let mut text = String::with_capacity(1024);
+                text.push_str("{\"op\":\"render\",\"custom\":{\"path\":");
+                crate::wire::string(&mut text, &file.to_string_lossy());
+                text.push_str(",\"content\":");
+                crate::wire::string(&mut text, content);
+                text.push_str("},\"data\":");
+                self.table.page_data(data, true, &mut text, &mut added)?;
+                text.push_str(",\"traps\":");
+                pairs(&mut text, traps);
+                text.push('}');
+                let req = Request {
+                    added,
+                    ..Request::new("render", text)
+                };
+                (vec![req], Shape::List, None, "a custom extension's compile")
+            }
         })
     }
 
@@ -2432,6 +2455,23 @@ impl JsRuntime for Worker {
             template,
             data,
             first,
+            traps,
+        };
+        self.one(op, filters)
+    }
+
+    fn render_custom(
+        &mut self,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        filters: &mut FilterCall<'_>,
+    ) -> JsResult<Decoded> {
+        let op = Op::RenderCustom {
+            file,
+            content,
+            data,
             traps,
         };
         self.one(op, filters)

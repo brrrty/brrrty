@@ -338,15 +338,23 @@ impl Locator<'_> {
             if !render {
                 return Ok(false);
             }
-            self.data_engine.compiles(s, self.computed)
+            self.data_engine.permalink_compiles(s, self.computed)
         };
         let rendered = match value {
             Some(Value::String(s)) if compiles(s)? => {
                 let out = self.render(s, data, undefined)?;
                 if out.is_empty() {
-                    return Err(empty_permalink("`permalink`", self.rel));
+                    if self.data_engine.custom {
+                        // An extension's `compile` can give nothing; 11ty then has no
+                        // permalink and writes the default one (probed from its source:
+                        // a falsy permalink is the default).
+                        None
+                    } else {
+                        return Err(empty_permalink("`permalink`", self.rel));
+                    }
+                } else {
+                    Some(Value::String(out.into()))
                 }
-                Some(Value::String(out.into()))
             }
             Some(Value::Object(o)) if !o.is_empty() => {
                 let mut out = Data::with_capacity(o.len());
@@ -473,6 +481,29 @@ impl Locator<'_> {
             }
             p
         };
+        if self.data_engine.custom {
+            let calls = crate::data::js_calls().ok_or_else(|| {
+                Problem::error(
+                    codes::JS_DATA_FUNCTION,
+                    "this page's extension compiles its permalink, and JavaScript isn't running",
+                )
+                .with_path(self.shown)
+            })?;
+            let scope = Value::Object(Arc::new(data.clone()));
+            return match calls.render_custom(template, &scope, self.traps, self.shown) {
+                Ok(Value::String(s)) => Ok(s.to_string()),
+                Ok(Value::Undefined | Value::Null) => Ok(String::new()),
+                Ok(_) => Err(Problem::error(
+                    codes::PERMALINK_UNSUPPORTED,
+                    "the extension's `compile` renders the permalink to something that isn't a string",
+                )
+                .with_path(self.shown)),
+                Err(mut p) => {
+                    p.message = format!("{} (rendering `permalink`)", p.message);
+                    Err(p)
+                }
+            };
+        }
         let lang = self
             .data_engine
             .lang

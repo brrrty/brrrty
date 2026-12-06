@@ -285,6 +285,7 @@ module.exports = (eleventyConfig) => {
   eleventyConfig.addTemplateFormats("yaml");
   eleventyConfig.addExtension("yaml", {
     key: "yaml",
+    compileOptions: { permalink: "raw" },
     compile: async (inputContent) => { const d = parse(inputContent); return async () => d.bio || ""; },
     getData: async (inputPath) => parse(await require("fs/promises").readFile(inputPath, "utf-8")),
   });
@@ -329,6 +330,7 @@ fn getdata_true_reads_the_data_of_the_instance_the_entry_makes() {
     let config = r#"module.exports = (eleventyConfig) => {
   eleventyConfig.addTemplateFormats("txt2");
   eleventyConfig.addExtension("txt2", {
+    compileOptions: { permalink: "raw" },
     getData: true,
     getInstanceFromInputPath: async (inputPath) => ({ data: async () => ({ title: "from " + require("path").basename(inputPath), permalink: "out/x.html" }) }),
     compile: () => (data) => `<${data.title}>`,
@@ -380,6 +382,7 @@ fn getdata_as_a_key_list_reads_those_keys_of_the_instance() {
     let config = r#"module.exports = (eleventyConfig) => {
   eleventyConfig.addTemplateFormats("txt2");
   eleventyConfig.addExtension("txt2", {
+    compileOptions: { permalink: "raw" },
     getData: ["meta", "data"],
     getInstanceFromInputPath: async () => ({
       meta: async () => ({ a: "meta-a", permalink: "out/y.html" }),
@@ -406,7 +409,7 @@ fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
     }
     let config = r#"module.exports = (c) => {
   c.addTemplateFormats("yml2");
-  c.addExtension("yml2", { compile: (s) => async () => "BODY", getData: async () => ({ github: "Some-One" }) });
+  c.addExtension("yml2", { compile: (s) => async () => "BODY.html", getData: async () => ({ github: "Some-One" }) });
   return { dir: { input: "src", output: "_site" } };
 };
 "#;
@@ -425,13 +428,14 @@ fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
     let out = t.path().join("_site");
-    // `compile` gives `BODY` for every string, so the permalink is `BODY`.
-    assert_eq!(fs::read_to_string(out.join("BODY")).unwrap(), "BODY");
-    assert!(!out.join("people").exists());
+    // `compile` gives `BODY.html` for every string, so the permalink is `BODY.html`.
     assert_eq!(
-        fs::read_to_string(out.join("show/index.html")).unwrap(),
-        "BODY;"
+        fs::read_to_string(out.join("BODY.html")).unwrap(),
+        "BODY.html"
     );
+    assert!(!out.join("people").exists());
+    let shown = fs::read_to_string(out.join("show/index.html")).unwrap();
+    assert!(shown.contains("BODY.html;"), "{shown}");
 }
 
 #[test]

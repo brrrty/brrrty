@@ -1439,7 +1439,14 @@ fn load_page_inner(
         );
     }
     let data_engine = match js {
-        Some(_) => DataEngine::raw(),
+        Some(_) => match shared
+            .custom_extensions
+            .iter()
+            .find(|c| rel_has_extension(rel, &c.name))
+        {
+            Some(c) => DataEngine::custom(c.permalink_raw),
+            None => DataEngine::raw(),
+        },
         None => DataEngine::new(&ext, over, shared.template_engines).map_err(over_problem)?,
     };
     if let Some(log) = shared.survey {
