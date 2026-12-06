@@ -707,6 +707,51 @@ fn a_safestring_given_to_a_config_filter_refuses_naming_it() {
     );
 }
 
+/// Nunjucks's own `SafeString`, as `nunjucks/src/runtime.js` defines it: a `String` subclass
+/// holding `val`, with `toString` and `valueOf` returning it.
+const NUNJUCKS_STANDIN: &str = r#"function SafeString(val) {
+  if (typeof val !== "string") return val;
+  this.val = val;
+  this.length = val.length;
+}
+SafeString.prototype = Object.create(String.prototype, { length: { value: 0, writable: true, configurable: true } });
+SafeString.prototype.valueOf = function () { return this.val; };
+SafeString.prototype.toString = function () { return this.val; };
+module.exports = { runtime: { SafeString } };
+"#;
+
+#[test]
+fn a_nunjucks_safestring_a_config_filter_returns_is_written_unescaped() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("node_modules/nunjucks/index.js", NUNJUCKS_STANDIN),
+            (
+                "eleventy.config.js",
+                r#"const { SafeString } = require("nunjucks").runtime;
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("wrap", (s) => new SafeString("<b>" + s + "</b>"));
+  eleventyConfig.addFilter("plain", (s) => "<b>" + s + "</b>");
+  eleventyConfig.addNunjucksFilter("wrapn", (s) => new SafeString("<i>" + s + "</i>"));
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/a.njk",
+                "{{ 'hi' | wrap }}|{{ 'hi' | plain }}|{{ 'hi' | wrapn }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<b>hi</b>|&lt;b&gt;hi&lt;/b&gt;|<i>hi</i>"
+    );
+}
+
 const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("where", function () {
     return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;
