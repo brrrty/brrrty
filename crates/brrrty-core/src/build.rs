@@ -1576,19 +1576,21 @@ fn load_page_inner(
             _ => string(body.to_string()),
         },
     );
-    let mut plan = computed_plan(&data, &shown, &text, data_engine)?;
-    if let Some(plan) = plan.as_mut()
-        && js.is_some()
-        && let Some(c) = shared
-            .custom_extensions
-            .iter()
-            .find(|c| rel_has_extension(rel, &c.name))
-    {
-        // 11ty renders a computed string with the page's own engine: the extension's `compile`.
-        let full = shared.input.join(rel);
-        let full = full.canonicalize().unwrap_or(full);
-        plan.render_with_extension(&c.name, full);
-    }
+    // 11ty renders a computed string with the page's own engine: the extension's `compile`.
+    let extension = js
+        .is_some()
+        .then(|| {
+            shared
+                .custom_extensions
+                .iter()
+                .find(|c| rel_has_extension(rel, &c.name))
+        })
+        .flatten()
+        .map(|c| {
+            let full = shared.input.join(rel);
+            (c.name.clone(), full.canonicalize().unwrap_or(full))
+        });
+    let plan = computed_plan(&data, &shown, &text, data_engine, extension)?;
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
     // 11ty puts `collections` here, after the page's own data and before
@@ -2160,6 +2162,7 @@ fn computed_plan(
     shown: &Path,
     text: &str,
     engine: DataEngine,
+    extension: Option<(String, std::path::PathBuf)>,
 ) -> Result<Option<ComputedPlan>, Problem> {
     let line = key_line(text, "eleventyComputed");
     if let Some(Value::Object(computed)) = data.get("eleventyComputed") {
@@ -2168,7 +2171,7 @@ fn computed_plan(
             return Err(at(reserved_problem(&reserved).with_path(shown), line));
         }
     }
-    ComputedPlan::new(data, engine).map_err(|p| at(p.with_path(shown), line))
+    ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
 /// What a page's reads of `collections` are checked against.
