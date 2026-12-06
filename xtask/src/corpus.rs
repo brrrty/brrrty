@@ -40,7 +40,9 @@ use brrrty_compat::{AllowList, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build, pin_env, shim_path};
+use crate::clock::{
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, brrrty_doctor_in, shim_path,
+};
 
 /// Label on every container and volume the harness makes, for cleanup.
 const LABEL: &str = "brrrty-corpus=1";
@@ -632,6 +634,9 @@ struct Ctx<'a> {
     /// With `--runner native`: whether `unshare -rn` works, so 11ty builds
     /// run with no network.
     offline: bool,
+    /// Whether Brrrty's builds run with no network too (`unshare -rn` works),
+    /// as 11ty's do, so a site's JavaScript that fetches fails in both.
+    brrrty_offline: bool,
     /// With `--runner native`: the host's `node --version`.
     node: String,
 }
@@ -1159,10 +1164,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         r.init_todos = parse_todos(&cfg);
     }
 
-    let mut c = Command::new(&ctx.brrrty);
-    pin_env(&mut c)
-        .args(["doctor", "--json"])
-        .current_dir(&host);
+    let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
+    c.args(["doctor", "--json"]).current_dir(&host);
     let log = d.logs.join("doctor.json");
     let step = run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"));
     match parse_doctor(&fs::read_to_string(&log).unwrap_or_default()) {
@@ -1181,7 +1184,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let actual = d.outs.join("_brrrty");
     let _ = fs::remove_dir_all(&actual);
     let _ = fs::create_dir_all(&actual);
-    let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+    let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
     c.args(["build", "--quiet", "--output"])
         .arg(&actual)
         .current_dir(&host);
@@ -1260,7 +1263,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .current_dir(&host);
@@ -1539,6 +1542,7 @@ pub fn run_corpus(root: &Path, opts: Options) -> Result<bool, String> {
         pulled: Vec::new(),
         runner,
         offline,
+        brrrty_offline: unshare_works(),
         node,
     };
     let order: Vec<String> = list.site.iter().map(|s| slug(&s.repo)).collect();
