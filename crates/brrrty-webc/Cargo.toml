@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-webc"
-version = "0.2.17"
+version = "0.2.18"
 description = "Static WebC components for Brrrty, an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true
