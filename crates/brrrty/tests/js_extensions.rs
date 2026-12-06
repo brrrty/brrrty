@@ -428,3 +428,99 @@ fn getdata_as_a_list_of_keys_merges_those_keys_of_the_instance() {
         "12undefined"
     );
 }
+
+#[test]
+fn computed_strings_of_an_extension_page_run_in_the_order_its_compile_reads() {
+    if !has_node() {
+        return;
+    }
+    // 11ty finds what a computed string reads by running the extension's `compile` on marker data,
+    // so `a` waits for `b` even though neither string is a template.
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: (s) => async (d) => s === "A" ? "a<" + d.b + ">" : s === "B" ? "b!" : "body:" + d.a });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/u/u.json", r#"{"eleventyComputed":{"a":"A","b":"B"}}"#),
+        ("src/u/a.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:a<b!>"
+    );
+}
+
+fn computed_site(compile_a: &str, u_json: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {{ compile: (s) => async (d) => {compile_a} }});
+  return {{ dir: {{ input: "src", output: "_site" }} }};
+}};
+"#
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/u/u.json", u_json),
+        ("src/u/a.yml2", "x"),
+    ])
+}
+
+#[test]
+fn the_marker_pass_of_an_extension_reads_page_url_as_a_marker() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8: `page.url` is a marker on the data, so `a` still waits for `b`.
+    let t = computed_site(
+        r#"s === "A" ? "a<" + (d.page.url ? "" : "") + d.b + ">" : s === "B" ? "b!" : "body:" + d.a"#,
+        r#"{"eleventyComputed":{"a":"A","b":"B"}}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:a<b!>"
+    );
+}
+
+#[test]
+fn the_marker_pass_of_an_extension_has_none_of_the_pages_own_data() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8: `d.t` is undefined on the marker data, the run throws, and no read is found.
+    let t = computed_site(
+        r#"s === "A" ? d.t.x + "<" + d.b + ">" : s === "B" ? "b!" : "body:" + d.a"#,
+        r#"{"eleventyComputed":{"a":"A","b":"B"},"t":{"x":"T"}}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:T<undefined>"
+    );
+}
+
+#[test]
+fn a_list_in_eleventy_computed_of_an_extension_page_is_refused_naming_the_key() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_site(
+        r#""body:" + JSON.stringify(d.a)"#,
+        r#"{"eleventyComputed":{"a":["A"]}}"#,
+    );
+    let o = build(t.path());
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("`eleventyComputed` key `a` is a list"),
+        "{}",
+        text(&o)
+    );
+}

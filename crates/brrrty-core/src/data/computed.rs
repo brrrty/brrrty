@@ -171,11 +171,6 @@ fn unsupported(message: String, help: String) -> Problem {
 }
 
 impl Plan {
-    /// Render the strings with the `compile` of the custom extension `ext`, for the page `file`.
-    pub fn render_with_extension(&mut self, ext: &str, file: std::path::PathBuf) {
-        self.extension = Some((ext.to_string(), file));
-    }
-
     /// Whether an entry sets `root` at the top level of the data.
     pub fn sets_root(&self, root: &str) -> bool {
         self.leaves
@@ -186,7 +181,16 @@ impl Plan {
     /// The plan for the merged `eleventyComputed` of a page, or `None` when
     /// there is nothing to compute (11ty ignores a value that isn't a plain
     /// object).
-    pub fn new(data: &Data, engine: DataEngine) -> Result<Option<Plan>, Problem> {
+    ///
+    /// `extension` is the custom extension (`addExtension`) of the page and its file: its
+    /// `compile` renders every string, and what a string reads is found by running it on
+    /// marker data, as 11ty does (`ComputedDataTemplateString.findVarsUsed`).
+    pub fn new(
+        data: &Data,
+        engine: DataEngine,
+        extension: Option<(String, std::path::PathBuf)>,
+        shown: &Path,
+    ) -> Result<Option<Plan>, Problem> {
         let Some(Value::Object(computed)) = data.get("eleventyComputed") else {
             return Ok(None);
         };
@@ -225,6 +229,7 @@ impl Plan {
         );
 
         let names: Vec<String> = leaves.iter().map(|l| l.path.join(".")).collect();
+        let marked = extension.as_ref().map(|_| marker_data(&leaves, &names));
         let mut reads = Vec::with_capacity(leaves.len());
         for (leaf, name) in leaves.iter().zip(&names) {
             if leaf.page.is_some() {
@@ -237,6 +242,16 @@ impl Plan {
                     continue;
                 }
                 Value::String(s) => vec![s.as_ref()],
+                Value::Array(_) if extension.is_some() => {
+                    // 11ty runs a list as one unit and finds no reads in it, then compiles the
+                    // marker output; Brrrty doesn't copy that.
+                    return Err(unsupported(
+                        format!(
+                            "`eleventyComputed` key `{name}` is a list on a page of a custom extension, which isn't supported yet"
+                        ),
+                        format!("Compute `{name}` as a string or a function."),
+                    ));
+                }
                 Value::Array(items) => items
                     .iter()
                     .filter_map(|v| match v {
@@ -248,7 +263,12 @@ impl Plan {
             };
             let mut symbols = Vec::new();
             for s in strings {
-                symbols.extend(symbols_of(engine, s, name)?);
+                match (&extension, &marked) {
+                    (Some((ext, file)), Some(marked)) => {
+                        symbols.extend(marker_reads(ext, file, s, marked, &names, shown))
+                    }
+                    _ => symbols.extend(symbols_of(engine, s, name)?),
+                }
             }
             check_collections(name, &symbols)?;
             reads.push(Some(symbols));
@@ -259,7 +279,7 @@ impl Plan {
             reads,
             computed_permalink,
             order: None,
-            extension: None,
+            extension,
         };
         if plan.reads.iter().all(Option::is_some) {
             let reads: Vec<Vec<String>> = plan.reads.iter().flatten().cloned().collect();
@@ -765,6 +785,55 @@ fn reorder_along(root: &mut Data, path: &[String]) {
     {
         reorder_along(Arc::make_mut(o), rest);
     }
+}
+
+const MARK_OPEN: &str = "(((11ty(((";
+const MARK_CLOSE: &str = ")))11ty)))";
+
+/// The data 11ty runs a computed string on to find what it reads: nothing of the page's own
+/// data, only a marker naming each entry, `page.url` and `page.outputPath` included
+/// (`ComputedDataTemplateString.getProxyData`).
+fn marker_data(leaves: &[Leaf], names: &[String]) -> Data {
+    let mut marked = Data::new();
+    for (leaf, name) in leaves.iter().zip(names) {
+        let marker = Value::String(format!("{MARK_OPEN}{name}{MARK_CLOSE}").into());
+        let _ = set_path(&mut marked, &leaf.path, marker);
+    }
+    marked
+}
+
+/// The entries a custom extension's `compile` of `s` reads: it runs on `marked` data, and the
+/// markers in its output name them. A run that fails or gives no string finds none (11ty's
+/// `findVarsUsed` swallows the error).
+fn marker_reads(
+    ext: &str,
+    file: &Path,
+    s: &str,
+    marked: &Data,
+    names: &[String],
+    shown: &Path,
+) -> Vec<String> {
+    let Some(calls) = super::js_calls() else {
+        return Vec::new();
+    };
+    let scope = Value::Object(Arc::new(marked.clone()));
+    let Ok(Value::String(out)) = calls.render_string(ext, file, s, &scope, &[], shown) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut rest: &str = &out;
+    while let Some(i) = rest.find(MARK_OPEN) {
+        rest = &rest[i + MARK_OPEN.len()..];
+        let Some(j) = rest.find(MARK_CLOSE) else {
+            break;
+        };
+        let name = &rest[..j];
+        if names.iter().any(|n| n == name) && !found.iter().any(|f| f == name) {
+            found.push(name.to_string());
+        }
+        rest = &rest[j + MARK_CLOSE.len()..];
+    }
+    found
 }
 
 /// The names a computed value `s` (the entry `name`) reads, as 11ty's
