@@ -4366,6 +4366,34 @@ fn a_markdown_library_that_throws_fails_the_page() {
     );
 }
 
+/// A markdown-it plugin keeps its own state in `env` (markdown-it-anchor 10 reads
+/// `env.markdownItAnchor` before it sets it): a key the library sets itself is not page data.
+#[test]
+fn a_markdown_library_setting_its_own_env_state_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => { env.pluginState = env.pluginState || { n: 0 }; env.pluginState.n++; return "<p>" + s.trim() + " " + env.pluginState.n + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "x"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>x 1</p>\n"
+    );
+}
+
 /// 11ty gives the library the page's whole data; Brrrty passes only `page`, so a library that
 /// reads another key refuses that page by name instead of writing `undefined`.
 #[test]
