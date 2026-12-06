@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.23 - 2026-12-06
+
+- `brrrty init` no longer writes a `TODO(brrrty)` that blocks every page when a CI workflow step runs a helper script that uses 11ty's JavaScript API. It is now a note to check. `package.json` scripts and Netlify/Vercel build commands that use the API still get a TODO (#406).
+
 ## 0.2.22 - 2026-12-06
 
 - With `set_js_config("node")`, a JS config filter or shortcode that returns a Nunjucks `SafeString` now works in Liquid templates too. Its text is written as is, as LiquidJS does with `String(value)` in 11ty. Before, the page was refused ("returned an object that isn't a plain object"). A `SafeString` returned from an `eleventyComputed` or permalink function is still refused, because Brrrty can't keep it marked safe (#397).
