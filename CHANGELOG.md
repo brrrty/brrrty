@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.28 - 2026-12-06
+
+- With `set_js_config("node")`, `eleventyComputed` strings of a custom-extension page (`addExtension` with `compile`) now render through the extension's `compile`, as in 11ty: `compile(string, inputPath)` makes a function that gets the page's data. This includes strings inside computed arrays and objects. Before, these strings stayed as written, so a computed `permalink` such as `/people/{{ github | slugify }}/` was written literally, or two pages collided. A plain `permalink` on such a page is still used as written, as 11ty 3.x does by default (#422).
+
 ## 0.2.27 - 2026-12-06
 
 - With `set_js_config("node")`, an `addExtension` entry's `getData` now runs, as in 11ty. A function gets the input path and returns the page's data. `true` or a list of keys reads those keys of the instance `getInstanceFromInputPath` makes. The result overrides the file's front matter and is in place before the permalink. Before, every page of such an extension was refused ("addExtension (option `getData`)") (#422).
