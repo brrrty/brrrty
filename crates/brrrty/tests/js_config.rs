@@ -4367,7 +4367,8 @@ fn a_markdown_library_that_throws_fails_the_page() {
 }
 
 /// A markdown-it plugin keeps its own state in `env` (markdown-it-anchor 10 reads
-/// `env.markdownItAnchor` before it sets it): a key the library sets itself is not page data.
+/// `env.markdownItAnchor` before it sets it). A key the page's data doesn't have is undefined in
+/// 11ty too, so reading it (and setting it) writes the same page.
 #[test]
 fn a_markdown_library_setting_its_own_env_state_builds() {
     if !has_node() {
@@ -4392,6 +4393,69 @@ fn a_markdown_library_setting_its_own_env_state_builds() {
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "<p>x 1</p>\n"
     );
+}
+
+/// markdown-it itself reads `env.references` without setting it (an unresolved `[label]`): with
+/// the real library and anchors, such a page and a page with headings still build.
+#[test]
+fn real_markdown_it_reading_env_state_it_never_sets_builds() {
+    if !has_node() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/js-config-markdown-library-highlight/site");
+    if !fixture.join("node_modules/markdown-it").exists() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    copy_tree(&fixture, t.path());
+    fs::write(
+        t.path().join("eleventy.config.js"),
+        r#"const markdownIt = require("markdown-it");
+const anchor = require("markdown-it-anchor");
+module.exports = function (c) {
+  c.setLibrary("md", markdownIt({ html: true }).use(anchor));
+  return { dir: { input: "src" } };
+};"#,
+    )
+    .unwrap();
+    fs::write(
+        t.path().join("src/index.md"),
+        "# Head\n\nSee [note] here.\n",
+    )
+    .unwrap();
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("See [note] here."), "{html}");
+    assert!(html.contains("id=\"head\""), "{html}");
+}
+
+/// A library that defaults a key the page's data has (`env.title = env.title || ...`) would get
+/// the default in Brrrty and the real value in 11ty: refused by name, even though it sets it.
+#[test]
+fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => { env.title = env.title || "Untitled"; return "<p>" + env.title + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "---\ntitle: Hi\n---\nx"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("env.title"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
 /// 11ty gives the library the page's whole data; Brrrty passes only `page`, so a library that

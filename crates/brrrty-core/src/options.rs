@@ -756,9 +756,10 @@ pub struct JsMarkdown {
     pub rhai_highlight_unused: bool,
 }
 
-/// `(markdown source, the page's `page` object) -> html`.
-pub type MarkdownFn =
-    std::sync::Arc<dyn Fn(&str, Option<&brrrty_js::Value>) -> Result<String, String> + Send + Sync>;
+/// `(markdown source, the page's `page` object, the names of the page's data keys) -> html`.
+pub type MarkdownFn = std::sync::Arc<
+    dyn Fn(&str, Option<&brrrty_js::Value>, &[&str]) -> Result<String, String> + Send + Sync,
+>;
 
 impl std::fmt::Debug for JsMarkdown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -1233,7 +1233,7 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>| {
+    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
         let fail = |why: String| {
             format!(
                 "{}{why} (markdown-it from {shown})",
@@ -1246,6 +1246,9 @@ fn markdown_run(
         let args = [
             Value::String(source.into()),
             page.cloned().unwrap_or(Value::Undefined),
+            Value::Array(std::sync::Arc::new(
+                keys.iter().map(|k| Value::String((*k).into())).collect(),
+            )),
         ];
         let started = std::time::Instant::now();
         let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
