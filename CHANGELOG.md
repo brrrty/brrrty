@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.24 - 2026-12-06
+
+- With `set_js_config("node")`, a markdown-it plugin that keeps its own state in `env` (markdown-it-anchor 10 sets `env.markdownItAnchor`) now works. Before, those pages were refused ("reads env.markdownItAnchor, which Brrrty doesn't pass yet"). A library that reads a key from the page's data through `env` is still refused, because Brrrty passes only `page` there (#410).
+
 ## 0.2.23 - 2026-12-06
 
 - `brrrty init` no longer writes a `TODO(brrrty)` that blocks every page when a CI workflow step runs a helper script that uses 11ty's JavaScript API. It is now a note to check. `package.json` scripts and Netlify/Vercel build commands that use the API still get a TODO (#406).
