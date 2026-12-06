@@ -76,9 +76,6 @@ fn base_source() -> &'static str {
     &SOURCE
 }
 
-/// The 11ty version the worker tells data files it is (`ELEVENTY_VERSION`).
-const ELEVENTY_VERSION: &str = "3.1.8";
-
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
 
@@ -696,7 +693,7 @@ impl Worker {
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
-            .env("ELEVENTY_VERSION", ELEVENTY_VERSION)
+            .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
             .stdin(Stdio::piped());
         if let Some(why) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");

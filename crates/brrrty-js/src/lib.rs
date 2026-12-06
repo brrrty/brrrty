@@ -25,3 +25,105 @@ pub use number::{
 };
 pub use tz::Tz;
 pub use value::{FnHandle, Value, array_index};
+
+/// The 11ty version whose output Brrrty reproduces, reported when the site
+/// has no 11ty installed.
+///
+/// When bumping it: rerun `crates/brrrty-core/tools/order-calibration`
+/// (`calibrate.py`, see its README) until it reports 0 mismatches, updating
+/// `src/order.rs` if 11ty's loading steps changed; then rerun
+/// `cargo xtask fixtures-refresh order`,
+/// `cargo xtask fixtures-refresh order-data` and
+/// `cargo xtask fixtures-refresh order-dates`.
+pub const ELEVENTY_VERSION: &str = "3.1.8";
+
+/// The version of 11ty a build reports, in the two forms 11ty uses: `raw` is
+/// the installed `package.json` version (`process.env.ELEVENTY_VERSION`),
+/// `coerced` has any prerelease or build tag dropped (`eleventy.version` and
+/// `eleventy.generator`). Built from one read, so each consumer can only take
+/// its own form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EleventyVersion {
+    raw: String,
+    coerced: String,
+}
+
+impl EleventyVersion {
+    fn new(raw: &str) -> Self {
+        let core = raw.split(['-', '+']).next().unwrap_or(raw);
+        let mut parts = core
+            .split('.')
+            .map(|p| p.parse::<u64>().ok())
+            .collect::<Vec<_>>();
+        let coerced = if parts.first().is_some_and(Option::is_some) {
+            parts.resize(3, Some(0));
+            parts
+                .iter()
+                .map(|p| p.unwrap_or(0).to_string())
+                .collect::<Vec<_>>()
+                .join(".")
+        } else {
+            ELEVENTY_VERSION.to_owned()
+        };
+        Self {
+            raw: raw.to_owned(),
+            coerced,
+        }
+    }
+
+    /// `process.env.ELEVENTY_VERSION`: the installed version as written.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    /// `eleventy.version`, and the version in `eleventy.generator`.
+    pub fn coerced(&self) -> &str {
+        &self.coerced
+    }
+}
+
+/// The version of 11ty a build of `root` reports: the one Node would resolve,
+/// the nearest `node_modules/@11ty/eleventy` in `root` or an ancestor (hoisted
+/// workspace installs), else [`ELEVENTY_VERSION`].
+pub fn eleventy_version(root: &std::path::Path) -> EleventyVersion {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    root.ancestors()
+        .find_map(|dir| {
+            let b = std::fs::read(dir.join("node_modules/@11ty/eleventy/package.json")).ok()?;
+            let v = serde_json::from_slice::<serde_json::Value>(&b).ok()?;
+            let v = v.get("version")?.as_str()?;
+            (!v.is_empty()).then(|| EleventyVersion::new(v))
+        })
+        .unwrap_or_else(|| EleventyVersion::new(ELEVENTY_VERSION))
+}
+
+#[cfg(test)]
+mod eleventy_version_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_installed_version_or_falls_back() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(eleventy_version(t.path()).raw(), ELEVENTY_VERSION);
+        let d = t.path().join("node_modules/@11ty/eleventy");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("package.json"), "not json").unwrap();
+        assert_eq!(eleventy_version(t.path()).raw(), ELEVENTY_VERSION);
+        std::fs::write(d.join("package.json"), r#"{"version":"3.1.6"}"#).unwrap();
+        assert_eq!(eleventy_version(t.path()).raw(), "3.1.6");
+    }
+
+    #[test]
+    fn coerces_like_semver() {
+        for (raw, want) in [
+            ("3.0.0-alpha.6", "3.0.0"),
+            ("3.1.6+build.1", "3.1.6"),
+            ("3.1", "3.1.0"),
+            ("3", "3.0.0"),
+            ("3.1.6", "3.1.6"),
+        ] {
+            let v = EleventyVersion::new(raw);
+            assert_eq!((v.raw(), v.coerced()), (raw, want));
+        }
+    }
+}

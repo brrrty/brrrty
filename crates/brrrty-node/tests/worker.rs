@@ -785,3 +785,21 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     assert_eq!(ok(call(Some(&vars))).value, Value::String("1:T".into()));
     assert_eq!(ok(call(Some(&vars))).value, Value::String("2:T".into()));
 }
+
+#[test]
+fn eleventy_version_env_is_the_raw_installed_version() {
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "e.js",
+            "module.exports = { v: process.env.ELEVENTY_VERSION };",
+        ),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.0.0-alpha.6"}"#,
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let e = ok(w.load(&t.path().join("e.js"), true));
+    assert_eq!(get(&e.value, "v"), &Value::String("3.0.0-alpha.6".into()));
+}
