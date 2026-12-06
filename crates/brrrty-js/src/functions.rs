@@ -95,6 +95,25 @@ pub fn take_safe_result() -> bool {
 }
 
 thread_local! {
+    static SAFE_ARGS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, a call whose arguments at `positions` are Nunjucks `SafeString`s: the call it makes
+/// carries them (see [`take_safe_args`]), so the function is handed `SafeString` objects.
+pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
+    SAFE_ARGS.with(|s| *s.borrow_mut() = positions);
+    let out = f();
+    SAFE_ARGS.with(|s| s.borrow_mut().clear());
+    out
+}
+
+/// The positions of the arguments of the call being made that are `SafeString`s, taken: the
+/// call that asks carries them, no other.
+pub fn take_safe_args() -> Vec<usize> {
+    SAFE_ARGS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
     static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
 }

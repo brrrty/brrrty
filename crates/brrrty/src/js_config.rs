@@ -844,20 +844,23 @@ fn add_filters(
                 };
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
+                let safe_args = fctx.safe.clone();
                 let result = match nunjucks {
                     Some(filter) => {
                         let call = |vars: Option<&brrrty_js::TemplateVars>| {
-                            caller.call(
-                                h,
-                                This::Nunjucks(&brrrty_js::functions::NunjucksThis {
-                                    base: &this,
-                                    guard,
-                                    vars,
-                                    filter,
-                                }),
-                                all,
-                                settle,
-                            )
+                            brrrty_js::functions::with_safe_args(safe_args.clone(), || {
+                                caller.call(
+                                    h,
+                                    This::Nunjucks(&brrrty_js::functions::NunjucksThis {
+                                        base: &this,
+                                        guard,
+                                        vars,
+                                        filter,
+                                    }),
+                                    all,
+                                    settle,
+                                )
+                            })
                         };
                         let build = || {
                             fctx.vars

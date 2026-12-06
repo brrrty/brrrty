@@ -3059,17 +3059,18 @@ fn build_once(
         crate::filters::shared(
             "inputPathToUrl",
             crate::plugins::input_path_to_url::filter(shared_map.clone()),
+            false,
         ),
     );
     nunjucks.register_filter(
         "renderTransforms",
-        crate::filters::shared("renderTransforms", transforms_filter()),
+        crate::filters::shared("renderTransforms", transforms_filter(), false),
     );
     for (name, f) in crate::plugins::collection_item::filters() {
-        nunjucks.register_filter(name, crate::filters::shared(name, f));
+        nunjucks.register_filter(name, crate::filters::shared(name, f, false));
     }
     for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
-        nunjucks.register_filter(&name, crate::filters::shared(&name, f));
+        nunjucks.register_filter(&name, crate::filters::shared(&name, f, false));
     }
     crate::filters::register_nunjucks_filters(
         &mut nunjucks,
