@@ -531,8 +531,8 @@ pub struct Worker {
     last_seq: u64,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
-    /// The guard lists the worker has been sent, by id (see [`Worker::guard_text`]).
-    guards: Vec<Vec<(String, String)>>,
+    /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
+    guards: Vec<(Vec<(String, String)>, Value)>,
     /// What the worker was started with, for the replay check.
     node: NodeInfo,
     run_mode: RunMode,
@@ -1247,35 +1247,33 @@ impl Worker {
         }
     }
 
-    /// Name a guard list in a call's `text`: the keys a function's `this` refuses to read. The
-    /// lists are static per kind of function, so the worker is given one once, under an id
-    /// (`gid`), and later calls send the id alone.
-    fn guard_text(&mut self, keys: &[(&str, &str)], text: &mut String) {
-        let known = self.guards.iter().position(|g| {
+    /// The guard list a call names (the keys a function's `this` refuses to read) as a value.
+    /// The lists are static per kind of function, so each is one value the table holds:
+    /// defined for the worker once, and referred to after (see [`crate::wire`]).
+    fn guard_value(&mut self, keys: &[(&str, &str)]) -> Value {
+        let same = |g: &Vec<(String, String)>| {
             g.len() == keys.len() && g.iter().zip(keys).all(|(a, b)| a.0 == b.0 && a.1 == b.1)
-        });
-        let id = known.unwrap_or(self.guards.len());
-        let _ = write!(text, ",\"gid\":{id}");
-        if known.is_some() {
-            return;
+        };
+        if let Some((_, v)) = self.guards.iter().find(|(g, _)| same(g)) {
+            return v.clone();
         }
-        self.guards.push(
+        let v = Value::Array(Arc::new(
+            keys.iter()
+                .map(|(k, w)| {
+                    Value::Array(Arc::new(vec![
+                        Value::String(k.to_string().into()),
+                        Value::String(w.to_string().into()),
+                    ]))
+                })
+                .collect(),
+        ));
+        self.guards.push((
             keys.iter()
                 .map(|(k, w)| (k.to_string(), w.to_string()))
                 .collect(),
-        );
-        text.push_str(",\"guard\":[");
-        for (i, (k, what)) in keys.iter().enumerate() {
-            if i > 0 {
-                text.push(',');
-            }
-            text.push('[');
-            crate::wire::string(text, k);
-            text.push(',');
-            crate::wire::string(text, what);
-            text.push(']');
-        }
-        text.push(']');
+            v.clone(),
+        ));
+        v
     }
 
     /// The requests an operation makes, how its results are shaped, and
@@ -1376,10 +1374,10 @@ impl Worker {
                         crate::wire::number(&mut text, n);
                     }
                 }
-                // Last, after everything that can fail: the worker is told a guard list
-                // only by the request that is sent.
                 if let Some(keys) = guard {
-                    self.guard_text(keys, &mut text);
+                    let list = self.guard_value(keys);
+                    text.push_str(",\"guard\":");
+                    self.table.argument(&list, false, &mut text, &mut added)?;
                 }
                 text.push('}');
                 let req = Request {

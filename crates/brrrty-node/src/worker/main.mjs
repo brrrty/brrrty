@@ -3251,24 +3251,23 @@ function opaqueThis(what) {
   });
 }
 
-// The guard lists a call named: sent once, under an id (`gid`), then by id. Each keeps the
-// Map of its keys and the proxy handler built from it, which every call shares.
-const guardSets = new Map();
-function guardFor(req) {
-  if (req.guard !== undefined) {
-    const what = new Map(req.guard);
+// The guard lists calls name: one value each, so its Map and proxy handler are built once.
+const guardSets = new WeakMap();
+function guardFor(list) {
+  let set = guardSets.get(list);
+  if (set === undefined) {
+    const what = new Map(list);
     const fail = (key) => {
       throw refuse(`reads \`this.${key}\`, which is ${what.get(key)} in 11ty`);
     };
-    guardSets.set(req.gid, {
+    set = {
       handler: {
         get: (t, k, r) => (what.has(k) ? fail(k) : Reflect.get(t, k, r)),
         has: (t, k) => (what.has(k) ? fail(k) : Reflect.has(t, k)),
       },
-    });
+    };
+    guardSets.set(list, set);
   }
-  const set = guardSets.get(req.gid);
-  if (set === undefined) throw refuse("was called with a guard list the worker was never sent");
   return set;
 }
 
@@ -3742,8 +3741,7 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
-      // Taken in first: a guard list is sent once, and this call may be answered before it runs.
-      const set = req.gid !== undefined ? guardFor(req) : null;
+      const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
@@ -3751,7 +3749,7 @@ async function handle(req) {
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
             ? nunjucksThis(fromWire(req.this), set, req.njk)
-            : req.gid !== undefined
+            : req.guard !== undefined
             ? guardedThis(fromWire(req.this), set)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));
