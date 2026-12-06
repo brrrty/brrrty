@@ -343,3 +343,126 @@ fn getdata_true_reads_the_data_of_the_instance_the_entry_makes() {
         "<from p.txt2>"
     );
 }
+
+#[test]
+fn getdata_overrides_a_front_matter_key() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    getData: async () => ({ title: "from getData" }),
+    compile: () => (data) => `<${data.title}|${data.other}>`,
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/p.txt2",
+            "---\ntitle: from front matter\nother: kept\n---\nbody",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/index.html")).unwrap(),
+        "<from getData|kept>"
+    );
+}
+
+#[test]
+fn getdata_as_a_key_list_reads_those_keys_of_the_instance() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    getData: ["meta", "data"],
+    getInstanceFromInputPath: async () => ({
+      meta: async () => ({ a: "meta-a", permalink: "out/y.html" }),
+      data: { b: "data-b" },
+      skipped: { c: "never" },
+    }),
+    compile: () => (data) => `<${data.a}|${data.b}|${data.c}>`,
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/p.txt2", "ignored")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out/y.html")).unwrap(),
+        "<meta-a|data-b|undefined>"
+    );
+}
+
+#[test]
+fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: (s) => async () => "BODY", getData: async () => ({ github: "Some-One" }) });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/u/u.json",
+            r#"{"eleventyComputed":{"permalink":"/people/{{ github | slugify }}/index.html","t":"{{ github }}"}}"#,
+        ),
+        ("src/u/a.yml2", "x"),
+        (
+            "src/show.njk",
+            "{% for i in collections.all %}{{ i.data.t }};{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    // `compile` gives `BODY` for every string, so the permalink is `BODY`.
+    assert_eq!(fs::read_to_string(out.join("BODY")).unwrap(), "BODY");
+    assert!(!out.join("people").exists());
+    assert_eq!(
+        fs::read_to_string(out.join("show/index.html")).unwrap(),
+        "BODY;"
+    );
+}
+
+#[test]
+fn a_computed_permalink_that_compiles_to_nothing_gives_the_default_permalink() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: (s) => async () => s.startsWith("/people") ? "" : "page " + s, getData: async () => ({ github: "Some-One" }) });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/u/u.json",
+            r#"{"eleventyComputed":{"permalink":"/people/{{ github | slugify }}/index.html"}}"#,
+        ),
+        ("src/u/a.yml2", "one"),
+        ("src/u/b.yml2", "two"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("u/a/index.html")).unwrap(),
+        "page one"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("u/b/index.html")).unwrap(),
+        "page two"
+    );
+}
