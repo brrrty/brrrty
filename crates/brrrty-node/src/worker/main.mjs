@@ -3251,16 +3251,29 @@ function opaqueThis(what) {
   });
 }
 
+// The guard lists calls name: one value each, so its Map and proxy handler are built once.
+const guardSets = new WeakMap();
+function guardFor(list) {
+  let set = guardSets.get(list);
+  if (set === undefined) {
+    const what = new Map(list);
+    const fail = (key) => {
+      throw refuse(`reads \`this.${key}\`, which is ${what.get(key)} in 11ty`);
+    };
+    set = {
+      handler: {
+        get: (t, k, r) => (what.has(k) ? fail(k) : Reflect.get(t, k, r)),
+        has: (t, k) => (what.has(k) ? fail(k) : Reflect.has(t, k)),
+      },
+    };
+    guardSets.set(list, set);
+  }
+  return set;
+}
+
 // `this` where only some keys are something Brrrty doesn't model: reading one refuses.
-function guardedThis(target, guard) {
-  const what = new Map(guard);
-  const fail = (key) => {
-    throw refuse(`reads \`this.${key}\`, which is ${what.get(key)} in 11ty`);
-  };
-  return new Proxy(target, {
-    get: (t, k, r) => (what.has(k) ? fail(k) : Reflect.get(t, k, r)),
-    has: (t, k) => (what.has(k) ? fail(k) : Reflect.has(t, k)),
-  });
+function guardedThis(target, set) {
+  return new Proxy(target, set.handler);
 }
 
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
@@ -3283,8 +3296,8 @@ function readsCtx(fn) {
   }
   return r;
 }
-function nunjucksThis(target, guard, njk) {
-  const base = guardedThis(target, guard);
+function nunjucksThis(target, set, njk) {
+  const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
   const readOnly = (what) => () => {
     throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
@@ -3728,15 +3741,16 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
         req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
-            ? nunjucksThis(fromWire(req.this), req.guard, req.njk)
+            ? nunjucksThis(fromWire(req.this), set, req.njk)
             : req.guard !== undefined
-            ? guardedThis(fromWire(req.this), req.guard)
+            ? guardedThis(fromWire(req.this), set)
             : fromWire(req.this);
       const args = (req.args || []).map((a) => fromWire(a));
       let own = null;

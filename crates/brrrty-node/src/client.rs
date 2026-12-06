@@ -531,6 +531,8 @@ pub struct Worker {
     last_seq: u64,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
+    /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
+    guards: Vec<(Vec<(String, String)>, Value)>,
     /// What the worker was started with, for the replay check.
     node: NodeInfo,
     run_mode: RunMode,
@@ -759,6 +761,7 @@ impl Worker {
             last_fixed: false,
             last_seq: 0,
             table: Table::with_refs(refs),
+            guards: Vec::new(),
             node: node.clone(),
             run_mode,
             decode,
@@ -1244,6 +1247,35 @@ impl Worker {
         }
     }
 
+    /// The guard list a call names (the keys a function's `this` refuses to read) as a value.
+    /// The lists are static per kind of function, so each is one value the table holds:
+    /// defined for the worker once, and referred to after (see [`crate::wire`]).
+    fn guard_value(&mut self, keys: &[(&str, &str)]) -> Value {
+        let same = |g: &Vec<(String, String)>| {
+            g.len() == keys.len() && g.iter().zip(keys).all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+        };
+        if let Some((_, v)) = self.guards.iter().find(|(g, _)| same(g)) {
+            return v.clone();
+        }
+        let v = Value::Array(Arc::new(
+            keys.iter()
+                .map(|(k, w)| {
+                    Value::Array(Arc::new(vec![
+                        Value::String(k.to_string().into()),
+                        Value::String(w.to_string().into()),
+                    ]))
+                })
+                .collect(),
+        ));
+        self.guards.push((
+            keys.iter()
+                .map(|(k, w)| (k.to_string(), w.to_string()))
+                .collect(),
+            v.clone(),
+        ));
+        v
+    }
+
     /// The requests an operation makes, how its results are shaped, and
     /// the page it opens. `Err` when a value can't be handed over.
     fn op_requests(&mut self, op: Op<'_>) -> Result<Planned, String> {
@@ -1255,6 +1287,7 @@ impl Worker {
                 settle,
             } => {
                 let mut added = Added::default();
+                let mut guard: Option<&[(&str, &str)]> = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1270,18 +1303,7 @@ impl Worker {
                     This::Guarded(v, keys) => {
                         text.push_str(",\"this\":");
                         self.table.argument(v, false, &mut text, &mut added)?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in keys.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
-                        text.push(']');
+                        guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
                         let mut o = match n.base {
@@ -1302,20 +1324,10 @@ impl Worker {
                             &mut text,
                             &mut added,
                         )?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in n.guard.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
+                        guard = Some(n.guard);
                         let _ = write!(
                             text,
-                            "],\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
+                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
                             n.filter,
                             n.vars.is_none()
                         );
@@ -1361,6 +1373,11 @@ impl Worker {
                         text.push_str(",\"ownAt\":");
                         crate::wire::number(&mut text, n);
                     }
+                }
+                if let Some(keys) = guard {
+                    let list = self.guard_value(keys);
+                    text.push_str(",\"guard\":");
+                    self.table.argument(&list, false, &mut text, &mut added)?;
                 }
                 text.push('}');
                 let req = Request {
@@ -3073,6 +3090,70 @@ mod skipped_definition {
             shown.body.contains(r#"{\"a\":{\"x\":1},\"o\":{\"k\":1}}"#),
             "{}",
             shown.body
+        );
+    }
+}
+
+#[cfg(test)]
+mod guard_once {
+    use super::*;
+    use brrrty_js::functions::NunjucksThis;
+
+    const GUARD: &[(&str, &str)] = &[
+        ("env", "the Nunjucks environment"),
+        ("blocks", "Nunjucks's template blocks"),
+        ("exported", "Nunjucks's exported names"),
+        ("lookup", "Nunjucks's variable lookup"),
+        ("setVariable", "Nunjucks's variable setter"),
+        ("addBlock", "Nunjucks's template blocks"),
+        ("getBlock", "Nunjucks's template blocks"),
+        ("getSuper", "Nunjucks's template blocks"),
+        ("addExport", "Nunjucks's exported names"),
+        ("getExported", "Nunjucks's exported names"),
+    ];
+
+    /// A lazy Nunjucks filter call, `this` guard and all, is no bigger on the wire than a
+    /// `Guarded` call with a two-entry guard (the size before #366), whatever the guard's
+    /// length: the worker is sent a guard list once and later calls name it.
+    #[test]
+    fn a_nunjucks_calls_request_does_not_repeat_the_guard_list() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut text = |this: This<'_>| {
+            let (reqs, ..) = w
+                .op_requests(Op::Call {
+                    f: FnHandle(0),
+                    this,
+                    args: &[Value::String("a".into())],
+                    settle: Settle::AsIs,
+                })
+                .expect("plans");
+            reqs[0].text.clone()
+        };
+        let nunjucks = |guard| NunjucksThis {
+            base: &base,
+            guard,
+            vars: None,
+            filter: true,
+        };
+        let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
+        text(This::Nunjucks(&nunjucks(GUARD)));
+        let later = text(This::Nunjucks(&nunjucks(GUARD)));
+        assert!(!later.contains("setVariable"), "{later}");
+        // The fixed extras: the guard id and `njk`.
+        assert!(
+            later.len() <= old_guarded + 100,
+            "{} vs {old_guarded}: {later}",
+            later.len()
         );
     }
 }
