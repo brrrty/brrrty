@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.20 - 2026-12-06
+
+- With `set_js_config("node")`, a JS config filter that returns a Nunjucks `SafeString` (`new (require("nunjucks").runtime.SafeString)(...)`) now works in Nunjucks templates. Its text is written unescaped, as in 11ty. Before, the page was refused ("returned an object that isn't a plain object"). The same return from a Liquid template is still refused (#397) (#380).
+
 ## 0.2.19 - 2026-12-05
 
 - With `set_js_config("node")`, an async Nunjucks filter (`addNunjucksAsyncFilter`, or `addNunjucksFilter(name, fn, true)`) can now read `this.ctx` and call `this.getVariables()`, like a sync filter. Before, these pages were refused (`js-data-impure`). Errors from these filters now name the function the site wrote, not Brrrty's wrapper (#367).
