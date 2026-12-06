@@ -274,6 +274,15 @@ pub trait JsRuntime: Send {
         ))
     }
 
+    /// Evaluate the JavaScript expression `code` with the keys of the object `scope` as its
+    /// variables (WebC's `@text`, `:attr`, `webc:if` and `webc:for` read data this way). A throw
+    /// refuses, naming the expression.
+    fn eval_expression(&mut self, _code: &str, _scope: &Value) -> JsResult<Decoded> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't evaluate expressions".to_string(),
+        ))
+    }
+
     /// Parse the YAML front matter `text` of `file` with the config's `engines.yaml.parse`
     /// (`setFrontMatterParsingOptions`); the result is the page's data.
     fn front_matter_yaml(
