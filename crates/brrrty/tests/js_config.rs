@@ -4877,3 +4877,128 @@ fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
     files_outside_node_modules(t.path(), Path::new(""), &mut after);
     assert_eq!(before, after, "doctor wrote files:\n{s}");
 }
+
+/// A global `eleventyComputed` function reads each collection item's raw
+/// source with `await item.template.read()`, as a backlinks plugin does:
+/// `{ content }` is the body without the front matter.
+#[test]
+fn a_computed_function_reads_the_raw_source_of_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("notes", (c) => c.getAll().filter((t) => t.filePathStem.startsWith("/notes/")));
+  return { dir: { input: "src" } };
+};
+"#;
+    let computed = r#"module.exports = {
+  async rawLength(data) {
+    if (!data.page.filePathStem.startsWith("/notes/")) return;
+    let n = 0;
+    for (const note of data.collections.notes) {
+      const { content } = await note.template.read();
+      n += content.length;
+    }
+    return n;
+  },
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/_data/eleventyComputed.js", computed),
+            ("src/notes/a.md", "---\ntitle: A\n---\nlinks to [[b]]\n"),
+            (
+                "src/notes/b.md",
+                "---\ntitle: B\n---\nhello {{ rawLength }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    // "links to [[b]]\n" is 15 characters, "hello {{ rawLength }}\n" is 22.
+    let b = fs::read_to_string(t.path().join("_site/notes/b/index.html")).unwrap();
+    assert!(b.contains("hello 37"), "{b}");
+}
+
+/// Only `read()` of an item's `template` is supported: any other member
+/// still refuses the page, with a message that says so.
+#[test]
+fn reading_another_member_of_an_items_template_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("inc", (all) => all[0].template.inputContent);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.md", "a\n"),
+            ("src/nav.njk", "{{ collections.all | inc }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("reads `template.inputContent` of a collection item"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// `template.read()` gives the file as it is on disk, before any
+/// preprocessor changed the page's text (`page.rawInput` is after them).
+#[test]
+fn template_read_gives_the_source_before_preprocessors() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addPreprocessor("up", "md", (data, content) => content.toUpperCase());
+  c.addFilter("raw", async (all) => (await all[0].template.read()).content);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ntitle: A\n---\nhello\n"),
+            ("src/nav.njk", "{{ collections.all | raw }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let n = fs::read_to_string(t.path().join("_site/nav/index.html")).unwrap();
+    assert_eq!(n, "hello\n", "{n}");
+}
+
+/// A member of `read()`'s result Brrrty doesn't carry (`excerpt`) refuses
+/// the page, and names it.
+#[test]
+fn reading_an_uncarried_member_of_template_read_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("ex", async (all) => (await all[0].template.read()).excerpt);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.md", "a\n"),
+            ("src/nav.njk", "{{ collections.all | ex }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("`template.read().excerpt`"),
+        "{}",
+        text(&o)
+    );
+}

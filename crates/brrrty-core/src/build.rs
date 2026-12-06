@@ -133,6 +133,9 @@ struct Source {
     /// The canonical file; `None` for a virtual template.
     real: Option<PathBuf>,
     body: String,
+    /// The body before any preprocessor changed it, when one did: what 11ty's
+    /// `template.read()` gives (`page.rawInput` is the preprocessed text).
+    unpreprocessed: Option<String>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -174,13 +177,21 @@ impl Prepared {
     /// computed function sets once they are built.
     fn collection_page(&self) -> Page {
         if self.deferred.is_empty() {
-            return Page::new(&self.data, self.page_number);
+            return Page::new(
+                &self.data,
+                self.page_number,
+                self.source.unpreprocessed.as_deref(),
+            );
         }
         let mut data = self.data.clone();
         for d in &self.deferred {
             data.shift_remove(d.root());
         }
-        Page::new(&data, self.page_number)
+        Page::new(
+            &data,
+            self.page_number,
+            self.source.unpreprocessed.as_deref(),
+        )
     }
 
     /// The page as problems name it.
@@ -1542,6 +1553,7 @@ fn load_page_inner(
             }
         }
     }
+    let unpreprocessed = preprocessed.is_some().then_some(body);
     let body = preprocessed.as_deref().unwrap_or(body);
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
@@ -1608,6 +1620,7 @@ fn load_page_inner(
         shown: shown.clone(),
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
+        unpreprocessed: unpreprocessed.map(str::to_string),
         body_line: source_body_line,
         engines,
         layouts,

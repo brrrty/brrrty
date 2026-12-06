@@ -42,6 +42,10 @@ pub const TRAP_KEYS: [&str; 5] = [
     "rawInput",
 ];
 
+/// The key an item holds its body under before the preprocessors changed it, when they did.
+/// Not an 11ty property: the worker's `template.read()` uses it and the item shows no such key.
+pub const UNPREPROCESSED: &str = "$unpreprocessed";
+
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 

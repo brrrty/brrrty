@@ -2545,6 +2545,20 @@ function fromMarker(w, tag, def) {
       return new Trap(w.$t);
     case "$hole":
       return HOLE;
+    case "$tpl": {
+      // A collection item's `template`: only `read()` is supported, and it gives the raw source
+      // (the body without front matter) as `{ content }`.
+      const what = "of a collection item, 11ty's internal template object; Brrrty supports only `template.read()` and its `content`";
+      // `data` (the front matter) isn't carried, so reading it refuses; the object stays plain so
+      // that awaiting it doesn't probe a `then`.
+      const result = { content: w.$tpl };
+      trapKey(result, "data", `reads \`template.read().data\` ${what}`);
+      // Any other member of 11ty's gray-matter result (`excerpt`, `orig`, ...) refuses. `then` is
+      // an own, hidden property so that awaiting the result doesn't count as reading a member.
+      Object.defineProperty(result, "then", { value: undefined, enumerable: false });
+      const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
+      return guarded({ read: async () => read }, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
+    }
     case "$o": {
       const o = {};
       const id = def ? nextObject++ : -1;
