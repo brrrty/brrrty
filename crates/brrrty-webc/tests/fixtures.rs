@@ -24,7 +24,7 @@ fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
     }
     let input = dir.join("input.webc");
     let source = fs::read_to_string(&input).unwrap();
-    Webc::new(dir, components).render(&source, Some(&input))
+    Webc::new(dir, components).render(&source, Some(&input), None)
 }
 
 /// The bundles `@11ty/webc` returns next to the HTML, in `tools/render.mjs`'s
@@ -78,7 +78,7 @@ fn fixtures_match_webc() {
 /// A page with no components and no file.
 fn render_str(source: &str) -> Result<String, WebcError> {
     Webc::new("/", Components::new())
-        .render(source, None)
+        .render(source, None, None)
         .map(|r| r.html)
 }
 
@@ -124,7 +124,7 @@ fn remote_and_escaping_asset_sources_fail_like_webc() {
     let input = dir.path().join("page.webc");
     let render = |source: &str| {
         Webc::new(dir.path(), Components::new())
-            .render(source, Some(&input))
+            .render(source, Some(&input), None)
             .unwrap_err()
             .to_string()
     };
@@ -154,7 +154,7 @@ fn refusal_in_a_component_names_the_file() {
     let mut components = Components::new();
     components.add("my-x", component.clone());
     let err = Webc::new(dir.path(), components)
-        .render("<my-x></my-x>", None)
+        .render("<my-x></my-x>", None, None)
         .unwrap_err();
     let message = err.to_string();
     assert!(message.contains("`@text`"), "{message}");
@@ -166,7 +166,7 @@ fn import_cannot_leave_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("page.webc");
     let err = Webc::new(dir.path(), Components::new())
-        .render("<div webc:import=\"../x.webc\"></div>", Some(&input))
+        .render("<div webc:import=\"../x.webc\"></div>", Some(&input), None)
         .unwrap_err();
     assert!(
         err.to_string().contains("must be in the project root"),

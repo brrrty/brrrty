@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "web-programming"]
 readme = false
 
 [dependencies]
+brrrty-js = { path = "../brrrty-js", version = "0.2.24" }
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 thiserror = "2.0.21"
