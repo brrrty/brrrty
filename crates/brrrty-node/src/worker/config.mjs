@@ -726,9 +726,9 @@ function configRecorder() {
     if (v !== true) notedAt("setDataDeepMerge");
   };
   // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
+  // 11ty stores `!!enabled`, so any value (or none) is valid.
   methods.setUseGitIgnore = (v) => {
-    if (typeof v === "boolean") values.useGitIgnore = v;
-    else notedAt("setUseGitIgnore (a value other than true or false)");
+    values.useGitIgnore = !!v;
   };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
