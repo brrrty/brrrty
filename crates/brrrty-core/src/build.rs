@@ -897,9 +897,10 @@ fn globals(opts: &BuildOptions, root: &Path, input_rel: &Path) -> (Data, String)
         directories.insert("layouts".into(), dir_under(&input, layouts).into());
     }
     directories.insert("output".into(), output_shown.clone().into());
+    let eleventy_version = brrrty_js::eleventy_version(root);
     let eleventy = serde_json::json!({
-        "version": ELEVENTY_VERSION,
-        "generator": format!("Eleventy v{ELEVENTY_VERSION}"),
+        "version": eleventy_version,
+        "generator": format!("Eleventy v{eleventy_version}"),
         "env": {
             "source": "cli",
             "runMode": opts.run_mode.as_str(),
@@ -983,16 +984,6 @@ fn js_argument(initial: &Data, root: &Path) -> Value {
     }
     Value::Object(Arc::new(arg))
 }
-
-/// The version of 11ty whose output Brrrty reproduces.
-///
-/// When bumping it: rerun `crates/brrrty-core/tools/order-calibration`
-/// (`calibrate.py`, see its README) until it reports 0 mismatches, updating
-/// `src/order.rs` if 11ty's loading steps changed; then rerun
-/// `cargo xtask fixtures-refresh order`,
-/// `cargo xtask fixtures-refresh order-data` and
-/// `cargo xtask fixtures-refresh order-dates`.
-const ELEVENTY_VERSION: &str = "3.1.8";
 
 fn at(p: Problem, line: Option<usize>) -> Problem {
     match line {
