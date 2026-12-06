@@ -883,6 +883,11 @@ fn add_filters(
                     None => caller.call(h, This::Guarded(&this, guard), all, settle),
                 };
                 stats.record(started.elapsed());
+                let safe = brrrty_js::functions::take_safe_result();
+                // Only Nunjucks keeps a `SafeString` safe; Liquid writes its text.
+                if safe && nunjucks.is_some() {
+                    fctx.returns_safe();
+                }
                 result.map_err(|why| {
                     format!(
                         "{}the {what} `{n}` (from {shown}) failed: {why}",

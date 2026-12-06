@@ -8,6 +8,7 @@
 //   Date           {"$d": <ms since 1970>}
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
+//   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //

@@ -32,7 +32,11 @@ pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn) -> FilterFn {
         }
         let mut ctx = brrrty_liquid::FilterCtx::new(env.timezone);
         ctx.vars = env.vars.clone();
-        f(input, args, &ctx)
+        let out = f(input, args, &ctx);
+        if ctx.did_return_safe() {
+            env.returns_safe();
+        }
+        out
     })
 }
 

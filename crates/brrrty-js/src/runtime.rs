@@ -75,6 +75,9 @@ pub struct Decoded {
     /// Every value that can't cross exactly, by path, with what it is
     /// ("a Map object").
     pub refused: Vec<(Vec<PathPart>, String)>,
+    /// The value is the text of a Nunjucks `SafeString` a filter returned: Nunjucks
+    /// doesn't escape it.
+    pub safe: bool,
 }
 
 impl Decoded {
@@ -361,6 +364,7 @@ pub trait JsRuntime: Send {
                                         value,
                                         functions: Vec::new(),
                                         refused: Vec::new(),
+                                        safe: false,
                                     })
                                 })
                                 .collect(),
@@ -474,6 +478,7 @@ pub trait JsRuntime: Send {
                         value: Value::Undefined,
                         functions: Vec::new(),
                         refused: Vec::new(),
+                        safe: false,
                     }),
                     JsResult::Thrown(e) => JsResult::Thrown(e),
                     JsResult::Refused(r) => JsResult::Refused(r),
