@@ -343,3 +343,88 @@ fn getdata_true_reads_the_data_of_the_instance_the_entry_makes() {
         "<from p.txt2>"
     );
 }
+
+#[test]
+fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
+    if !has_node() {
+        return;
+    }
+    // 11ty renders an `eleventyComputed` string with the page's own engine: the extension's
+    // `compile(string, inputPath)`, then the function it makes with the page's data.
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    compile: (s) => async (data) => (s === "x" ? "t=" + data.t : "BODY"),
+    getData: async () => ({ github: "Some-One" }),
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let dir = r#"{"eleventyComputed":{"permalink":"/people/{{ github | slugify }}/index.html","t":"{{ github }}"}}"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/u/u.json", dir),
+        ("src/u/a.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/BODY")).unwrap(),
+        "t=BODY"
+    );
+    assert!(!t.path().join("_site/people").exists());
+}
+
+#[test]
+fn getdata_overrides_a_front_matter_key() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    compile: () => (data) => `${data.title}/${data.other}`,
+    getData: async () => ({ title: "from getData" }),
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/p.yml2",
+            "---\ntitle: from front matter\nother: kept\npermalink: out.html\n---\nx",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.html")).unwrap(),
+        "from getData/kept"
+    );
+}
+
+#[test]
+fn getdata_as_a_list_of_keys_merges_those_keys_of_the_instance() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    getData: ["meta", "data"],
+    getInstanceFromInputPath: async () => ({ meta: { a: 1 }, data: async () => ({ b: 2 }), ignored: { c: 3 } }),
+    compile: () => (data) => `${data.a}${data.b}${data.c}`,
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/p.yml2", "---\npermalink: out.html\n---\nx"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.html")).unwrap(),
+        "12undefined"
+    );
+}
