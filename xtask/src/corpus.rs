@@ -40,7 +40,9 @@ use brrrty_compat::{AllowList, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, pin_env, shim_path};
+use crate::clock::{
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, brrrty_doctor_in, pin_env, shim_path,
+};
 
 /// Label on every container and volume the harness makes, for cleanup.
 const LABEL: &str = "brrrty-corpus=1";

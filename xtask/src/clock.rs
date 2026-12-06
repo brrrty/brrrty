@@ -100,6 +100,20 @@ mod tests {
     }
 
     #[test]
+    fn offline_doctor_runs_in_a_network_namespace_so_it_leaves_no_fetch_cache() {
+        // `brrrty doctor` runs the site's JavaScript, so eleventy-img fetches remote images
+        // and writes `.cache`; the offline build then reads it and rewrites tags 11ty kept.
+        let cmd = brrrty_doctor_in(Path::new("/bin/brrrty"), true);
+        assert_eq!(cmd.get_program(), "unshare");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-rn", "/bin/brrrty"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("TZ".as_ref(), Some(COMPAT_TZ.as_ref()))));
+        let online = brrrty_doctor_in(Path::new("/bin/brrrty"), false);
+        assert_eq!(online.get_program(), "/bin/brrrty");
+    }
+
+    #[test]
     fn the_shim_is_in_the_repo_and_generic() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert_eq!(std::fs::read_to_string(shim_path(root)).unwrap(), SHIM);
