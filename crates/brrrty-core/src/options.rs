@@ -751,6 +751,9 @@ impl std::fmt::Debug for JsEvents {
 pub struct JsMarkdown {
     /// `run(source, page)`: the library's `render(source, { page })`.
     pub run: MarkdownFn,
+    /// `brrrty.config.rhai` set a syntax highlighter that the 11ty config's own
+    /// `addPlugin(syntaxHighlight)` doesn't repeat: the library can't use it.
+    pub rhai_highlight_unused: bool,
 }
 
 /// `(markdown source, the page's `page` object) -> html`.

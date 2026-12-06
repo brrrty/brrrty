@@ -609,6 +609,14 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("do the change in the 11ty config's own `amendLibrary(\"md\", ...)` instead, so it runs on the same library"));
             }
+            if js.rhai_highlight_unused {
+                return Err(Problem::error(
+                    codes::MARKDOWN_RENDER_FAILED,
+                    "Brrrty can't apply the `syntaxhighlight` plugin from brrrty.config.rhai to the markdown-it library from your 11ty config: that library is only highlighted by your 11ty config's own `addPlugin(syntaxHighlight)`",
+                )
+                .with_path(file)
+                .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
+            }
             return (js.run)(source, page).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
