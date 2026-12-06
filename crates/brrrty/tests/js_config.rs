@@ -4263,6 +4263,32 @@ fn rhai_markdown_rules_and_a_js_markdown_library_refuse_pages() {
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// A highlighter set in `brrrty.config.rhai` can't reach the markdown-it library from the 11ty
+/// config unless that config calls `addPlugin(syntaxHighlight)` itself: refuse, don't skip it.
+#[test]
+fn a_rhai_highlighter_with_a_js_markdown_library_and_no_js_plugin_refuses_pages() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"syntaxhighlight\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setLibrary("md", { render: () => "x" }); return { dir: { input: "src" } }; };"#,
+        ),
+        ("src/index.md", "```js\nconst a = 1;\n```\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("syntaxhighlight"), "{s}");
+    assert!(s.contains("addPlugin"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+}
+
 #[test]
 fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
     if !has_node() {
