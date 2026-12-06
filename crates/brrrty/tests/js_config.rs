@@ -4206,6 +4206,38 @@ fn a_markdown_library_that_throws_fails_the_page() {
     );
 }
 
+/// 11ty gives the library the page's whole data; Brrrty passes only `page`, so a library that
+/// reads another key refuses that page by name instead of writing `undefined`.
+#[test]
+fn a_markdown_library_reading_env_data_brrrty_does_not_pass_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (src, env) => "<p>" + (src.includes("use") ? env.title : env.page.inputPath) + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "---\ntitle: Hi\n---\nuse"),
+            ("src/fine.md", "plain"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("env.title"), "{s}");
+    assert!(s.contains("index.md"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/fine/index.html")).unwrap(),
+        "<p>./src/fine.md</p>\n"
+    );
+}
+
 /// Renderer rules in `brrrty.config.rhai` and a markdown library from the 11ty config would both
 /// change the same library, so each page is refused by name.
 #[test]
