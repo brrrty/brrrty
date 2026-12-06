@@ -247,7 +247,7 @@ async function runPosthtml(html, context, entries) {
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
 // the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
-// gets undefined).
+// refuses that page).
 function markdownRunner(library, amendments, findHighlighter) {
   let lib;
   const make = () => {
@@ -271,7 +271,27 @@ function markdownRunner(library, amendments, findHighlighter) {
   };
   return (source, page) => {
     lib ||= make();
-    return lib.render(source, { page });
+    // 11ty gives the library the page's whole data; Brrrty passes only `page`. Any other key the
+    // library reads would be undefined here (a silent mismatch), so the page is refused instead.
+    // markdown-it and its common plugins keep their own state in `env` (and read it before they set it).
+    const own = new Set(["then", "toJSON", "references", "abbreviations", "footnotes", "docId"]);
+    const unread = new Set();
+    const env = new Proxy({ page }, {
+      get: (target, key, receiver) => {
+        if (typeof key === "string" && !(key in target) && !own.has(key)) unread.add(key);
+        return Reflect.get(target, key, receiver);
+      },
+      has: (target, key) => {
+        if (typeof key === "string" && !(key in target) && !own.has(key)) unread.add(key);
+        return key in target;
+      },
+    });
+    const html = lib.render(source, env);
+    if (unread.size > 0) {
+      const keys = [...unread].map((k) => `env.${k}`).join(", ");
+      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty doesn't pass yet (it passes only env.page)`);
+    }
+    return html;
   };
 }
 
