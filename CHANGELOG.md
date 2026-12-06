@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.29 - 2026-12-06
+
+- With `set_js_config("node")`, `eleventyComputed` strings of a custom-extension page (`addExtension` with `compile`) now run in the order 11ty uses. 11ty finds what each string reads by running the extension's `compile` on marker data, and Brrrty now does the same. Before, the order came from reading the strings as Liquid or Nunjucks, so a string that read another computed key could run before that key was set and print `undefined`. A list value in `eleventyComputed` on such a page is now refused with an error that names the key (#427).
+
 ## 0.2.28 - 2026-12-06
 
 - With `set_js_config("node")`, `eleventyComputed` strings of a custom-extension page (`addExtension` with `compile`) now render through the extension's `compile`, as in 11ty: `compile(string, inputPath)` makes a function that gets the page's data. This includes strings inside computed arrays and objects. Before, these strings stayed as written, so a computed `permalink` such as `/people/{{ github | slugify }}/` was written literally, or two pages collided. A plain `permalink` on such a page is still used as written, as 11ty 3.x does by default (#422).
