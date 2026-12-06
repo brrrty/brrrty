@@ -73,6 +73,19 @@ mod tests {
     }
 
     #[test]
+    fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
+        let root = Path::new("/repo");
+        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), root, true);
+        assert_eq!(cmd.get_program(), "unshare");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-rn", "/bin/brrrty"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
+        let online = brrrty_build_in(Path::new("/bin/brrrty"), root, false);
+        assert_eq!(online.get_program(), "/bin/brrrty");
+    }
+
+    #[test]
     fn the_shim_is_in_the_repo_and_generic() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert_eq!(std::fs::read_to_string(shim_path(root)).unwrap(), SHIM);
