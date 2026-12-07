@@ -39,7 +39,7 @@
 "crates/brrrty-core/src/plugins/rss/nunjucks.rs" = 3
 "crates/brrrty-core/src/plugins/syntaxhighlight/mod.rs" = 1
 "crates/brrrty-core/src/plugins/syntaxhighlight/scan.rs" = 2
-"crates/brrrty-core/src/render.rs" = 2
+"crates/brrrty-core/src/render.rs" = 4
 "crates/brrrty-core/src/yaml.rs" = 1
 "crates/brrrty-core/tests/nunjucks.rs" = 1
 "crates/brrrty-js/src/eleventy.rs" = 3

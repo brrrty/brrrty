@@ -252,8 +252,7 @@ pub fn check_source(src: &str, in_js_crate: bool) -> Vec<Finding> {
     let imported = in_js_crate || src.contains("brrrty_js");
     let blanked = blank(src);
     let text = String::from_utf8_lossy(&blanked).into_owned();
-    let aliases: Vec<String> = Vec::new();
-    let _ = value_aliases(&text, in_js_crate);
+    let aliases = value_aliases(&text, in_js_crate);
     let b = text.as_bytes();
     let lines: Vec<&str> = src.lines().collect();
     let line_of = |at: usize| text[..at].bytes().filter(|&c| c == b'\n').count() + 1;
