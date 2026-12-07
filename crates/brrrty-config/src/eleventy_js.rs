@@ -1083,4 +1083,10 @@ mod tests {
             assert_eq!(analyze(src).spawns, [None], "{src}");
         }
     }
+
+    #[test]
+    fn a_word_that_contains_exec_is_not_a_process_call() {
+        let src = "import assert from \"node:assert\";\nconst b = { executablePath: () => \"/x\" };\nassert.ok(fs.existsSync(\"_site/index.html\"), \"missing _site/: run eleventy first\");\nconsole.log(b.executablePath());\n";
+        assert_eq!(analyze(src), JsUse::default());
+    }
 }
