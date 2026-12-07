@@ -577,6 +577,9 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
+  const collectionsAdded = {};
+  methods.getCollections = () => collectionsAdded;
   methods.addCollection = (name, fn) => {
     if (typeof fn !== "function") {
       throw new Error(`Unable to add collection "${name}": the callback must be a function (\`addCollection\`)`);
@@ -585,6 +588,7 @@ function configRecorder() {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
     collectionNames.add(String(name));
+    collectionsAdded[String(name)] = fn;
     const run = function (items, sorted, tags, unordered, byDate, tiedDates) {
       const pick = (isSorted, keep, keepItem = () => true) => {
         if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
