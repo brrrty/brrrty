@@ -137,8 +137,6 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             if !components.as_ref().is_some_and(|c| path.starts_with(c)) {
                 found.templates.push(rel);
             }
-        } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
-            found.plugin_only.push(rel);
         } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
             // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
             && (opts.config.has_format("11ty.js") || opts.config.has_format(&x[1..]))
@@ -149,7 +147,11 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
         {
             found.templates.push(rel);
         } else if opts.config.is_copy_extension(&name) {
+            // Listed in `templateFormats` and built by no engine: 11ty copies it, even when
+            // it is a plugin-only type.
             found.copies.push(rel);
+        } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
+            found.plugin_only.push(rel);
         }
     }
     found.copies.sort();
