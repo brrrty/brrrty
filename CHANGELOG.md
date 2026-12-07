@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.38 - 2026-12-07
+
+- `brrrty init` no longer writes a blocking `TODO` for a CI test script that never starts a process. The check for "runs a process" matched the letters `exec` inside words such as `executablePath`, so a message naming eleventy looked like an unreadable start of 11ty's command line. It now needs whole words (`exec`, `spawn`, `execa`, `zx`, ...) or a `child_process` mention (#460).
+
 ## 0.2.37 - 2026-12-07
 
 - `Date.toLocaleDateString()` now works in Nunjucks templates for the locales `en-US`, `en` and `en-GB` (or no locale, when Node's default is en-US). It takes the options `weekday`, `year`, `month` and `day` in the combinations where Node's ICU output is settled, plus `timeZone: "UTC"`, and prints what Node 24 prints, such as `5 March` or `Tuesday, Mar 5, 2024`. Before, Brrrty refused every call. Other locales and options, en-GB short September (`Sept`) and en-GB weekday combinations are still refused (#455).
