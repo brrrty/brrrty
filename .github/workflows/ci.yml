@@ -25,5 +25,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo xtask check-value-matches
       - run: cargo test --workspace
       - run: node --test npm/test/launcher.test.mjs
