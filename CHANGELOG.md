@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.34 - 2026-12-06
+
+- The `transformWithHtmlBase` filter (HTML `<base>` plugin, used by the stock base-blog feed templates) now works with a base that is a full URL, as in 11ty. It rewrites the URLs in the HTML it gets: root-relative ones are joined to the base, relative ones are resolved against the page URL in the third argument first, and absolute ones are left alone. Before, Brrrty stopped with `transformWithHtmlBase with a base other than `/` isn't supported by Brrrty yet`. A base that isn't a full URL is still refused, and so is a relative URL when no page URL is passed (#446).
+
 ## 0.2.33 - 2026-12-06
 
 - With `set_js_config("node")`, the config object now has `getCollections()`, returning the collections the config added so far keyed by name, as 11ty does. Before, a config that called it stopped with `Cannot convert undefined or null to object` (#442).
