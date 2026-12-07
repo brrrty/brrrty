@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.37 - 2026-12-07
+
+- `Date.toLocaleDateString()` now works in Nunjucks templates for the locales `en-US`, `en` and `en-GB` (or no locale, when Node's default is en-US). It takes the options `weekday`, `year`, `month` and `day` in the combinations where Node's ICU output is settled, plus `timeZone: "UTC"`, and prints what Node 24 prints, such as `5 March` or `Tuesday, Mar 5, 2024`. Before, Brrrty refused every call. Other locales and options, en-GB short September (`Sept`) and en-GB weekday combinations are still refused (#455).
+
 ## 0.2.36 - 2026-12-07
 
 - `brrrty init` now ports a `templateFormats` list that includes a copy extension such as `jpg` (`setTemplateFormats`, `addTemplateFormats`, or a returned `templateFormats`). Before, it left the setting out with a TODO, so the ported site copied none of those files. Names starting with `.` still get a TODO (#451).
