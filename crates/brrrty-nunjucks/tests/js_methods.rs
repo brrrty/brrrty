@@ -89,3 +89,66 @@ fn date_to_utc_string_is_rfc_7231() {
         "Wed, 02 Sep 2026 00:00:00 GMT|Wed, 02 Sep 2026 18:30:05 GMT|Wed, 02 Sep 2026 00:00:00 GMT"
     );
 }
+
+#[test]
+fn date_to_locale_date_string_en_us_and_en_gb() {
+    // Node 24 (full ICU), TZ=UTC; d = 2024-03-05 (a Tuesday), s = 2024-09-05.
+    let e = Engine::new(EngineOptions {
+        timezone: Tz::Utc,
+        autoescape: true,
+    });
+    let mut m = indexmap::IndexMap::new();
+    for (k, s) in [("d", "2024-03-05T00:00:00Z"), ("s", "2024-09-05T00:00:00Z")] {
+        m.insert(
+            k.to_string(),
+            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap()),
+        );
+    }
+    let data = Value::Object(std::sync::Arc::new(m));
+    let run = |tpl: &str| {
+        e.compile("t", tpl)
+            .and_then(|t| e.render(&t, &data, &NoIncludes))
+    };
+    let cases = [
+        (
+            r#"d.toLocaleDateString('en-GB', { day: "numeric", month: "long" })"#,
+            "5 March",
+        ),
+        (
+            r#"d.toLocaleDateString('en-US', { day: "numeric", month: "long" })"#,
+            "March 5",
+        ),
+        (
+            r#"d.toLocaleDateString('en-GB', { year: "numeric", month: "long", day: "numeric" })"#,
+            "5 March 2024",
+        ),
+        (
+            r#"d.toLocaleDateString('en-US', { year: "numeric", month: "long", day: "numeric" })"#,
+            "March 5, 2024",
+        ),
+        (
+            r#"d.toLocaleDateString('en-US', { weekday: "long", year: "numeric", month: "short", day: "numeric" })"#,
+            "Tuesday, Mar 5, 2024",
+        ),
+        (r#"d.toLocaleDateString('en-US', { month: "long", year: "numeric" })"#, "March 2024"),
+        (r#"d.toLocaleDateString('en-GB', { weekday: "long" })"#, "Tuesday"),
+        (r#"d.toLocaleDateString('en-US', { day: "2-digit", month: "long" })"#, "March 05"),
+        (r#"d.toLocaleDateString('en-US', { timeZone: "UTC", month: "long" })"#, "March"),
+        ("d.toLocaleDateString()", "3/5/2024"),
+        ("d.toLocaleDateString('en-GB')", "05/03/2024"),
+    ];
+    for (expr, want) in cases {
+        assert_eq!(run(&format!("{{{{ {expr} }}}}")).unwrap(), want, "{expr}");
+    }
+    for expr in [
+        r#"d.toLocaleDateString('de-DE', { month: "long" })"#,
+        r#"d.toLocaleDateString('en-US', { month: "narrow" })"#,
+        r#"d.toLocaleDateString('en-US', { hour: "numeric" })"#,
+        r#"d.toLocaleDateString('en-US', { timeZone: "Asia/Tokyo" })"#,
+        r#"s.toLocaleDateString('en-GB', { month: "short" })"#,
+        r#"d.toLocaleDateString('en-GB', { weekday: "long", day: "numeric", month: "long" })"#,
+    ] {
+        let err = run(&format!("{{{{ {expr} }}}}")).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{expr}: {err:?}");
+    }
+}
