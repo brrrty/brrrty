@@ -4694,6 +4694,29 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn ports_the_built_in_plugins_from_the_build_awesome_package() {
+        for (name, want) in [
+            ("HtmlBasePlugin", "htmlbase"),
+            ("EleventyHtmlBasePlugin", "htmlbase"),
+            ("RenderPlugin", "render"),
+            ("EleventyRenderPlugin", "render"),
+            ("IdAttributePlugin", "idattribute"),
+            ("InputPathToUrlTransformPlugin", "inputpathtourl"),
+        ] {
+            let src = format!(
+                "import {{ {name} }} from \"@awesome.me/buildawesome\";\nexport default function (eleventyConfig) {{\n\televentyConfig.addPlugin({name});\n}}\n"
+            );
+            let p = port(&src, "eleventy.config.js");
+            assert!(
+                p.text.contains(&format!("config.add_plugin(\"{want}\");")),
+                "{name}\n{}",
+                p.text
+            );
+            assert!(!p.text.contains("TODO(brrrty)"), "{name}\n{}", p.text);
+        }
+    }
+
+    #[test]
     fn ports_the_input_path_to_url_plugin_without_options() {
         let src = "import { InputPathToUrlTransformPlugin } from \"@11ty/eleventy\";\nexport default function (eleventyConfig) {\n\televentyConfig.addPlugin(InputPathToUrlTransformPlugin);\n}\n";
         let p = port(src, "eleventy.config.js");
