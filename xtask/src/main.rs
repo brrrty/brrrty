@@ -8,6 +8,7 @@ mod fixtures;
 mod settings;
 mod upstream;
 mod upstream_builds;
+mod value_match;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -126,6 +127,8 @@ enum Cmd {
     },
     /// Print Markdown tables from a `corpus` results file.
     CorpusReport { results: PathBuf },
+    /// Fail on a wildcard arm (`_ =>`, `other =>`) in a `match` on `brrrty_js::Value`.
+    CheckValueMatches,
 }
 
 /// The repository root: the parent of this crate's folder.
@@ -209,6 +212,7 @@ fn main() -> ExitCode {
         Cmd::CorpusMerge { inputs, list, out } => corpus::merge(&inputs, list.as_deref(), &out),
         Cmd::UpstreamImport { artifact } => upstream::run(&artifact, &root),
         Cmd::CorpusReport { results } => corpus_report::run_report(&results),
+        Cmd::CheckValueMatches => value_match::run(&root),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
