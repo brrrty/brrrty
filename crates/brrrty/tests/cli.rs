@@ -775,6 +775,29 @@ fn template_formats_with_html_build_html_files() {
     assert!(!d.path().join("dist/note.html").exists());
 }
 
+/// An extension in `templateFormats` that is no template language is copied through as is.
+#[test]
+fn a_non_template_extension_in_template_formats_is_copied() {
+    let d = formats_site(
+        "config.set_template_formats([\"md\", \"jpg\"]);\n#{ dir: #{ input: \"src\", output: \"dist\" } }\n",
+    );
+    std::fs::write(d.path().join("src/pic.jpg"), "JPGDATA").unwrap();
+    std::fs::create_dir_all(d.path().join("src/img")).unwrap();
+    std::fs::write(d.path().join("src/img/B.JPG"), "UP").unwrap();
+    let o = run_in(d.path(), &["build", "--quiet"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(d.path().join("dist/index.html").exists());
+    assert_eq!(
+        std::fs::read(d.path().join("dist/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert_eq!(
+        std::fs::read(d.path().join("dist/img/B.JPG")).unwrap(),
+        b"UP"
+    );
+    assert!(!d.path().join("dist/note.html").exists());
+}
+
 /// `set_template_formats` replaces the list; `add_template_formats` adds to it.
 #[test]
 fn add_template_formats_is_additive() {
