@@ -1193,6 +1193,38 @@ fn transform_with_html_base_is_a_no_op_for_the_default_base() {
     assert_eq!(read(t.path(), "t/index.html"), "<a href=\"x\">y</a>");
 }
 
+/// With a full-URL base, `transformWithHtmlBase` rewrites the URLs in the
+/// HTML it is given (the stock base-blog feed templates do this; Nunjucks
+/// autoescapes the result, hence `&quot;`).
+#[test]
+fn transform_with_html_base_rewrites_urls_against_a_full_url_base() {
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "src/post.md",
+            "---\ntitle: Hello\ntags: posts\ndate: 2026-01-02\n---\nSee [the about page](/about/) and ![pic](/img/a.png).\n",
+        ),
+        (
+            "src/feed.njk",
+            "---\npermalink: /feed.xml\n---\n{%- for post in collections.posts %}{% set u %}{{ post.url | htmlBaseUrl(\"https://example.com\") }}{% endset %}{{ post.templateContent | transformWithHtmlBase(u, post.url) }}{%- endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = read(t.path(), "feed.xml");
+    assert!(
+        out.contains("href=&quot;https://example.com/about/&quot;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("src=&quot;https://example.com/img/a.png&quot;"),
+        "{out}"
+    );
+}
+
 /// 11ty adds the `inputPathToUrl` filter to every site: a source file's
 /// path becomes that template's URL, with its `?query` and `#hash` kept,
 /// found from the input folder or relative to the page calling it.

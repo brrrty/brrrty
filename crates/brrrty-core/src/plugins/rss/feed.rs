@@ -694,16 +694,36 @@ fn html_base_url(input: &Value, args: &[Value]) -> Res {
 }
 
 /// `transformWithHtmlBase(content, baseOverride, pageUrlOverride)`: with the
-/// default base `/` it returns `content` unchanged; any other base rewrites
-/// URLs in the HTML, which Brrrty refuses rather than approximates.
+/// default base `/` it returns `content` unchanged; with a full-URL base it
+/// rewrites the URLs in the HTML like 11ty's HtmlBase plugin.
 fn transform_with_html_base(input: &Value, args: &[Value]) -> Res {
     let base = arg(args, 0);
-    if base.js_truthy() && base.to_js_string() != "/" {
+    if !base.js_truthy() || base.to_js_string() == "/" {
+        return Ok(input.clone());
+    }
+    let base = base.to_js_string();
+    if !base::is_valid_url(&base) {
         return Err(
-            "transformWithHtmlBase with a base other than `/` isn't supported by Brrrty yet".into(),
+            "transformWithHtmlBase with a base that isn't a full URL isn't supported by Brrrty yet"
+                .into(),
         );
     }
-    Ok(input.clone())
+    let page_url = match arg(args, 1) {
+        Value::String(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    };
+    let html = input.to_js_string();
+    let mut tree = super::posthtml::parse(&html)?;
+    super::urls::transform(&mut tree, &mut |u, _, _| {
+        let u = u.trim_matches(super::posthtml::js_space);
+        if page_url.is_none() && !base::is_valid_url(u) && !u.starts_with('/') {
+            return Err("transformWithHtmlBase of a relative URL needs the page's URL, which Brrrty can't give a filter yet; pass `page.url` as the third argument".into());
+        }
+        base::transform_url(u, &base, page_url.as_deref())
+    })?;
+    Ok(Value::String(
+        super::posthtml::render(&tree, super::posthtml::Closing::Default).into(),
+    ))
 }
 
 fn add_path_prefix_to_full_url(input: &Value, _args: &[Value]) -> Res {
