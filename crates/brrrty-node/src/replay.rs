@@ -918,3 +918,38 @@ fn where_(label: &str) -> Option<String> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod difference_tests {
+    use super::*;
+
+    fn record(body: &str) -> Record {
+        Record {
+            unit: 0,
+            label: Arc::from("5 content src/a.md"),
+            op: "render",
+            handle: None,
+            text: "".into(),
+            body: body.into(),
+            clock: None,
+            made: false,
+            dynamic: Vec::new(),
+            names_made: false,
+            answers: Vec::new(),
+            one_way: false,
+            unchecked: false,
+            at: (0, 0),
+        }
+    }
+
+    #[test]
+    fn late_difference_shows_where_and_both_sides() {
+        let head = "x".repeat(300);
+        let a = format!(r#"{{"ok":"{head}AAAA tail"}}"#);
+        let b = format!(r#"{{"ok":"{head}BBBB tail"}}"#);
+        let msg = difference(&record(&a), &b);
+        assert!(msg.contains("first differ at character 302"), "{msg}");
+        assert!(msg.contains("AAAA tail"), "{msg}");
+        assert!(msg.contains("BBBB tail"), "{msg}");
+    }
+}
