@@ -5002,3 +5002,28 @@ fn reading_an_uncarried_member_of_template_read_is_refused() {
         text(&o)
     );
 }
+
+#[test]
+fn get_collections_returns_the_collections_added_so_far() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (eleventyConfig) {
+  const before = Object.keys(eleventyConfig.getCollections()).length;
+  eleventyConfig.addCollection("posts", (api) => api.getAll());
+  const names = Object.keys(eleventyConfig.getCollections());
+  eleventyConfig.addGlobalData("names", before + ":" + names.join(","));
+};"#,
+            ),
+            ("index.njk", "---\n---\n{{ names }}\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let s = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(s.contains("0:posts"), "{s}");
+}
