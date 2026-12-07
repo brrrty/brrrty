@@ -863,9 +863,9 @@ fn same_body(a: &str, b: &str) -> bool {
 
 /// The message for a reply that differs on the replay.
 fn difference(r: &Record, got: &str) -> String {
-    let shown = |body: &str| {
+    let full = |body: &str| {
         let j = parse(body);
-        let text = match (j.get("refused"), j.get("thrown"), j.get("ok")) {
+        match (j.get("refused"), j.get("thrown"), j.get("ok")) {
             (Some(why), _, _) => format!("refused: {}", why.as_str().unwrap_or("")),
             (_, Some(t), _) => format!(
                 "threw {}",
@@ -873,12 +873,39 @@ fn difference(r: &Record, got: &str) -> String {
             ),
             (_, _, Some(v)) => v.to_string(),
             _ => j.to_string(),
-        };
-        let mut t: String = text.chars().take(80).collect();
-        if text.chars().count() > 80 {
-            t.push('…');
         }
-        t
+    };
+    let (first, second) = (full(&r.body), full(got));
+    // Where the two first differ, in characters. A difference past the
+    // short prefix shown for each would otherwise read as two equal texts.
+    let at = first
+        .chars()
+        .zip(second.chars())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| first.chars().count().min(second.chars().count()));
+    let (first, second, near) = if at < 60 {
+        let cut = |t: &str| {
+            let mut s: String = t.chars().take(80).collect();
+            if t.chars().count() > 80 {
+                s.push('…');
+            }
+            s
+        };
+        (cut(&first), cut(&second), String::new())
+    } else {
+        let window = |t: &str| {
+            let from = at - 20;
+            let mut s: String = t.chars().skip(from).take(60).collect();
+            if t.chars().count() > from + 60 {
+                s.push('…');
+            }
+            format!("…{s}")
+        };
+        (
+            window(&first),
+            window(&second),
+            format!("; they first differ at character {}", at + 1),
+        )
     };
     let what = match r.op {
         "call" => "{fn}, which a template calls,",
@@ -892,9 +919,8 @@ fn difference(r: &Record, got: &str) -> String {
         None => String::new(),
     };
     format!(
-        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second): it shows state its module or the data share, which follows the order 11ty loads files and builds pages in, and that differs between 11ty and Brrrty",
-        shown(&r.body),
-        shown(got)
+        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second{near}): it shows state its module or the data share, which follows the order 11ty loads files and builds pages in, and that differs between 11ty and Brrrty",
+        first, second
     )
 }
 
@@ -917,4 +943,39 @@ fn where_(label: &str) -> Option<String> {
         "6" => format!("in the layouts of {}", rest.strip_prefix("layout ")?),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod difference_tests {
+    use super::*;
+
+    fn record(body: &str) -> Record {
+        Record {
+            unit: 0,
+            label: Arc::from("5 content src/a.md"),
+            op: "render",
+            handle: None,
+            text: "".into(),
+            body: body.into(),
+            clock: None,
+            made: false,
+            dynamic: Vec::new(),
+            names_made: false,
+            answers: Vec::new(),
+            one_way: false,
+            unchecked: false,
+            at: (0, 0),
+        }
+    }
+
+    #[test]
+    fn late_difference_shows_where_and_both_sides() {
+        let head = "x".repeat(300);
+        let a = format!(r#"{{"ok":"{head}AAAA tail"}}"#);
+        let b = format!(r#"{{"ok":"{head}BBBB tail"}}"#);
+        let msg = difference(&record(&a), &b);
+        assert!(msg.contains("first differ at character 302"), "{msg}");
+        assert!(msg.contains("AAAA tail"), "{msg}");
+        assert!(msg.contains("BBBB tail"), "{msg}");
+    }
 }
