@@ -412,7 +412,7 @@ pub fn apply(
     };
     config.nunjucks_autoescape = match val("nunjucksAutoescape") {
         Some(Value::Bool(b)) => Some(*b),
-        _ => None,
+        Some(_) | None => None,
     };
     config.liquid_timezone_offset = match val("liquidTimezoneOffset") {
         Some(Value::Number(n)) => Some(*n),
