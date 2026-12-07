@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.42 - 2026-12-07
+
+- The JS config now recognises 11ty's built-in `RenderPlugin`, `HtmlBasePlugin` and input-path-to-URL transform as they ship in 11ty 4.x (`@awesome.me/buildawesome`), and runs them natively as it already did for 3.x. 4.x renamed the plugin functions and the events they listen to, so Brrrty ran their code as config and refused every page of a site that registered them. Brrrty now matches them by the package name each plugin carries plus their code, not by function or event names. `brrrty init` also ports these plugins when they're imported from `@awesome.me/buildawesome` (#471).
+
 ## 0.2.41 - 2026-12-07
 
 - `eleventyConfig.setLiquidOptions({ cache: true })` (or `false`) in the JS config is now accepted. LiquidJS's `cache` option only memoises parsed templates, so it changes no output. Before, Brrrty refused every page of a site that set it. Other options that change output are still refused, by name (#470).
