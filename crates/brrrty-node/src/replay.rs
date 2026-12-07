@@ -919,7 +919,7 @@ fn difference(r: &Record, got: &str) -> String {
         None => String::new(),
     };
     format!(
-        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second{near}): it shows state its module or the data share, which follows the order 11ty loads files and builds pages in, and that differs between 11ty and Brrrty",
+        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second{near}): the first call changed state the code keeps (a library that loads a language or plugin on first use, a counter, a registry), so the result follows 11ty's own page order, which differs between 11ty and Brrrty",
         first, second
     )
 }
@@ -986,7 +986,10 @@ mod difference_tests {
             msg.contains("first call changed state the code keeps"),
             "{msg}"
         );
-        assert!(msg.contains("loads a language or plugin on first use"), "{msg}");
+        assert!(
+            msg.contains("loads a language or plugin on first use"),
+            "{msg}"
+        );
         assert!(msg.contains("11ty's own page order"), "{msg}");
     }
 }

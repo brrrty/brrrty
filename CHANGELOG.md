@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The `js-data-impure` refusal now names the cause: the first call changed state the code keeps (a library that loads a language or plugin on first use, a counter, a registry), so the result follows 11ty's own page order (#434).
+
 ## 0.2.31 - 2026-12-06
 
 - The `js-data-impure` refusal now says where the two results first differ when that is past the first 60 characters: the character position and a short window of each side, instead of two equal truncated prefixes (#434, #435).
