@@ -978,4 +978,15 @@ mod difference_tests {
         assert!(msg.contains("AAAA tail"), "{msg}");
         assert!(msg.contains("BBBB tail"), "{msg}");
     }
+
+    #[test]
+    fn names_the_cause_class() {
+        let msg = difference(&record(r#"{"ok":"a"}"#), r#"{"ok":"b"}"#);
+        assert!(
+            msg.contains("first call changed state the code keeps"),
+            "{msg}"
+        );
+        assert!(msg.contains("loads a language or plugin on first use"), "{msg}");
+        assert!(msg.contains("11ty's own page order"), "{msg}");
+    }
 }
