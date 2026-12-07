@@ -798,6 +798,29 @@ fn a_non_template_extension_in_template_formats_is_copied() {
     assert!(!d.path().join("dist/index.html").exists());
 }
 
+/// A plugin-only extension listed in `templateFormats` (no `addExtension`) is copied as is, as
+/// 11ty does; an unlisted one still gets the plugin-only warning.
+#[test]
+fn a_listed_plugin_only_extension_is_copied_and_an_unlisted_one_warned() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(
+        root.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"pug\"]);\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/index.md"), "# hi").unwrap();
+    std::fs::write(root.join("src/a.pug"), "PUGDATA").unwrap();
+    std::fs::write(root.join("src/b.hbs"), "x").unwrap();
+    let o = run_in(root, &["build", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(root.join("_site/a.pug")).unwrap(), b"PUGDATA");
+    let err = stderr(&o);
+    assert!(!err.contains("`.pug`"), "{err}");
+    assert!(err.contains("`.hbs`"), "{err}");
+}
+
 /// The copy lands at the input-relative path when the input folder lies outside the project.
 #[test]
 fn a_copied_extension_works_with_an_input_outside_the_project() {
