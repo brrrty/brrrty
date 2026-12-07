@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build_in, brrrty_doctor_in, shim_path,
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, shim_path,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.
@@ -724,13 +724,9 @@ impl Ctx<'_> {
             c.args(["-c", script]);
             c
         };
-        c.env_clear()
-            .current_dir(dir)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        bare_env(&mut c);
+        c.current_dir(dir)
             .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-            .env("TZ", COMPAT_TZ)
-            .env("LC_ALL", COMPAT_LOCALE)
             // `unshare -r` maps the user to root, so the clone has another owner.
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "safe.directory")
