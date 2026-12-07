@@ -479,6 +479,29 @@ fn write_order(dir: &Path) -> String {
     files.iter().map(|(_, p)| format!("{p}\n")).collect()
 }
 
+/// Diagnostic: copy the reference pages whose path contains one of the
+/// comma-separated `patterns` (the `CORPUS_KEEP_REFERENCE` setting) into
+/// `dest`, so a run can show what 11ty wrote for a page Brrrty refuses.
+fn keep_reference(reference: &Path, dest: &Path, patterns: &str) {
+    let pats: Vec<&str> = patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pats.is_empty() {
+        return;
+    }
+    for rel in write_order(reference).lines() {
+        if pats.iter().any(|p| rel.contains(p)) {
+            let to = dest.join(rel);
+            if let Some(parent) = to.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(reference.join(rel), to);
+        }
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
@@ -1146,6 +1169,9 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     if ref_ok {
         r.reference_files = Some(count_files(&reference));
         let _ = fs::write(d.logs.join("reference-order.txt"), write_order(&reference));
+        if let Ok(pats) = std::env::var("CORPUS_KEEP_REFERENCE") {
+            keep_reference(&reference, &d.logs.join("reference-pages"), &pats);
+        }
     }
     if r.timed_out.is_some() {
         return;
@@ -1636,6 +1662,23 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_reference_copies_only_matching_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (refd, out) = (dir.path().join("ref"), dir.path().join("out"));
+        fs::create_dir_all(refd.join("blog/post-a")).unwrap();
+        fs::write(refd.join("blog/post-a/index.html"), "A").unwrap();
+        fs::write(refd.join("index.html"), "home").unwrap();
+        keep_reference(&refd, &out, "post-a, nothing-here");
+        assert_eq!(
+            fs::read_to_string(out.join("blog/post-a/index.html")).unwrap(),
+            "A"
+        );
+        assert!(!out.join("index.html").exists());
+        keep_reference(&refd, &dir.path().join("none"), "");
+        assert!(!dir.path().join("none").exists());
+    }
 
     #[test]
     fn write_order_lists_files_oldest_first() {
