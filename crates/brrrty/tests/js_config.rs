@@ -4301,6 +4301,33 @@ fn template_formats_accept_webc() {
     }
 }
 
+/// A non-template extension in the JS config's `templateFormats` is copied through.
+#[test]
+fn template_formats_copy_non_template_extensions() {
+    if !has_node() {
+        return;
+    }
+    for cfg in [
+        r#"export default function (c) { c.setTemplateFormats(["md", "jpg"]); }"#,
+        r#"export default function () { return { templateFormats: ["md", "jpg"] }; }"#,
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", cfg),
+            ("index.md", "# hi"),
+            ("pic.jpg", "JPGDATA"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{cfg}: {}", text(&o));
+        assert!(t.path().join("_site/index.html").exists(), "{cfg}");
+        assert_eq!(
+            fs::read(t.path().join("_site/pic.jpg")).unwrap(),
+            b"JPGDATA",
+            "{cfg}"
+        );
+    }
+}
+
 const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
   return { dir: { input: "src" } };

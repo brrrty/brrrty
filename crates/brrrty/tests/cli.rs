@@ -775,6 +775,102 @@ fn template_formats_with_html_build_html_files() {
     assert!(!d.path().join("dist/note.html").exists());
 }
 
+/// An extension in `templateFormats` that is no template language is copied through as is.
+#[test]
+fn a_non_template_extension_in_template_formats_is_copied() {
+    let d = formats_site(
+        "config.set_template_formats([\"md\", \"jpg\"]);\n#{ dir: #{ input: \"src\", output: \"dist\" } }\n",
+    );
+    std::fs::write(d.path().join("src/pic.jpg"), "JPGDATA").unwrap();
+    std::fs::create_dir_all(d.path().join("src/img")).unwrap();
+    std::fs::write(d.path().join("src/img/B.JPG"), "UP").unwrap();
+    let o = run_in(d.path(), &["build", "--quiet"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(d.path().join("dist/note.html").exists());
+    assert_eq!(
+        std::fs::read(d.path().join("dist/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert_eq!(
+        std::fs::read(d.path().join("dist/img/B.JPG")).unwrap(),
+        b"UP"
+    );
+    assert!(!d.path().join("dist/index.html").exists());
+}
+
+/// A plugin-only extension listed in `templateFormats` (no `addExtension`) is copied as is, as
+/// 11ty does; an unlisted one still gets the plugin-only warning.
+#[test]
+fn a_listed_plugin_only_extension_is_copied_and_an_unlisted_one_warned() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(
+        root.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"pug\"]);\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/index.md"), "# hi").unwrap();
+    std::fs::write(root.join("src/a.pug"), "PUGDATA").unwrap();
+    std::fs::write(root.join("src/b.hbs"), "x").unwrap();
+    let o = run_in(root, &["build", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(root.join("_site/a.pug")).unwrap(), b"PUGDATA");
+    let err = stderr(&o);
+    assert!(!err.contains("`.pug`"), "{err}");
+    assert!(err.contains("`.hbs`"), "{err}");
+}
+
+/// The copy lands at the input-relative path when the input folder lies outside the project.
+#[test]
+fn a_copied_extension_works_with_an_input_outside_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "../real"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+}
+
+/// The copy lands at the input-relative path when the input folder is a symlink.
+#[cfg(unix)]
+#[test]
+fn a_copied_extension_works_with_a_symlinked_input() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink("../real", proj.join("src")).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(proj.join("_site/index.html").exists());
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert!(!proj.join("_site/src").exists());
+}
+
 /// `set_template_formats` replaces the list; `add_template_formats` adds to it.
 #[test]
 fn add_template_formats_is_additive() {

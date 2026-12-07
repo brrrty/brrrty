@@ -400,7 +400,6 @@ pub fn apply(
             .collect(),
         _ => Vec::new(),
     };
-    let custom_names: Vec<String> = custom.iter().map(|c| c.name.clone()).collect();
     config.custom_extensions = custom;
     config.data_extensions = match val("dataExtensions") {
         Some(Value::Array(a)) => a.iter().filter_map(|e| text(Some(e))).collect(),
@@ -412,8 +411,7 @@ pub fn apply(
         _ => None,
     };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
-        brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
-            .map_err(fmt_err)
+        brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };
     if !config.template_formats_set {
         let set = match val("templateFormats") {

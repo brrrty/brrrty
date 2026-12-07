@@ -9,15 +9,6 @@ use rayon::prelude::*;
 use crate::options::{BuildOptions, root_relative};
 use crate::problem::{Problem, codes};
 
-/// Copy every `opts.passthrough` entry into the output folder.
-///
-/// Returns `(copied, unchanged, problems)`. A file is `unchanged` when the destination
-/// already has the same length and a modification time at least as new as the source.
-pub fn copy_passthrough(opts: &BuildOptions) -> (usize, usize, Vec<Problem>) {
-    let result = copy_passthrough_avoiding(opts, &HashMap::new(), false);
-    (result.copied, result.unchanged, result.problems)
-}
-
 /// The outcome of copying passthrough entries next to rendered pages.
 pub(crate) struct PassthroughResult {
     pub copied: usize,
@@ -47,14 +38,19 @@ struct Copier<'a> {
     problems: Vec<Problem>,
 }
 
-/// Like [`copy_passthrough`], but lets passthrough files override any destination in `pages`
+/// Copies every `opts.passthrough` entry into the output folder. Passthrough files may override
+/// any destination in `pages`
 /// (absolute output path -> template input path): the file wins and a
 /// `passthrough-overrides-page` warning is reported.
+///
+/// `copies` are the files `templateFormats` copies by extension, relative to the input folder
+/// as discovery found them; each goes to the same path in the output.
 ///
 /// With `dry_run`, the entries are checked and walked, and the files that would be copied are
 /// counted, but nothing is copied.
 pub(crate) fn copy_passthrough_avoiding(
     opts: &BuildOptions,
+    copies: &[PathBuf],
     pages: &HashMap<PathBuf, PathBuf>,
     dry_run: bool,
 ) -> PassthroughResult {
@@ -201,6 +197,9 @@ pub(crate) fn copy_passthrough_avoiding(
             continue;
         }
         collect_entry(&source, &dest, &mut c);
+    }
+    for rel in copies {
+        collect_entry(&input.join(rel), &out.join(rel), &mut c);
     }
     if dry_run {
         let dests: HashSet<&PathBuf> = c.plan.iter().map(|(_, d)| d).collect();

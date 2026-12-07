@@ -933,11 +933,6 @@ pub fn resolve_global_data(
     Ok(out)
 }
 
-/// The template formats Brrrty builds, in 11ty's default order.
-const KNOWN_FORMATS: &[&str] = &[
-    "liquid", "md", "njk", "html", "webc", "11ty.js", "11ty.cjs", "11ty.mjs",
-];
-
 /// A list of template formats: an array of names, or one string of names
 /// separated by commas, as 11ty reads them. `what` names the setting in errors.
 /// An empty string is `None`: 11ty treats it as not set, so the defaults build.
@@ -970,18 +965,9 @@ pub(crate) fn template_formats(what: &str, v: Dynamic) -> Result<Option<Vec<Stri
     normalize_template_formats(what, names).map(Some)
 }
 
-/// Trim, lowercase and check template format names, as 11ty reads them.
+/// Trim and lowercase template format names, as 11ty reads them. A name that is no template
+/// language is a passthrough extension: 11ty copies the files with it to the output as they are.
 pub fn normalize_template_formats(what: &str, names: Vec<String>) -> Result<Vec<String>, String> {
-    normalize_template_formats_with(what, names, &[])
-}
-
-/// [`normalize_template_formats`], where `extra` are the custom extensions the config added
-/// (`addExtension`), which are formats too.
-pub fn normalize_template_formats_with(
-    what: &str,
-    names: Vec<String>,
-    extra: &[String],
-) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for n in names {
         // 11ty trims and lowercases the names.
@@ -993,11 +979,6 @@ pub fn normalize_template_formats_with(
             return Err(format!(
                 "{what}: `{n}` matches no files; 11ty wants the bare name, like \"{}\"",
                 n.trim_start_matches('.')
-            ));
-        }
-        if !KNOWN_FORMATS.contains(&n.as_str()) && !extra.contains(&n) {
-            return Err(format!(
-                "{what}: `{n}` is not a template format Brrrty builds; it builds liquid, md, njk, html, webc and 11ty.js"
             ));
         }
         if !out.contains(&n) {

@@ -56,7 +56,6 @@ pub use options::{
     SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
-pub use passthrough::copy_passthrough;
 pub use permalink::{Permalink, resolve_permalink};
 pub use problem::{Problem, Severity, codes};
 pub use serve_lock::{SERVE_LOCK_FILE, ServeLock, serve_lock_holder};

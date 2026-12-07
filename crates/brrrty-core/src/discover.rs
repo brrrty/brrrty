@@ -7,6 +7,17 @@ use std::sync::Arc;
 
 const TEMPLATE_EXTS: &[&str] = &[".md", ".html", ".liquid", ".njk"];
 const UNSUPPORTED_EXTS: &[&str] = &[".11ty.js", ".11ty.cjs", ".11ty.mjs"];
+
+/// Whether a `templateFormats` name is a template language (one Brrrty builds or refuses as a
+/// template), not a passthrough extension. The one list both discovery and the config read.
+pub fn is_template_language(name: &str) -> bool {
+    name == "webc"
+        || TEMPLATE_EXTS
+            .iter()
+            .chain(UNSUPPORTED_EXTS)
+            .any(|x| &x[1..] == name)
+}
+
 /// Template types 11ty only picks up when a plugin registers them.
 pub const PLUGIN_ONLY_EXTS: &[&str] = &[
     ".webc",
@@ -27,6 +38,9 @@ pub struct Discovery {
     pub unsupported: Vec<PathBuf>,
     /// Files whose type 11ty only treats as a template when a plugin adds it, sorted.
     pub plugin_only: Vec<PathBuf>,
+    /// Files whose extension `templateFormats` lists but that no engine builds: copied as they
+    /// are, relative to the input folder, sorted.
+    pub copies: Vec<PathBuf>,
     /// Warnings found while discovering, such as ignore lines that don't do what gitignore would.
     pub warnings: Vec<Problem>,
 }
@@ -123,8 +137,6 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             if !components.as_ref().is_some_and(|c| path.starts_with(c)) {
                 found.templates.push(rel);
             }
-        } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
-            found.plugin_only.push(rel);
         } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
             // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
             && (opts.config.has_format("11ty.js") || opts.config.has_format(&x[1..]))
@@ -134,8 +146,15 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             && opts.config.has_format(&x[1..])
         {
             found.templates.push(rel);
+        } else if opts.config.is_copy_extension(&name) {
+            // Listed in `templateFormats` and built by no engine: 11ty copies it, even when
+            // it is a plugin-only type.
+            found.copies.push(rel);
+        } else if PLUGIN_ONLY_EXTS.iter().any(|x| name.ends_with(x)) {
+            found.plugin_only.push(rel);
         }
     }
+    found.copies.sort();
     found.templates.sort();
     found.unsupported.sort();
     found.plugin_only.sort();

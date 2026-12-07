@@ -344,6 +344,20 @@ impl ConfigOptions {
         }
     }
 
+    /// Whether a file name ends in a `templateFormats` entry that is no template language: 11ty
+    /// copies such files to the output as they are.
+    pub fn is_copy_extension(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.template_formats.as_ref().is_some_and(|f| {
+            f.iter().any(|x| {
+                !crate::discover::is_template_language(x)
+                    && self.custom_extensions.iter().all(|c| c.name != *x)
+                    && name.len() > x.len() + 1
+                    && name.ends_with(&format!(".{x}"))
+            })
+        })
+    }
+
     /// The extensions an extensionless layout name is tried with, in order:
     /// the template formats as listed, with `11ty.js` standing for the three
     /// JavaScript spellings.

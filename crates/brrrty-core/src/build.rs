@@ -4660,7 +4660,7 @@ fn build_once(
             files: Vec::new(),
             problems: Vec::new(),
         },
-        None => copy_passthrough_avoiding(opts, &pages, mode.dry_run),
+        None => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
     };
     // A passthrough file that replaced a page means that page was not really written.
     report.written = report.written.saturating_sub(pt.overridden.len());
