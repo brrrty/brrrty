@@ -798,6 +798,56 @@ fn a_non_template_extension_in_template_formats_is_copied() {
     assert!(!d.path().join("dist/index.html").exists());
 }
 
+/// The copy lands at the input-relative path when the input folder lies outside the project.
+#[test]
+fn a_copied_extension_works_with_an_input_outside_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "../real"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+}
+
+/// The copy lands at the input-relative path when the input folder is a symlink.
+#[cfg(unix)]
+#[test]
+fn a_copied_extension_works_with_a_symlinked_input() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink("../real", proj.join("src")).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(proj.join("_site/index.html").exists());
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert!(!proj.join("_site/src").exists());
+}
+
 /// `set_template_formats` replaces the list; `add_template_formats` adds to it.
 #[test]
 fn add_template_formats_is_additive() {
