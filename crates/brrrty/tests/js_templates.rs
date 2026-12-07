@@ -1194,7 +1194,8 @@ fn transform_with_html_base_is_a_no_op_for_the_default_base() {
 }
 
 /// With a full-URL base, `transformWithHtmlBase` rewrites the URLs in the
-/// HTML it is given (the stock base-blog feed templates do this).
+/// HTML it is given (the stock base-blog feed templates do this; Nunjucks
+/// autoescapes the result, hence `&quot;`).
 #[test]
 fn transform_with_html_base_rewrites_urls_against_a_full_url_base() {
     let t = site(&[
@@ -1214,9 +1215,12 @@ fn transform_with_html_base_rewrites_urls_against_a_full_url_base() {
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
     let out = read(t.path(), "feed.xml");
-    assert!(out.contains("href=\"https://example.com/about/\""), "{out}");
     assert!(
-        out.contains("src=\"https://example.com/img/a.png\""),
+        out.contains("href=&quot;https://example.com/about/&quot;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("src=&quot;https://example.com/img/a.png&quot;"),
         "{out}"
     );
 }
