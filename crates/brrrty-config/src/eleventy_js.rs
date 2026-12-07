@@ -702,9 +702,15 @@ pub(crate) fn analyze(src: &str) -> JsUse {
     let lits = literals(src);
     let mut out = JsUse::default();
     // A spawn needs something that runs a process.
-    let runs = ["child_process", "execa", "spawn", "exec", "zx", "$`"]
+    // Whole words: `executablePath` is not `exec`.
+    let runs = ["child_process", "execa", "zx", "$`"]
         .iter()
-        .any(|w| src.contains(w));
+        .any(|w| src.contains(w))
+        || regex::Regex::new(
+            r"\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|shelljs)\b",
+        )
+        .expect("valid")
+        .is_match(src);
     let spec =
         regex::Regex::new(r"(\bfrom|\brequire\s*\(|\bimport\s*\(|\bimport)$").expect("valid");
     let assignment =
