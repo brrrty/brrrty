@@ -189,20 +189,59 @@ fn without_guard(pat: &str) -> &str {
     pat
 }
 
-fn names_value(pat: &str, imported: bool) -> bool {
+/// Names `Value` is imported under: `use brrrty_js::Value as Json;` gives `Json`.
+fn value_aliases(text: &str, in_js_crate: bool) -> Vec<String> {
+    let mut out = Vec::new();
     let mut from = 0;
-    while let Some(p) = pat[from..].find("Value::") {
+    while let Some(p) = text[from..].find("use ") {
         let at = from + p;
-        let before = &pat[..at];
-        let ok = if before.ends_with("brrrty_js::") {
-            true
-        } else {
-            imported && !before.ends_with("::") && !before.ends_with(|c: char| is_ident(c as u8))
-        };
-        if ok {
-            return true;
+        from = at + 4;
+        if at > 0 && is_ident(text.as_bytes()[at - 1]) {
+            continue;
         }
-        from = at + 7;
+        let end = text[at..].find(';').map_or(text.len(), |e| at + e);
+        let stmt = &text[at..end];
+        if !(in_js_crate || stmt.contains("brrrty_js")) {
+            continue;
+        }
+        let mut s = 0;
+        while let Some(q) = stmt[s..].find("Value as ") {
+            let name_at = s + q + 9;
+            let name: String = stmt[name_at..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let before = &stmt[..s + q];
+            if !name.is_empty() && name != "_" && !before.ends_with(|c: char| is_ident(c as u8)) {
+                out.push(name);
+            }
+            s = name_at;
+        }
+    }
+    out
+}
+
+fn names_value(pat: &str, imported: bool, aliases: &[String]) -> bool {
+    let mut names: Vec<String> = vec!["Value::".to_string()];
+    names.extend(aliases.iter().map(|a| format!("{a}::")));
+    for name in &names {
+        let mut from = 0;
+        while let Some(p) = pat[from..].find(name.as_str()) {
+            let at = from + p;
+            let before = &pat[..at];
+            let ok = if name == "Value::" && before.ends_with("brrrty_js::") {
+                true
+            } else {
+                (imported || name != "Value::")
+                    && !before.ends_with("::")
+                    && !before.ends_with(|c: char| is_ident(c as u8))
+            };
+            if ok {
+                return true;
+            }
+            from = at + name.len();
+        }
     }
     false
 }
@@ -213,6 +252,8 @@ pub fn check_source(src: &str, in_js_crate: bool) -> Vec<Finding> {
     let imported = in_js_crate || src.contains("brrrty_js");
     let blanked = blank(src);
     let text = String::from_utf8_lossy(&blanked).into_owned();
+    let aliases: Vec<String> = Vec::new();
+    let _ = value_aliases(&text, in_js_crate);
     let b = text.as_bytes();
     let lines: Vec<&str> = src.lines().collect();
     let line_of = |at: usize| text[..at].bytes().filter(|&c| c == b'\n').count() + 1;
@@ -297,7 +338,7 @@ pub fn check_source(src: &str, in_js_crate: bool) -> Vec<Finding> {
                 k += 1;
             }
         }
-        if !arms.iter().any(|(_, p)| names_value(p, imported)) {
+        if !arms.iter().any(|(_, p)| names_value(p, imported, &aliases)) {
             continue;
         }
         for (start, pat) in &arms {
@@ -441,6 +482,25 @@ fn f(v: &Value) -> u8 {
         let f = check_source(BAD, false);
         assert_eq!(f.len(), 1);
         assert_eq!((f[0].line, f[0].arm.as_str()), (6, "_"));
+    }
+
+    #[test]
+    fn flags_a_wildcard_through_an_alias() {
+        for import in [
+            "use brrrty_js::Value as Json;",
+            "use brrrty_js::{Map, Value as Json};",
+            "use brrrty_js::{\n    Map,\n    Value as Json,\n};",
+        ] {
+            let src = format!(
+                "{import}\nfn f(o: Json) -> u8 {{\n    match o {{\n        Json::String(_) => 1,\n        other => 2,\n    }}\n}}\n"
+            );
+            let f = check_source(&src, false);
+            assert_eq!(f.len(), 1, "{import}");
+            assert_eq!(f[0].arm, "other");
+        }
+        // An alias of some other crate's Value is not ours.
+        let src = "use serde_json::Value as Json;\nfn f(o: Json) { match o { Json::Null => 1, _ => 2 }; }";
+        assert!(check_source(src, false).is_empty());
     }
 
     #[test]
