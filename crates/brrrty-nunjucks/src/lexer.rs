@@ -1,5 +1,6 @@
-//! A port of Nunjucks 3.2.4's `lexer.js`, with the default delimiters and
-//! `trimBlocks` and `lstripBlocks` off, as 11ty leaves them.
+//! A port of Nunjucks 3.2.4's `lexer.js`, with the default delimiters.
+//! `trimBlocks` and `lstripBlocks` are off, as 11ty leaves them, unless the
+//! config turns them on (see [`LexOptions`]).
 //!
 //! Nunjucks walks the source one UTF-16 code unit at a time. Every place
 //! it stops is on an ASCII character or the end, so walking by `char`
@@ -117,7 +118,18 @@ impl Token {
     }
 }
 
+/// The lexer options of Nunjucks's `Environment` that 11ty's
+/// `setNunjucksEnvironmentOptions` can set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LexOptions {
+    /// A newline right after a block tag (`%}`) is dropped.
+    pub trim_blocks: bool,
+    /// Spaces and tabs between the start of a line and a block tag (`{%`) are dropped.
+    pub lstrip_blocks: bool,
+}
+
 pub(crate) struct Lexer<'a> {
+    opts: LexOptions,
     src: &'a str,
     pos: usize,
     /// 0-based, as Nunjucks keeps them.
@@ -127,8 +139,9 @@ pub(crate) struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(src: &'a str) -> Lexer<'a> {
+    pub fn new(src: &'a str, opts: LexOptions) -> Lexer<'a> {
         Lexer {
+            opts,
             src,
             pos: 0,
             line: 0,
@@ -226,6 +239,46 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// `trimBlocks`: steps over one `\n` or `\r\n`. A `\r` alone stays.
+    fn skip_newline(&mut self) {
+        match self.current() {
+            Some('\n') => self.forward(),
+            Some('\r') => {
+                self.forward();
+                if self.current() == Some('\n') {
+                    self.forward();
+                } else {
+                    // Nunjucks's `back`.
+                    self.pos -= 1;
+                    self.col -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `lstripBlocks`: how many bytes at the end of `tok` to drop, when the
+    /// lexer is at a `{%` that has only whitespace before it on its line.
+    fn lstrip_len(&self, tok: &str) -> usize {
+        let mut units = 0;
+        let mut bytes = 0;
+        for c in tok.chars().rev() {
+            if units >= self.col {
+                break;
+            }
+            if !js_space(c) {
+                return 0;
+            }
+            units += c.len_utf16();
+            bytes += c.len_utf8();
+        }
+        if self.col > 0 && units == self.col {
+            bytes
+        } else {
+            0
+        }
+    }
+
     fn code_token(&mut self, start: (usize, usize, usize)) -> Token {
         let cur = self.current().unwrap_or_default();
         if cur == '"' || cur == '\'' {
@@ -248,6 +301,9 @@ impl<'a> Lexer<'a> {
                 continue;
             };
             self.in_code = false;
+            if self.opts.trim_blocks && kind == Kind::BlockEnd {
+                self.skip_newline();
+            }
             return self.token(kind, tok, start);
         }
         if cur == 'r' && self.rest()[1..].starts_with('/') {
@@ -378,6 +434,7 @@ impl<'a> Lexer<'a> {
         let in_comment = self.extract_string(COMMENT_START);
         // Text runs to the next `{%`, `{{` or `{#`; a comment to its `#}`.
         let mut at_end = false;
+        let mut stripped = 0;
         loop {
             if self.extract_while(|c| c != '{' && c != '#').is_none() {
                 at_end = true;
@@ -387,6 +444,19 @@ impl<'a> Lexer<'a> {
                 || self.matches(VARIABLE_START)
                 || self.matches(COMMENT_START);
             if opens && !in_comment {
+                if self.opts.lstrip_blocks && self.matches(BLOCK_START) {
+                    let tok = &self.src[start.0..self.pos];
+                    // Only when the line's start is inside this token.
+                    if self.col <= tok.encode_utf16().count() {
+                        stripped = self.lstrip_len(tok);
+                        if stripped == tok.len() {
+                            // All data removed: the next token is the block start.
+                            return self
+                                .next_token()?
+                                .ok_or_else(|| Fail::js("Error", "unexpected end of template"));
+                        }
+                    }
+                }
                 break;
             } else if self.matches(COMMENT_END) {
                 if !in_comment {
@@ -409,7 +479,7 @@ impl<'a> Lexer<'a> {
         } else {
             Kind::Data
         };
-        let text = self.src[start.0..self.pos].to_string();
+        let text = self.src[start.0..self.pos - stripped].to_string();
         Ok(self.token(kind, text, start))
     }
 

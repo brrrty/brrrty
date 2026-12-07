@@ -18,6 +18,7 @@ fn engine() -> Engine {
     Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     })
 }
 
