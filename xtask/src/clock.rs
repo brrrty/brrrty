@@ -126,6 +126,32 @@ mod tests {
     }
 
     #[test]
+    fn brrrty_commands_carry_no_runner_variables() {
+        use std::os::unix::fs::PermissionsExt;
+        // A stand-in for `brrrty` that prints the environment it was given.
+        let dir = std::env::temp_dir().join(format!("xtask-bare-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("brrrty");
+        std::fs::write(&stub, "#!/bin/sh\nenv\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: only this test touches these names, and they are removed again.
+        unsafe { std::env::set_var("GITHUB_REPOSITORY", "o/corpus") };
+        unsafe { std::env::set_var("ACTIONS_RUNTIME_TOKEN", "secret") };
+        let root = Path::new("/repo");
+        for mut cmd in [brrrty_build_in(&stub, root, false), brrrty_doctor_in(&stub, false)] {
+            let out = cmd.output().unwrap();
+            let env = String::from_utf8_lossy(&out.stdout);
+            assert!(!env.contains("GITHUB_"), "{env}");
+            assert!(!env.contains("ACTIONS_"), "{env}");
+            assert!(env.contains("TZ=America/Chicago"), "{env}");
+            assert!(env.contains("PATH="), "{env}");
+        }
+        unsafe { std::env::remove_var("GITHUB_REPOSITORY") };
+        unsafe { std::env::remove_var("ACTIONS_RUNTIME_TOKEN") };
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_shim_is_in_the_repo_and_generic() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert_eq!(std::fs::read_to_string(shim_path(root)).unwrap(), SHIM);
