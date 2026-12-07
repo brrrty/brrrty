@@ -455,6 +455,30 @@ fn count_files(dir: &Path) -> usize {
         .sum()
 }
 
+/// The reference's files in the order 11ty wrote them (oldest first), one
+/// path per line. A page that depends on what earlier pages did in the same
+/// process (a lazily loaded highlighter language, say) follows this order.
+fn write_order(dir: &Path) -> String {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(std::time::SystemTime, String)>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else if let (Ok(m), Ok(rel)) = (
+                e.metadata().and_then(|m| m.modified()),
+                p.strip_prefix(root),
+            ) {
+                out.push((m, rel.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files);
+    files.sort();
+    files.iter().map(|(_, p)| format!("{p}\n")).collect()
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
@@ -1121,6 +1145,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         .filter(|s| !s.is_empty());
     if ref_ok {
         r.reference_files = Some(count_files(&reference));
+        let _ = fs::write(d.logs.join("reference-order.txt"), write_order(&reference));
     }
     if r.timed_out.is_some() {
         return;
@@ -1611,6 +1636,21 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_order_lists_files_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("brrrty-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let t = std::time::SystemTime::UNIX_EPOCH;
+        for (name, secs) in [("b.html", 20), ("sub/a.html", 10), ("c.html", 30)] {
+            let f = fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(t + std::time::Duration::from_secs(secs))
+                .unwrap();
+        }
+        assert_eq!(write_order(&dir), "sub/a.html\nb.html\nc.html\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reference_flags_come_from_the_build_script() {
