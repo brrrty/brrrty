@@ -3578,7 +3578,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                         self.todo(
                             a,
                             b,
-                            "port these template formats to config.set_template_formats or config.add_template_formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
+                            "port these template formats to config.set_template_formats or config.add_template_formats; use bare names like \"md\" or \"jpg\", without a leading dot",
                             format!("{DOCS}#what-the-script-returns"),
                         );
                         false
@@ -4174,7 +4174,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                     None => self.returned_todo(
                         x,
                         y,
-                        "port these template formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
+                        "port these template formats; use bare names like \"md\" or \"jpg\", without a leading dot",
                         link.clone(),
                     ),
                 },
@@ -4185,8 +4185,8 @@ impl<'o, 'l> Reader<'o, 'l> {
 }
 
 /// The template format names in a literal: a list of names, or one string
-/// of names separated by commas. `None` when it isn't one, or names a format
-/// Brrrty doesn't build.
+/// of names separated by commas. `None` when it isn't one, or a name is
+/// refused by `normalize_template_formats` (a leading dot).
 fn template_format_names(l: &Lit) -> Option<Vec<String>> {
     let raw: Vec<String> = match l {
         // An empty string means "not set" in 11ty; leave it for the user.
@@ -4201,20 +4201,9 @@ fn template_format_names(l: &Lit) -> Option<Vec<String>> {
             .collect::<Option<_>>()?,
         _ => return None,
     };
-    let names: Vec<String> = raw
-        .iter()
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .collect();
-    names
-        .iter()
-        .all(|n| {
-            matches!(
-                n.as_str(),
-                "liquid" | "md" | "njk" | "html" | "webc" | "11ty.js" | "11ty.cjs" | "11ty.mjs"
-            )
-        })
-        .then_some(names)
+    // One rule with the build: any bare name is fine (a name that is no
+    // template language is a copy extension); `.jpg` is refused.
+    brrrty_config::normalize_template_formats("templateFormats", raw).ok()
 }
 
 /// Names as a Rhai array of strings.
