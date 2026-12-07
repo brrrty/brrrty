@@ -225,6 +225,10 @@ pub struct ConfigOptions {
     /// The JS config set `setFrontMatterParsingOptions({ engines: { yaml } })`: page and layout
     /// YAML front matter is parsed by it, in Node.
     pub front_matter_yaml_js: bool,
+    /// `setNunjucksEnvironmentOptions({ trimBlocks, lstripBlocks })`: how Nunjucks reads templates.
+    pub nunjucks_lex: brrrty_nunjucks::LexOptions,
+    /// `setNunjucksEnvironmentOptions({ autoescape })`; `None` is 11ty's default, on.
+    pub nunjucks_autoescape: Option<bool>,
     /// `setLiquidOptions({ timezoneOffset })` as a number: minutes west of UTC the Liquid date
     /// filters use when a call names no zone.
     pub liquid_timezone_offset: Option<f64>,

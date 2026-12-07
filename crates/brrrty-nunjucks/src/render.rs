@@ -999,6 +999,7 @@ mod tests {
         Engine::new(EngineOptions {
             timezone: Tz::Utc,
             autoescape: true,
+            lex: Default::default(),
         })
     }
 

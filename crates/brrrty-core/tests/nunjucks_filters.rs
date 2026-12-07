@@ -50,6 +50,7 @@ fn engine(config: &[ConfigFilter], rss: bool) -> Engine {
     let mut e = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     register_nunjucks_filters(&mut e, &[], config, rss, false, None);
     e

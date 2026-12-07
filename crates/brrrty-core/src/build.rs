@@ -3064,7 +3064,8 @@ fn build_once(
     // Nunjucks-only ones.
     let mut nunjucks = brrrty_nunjucks::Engine::new(NunjucksOptions {
         timezone: Tz::Local,
-        autoescape: true,
+        autoescape: opts.config.nunjucks_autoescape.unwrap_or(true),
+        lex: opts.config.nunjucks_lex,
     });
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.

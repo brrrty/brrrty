@@ -406,6 +406,14 @@ pub fn apply(
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    config.nunjucks_lex = brrrty_core::LexOptions {
+        trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
+        lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),
+    };
+    config.nunjucks_autoescape = match val("nunjucksAutoescape") {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    };
     config.liquid_timezone_offset = match val("liquidTimezoneOffset") {
         Some(Value::Number(n)) => Some(*n),
         _ => None,

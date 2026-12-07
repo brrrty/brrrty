@@ -724,6 +724,22 @@ function configRecorder() {
       notedAt(`setLiquidOptions (option \`${k}\`)`);
     }
   };
+  // `setNunjucksEnvironmentOptions`: 11ty builds `new Environment(loader, { dev: true, ...options })`,
+  // and a later call replaces an earlier one. `trimBlocks`, `lstripBlocks` and `autoescape` as
+  // booleans are read in Rust; `dev: true` is what 11ty already sets. Any other option stays
+  // recorded as unsupported, naming the option.
+  methods.setNunjucksEnvironmentOptions = (options) => {
+    delete values.nunjucksTrimBlocks;
+    delete values.nunjucksLstripBlocks;
+    delete values.nunjucksAutoescape;
+    for (const [k, v] of Object.entries(options || {})) {
+      if (k === "trimBlocks" && typeof v === "boolean") values.nunjucksTrimBlocks = v;
+      else if (k === "lstripBlocks" && typeof v === "boolean") values.nunjucksLstripBlocks = v;
+      else if (k === "autoescape" && typeof v === "boolean") values.nunjucksAutoescape = v;
+      else if (k === "dev" && v === true) continue;
+      else notedAt(`setNunjucksEnvironmentOptions (option \`${k}\`)`);
+    }
+  };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.
   // `false` (or anything else) would change the merge, so it stays recorded as unsupported.
   methods.setDataDeepMerge = (v) => {

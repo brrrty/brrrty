@@ -17,6 +17,7 @@ fn render(tpl: &str) -> Result<String, brrrty_nunjucks::NunjucksError> {
     let e = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     let data = serde_json::json!({ "n": 1234.5678, "z": -0.0004, "s": "résumé" });
     e.compile("t", tpl)
@@ -64,6 +65,7 @@ fn date_to_utc_string_is_rfc_7231() {
     let e = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     let mut m = indexmap::IndexMap::new();
     for (k, s) in [
@@ -96,6 +98,7 @@ fn date_to_locale_date_string_en_us_and_en_gb() {
     let e = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     let mut m = indexmap::IndexMap::new();
     for (k, s) in [("d", "2024-03-05T00:00:00Z"), ("s", "2024-09-05T00:00:00Z")] {

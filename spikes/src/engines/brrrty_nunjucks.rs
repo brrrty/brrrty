@@ -15,6 +15,7 @@ impl BrrrtyNunjucks {
         let mut engine = Nunjucks::new(EngineOptions {
             timezone: Tz::Utc,
             autoescape: true,
+            lex: Default::default(),
         });
         engine.register_eleventy_filters();
         Self { engine }
