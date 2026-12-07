@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.41 - 2026-12-07
+
+- `eleventyConfig.setLiquidOptions({ cache: true })` (or `false`) in the JS config is now accepted. LiquidJS's `cache` option only memoises parsed templates, so it changes no output. Before, Brrrty refused every page of a site that set it. Other options that change output are still refused, by name (#470).
+
 ## 0.2.40 - 2026-12-07
 
 - `pagination.before` now runs. With JavaScript data on, a `before` function in `---js` front matter is called as 11ty calls it, `before(items, data)`, after the target is read (as a list, or an object's keys or values) and before `reverse` and `filter`; Brrrty paginates what it returns. A result that isn't a list is an error. Before, Brrrty ignored the function and paginated the unprocessed data, which wrote the wrong pages with no error, or collided on one output path (#469).
