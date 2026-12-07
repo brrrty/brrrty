@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.39 - 2026-12-07
+
+- `eleventyConfig.setNunjucksEnvironmentOptions` in the JS config now works for `trimBlocks`, `lstripBlocks` and `autoescape` (and `dev: true`, which 11ty already sets). With `trimBlocks`, the newline right after a block tag (`%}`) is dropped. With `lstripBlocks`, spaces and tabs before a block tag at the start of a line are dropped. Both follow Nunjucks 3.2.4. Before, Brrrty refused every page of a site that called it. Any other option is still refused, by name. A later call replaces an earlier one, as in 11ty (#466).
+
 ## 0.2.38 - 2026-12-07
 
 - `brrrty init` no longer writes a blocking `TODO` for a CI test script that never starts a process. The check for "runs a process" matched the letters `exec` inside words such as `executablePath`, so a message naming eleventy looked like an unreadable start of 11ty's command line. It now needs whole words (`exec`, `spawn`, `execa`, `zx`, ...) or a `child_process` mention (#460).
