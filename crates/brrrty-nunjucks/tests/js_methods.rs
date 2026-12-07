@@ -130,10 +130,22 @@ fn date_to_locale_date_string_en_us_and_en_gb() {
             r#"d.toLocaleDateString('en-US', { weekday: "long", year: "numeric", month: "short", day: "numeric" })"#,
             "Tuesday, Mar 5, 2024",
         ),
-        (r#"d.toLocaleDateString('en-US', { month: "long", year: "numeric" })"#, "March 2024"),
-        (r#"d.toLocaleDateString('en-GB', { weekday: "long" })"#, "Tuesday"),
-        (r#"d.toLocaleDateString('en-US', { day: "2-digit", month: "long" })"#, "March 05"),
-        (r#"d.toLocaleDateString('en-US', { timeZone: "UTC", month: "long" })"#, "March"),
+        (
+            r#"d.toLocaleDateString('en-US', { month: "long", year: "numeric" })"#,
+            "March 2024",
+        ),
+        (
+            r#"d.toLocaleDateString('en-GB', { weekday: "long" })"#,
+            "Tuesday",
+        ),
+        (
+            r#"d.toLocaleDateString('en-US', { day: "2-digit", month: "long" })"#,
+            "March 05",
+        ),
+        (
+            r#"d.toLocaleDateString('en-US', { timeZone: "UTC", month: "long" })"#,
+            "March",
+        ),
         ("d.toLocaleDateString()", "3/5/2024"),
         ("d.toLocaleDateString('en-GB')", "05/03/2024"),
     ];

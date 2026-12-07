@@ -979,7 +979,7 @@ pub(crate) fn call_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<V
             _ => object_method(this, name, args, ops),
         },
         Val::V(Value::Array(_)) | Val::Arr(_) => array_method(this, name, args, ops),
-        Val::V(Value::Date(d)) => date_method(this, d.timestamp_millis() as f64, name, ops),
+        Val::V(Value::Date(d)) => date_method(this, d.timestamp_millis() as f64, name, args, ops),
         Val::V(Value::Map(m)) => match name {
             "get" | "has" => {
                 let key = arg(args, 0);
@@ -1679,7 +1679,7 @@ fn check_len(len: usize, ops: Ops) -> R<()> {
     Ok(())
 }
 
-fn date_method(this: &Val, ms: f64, name: &str, ops: Ops) -> R<Val> {
+fn date_method(this: &Val, ms: f64, name: &str, args: &[Val], ops: Ops) -> R<Val> {
     use brrrty_js::tz::fields;
     let local = || fields(ops.tz, ms);
     let utc = || fields(Tz::Utc, ms);
@@ -1708,6 +1708,7 @@ fn date_method(this: &Val, ms: f64, name: &str, ops: Ops) -> R<Val> {
         "getUTCMilliseconds" => num(utc(), |f| f64::from(f.millis)),
         "toString" => Ok(Val::str(brrrty_js::tz::date_to_string(ops.tz, ms))),
         "toUTCString" | "toGMTString" => Ok(Val::str(brrrty_js::tz::utc_string(ms))),
+        "toLocaleDateString" => locale_date_string(ms, args, ops),
         "toISOString" | "toJSON" => brrrty_js::tz::iso_string(ms)
             .map(Val::str)
             .ok_or_else(|| js_err("RangeError", "Invalid time value")),
@@ -1720,6 +1721,131 @@ fn date_method(this: &Val, ms: f64, name: &str, ops: Ops) -> R<Val> {
             _ => Err(no_method(this, name)),
         },
     }
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// `Date.prototype.toLocaleDateString` for `en-US` and `en-GB` with the
+/// options `weekday`, `year`, `month` and `day`, in the combinations whose
+/// ICU output is settled; anything else is refused.
+fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
+    let name = "toLocaleDateString";
+    let refuse = |why: &str| {
+        unsupported(format!("`{name}()` {why} isn't emulated")).with_help(
+            "Brrrty matches Node's en-US and en-GB results for weekday, year, month and day options; format the date in a filter, or in the data",
+        )
+    };
+    let locale = arg(args, 0);
+    let gb = match locale.as_str() {
+        None if locale.is_undefined() => {
+            brrrty_js::locale::check_default_locale()
+                .map_err(|why| unsupported(format!("`{name}()` with no locale: {why}")))?;
+            false
+        }
+        Some("en-US" | "en") => false,
+        Some("en-GB") => true,
+        _ => return Err(refuse("with a locale other than \"en-US\" or \"en-GB\"")),
+    };
+    let mut opts: Vec<(String, String)> = Vec::new();
+    match arg(args, 1) {
+        o if o.is_undefined() => {}
+        Val::Obj(o) => {
+            for k in o.keys() {
+                let v = o.get(&k).unwrap_or_else(Val::undef);
+                match v.as_str() {
+                    Some(v) => opts.push((k, v.to_string())),
+                    None if v.is_undefined() => {}
+                    None => return Err(refuse("with these options")),
+                }
+            }
+        }
+        _ => return Err(refuse("with these options")),
+    }
+    let mut utc = false;
+    let (mut weekday, mut year, mut month, mut day) = (None, None, None, None);
+    for (k, v) in &opts {
+        let v = v.as_str();
+        match (k.as_str(), v) {
+            ("timeZone", "UTC") => utc = true,
+            ("weekday", "long" | "short") => weekday = Some(v),
+            ("year", "numeric") => year = Some(v),
+            ("month", "long" | "short") => month = Some(v),
+            ("day", "numeric" | "2-digit") => day = Some(v),
+            _ => return Err(refuse("with these options")),
+        }
+    }
+    let Some(f) = brrrty_js::tz::fields(if utc { Tz::Utc } else { ops.tz }, ms) else {
+        return Ok(Val::str("Invalid Date"));
+    };
+    let mname = MONTHS[f.month0 as usize];
+    let month_text = match month {
+        Some("short") if gb && f.month0 == 8 => {
+            return Err(refuse("with a short September in en-GB"));
+        }
+        Some("short") => Some(&mname[..3]),
+        Some(_) => Some(mname),
+        None => None,
+    };
+    let day_text = day.map(|d| {
+        if d == "2-digit" {
+            format!("{:02}", f.day)
+        } else {
+            f.day.to_string()
+        }
+    });
+    let wname = WEEKDAYS[f.weekday as usize];
+    let wday_text = weekday.map(|w| if w == "short" { &wname[..3] } else { wname });
+    let year_text = year.map(|_| f.year.to_string());
+    if !(0..=9999).contains(&f.year) {
+        return Err(refuse("for a year outside 0 to 9999"));
+    }
+    let out = match (
+        wday_text,
+        month_text,
+        &day_text,
+        &year_text,
+        opts.is_empty(),
+    ) {
+        (None, None, None, None, true) if gb => {
+            format!("{:02}/{:02}/{}", f.day, f.month0 + 1, f.year)
+        }
+        (None, None, None, None, true) => format!("{}/{}/{}", f.month0 + 1, f.day, f.year),
+        (Some(w), None, None, None, _) => w.to_string(),
+        (None, Some(m), None, None, _) => m.to_string(),
+        (None, None, Some(d), None, _) => d.clone(),
+        (None, None, None, Some(y), _) => y.clone(),
+        (None, Some(m), None, Some(y), _) => format!("{m} {y}"),
+        (None, Some(m), Some(d), None, _) if gb => format!("{d} {m}"),
+        (None, Some(m), Some(d), None, _) => format!("{m} {d}"),
+        (None, Some(m), Some(d), Some(y), _) if gb => format!("{d} {m} {y}"),
+        (None, Some(m), Some(d), Some(y), _) => format!("{m} {d}, {y}"),
+        (Some(w), Some(m), Some(d), None, _) if !gb => format!("{w}, {m} {d}"),
+        (Some(w), Some(m), Some(d), Some(y), _) if !gb => format!("{w}, {m} {d}, {y}"),
+        _ => return Err(refuse("with this combination of options")),
+    };
+    Ok(Val::str(out))
 }
 
 /// Wraps an object's own properties into a fresh object, for `{a: 1}`.
