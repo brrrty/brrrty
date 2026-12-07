@@ -7,6 +7,17 @@ use std::sync::Arc;
 
 const TEMPLATE_EXTS: &[&str] = &[".md", ".html", ".liquid", ".njk"];
 const UNSUPPORTED_EXTS: &[&str] = &[".11ty.js", ".11ty.cjs", ".11ty.mjs"];
+
+/// Whether a `templateFormats` name is a template language (one Brrrty builds or refuses as a
+/// template), not a passthrough extension. The one list both discovery and the config read.
+pub fn is_template_language(name: &str) -> bool {
+    name == "webc"
+        || TEMPLATE_EXTS
+            .iter()
+            .chain(UNSUPPORTED_EXTS)
+            .any(|x| &x[1..] == name)
+}
+
 /// Template types 11ty only picks up when a plugin registers them.
 pub const PLUGIN_ONLY_EXTS: &[&str] = &[
     ".webc",

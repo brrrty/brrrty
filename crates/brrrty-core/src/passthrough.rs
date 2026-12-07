@@ -51,7 +51,8 @@ struct Copier<'a> {
 /// (absolute output path -> template input path): the file wins and a
 /// `passthrough-overrides-page` warning is reported.
 ///
-/// `copies` are the files `templateFormats` copies by extension, relative to the project.
+/// `copies` are the files `templateFormats` copies by extension, relative to the input folder
+/// as discovery found them; each goes to the same path in the output.
 ///
 /// With `dry_run`, the entries are checked and walked, and the files that would be copied are
 /// counted, but nothing is copied.
@@ -99,8 +100,7 @@ pub(crate) fn copy_passthrough_avoiding(
         .passthrough
         .iter()
         .map(|e| (e.from.as_str().into(), e.to.as_deref(), true))
-        .chain(opts.passthrough.iter().map(|p| (p.clone(), None, false)))
-        .chain(copies.iter().map(|p| (p.clone(), None, false)));
+        .chain(opts.passthrough.iter().map(|p| (p.clone(), None, false)));
     for (entry, to, from_config) in entries {
         let entry: PathBuf = entry;
         if from_config && is_glob(&entry.to_string_lossy()) {
@@ -205,6 +205,9 @@ pub(crate) fn copy_passthrough_avoiding(
             continue;
         }
         collect_entry(&source, &dest, &mut c);
+    }
+    for rel in copies {
+        collect_entry(&input.join(rel), &out.join(rel), &mut c);
     }
     if dry_run {
         let dests: HashSet<&PathBuf> = c.plan.iter().map(|(_, d)| d).collect();
