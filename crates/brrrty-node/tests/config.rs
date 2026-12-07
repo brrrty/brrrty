@@ -365,6 +365,7 @@ function eleventyHtmlBasePlugin(c, options = {}) {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
   c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
 }
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 function TransformPlugin(c, options = {}) {
   c.on("eleventy.contentMap", () => {});
   c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
@@ -409,6 +410,7 @@ fn html_base_is_native_only_for_the_default_path_prefix() {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
   c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
 }
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 module.exports = (c) => {
   c.addPlugin(eleventyHtmlBasePlugin);
   return { pathPrefix: "/blog/" };
@@ -566,6 +568,7 @@ fn resolve_plugin_returns_the_built_in_plugin() {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
   c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
 };
+module.exports.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 module.exports.default = module.exports;"#,
         ),
         (

@@ -84,9 +84,12 @@ function nativePlugin(fn) {
   }
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
-  if (fn.name === "TransformPlugin" && src.includes("the `pathToUrl` Transform") && src.includes("eleventy.contentMap")) return "inputpathtourl";
-  if (fn.name === "eleventyRenderPlugin" && src.includes("_renderStringShortcodeFn") && src.includes("tagNameFile")) return "render";
-  if (fn.name === "eleventyHtmlBasePlugin" && src.includes("addPathPrefixToFullUrl")) return "htmlbase";
+  // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
+  // path each plugin carries as `eleventyPackage` and a body signature hold in 3.x and 4.x.
+  const pkg = fn.eleventyPackage;
+  if (src.includes("the `pathToUrl` Transform") && /contentmap/i.test(src) && (fn.name === "TransformPlugin" || pkg === "@11ty/eleventy/inputpath-to-url-plugin")) return "inputpathtourl";
+  if (pkg === "@11ty/eleventy/render-plugin" && src.includes("_renderStringShortcodeFn") && src.includes("tagNameFile")) return "render";
+  if (pkg === "@11ty/eleventy/html-base-plugin" && src.includes("addPathPrefixToFullUrl")) return "htmlbase";
   if (fn.name === "eleventyI18nPlugin" && fn.eleventyPackage === "@11ty/eleventy/i18n-plugin" && src.includes("__locale_page_resolved")) return "i18n";
   return null;
 }

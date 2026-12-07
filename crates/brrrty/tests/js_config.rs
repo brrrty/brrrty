@@ -1686,7 +1686,7 @@ fn the_render_plugin_in_the_js_config_runs_natively() {
     if !has_node() {
         return;
     }
-    let plugin = "function eleventyRenderPlugin(c, options = {}) {\n  async function _renderStringShortcodeFn() {}\n  let opts = { tagName: \"renderTemplate\", tagNameFile: \"renderFile\" };\n  c.addNunjucksTag(opts.tagName, () => ({}));\n}\n";
+    let plugin = "function eleventyRenderPlugin(c, options = {}) {\n  async function _renderStringShortcodeFn() {}\n  let opts = { tagName: \"renderTemplate\", tagNameFile: \"renderFile\" };\n  c.addNunjucksTag(opts.tagName, () => ({}));\n}\neleventyRenderPlugin.eleventyPackage = \"@11ty/eleventy/render-plugin\";\n";
     let t = site(&[
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
