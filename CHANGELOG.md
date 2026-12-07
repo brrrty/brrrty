@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.40 - 2026-12-07
+
+- `pagination.before` now runs. With JavaScript data on, a `before` function in `---js` front matter is called as 11ty calls it, `before(items, data)`, after the target is read (as a list, or an object's keys or values) and before `reverse` and `filter`; Brrrty paginates what it returns. A result that isn't a list is an error. Before, Brrrty ignored the function and paginated the unprocessed data, which wrote the wrong pages with no error, or collided on one output path (#469).
+
 ## 0.2.39 - 2026-12-07
 
 - `eleventyConfig.setNunjucksEnvironmentOptions` in the JS config now works for `trimBlocks`, `lstripBlocks` and `autoescape` (and `dev: true`, which 11ty already sets). With `trimBlocks`, the newline right after a block tag (`%}`) is dropped. With `lstripBlocks`, spaces and tabs before a block tag at the start of a line are dropped. Both follow Nunjucks 3.2.4. Before, Brrrty refused every page of a site that called it. Any other option is still refused, by name. A later call replaces an earlier one, as in 11ty (#466).
