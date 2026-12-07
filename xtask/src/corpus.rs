@@ -483,7 +483,23 @@ fn write_order(dir: &Path) -> String {
 /// comma-separated `patterns` (the `CORPUS_KEEP_REFERENCE` setting) into
 /// `dest`, so a run can show what 11ty wrote for a page Brrrty refuses.
 fn keep_reference(reference: &Path, dest: &Path, patterns: &str) {
-    let _ = (reference, dest, patterns);
+    let pats: Vec<&str> = patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pats.is_empty() {
+        return;
+    }
+    for rel in write_order(reference).lines() {
+        if pats.iter().any(|p| rel.contains(p)) {
+            let to = dest.join(rel);
+            if let Some(parent) = to.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(reference.join(rel), to);
+        }
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
@@ -1153,6 +1169,9 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     if ref_ok {
         r.reference_files = Some(count_files(&reference));
         let _ = fs::write(d.logs.join("reference-order.txt"), write_order(&reference));
+        if let Ok(pats) = std::env::var("CORPUS_KEEP_REFERENCE") {
+            keep_reference(&reference, &d.logs.join("reference-pages"), &pats);
+        }
     }
     if r.timed_out.is_some() {
         return;
