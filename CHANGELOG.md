@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.36 - 2026-12-07
+
+- `brrrty init` now ports a `templateFormats` list that includes a copy extension such as `jpg` (`setTemplateFormats`, `addTemplateFormats`, or a returned `templateFormats`). Before, it left the setting out with a TODO, so the ported site copied none of those files. Names starting with `.` still get a TODO (#451).
+
 ## 0.2.35 - 2026-12-07
 
 - An extension in `templateFormats` that is no template language (for example `jpg`, or `pug` with no `addExtension`) now has its files copied to the output as they are, to the same path minus the input folder, as 11ty does. Before, Brrrty refused the config with `` `jpg` is not a template format Brrrty builds``. This works from the Rhai config (`set_template_formats`, `add_template_formats`) and the JS config (`setTemplateFormats`, a returned `templateFormats`). Names starting with `.` are still an error (#449).
