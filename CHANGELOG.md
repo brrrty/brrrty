@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.33 - 2026-12-06
+
+- With `set_js_config("node")`, the config object now has `getCollections()`, returning the collections the config added so far keyed by name, as 11ty does. Before, a config that called it stopped with `Cannot convert undefined or null to object` (#442).
+
 ## 0.2.32 - 2026-12-06
 
 - The `js-data-impure` refusal now names the cause: the first call changed state the code keeps (a library that loads a language or plugin on first use, a counter, a registry), so the result follows 11ty's own page order (#434).
