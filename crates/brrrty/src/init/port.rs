@@ -36,6 +36,12 @@ const PORTING: &str = "https://github.com/brrrty/brrrty/blob/main/crates/brrrty-
 const SYNTAX_HIGHLIGHT: &str = "@11ty/eleventy-plugin-syntaxhighlight";
 const RSS: &str = "@11ty/eleventy-plugin-rss";
 
+/// Whether `m` is the package that exports 11ty's built-in plugins: `@11ty/eleventy`,
+/// or `@awesome.me/buildawesome`, its new name.
+fn is_core_package(m: &str) -> bool {
+    m == "@11ty/eleventy" || m == "@awesome.me/buildawesome"
+}
+
 /// The TODO for a declaration whose uses weren't all ported or quoted.
 const DECLARED: &str = "port this code along with the code that uses it";
 /// The TODO for code a call runs in its arguments, which Brrrty doesn't port.
@@ -3877,7 +3883,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             // 11ty's HTML `<base>` plugin: with Brrrty's `pathPrefix` (`/`) it
             // adds two filters and changes no page. Its options would.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy"
+                if is_core_package(&m)
                     && (e == "HtmlBasePlugin" || e == "EleventyHtmlBasePlugin") =>
             {
                 if options.as_deref() != Some(&[]) {
@@ -3895,7 +3901,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                 return true;
             }
             // 11ty's heading `id` plugin: default options only.
-            Some(Binding::Export(m, e)) if m == "@11ty/eleventy" && e == "IdAttributePlugin" => {
+            Some(Binding::Export(m, e)) if is_core_package(&m) && e == "IdAttributePlugin" => {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
                         a,
@@ -3912,8 +3918,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             }
             // 11ty's `renderTemplate`, `renderFile` and `renderContent`: default options only.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy"
-                    && (e == "RenderPlugin" || e == "EleventyRenderPlugin") =>
+                if is_core_package(&m) && (e == "RenderPlugin" || e == "EleventyRenderPlugin") =>
             {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
@@ -3931,7 +3936,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             }
             // 11ty's source-file link plugin: default options only.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy" && e == "InputPathToUrlTransformPlugin" =>
+                if is_core_package(&m) && e == "InputPathToUrlTransformPlugin" =>
             {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
@@ -4691,6 +4696,29 @@ module.exports = function (eleventyConfig) {
         let p = port(src, "eleventy.config.js");
         assert!(p.text.contains("TODO(brrrty)"), "{}", p.text);
         assert!(!p.text.contains("add_plugin(\"htmlbase\""), "{}", p.text);
+    }
+
+    #[test]
+    fn ports_the_built_in_plugins_from_the_build_awesome_package() {
+        for (name, want) in [
+            ("HtmlBasePlugin", "htmlbase"),
+            ("EleventyHtmlBasePlugin", "htmlbase"),
+            ("RenderPlugin", "render"),
+            ("EleventyRenderPlugin", "render"),
+            ("IdAttributePlugin", "idattribute"),
+            ("InputPathToUrlTransformPlugin", "inputpathtourl"),
+        ] {
+            let src = format!(
+                "import {{ {name} }} from \"@awesome.me/buildawesome\";\nexport default function (eleventyConfig) {{\n\televentyConfig.addPlugin({name});\n}}\n"
+            );
+            let p = port(&src, "eleventy.config.js");
+            assert!(
+                p.text.contains(&format!("config.add_plugin(\"{want}\");")),
+                "{name}\n{}",
+                p.text
+            );
+            assert!(!p.text.contains("TODO(brrrty)"), "{name}\n{}", p.text);
+        }
     }
 
     #[test]
