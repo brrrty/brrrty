@@ -3186,4 +3186,26 @@ mod tests {
             assert!(c.todos.is_empty(), "{build}: {:?}", c.todos);
         }
     }
+
+    #[test]
+    fn a_ci_test_script_that_never_spawns_is_not_an_unreadable_spawn() {
+        let t = site();
+        write(
+            &t,
+            ".github/workflows/ci.yml",
+            "jobs:\n  t:\n    steps:\n      - run: npm run build\n      - run: node --test tests/web.spec.mjs\n",
+        );
+        write(
+            &t,
+            "tests/web.spec.mjs",
+            "import assert from \"node:assert\";\nimport fs from \"node:fs\";\nconst browser = { executablePath: () => \"/usr/bin/chromium\" };\nassert.ok(fs.existsSync(\"_site/index.html\"), \"missing _site/: run eleventy first\");\nconsole.log(browser.executablePath());\n",
+        );
+        let pkg = json!({
+            "scripts": { "build": "eleventy" },
+            "devDependencies": { "@11ty/eleventy": "^3.1.0" }
+        });
+        write(&t, "package.json", &pkg.to_string());
+        let c = find(&pkg, t.path());
+        assert!(c.as_ref().is_none_or(|c| c.todos.is_empty()), "{c:?}");
+    }
 }

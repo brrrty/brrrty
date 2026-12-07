@@ -701,10 +701,17 @@ fn changes_children(src: &str) -> bool {
 pub(crate) fn analyze(src: &str) -> JsUse {
     let lits = literals(src);
     let mut out = JsUse::default();
-    // A spawn needs something that runs a process.
-    let runs = ["child_process", "execa", "spawn", "exec", "zx", "$`"]
-        .iter()
-        .any(|w| src.contains(w));
+    // A spawn needs something that runs a process: `child_process` (which also covers
+    // `cp.exec(`), execa, zx or shelljs by whole word, or a bare process call. A call
+    // behind a dot (`re.exec(s)`) is a method of something else, and `executablePath`
+    // or `zxcvbn` is no process call.
+    static RUNS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"child_process|\$`|(?:^|[^\w$.])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|execa\w*|zx|shelljs)\b",
+        )
+        .expect("valid")
+    });
+    let runs = RUNS.is_match(src);
     let spec =
         regex::Regex::new(r"(\bfrom|\brequire\s*\(|\bimport\s*\(|\bimport)$").expect("valid");
     let assignment =
@@ -1081,6 +1088,24 @@ mod tests {
             "require('@11ty/eleventy/cmd.cjs')",
         ] {
             assert_eq!(analyze(src).spawns, [None], "{src}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_contains_exec_is_not_a_process_call() {
+        let src = "import assert from \"node:assert\";\nconst b = { executablePath: () => \"/x\" };\nassert.ok(fs.existsSync(\"_site/index.html\"), \"missing _site/: run eleventy first\");\nconsole.log(b.executablePath());\n";
+        assert_eq!(analyze(src), JsUse::default());
+    }
+
+    #[test]
+    fn only_a_whole_word_call_opens_the_process_gate() {
+        for src in [
+            "const pw = zxcvbn(\"x\"); log(\"run eleventy first\");",
+            "const h = \"0xzx1\"; log(\"@11ty/eleventy\");",
+            "const m = /x/.exec(s); log(\"@11ty/eleventy\");",
+            "const n = execArgvLike; log(\"@11ty/eleventy\");",
+        ] {
+            assert_eq!(analyze(src), JsUse::default(), "{src}");
         }
     }
 }
