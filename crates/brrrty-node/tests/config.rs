@@ -370,6 +370,7 @@ function TransformPlugin(c, options = {}) {
   c.on("eleventy.contentMap", () => {});
   c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
 }
+TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
 function Other(c) {
   c.htmlTransformer.addPosthtmlPlugin("html", () => {});
 }
