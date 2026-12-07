@@ -633,3 +633,52 @@ module.exports = (c) => { c.addPlugin(p); return {}; };"#,
         [s("htmlbase")]
     );
 }
+
+/// Build Awesome (11ty 4.x) renamed the built-in plugin functions (`RenderPlugin`,
+/// `HtmlBasePlugin`) and the events they hook (`buildawesome.contentmap`). They are still the
+/// built-ins, told by the `eleventyPackage` they carry and their body, not by version-specific
+/// names, so they register natively and none of their code runs as config.
+#[test]
+fn built_in_plugins_renamed_in_4x_are_recorded_natively() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function RenderPlugin(c, options = {}) {
+  async function _renderStringShortcodeFn() {}
+  const opts = { tagName: "renderTemplate", tagNameFile: "renderFile" };
+  c.on("buildawesome.config", () => {});
+  c.on("buildawesome.extensionmap", () => {});
+  c.addNunjucksTag(opts.tagName, () => ({}));
+}
+RenderPlugin.eleventyPackage = "@11ty/eleventy/render-plugin";
+function HtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+}
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+function TransformPlugin(c, options = {}) {
+  c.on("buildawesome.contentmap", () => {});
+  c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
+}
+TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-plugin";
+module.exports = (c) => {
+  c.addPlugin(RenderPlugin);
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(TransformPlugin);
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("render"), s("htmlbase"), s("inputpathtourl")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
