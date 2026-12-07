@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.31 - 2026-12-06
+
+- The `js-data-impure` refusal now says where the two results first differ when that is past the first 60 characters: the character position and a short window of each side, instead of two equal truncated prefixes (#434, #435).
+
 ## 0.2.30 - 2026-12-06
 
 - `eleventy.version`, `eleventy.generator` and `process.env.ELEVENTY_VERSION` now report the 11ty version the site has installed, as 11ty does: the nearest `node_modules/@11ty/eleventy` in the project or a parent folder (hoisted workspace installs). `eleventy.version` and the generator drop prerelease and build tags (`3.0.0-alpha.6` shows as `3.0.0`), while `ELEVENTY_VERSION` keeps the version as written. Without an installed 11ty, Brrrty still reports 3.1.8. Before, every site got 3.1.8, so a page that prints `{{ eleventy.generator }}` differed from 11ty with no error (#431).
