@@ -14,7 +14,7 @@ use crate::problem::{Problem, codes};
 /// Returns `(copied, unchanged, problems)`. A file is `unchanged` when the destination
 /// already has the same length and a modification time at least as new as the source.
 pub fn copy_passthrough(opts: &BuildOptions) -> (usize, usize, Vec<Problem>) {
-    let result = copy_passthrough_avoiding(opts, &HashMap::new(), false);
+    let result = copy_passthrough_avoiding(opts, &[], &HashMap::new(), false);
     (result.copied, result.unchanged, result.problems)
 }
 
@@ -51,10 +51,13 @@ struct Copier<'a> {
 /// (absolute output path -> template input path): the file wins and a
 /// `passthrough-overrides-page` warning is reported.
 ///
+/// `copies` are the files `templateFormats` copies by extension, relative to the project.
+///
 /// With `dry_run`, the entries are checked and walked, and the files that would be copied are
 /// counted, but nothing is copied.
 pub(crate) fn copy_passthrough_avoiding(
     opts: &BuildOptions,
+    copies: &[PathBuf],
     pages: &HashMap<PathBuf, PathBuf>,
     dry_run: bool,
 ) -> PassthroughResult {
@@ -96,7 +99,8 @@ pub(crate) fn copy_passthrough_avoiding(
         .passthrough
         .iter()
         .map(|e| (e.from.as_str().into(), e.to.as_deref(), true))
-        .chain(opts.passthrough.iter().map(|p| (p.clone(), None, false)));
+        .chain(opts.passthrough.iter().map(|p| (p.clone(), None, false)))
+        .chain(copies.iter().map(|p| (p.clone(), None, false)));
     for (entry, to, from_config) in entries {
         let entry: PathBuf = entry;
         if from_config && is_glob(&entry.to_string_lossy()) {

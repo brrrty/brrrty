@@ -27,6 +27,9 @@ pub struct Discovery {
     pub unsupported: Vec<PathBuf>,
     /// Files whose type 11ty only treats as a template when a plugin adds it, sorted.
     pub plugin_only: Vec<PathBuf>,
+    /// Files whose extension `templateFormats` lists but that no engine builds: copied as they
+    /// are, relative to the input folder, sorted.
+    pub copies: Vec<PathBuf>,
     /// Warnings found while discovering, such as ignore lines that don't do what gitignore would.
     pub warnings: Vec<Problem>,
 }
@@ -134,8 +137,11 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             && opts.config.has_format(&x[1..])
         {
             found.templates.push(rel);
+        } else if opts.config.is_copy_extension(&name) {
+            found.copies.push(rel);
         }
     }
+    found.copies.sort();
     found.templates.sort();
     found.unsupported.sort();
     found.plugin_only.sort();

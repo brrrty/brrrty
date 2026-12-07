@@ -786,7 +786,7 @@ fn a_non_template_extension_in_template_formats_is_copied() {
     std::fs::write(d.path().join("src/img/B.JPG"), "UP").unwrap();
     let o = run_in(d.path(), &["build", "--quiet"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(d.path().join("dist/index.html").exists());
+    assert!(d.path().join("dist/note.html").exists());
     assert_eq!(
         std::fs::read(d.path().join("dist/pic.jpg")).unwrap(),
         b"JPGDATA"
@@ -795,7 +795,7 @@ fn a_non_template_extension_in_template_formats_is_copied() {
         std::fs::read(d.path().join("dist/img/B.JPG")).unwrap(),
         b"UP"
     );
-    assert!(!d.path().join("dist/note.html").exists());
+    assert!(!d.path().join("dist/index.html").exists());
 }
 
 /// `set_template_formats` replaces the list; `add_template_formats` adds to it.

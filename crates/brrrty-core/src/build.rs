@@ -4660,7 +4660,10 @@ fn build_once(
             files: Vec::new(),
             problems: Vec::new(),
         },
-        None => copy_passthrough_avoiding(opts, &pages, mode.dry_run),
+        None => {
+            let copies: Vec<PathBuf> = discovery.copies.iter().map(|c| input_rel.join(c)).collect();
+            copy_passthrough_avoiding(opts, &copies, &pages, mode.dry_run)
+        }
     };
     // A passthrough file that replaced a page means that page was not really written.
     report.written = report.written.saturating_sub(pt.overridden.len());
