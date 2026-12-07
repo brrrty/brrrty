@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.32 - 2026-12-06
 
 - The `js-data-impure` refusal now names the cause: the first call changed state the code keeps (a library that loads a language or plugin on first use, a counter, a registry), so the result follows 11ty's own page order (#434).
 
