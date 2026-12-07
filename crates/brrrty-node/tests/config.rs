@@ -661,7 +661,7 @@ function TransformPlugin(c, options = {}) {
   c.on("buildawesome.contentmap", () => {});
   c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
 }
-TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-plugin";
+TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
 module.exports = (c) => {
   c.addPlugin(RenderPlugin);
   c.addPlugin(HtmlBasePlugin);
@@ -678,6 +678,38 @@ module.exports = (c) => {
     assert_eq!(
         list(get(get(&d.value, "values"), "nativePlugins")),
         [s("render"), s("htmlbase"), s("inputpathtourl")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
+/// 11ty 3.1.8 and 4.x give the input-path-to-URL transform the package
+/// `@11ty/eleventy/inputpath-to-url-transform-plugin`; it is told by that, not by its function name.
+#[test]
+fn input_path_to_url_transform_is_told_by_its_real_package() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function PathToUrlTransform(c, options = {}) {
+  c.on("buildawesome.contentmap", () => {});
+  c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
+}
+PathToUrlTransform.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
+module.exports = (c) => {
+  c.addPlugin(PathToUrlTransform);
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("inputpathtourl")]
     );
     let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
         .iter()
