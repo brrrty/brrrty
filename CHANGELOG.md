@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.35 - 2026-12-07
+
+- An extension in `templateFormats` that is no template language (for example `jpg`, or `pug` with no `addExtension`) now has its files copied to the output as they are, to the same path minus the input folder, as 11ty does. Before, Brrrty refused the config with `` `jpg` is not a template format Brrrty builds``. This works from the Rhai config (`set_template_formats`, `add_template_formats`) and the JS config (`setTemplateFormats`, a returned `templateFormats`). Names starting with `.` are still an error (#449).
+
 ## 0.2.34 - 2026-12-06
 
 - The `transformWithHtmlBase` filter (HTML `<base>` plugin, used by the stock base-blog feed templates) now works with a base that is a full URL, as in 11ty. It rewrites the URLs in the HTML it gets: root-relative ones are joined to the base, relative ones are resolved against the page URL in the third argument first, and absolute ones are left alone. Before, Brrrty stopped with `transformWithHtmlBase with a base other than `/` isn't supported by Brrrty yet`. A base that isn't a full URL is still refused, and so is a relative URL when no page URL is passed (#446).
