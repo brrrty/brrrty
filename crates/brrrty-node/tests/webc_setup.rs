@@ -151,11 +151,11 @@ fn setup_runs_once_per_build_and_refuses_a_later_page_when_it_read_the_first() {
         "{refused}"
     );
     // One that reads the page's data only later, in a function: caught when it is called.
-    ok(w.eval_setup(1, "f", "f.webc", "function t() { return page.url; }"));
-    ok(w.eval_setup(2, "f", "f.webc", "function t() { return page.url; }"));
+    ok(w.eval_setup(1, "f", "f.webc", "function t() { return title; }"));
+    ok(w.eval_setup(2, "f", "f.webc", "function t() { return title; }"));
     let refused = why(eval(&mut w, 2, "t()", "f"));
     assert!(
-        refused.contains("f.webc") && refused.contains("`page`"),
+        refused.contains("f.webc") && refused.contains("`title`"),
         "{refused}"
     );
 }

@@ -2637,7 +2637,8 @@ try {
 const requestPromiseCache = new Map();
 // The JSON text last sent for each load, by call mode and path.
 const scopeData = new Map(); // page id -> the data of a page being rendered (WebC expressions)
-const scopeSetup = new Map(); // page id -> component key -> what its `webc:setup` declared
+const scopeSetup = new Map(); // page id -> component key -> the build's run of its `webc:setup`
+const setupRuns = new Map(); // component key -> its `webc:setup` run (once per build, as in @11ty/webc)
 const lastSent = new Map();
 let argument;
 
@@ -3684,6 +3685,46 @@ function filtersThis(computed) {
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+// The names @11ty/webc exposes from a `webc:setup` script, as node-retrieve-globals picks them: every
+// function declaration at any depth, and every declarator whose id is a plain name, an array
+// pattern's plain names, or an object pattern's `key: name` and shorthand properties. (Nothing
+// else: not a nested pattern, a default, a rest or a class.) The script keeps a name only if it is
+// defined where the script ends.
+function setupNames(tree, own) {
+  const names = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration") {
+      names.add(node.id.name);
+      own.add(node.id.name);
+    }
+    if (node.type === "VariableDeclarator") {
+      const id = node.id;
+      const all = [];
+      declaredNames(id, all);
+      for (const n of all) own.add(n);
+      if (id.type === "ArrayPattern") {
+        for (const e of id.elements) if (e && e.type === "Identifier") names.add(e.name);
+      } else if (id.type === "ObjectPattern") {
+        for (const p of id.properties) if (p.type === "Property" && typeof p.value.name === "string") names.add(p.value.name);
+      } else if (id.name) {
+        names.add(id.name);
+      }
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  visit(tree);
+  return [...names];
+}
+
+function setupSharedWhy(file, run) {
+  return `the \`webc:setup\` script of ${file} reads the page's data (${[...run.reads].map((k) => `\`${k}\``).join(", ")}), and 11ty runs it once per build with the first page's data, so every later page would get that page's values; Brrrty won't guess which page 11ty renders first`;
+}
+
 function declaredNames(node, out) {
   switch (node.type) {
     case "Identifier":
@@ -3880,49 +3921,55 @@ async function handle(req) {
       return { okText: "null" };
     }
     case "evalSetup": {
-      // A component's `<script webc:setup>`: what it declares at the top level (var, let,
-      // const, function, class) is kept for the page, for the component's expressions. It sees
-      // the page's data, as @11ty/webc's setup does (it runs in top-level component mode).
+      // A component's `<script webc:setup>`, run the way @11ty/webc does: once per build (its
+      // ComponentManager caches by file path), over the data of the first page that uses the
+      // component, and exposing the names node-retrieve-globals finds (see setupNames).
       cantVouch("a webc:setup script ran as JavaScript");
       if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
-      const page = scopeData.get(req.sid);
+      const key = String(req.key);
       const code = String(req.code);
+      const earlier = setupRuns.get(key);
+      if (earlier !== undefined && earlier.code === code) {
+        // A later page: 11ty gives it the first page's setup, whatever its own data says.
+        if (earlier.sid !== req.sid && earlier.reads.size > 0) return { refused: setupSharedWhy(req.file, earlier) };
+        scopeSetup.set(req.sid, (scopeSetup.get(req.sid) ?? new Map()).set(key, earlier));
+        return { okText: "null" };
+      }
+      const page = scopeData.get(req.sid);
       const acorn = acornParser();
       if (acorn === null) return { refused: "Brrrty cannot read the declarations of a `webc:setup` script (no parser in this Node)" };
-      const names = [];
+      let names;
+      const own = new Set();
       try {
-        const tree = acorn.parse(code, { ecmaVersion: "latest", allowAwaitOutsideFunction: true, sourceType: "script" });
-        for (const node of tree.body) {
-          if (node.type === "VariableDeclaration") {
-            for (const d of node.declarations) declaredNames(d.id, names);
-          } else if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
-            names.push(node.id.name);
-          }
-        }
+        names = setupNames(acorn.parse(`(async function() {\n${code}\n})();`, { ecmaVersion: "latest", sourceType: "script" }), own);
       } catch (e) {
         return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
       }
-      const unique = [...new Set(names)];
+      const run = { code, file: String(req.file), sid: req.sid, page, reads: new Set(), declared: {} };
       const has = (k) => page !== null && typeof page === "object" && Object.hasOwn(page, k);
       const scope = new Proxy({}, {
-        has: (t, k) => typeof k === "string" && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
+        // A `var` the script declares hoists out of this `with`: leave those names to it.
+        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
-          if (k === "$data") return page;
           if (k === "webc") return { helpers: {}, attributes: undefined };
+          // Whatever the script reads that isn't its own, even if this page has no such key.
+          run.reads.add(String(k));
+          if (k === "$data") return page;
           return has(k) ? page[k] : undefined;
         },
       });
-      let declared;
+      const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
       try {
-        declared = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};\n}`)(scope);
+        run.declared = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope);
       } catch (e) {
         if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
         return { refused: `the \`webc:setup\` script of ${req.file} failed: ${msg}` };
       }
+      setupRuns.set(key, run);
       if (!scopeSetup.has(req.sid)) scopeSetup.set(req.sid, new Map());
-      scopeSetup.get(req.sid).set(String(req.key), declared);
+      scopeSetup.get(req.sid).set(key, run);
       encodedLive = false;
       return { okText: "null" };
     }
@@ -3936,7 +3983,9 @@ async function handle(req) {
       const local = fromWire(req.scope);
       // The component's `webc:setup` data sits between its props (in `local`) and what was
       // injected (the `webc:for` item, in `under`).
-      const setup = req.setup === undefined || req.setup === null ? {} : (scopeSetup.get(req.sid)?.get(String(req.setup)) ?? {});
+      const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
+      const setup = setupRun === undefined ? {} : setupRun.declared;
+      const readsBefore = setupRun === undefined ? 0 : setupRun.reads.size;
       const under = req.under === undefined || req.under === null ? {} : fromWire(req.under);
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
@@ -3959,6 +4008,9 @@ async function handle(req) {
         if (e && e.brrrtyRefusal) return { refused: `the expression \`${code}\` reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
         return { refused: `the expression \`${code}\` failed: ${msg}` };
+      }
+      if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.reads.size > readsBefore) {
+        return { refused: setupSharedWhy(setupRun.file, setupRun) };
       }
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -4026,6 +4078,7 @@ async function handle(req) {
       return { okText: r.okText };
     }
     case "callsBegin": {
+      setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
       clockPhase = "calls";
       clockFeed = null;

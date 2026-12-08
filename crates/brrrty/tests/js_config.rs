@@ -4384,7 +4384,10 @@ fn a_throwing_webc_setup_is_refused_naming_the_component() {
     assert!(!o.status.success(), "{}", text(&o));
     let out = text(&o);
     assert!(
-        out.contains("webc:setup") && out.contains("my-card.webc"),
+        out.contains("webc:setup")
+            && out.contains("my-card.webc")
+            && out.contains("failed")
+            && out.contains("reading 'deep'"),
         "{out}"
     );
 }
