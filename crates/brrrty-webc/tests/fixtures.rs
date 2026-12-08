@@ -24,6 +24,7 @@ impl Session for PathsSession {
     fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
         let mut vars = match (page_data, &self.0) {
             (true, Value::Object(o)) => (**o).clone(),
+            // value-wildcard-ok: only an object has keys to read
             _ => Default::default(),
         };
         if let Value::Object(l) = local {
