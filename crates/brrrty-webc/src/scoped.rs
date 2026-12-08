@@ -355,4 +355,20 @@ mod tests {
             assert_eq!(prefix_css(css, "w").unwrap(), format!(".w {out}"), "{css}");
         }
     }
+
+    #[test]
+    fn a_comment_ends_a_token_in_a_value_and_is_refused_in_a_selector() {
+        for (css, out) in [
+            ("a{b:1px/**/solid}", "a{b:1px solid}"),
+            ("a{b:a/**/-1px}", "a{b:a -1px}"),
+            ("a{b:0/**/-1px}", "a{b:0-1px}"),
+            ("/* c */a{b:c}/* d */e{f:g}", "a{b:c}.w e{f:g}"),
+        ] {
+            let want = out.replacen("a{", ".w a{", 1);
+            assert_eq!(prefix_css(css, "w").unwrap(), want, "{css}");
+        }
+        for css in ["a/**/b{c:d}", "a/**/{c:d}", "a{co/**/lor:red}", "a /**/ b{c:d}"] {
+            assert!(prefix_css(css, "w").is_err(), "{css}");
+        }
+    }
 }
