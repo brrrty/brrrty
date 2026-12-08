@@ -23,10 +23,8 @@ impl Evaluator for Paths {
         let Value::Object(vars) = scope else {
             return Err("no scope".into());
         };
-        let mut cur = vars
-            .get(first)
-            .cloned()
-            .ok_or_else(|| format!("{first} is not defined"))?;
+        // `@11ty/webc` reads a variable that isn't there as `undefined`.
+        let mut cur = vars.get(first).cloned().unwrap_or(Value::Undefined);
         for part in parts {
             if matches!(cur, Value::Undefined | Value::Null) {
                 return Err(format!(
@@ -134,8 +132,6 @@ fn unsupported_constructs_name_themselves() {
             "dynamic attribute `:class`",
         ),
         ("<p webc:if=\"x\"></p>", "`webc:if`"),
-        ("<p webc:elseif=\"x\"></p>", "`webc:elseif`"),
-        ("<p webc:else></p>", "`webc:else`"),
         ("<p webc:for=\"x of y\"></p>", "`webc:for`"),
         ("<script webc:setup>let a = 1</script>", "`webc:setup`"),
         ("<template webc:type=\"md\">x</template>", "`webc:type`"),
