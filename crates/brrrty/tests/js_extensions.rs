@@ -524,3 +524,50 @@ fn a_list_in_eleventy_computed_of_an_extension_page_is_refused_naming_the_key() 
         text(&o)
     );
 }
+
+const KEY_ALIAS_CONFIG: &str = r#"module.exports = function (c) {
+  c.addTemplateFormats("11ty.foo");
+  c.addExtension("11ty.foo", {
+    key: "11ty.js",
+    compile: function () {
+      return async function (data) {
+        const content = await this.defaultRenderer(data);
+        return "<p>" + content + "</p>";
+      };
+    },
+  });
+};
+"#;
+
+#[test]
+fn a_key_alias_of_11ty_js_runs_the_file_as_a_js_template_and_wraps_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", KEY_ALIAS_CONFIG),
+        (
+            "src/a.11ty.foo",
+            "module.exports = function () { return \"plain\"; };\n",
+        ),
+        (
+            "src/_includes/post.11ty.foo",
+            "module.exports = function (data) { return \"L:\" + data.content; };\n",
+        ),
+        (
+            "src/index.11ty.foo",
+            "module.exports = { data: { layout: \"post.11ty.foo\", t: \"T\" }, render(data) { return \"hello \" + data.t; } };\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "<p>plain</p>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<p>L:<p>hello T</p></p>"
+    );
+}
