@@ -26,7 +26,7 @@ const VOID_ELEMENTS: &[&str] = &[
 ];
 
 /// Attributes Brrrty can't render yet, and what to call them in the error.
-const UNSUPPORTED_ATTRS: &[&str] = &["@attributes", "webc:setup", "webc:type", "webc:scoped"];
+const UNSUPPORTED_ATTRS: &[&str] = &["webc:setup", "webc:type", "webc:scoped"];
 
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
@@ -1337,6 +1337,41 @@ impl Renderer<'_> {
             });
         }
         let mut merged = merge_attributes(evaluated)?;
+        // `@attributes` (bare, it is `@attributes="webc.attributes"`): an
+        // object whose public keys are assigned over the attributes.
+        if let Some(code) = el.attr("@attributes") {
+            let code = if code.is_empty() {
+                "webc.attributes"
+            } else {
+                code
+            };
+            let extra = self.evaluate_attribute("@attributes", code, opts)?;
+            match extra {
+                Value::Object(map) => {
+                    for (name, value) in map.iter() {
+                        if name.starts_with('@') || name.starts_with("webc:") {
+                            continue;
+                        }
+                        let attr = FinalAttr {
+                            name: name.clone(),
+                            value: value.clone(),
+                            private: false,
+                        };
+                        match merged.iter_mut().find(|a| a.name == *name) {
+                            Some(existing) => *existing = attr,
+                            None => merged.push(attr),
+                        }
+                    }
+                }
+                Value::Undefined | Value::Null => {}
+                _ => {
+                    return Err(WebcError::Invalid(format!(
+                        "`@attributes=\"{code}\"` must be an object of attributes{}",
+                        self.location(&opts.closest_parent)
+                    )));
+                }
+            }
+        }
         if opts.is_matching_slot_source {
             merged.retain(|a| a.name != "slot");
         }
