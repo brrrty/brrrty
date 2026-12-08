@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.47 - 2026-12-08
+
+- WebC expressions now work when the build has a JS runtime (a JS config or JS data): `@text`, `@html`, `@raw`, `:attr` and `:@prop`, `@prop` props, `webc:if`/`webc:elseif`/`webc:else` and `webc:for` (`of` and `in`). They follow `@11ty/webc` 0.11.3's data scope: page data at the top, props below it, `$data` and `webc.attributes`. A variable the scope doesn't have reads as `undefined`, as in webc. A page's data goes to the JS worker once per render. An expression that throws is refused, naming the expression and the component. Before, Brrrty refused every page with one of these. `@attributes`, `webc:setup`, `webc:type`, `webc:scoped` and expressions in a project with no JS runtime are still refused (#311).
+
 ## 0.2.46 - 2026-12-08
 
 - In the JS config, `eleventy.before` and `eleventy.after` handlers now get 11ty's `dir`: the config's own `eleventyConfig.dir` object (the defaults plus the `dir` the config returns or exports). Before, `dir.output` followed `--output` and the set-directory calls, so a handler that wrote files to `dir.output` put them in a different folder than 11ty does, with no error. `directories` still follows `--output`, as in 11ty (#490).
