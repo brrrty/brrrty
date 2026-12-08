@@ -863,11 +863,11 @@ function configRecorder() {
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
     const dirs = {
-      input: dirValue("input") ?? ".",
-      includes: dirValue("includes") ?? "_includes",
-      data: dirValue("data") ?? "_data",
-      output: dirValue("output") ?? "_site",
-      layouts: dirValue("layouts"),
+      input: dirValue("input", false) ?? ".",
+      includes: dirValue("includes", false) ?? "_includes",
+      data: dirValue("data", false) ?? "_data",
+      output: dirValue("output", false) ?? "_site",
+      layouts: dirValue("layouts", false),
     };
     const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
     for (const name of names) {
@@ -893,9 +893,10 @@ function configRecorder() {
   // the command line.
   const dirSources = { exported: {}, returned: {}, cli: {} };
   // Like 11ty's `setViaConfigObject`: an `undefined` key, or a falsy `input`, is skipped.
-  const dirValue = (key) => {
+  // `withCli: false` is 11ty's plain `dir` (what event handlers get): no command-line layer.
+  const dirValue = (key, withCli = true) => {
     let out;
-    for (const src of [dirSources.exported, values.dir, dirSources.returned, dirSources.cli]) {
+    for (const src of [dirSources.exported, values.dir, dirSources.returned, ...(withCli ? [dirSources.cli] : [])]) {
       const v = src?.[key];
       if (v !== undefined && (key !== "input" || v)) out = v;
     }
