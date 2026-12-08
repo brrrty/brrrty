@@ -5054,3 +5054,50 @@ fn get_collections_returns_the_collections_added_so_far() {
     let s = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert!(s.contains("0:posts"), "{s}");
 }
+
+/// A filter that returns a `URL` prints as its `href`, in Nunjucks and Liquid, as 11ty does
+/// (brrrty#481).
+#[test]
+fn a_url_a_filter_returns_prints_as_its_href() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = (c) => {\n  c.addFilter(\"abs\", (p) => new URL(p, \"https://example.com\"));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/a.njk", "<a href=\"{{ \"/x/\" | abs }}\">x</a>"),
+            ("src/b.liquid", "<a href=\"{{ \"/x/\" | abs }}\">x</a>"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(html, "<a href=\"https://example.com/x/\">x</a>", "{page}");
+    }
+}
+
+/// A `URL` that a second filter takes is still the object there (`.pathname`), which Brrrty
+/// can't hand on exactly, so the chain is refused rather than written as text.
+#[test]
+fn a_url_handed_to_another_filter_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = (c) => {\n  c.addFilter(\"abs\", (p) => new URL(p, \"https://example.com\"));\n  c.addFilter(\"path\", (u) => u.pathname);\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/a.njk", "{{ \"/x/\" | abs | path }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("URL"), "{}", text(&o));
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
