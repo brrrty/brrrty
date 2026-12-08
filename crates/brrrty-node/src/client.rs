@@ -2439,8 +2439,9 @@ impl JsRuntime for Worker {
         file: &Path,
         ext: &str,
         content: &str,
+        layout: bool,
     ) -> JsResult<LoadedTemplate> {
-        self.load_template_as(file, false, Some((ext, content)))
+        self.load_template_as(file, layout, Some((ext, content)))
     }
 
     fn render(

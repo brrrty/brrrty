@@ -527,7 +527,14 @@ fn load_js_templates(
         let shown = input_rel.join(rel);
         let loaded = match config.custom_extension(rel) {
             Some(c) => {
-                match load_custom_page(js, layouts.front_js(), &input.join(rel), &shown, &c.name) {
+                match load_custom_page(
+                    js,
+                    layouts.front_js(),
+                    &input.join(rel),
+                    &shown,
+                    &c.name,
+                    false,
+                ) {
                     Ok(Some((load, front))) => {
                         // The file's front matter is the template's data.
                         let own = match &load {
@@ -594,17 +601,19 @@ fn load_js_templates(
             }
             let shown = crate::options::root_relative(root, &full);
             let r = match &custom {
-                Some(ext) => match load_custom_page(js, layouts.front_js(), &full, &shown, ext) {
-                    Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
-                        js_template_data(&t.data, &shown).map(|own| {
-                            let mut data = front;
-                            data.extend(own);
-                            (t.id, data)
-                        })
+                Some(ext) => {
+                    match load_custom_page(js, layouts.front_js(), &full, &shown, ext, true) {
+                        Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
+                            js_template_data(&t.data, &shown).map(|own| {
+                                let mut data = front;
+                                data.extend(own);
+                                (t.id, data)
+                            })
+                        }
+                        Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
+                        Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
                     }
-                    Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
-                    Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
-                },
+                }
                 None => match js.load_template(&full, &shown, true) {
                     JsTemplateLoad::Loaded(t) => {
                         js_template_data(&t.data, &shown).map(|d| (t.id, d))
@@ -666,6 +675,7 @@ fn load_custom_page(
     full: &Path,
     shown: &Path,
     ext: &str,
+    layout: bool,
 ) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -678,7 +688,7 @@ fn load_custom_page(
     })?;
     let (front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
-    match js.load_custom_template(full, shown, ext, body) {
+    match js.load_custom_template(full, shown, ext, body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
     }
