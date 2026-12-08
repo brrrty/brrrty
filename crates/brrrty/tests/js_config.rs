@@ -5153,3 +5153,26 @@ fn a_url_a_filter_returns_is_refused_unless_printed() {
         );
     }
 }
+
+#[test]
+fn event_handlers_get_the_configs_dir_not_the_command_line_output() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "const fs = require(\"fs\"), path = require(\"path\");\nmodule.exports = function (c) {\n  c.on(\"eleventy.after\", ({ dir, directories }) => {\n    fs.mkdirSync(dir.output, { recursive: true });\n    fs.writeFileSync(path.join(dir.output, \"hook.txt\"), \"hi\\n\");\n    fs.writeFileSync(\"dirs.txt\", directories.output + \"\\n\");\n  });\n};\n",
+            ),
+            ("index.md", "hello"),
+        ],
+        &["--output", "out"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/hook.txt").exists(), "hook.txt not in _site");
+    assert!(!t.path().join("out/hook.txt").exists(), "hook.txt in out");
+    assert!(t.path().join("out/index.html").exists());
+    let d = std::fs::read_to_string(t.path().join("dirs.txt")).unwrap();
+    assert_eq!(d.trim(), "./out/");
+}
