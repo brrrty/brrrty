@@ -2080,14 +2080,58 @@ impl JsRuntime for Worker {
         self.request(Request::new("frontMatter", text), &what)
     }
 
-    fn eval_expression(&mut self, code: &str, scope: &Value) -> JsResult<Decoded> {
-        let text = op_text("evalExpr", |t| {
-            t.push_str(",\"code\":");
-            crate::wire::string(t, code);
-            let _ = write!(t, ",\"scope\":{}", encode(scope));
+    fn scope_open(&mut self, id: u64, data: &Value) -> JsResult<()> {
+        // The data goes the way a call's arguments do: objects the worker
+        // has seen (the collections, shared by every page) are sent as
+        // references, not again.
+        let mut added = Added::default();
+        let mut text = String::with_capacity(1024);
+        let _ = write!(text, "{{\"op\":\"scopeOpen\",\"sid\":{id},\"data\":");
+        if let Err(why) = self.table.argument(data, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        text.push('}');
+        self.earlier = None;
+        let req = Request {
+            added,
+            ..Request::new("scopeOpen", text)
+        };
+        unit(self.request(req, "a page's data"))
+    }
+
+    fn scope_close(&mut self, id: u64) -> JsResult<()> {
+        let text = op_text("scopeClose", |t| {
+            let _ = write!(t, ",\"sid\":{id}");
         });
         self.earlier = None;
-        self.request(Request::new("evalExpr", text), "an expression")
+        unit(self.request(Request::new("scopeClose", text), "a page's data"))
+    }
+
+    fn eval_expression(
+        &mut self,
+        id: u64,
+        page_data: bool,
+        code: &str,
+        local: &Value,
+    ) -> JsResult<Decoded> {
+        let mut added = Added::default();
+        let mut text = String::with_capacity(256);
+        let _ = write!(
+            text,
+            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{page_data},\"code\":"
+        );
+        crate::wire::string(&mut text, code);
+        text.push_str(",\"scope\":");
+        if let Err(why) = self.table.argument(local, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        text.push('}');
+        self.earlier = None;
+        let req = Request {
+            added,
+            ..Request::new("evalExpr", text)
+        };
+        self.request(req, "an expression")
     }
 
     /// The YAML front matter `text` of `file`, parsed by the config's `engines.yaml.parse`.

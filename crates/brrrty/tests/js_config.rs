@@ -4332,6 +4332,53 @@ fn webc_expressions_read_the_pages_data() {
     );
 }
 
+/// A page's data (with the collections, which hold every page) goes to the worker once per
+/// page render, not once per expression: a build with a few expressions per page and a loop over
+/// every page took 120 s at 100 pages when each expression sent it all again.
+#[test]
+fn webc_expressions_do_not_resend_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let body = "x".repeat(10_000);
+    let mut files = vec![
+        ("brrrty.config.rhai".to_string(), "config.set_js_config(\"node\");\n".to_string()),
+        (
+            "eleventy.config.js".to_string(),
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#.to_string(),
+        ),
+        (
+            "_includes/layout.webc".to_string(),
+            "<h1 @text=\"title\"></h1><h2 @text=\"title\"></h2><div @raw=\"content\"></div><p webc:if=\"tags\" @text=\"tags\"></p><ul><li webc:for=\"p of collections.all\" @text=\"p.url\"></li></ul>".to_string(),
+        ),
+    ];
+    for i in 0..60 {
+        files.push((
+            format!("p{i}.md"),
+            format!("---\ntitle: P{i}\ntags: post\nlayout: layout.webc\n---\n{body}\n"),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let started = std::time::Instant::now();
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    // About 2 s in a debug build; sending the data for every expression took over a minute.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "60 pages took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        fs::read_to_string(t.path().join("_site/p7/index.html"))
+            .unwrap()
+            .contains("<h1>P7</h1>")
+    );
+}
+
 /// A non-template extension in the JS config's `templateFormats` is copied through.
 #[test]
 fn template_formats_copy_non_template_extensions() {

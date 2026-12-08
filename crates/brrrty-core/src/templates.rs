@@ -40,8 +40,30 @@ struct CallsEval {
 }
 
 impl brrrty_webc::Evaluator for CallsEval {
-    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
-        self.calls.eval_expression(code, scope)
+    fn session(&self, data: &Value) -> Result<Box<dyn brrrty_webc::Session + '_>, String> {
+        let id = self.calls.open_page(data)?;
+        Ok(Box::new(CallsSession {
+            calls: &self.calls,
+            id,
+        }))
+    }
+}
+
+/// One page render's expressions; dropping it forgets the page's data.
+struct CallsSession<'a> {
+    calls: &'a crate::data::JsCalls,
+    id: u64,
+}
+
+impl brrrty_webc::Session for CallsSession<'_> {
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+        self.calls.eval_expression(self.id, page_data, code, local)
+    }
+}
+
+impl Drop for CallsSession<'_> {
+    fn drop(&mut self) {
+        self.calls.close_page(self.id);
     }
 }
 

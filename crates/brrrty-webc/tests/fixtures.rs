@@ -7,16 +7,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
-use brrrty_webc::{Components, Evaluator, PageScope, Rendered, Webc, WebcError};
+use brrrty_webc::{Components, Evaluator, PageScope, Rendered, Session, Webc, WebcError};
 
 /// Evaluates the only expressions the fixtures use: `a.b.c` paths and `!path`.
 struct Paths;
 
 impl Evaluator for Paths {
-    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+        Ok(Box::new(PathsSession(data.clone())))
+    }
+}
+
+struct PathsSession(Value);
+
+impl Session for PathsSession {
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+        let mut vars = match (page_data, &self.0) {
+            (true, Value::Object(o)) => (**o).clone(),
+            _ => Default::default(),
+        };
+        if let Value::Object(l) = local {
+            vars.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        vars.insert("$data".to_string(), self.0.clone());
+        paths(code, &Value::Object(std::sync::Arc::new(vars)))
+    }
+}
+
+fn paths(code: &str, scope: &Value) -> Result<Value, String> {
+    {
         let code = code.trim();
         if let Some(rest) = code.strip_prefix('!') {
-            return Ok(Value::Bool(!self.eval(rest, scope)?.js_truthy()));
+            return Ok(Value::Bool(!paths(rest, scope)?.js_truthy()));
         }
         let mut parts = code.split('.');
         let first = parts.next().unwrap_or_default();
@@ -242,4 +264,36 @@ fn bad_flow_control_and_props_fail_like_webc() {
         not_array.contains("webc:for") && not_array.contains("not an array"),
         "{not_array}"
     );
+}
+
+/// Counts how often a page's data is handed to the evaluator.
+struct CountingEvaluator(std::cell::Cell<usize>);
+
+impl Evaluator for CountingEvaluator {
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+        self.0.set(self.0.get() + 1);
+        Paths.session(data)
+    }
+}
+
+/// A page's data crosses to the evaluator once per render, however many expressions it has
+/// (it is the big part of an expression's cost: the collections ride along), and not at all
+/// when it has none.
+#[test]
+fn the_pages_data_goes_to_the_evaluator_once_per_render() {
+    let data = Value::from_json(&serde_json::json!({ "a": "x", "b": "y", "c": ["1", "2"] }));
+    let counter = CountingEvaluator(Default::default());
+    let page = PageScope {
+        data: &data,
+        evaluator: &counter,
+    };
+    let webc = Webc::new("/", Components::new());
+    let many = "<p @text=\"a\"></p><p @text=\"b\"></p><p :x=\"a\" webc:if=\"b\"></p><i webc:for=\"i of c\" @text=\"i\"></i>";
+    let html = webc.render(many, None, Some(page)).unwrap().html;
+    assert!(html.contains("<p>x</p><p>y</p>"), "{html}");
+    assert_eq!(counter.0.get(), 1);
+    webc.render(many, None, Some(page)).unwrap();
+    assert_eq!(counter.0.get(), 2);
+    webc.render("<p>plain</p>", None, Some(page)).unwrap();
+    assert_eq!(counter.0.get(), 2);
 }

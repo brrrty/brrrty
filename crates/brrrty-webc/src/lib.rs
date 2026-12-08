@@ -29,10 +29,21 @@ pub use render::{Rendered, Webc};
 use brrrty_js::Value;
 
 /// Evaluates the JavaScript expressions in a component (`@text`, `:attr`,
-/// `webc:if`, `webc:for`): `code` with the keys of the object `scope` as its
-/// variables. `Err` is why it can't (a refusal, or a throw).
+/// `webc:if`, `webc:for`). A render opens one [`Session`] with the page's
+/// data, so the data crosses to the evaluator once per page, not once per
+/// expression.
 pub trait Evaluator {
-    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String>;
+    /// Start evaluating for a page with `data`. `Err` is why it can't.
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String>;
+}
+
+/// One page render's evaluator. Dropping it releases the page's data.
+pub trait Session {
+    /// `code`, with the keys of the object `local` as its variables, over
+    /// the page's data (its keys too when `page_data` is set; `$data` is
+    /// always the page's data). `local` shadows the page's data. `Err` is
+    /// why it can't (a refusal, or a throw).
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String>;
 }
 
 /// What a page gives its components to read: its data, and the evaluator

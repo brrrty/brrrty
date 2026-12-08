@@ -282,10 +282,31 @@ pub trait JsRuntime: Send {
         ))
     }
 
-    /// Evaluate the JavaScript expression `code` with the keys of the object `scope` as its
-    /// variables (WebC's `@text`, `:attr`, `webc:if` and `webc:for` read data this way). A throw
-    /// refuses, naming the expression.
-    fn eval_expression(&mut self, _code: &str, _scope: &Value) -> JsResult<Decoded> {
+    /// Keep `data` (a page's data) as page `id` until [`JsRuntime::scope_close`],
+    /// for the expressions of its WebC components: it crosses once per page
+    /// render, not once per expression.
+    fn scope_open(&mut self, _id: u64, _data: &Value) -> JsResult<()> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't evaluate expressions".to_string(),
+        ))
+    }
+
+    /// Forget page `id`.
+    fn scope_close(&mut self, _id: u64) -> JsResult<()> {
+        JsResult::Ok(())
+    }
+
+    /// Evaluate the JavaScript expression `code` for page `id`, with the keys of the object
+    /// `local` as its variables, over the page's data (its keys too when `page_data`; `$data` is
+    /// always the page's data) (WebC's `@text`, `:attr`, `webc:if` and `webc:for` read data this
+    /// way). A throw refuses, naming the expression.
+    fn eval_expression(
+        &mut self,
+        _id: u64,
+        _page_data: bool,
+        _code: &str,
+        _local: &Value,
+    ) -> JsResult<Decoded> {
         JsResult::Refused(Refusal::new(
             "this runtime can't evaluate expressions".to_string(),
         ))
@@ -435,7 +456,7 @@ pub trait JsRuntime: Send {
         }
     }
     /// [`JsRuntime::page_open`], one [`JsRuntime::page_call`] of `f` with
-    /// nothing set, and [`JsRuntime::page_close`]: a permalink function
+    /// nothing set, and [`JsRuntime::scope_close`]: a permalink function
     /// called for a page with no computed data open.
     fn page_once(
         &mut self,

@@ -240,6 +240,8 @@ struct Renderer<'a> {
     edges: RefCell<Vec<(String, String)>>,
     assets: RefCell<Collected>,
     page: Option<PageScope<'a>>,
+    /// The page's evaluator session, opened by its first expression.
+    session: std::cell::OnceCell<Result<Box<dyn crate::Session + 'a>, String>>,
 }
 
 impl<'a> Renderer<'a> {
@@ -251,6 +253,7 @@ impl<'a> Renderer<'a> {
             edges: RefCell::new(Vec::new()),
             assets: RefCell::new(Collected::default()),
             page,
+            session: std::cell::OnceCell::new(),
         }
     }
 
@@ -265,20 +268,18 @@ impl<'a> Renderer<'a> {
         self.cache.borrow().get(key).cloned()
     }
 
-    /// `DataCascade.getData`: what an expression can read. From the lowest
-    /// priority up: the page's data (in the page itself, not in the
-    /// components it uses), the `webc:for` item, the host's attributes
-    /// (`with_host`, for attributes only) and the component's props. `$data`
-    /// is the page's data wherever you are.
-    fn data_scope(&self, opts: &Options, with_host: bool) -> Value {
-        let page_data = self.page.map(|p| p.data);
+    /// `DataCascade.getData`: what an expression reads on top of the page's
+    /// data. From the lowest priority up: the `webc:for` item, the host's
+    /// attributes (`with_host`, for attributes only) and the component's
+    /// props. The `bool` is whether the page's data is visible too (in the
+    /// page itself, not in the components it uses); `$data` is the page's
+    /// data wherever you are. The page's data is not copied here: the
+    /// session already has it.
+    fn local_scope(&self, opts: &Options, with_host: bool) -> (Value, bool) {
         let use_global = self
             .authored_in_component(opts)
             .is_none_or(|c| c.key == self.page_key);
         let mut scope = Props::new();
-        if use_global && let Some(Value::Object(o)) = page_data {
-            scope.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
         if let Some(injected) = &opts.injected {
             scope.extend(injected.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -290,10 +291,6 @@ impl<'a> Renderer<'a> {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
-        scope.insert(
-            "$data".to_string(),
-            page_data.cloned().unwrap_or(Value::Undefined),
-        );
         let mut webc = Props::new();
         webc.insert(
             "helpers".to_string(),
@@ -304,7 +301,7 @@ impl<'a> Renderer<'a> {
             Value::Object(std::sync::Arc::new((*opts.component_props).clone())),
         );
         scope.insert("webc".to_string(), Value::Object(std::sync::Arc::new(webc)));
-        Value::Object(std::sync::Arc::new(scope))
+        (Value::Object(std::sync::Arc::new(scope)), use_global)
     }
 
     /// Evaluate the expression `code` of `what` (`` `@text` ``, ``the dynamic
@@ -315,15 +312,27 @@ impl<'a> Renderer<'a> {
         what: &str,
         code: &str,
         opts: &Options,
-        scope: impl FnOnce() -> Value,
+        scope: &(Value, bool),
     ) -> Result<Value, WebcError> {
         let Some(page) = self.page else {
             return Err(self.unsupported(what, &opts.closest_parent));
         };
-        page.evaluator.eval(code, &scope()).map_err(|why| {
+        let at = || self.location(&opts.closest_parent);
+        // The page's data goes over once, on the first expression.
+        let session = self
+            .session
+            .get_or_init(|| page.evaluator.session(page.data))
+            .as_ref()
+            .map_err(|why| {
+                WebcError::Invalid(format!(
+                    "could not evaluate {what}=\"{code}\"{}: {why}",
+                    at()
+                ))
+            })?;
+        session.eval(code, scope.1, &scope.0).map_err(|why| {
             WebcError::Invalid(format!(
                 "could not evaluate {what}=\"{code}\"{}: {why}",
-                self.location(&opts.closest_parent)
+                at()
             ))
         })
     }
@@ -336,9 +345,8 @@ impl<'a> Renderer<'a> {
         code: &str,
         opts: &Options,
     ) -> Result<Value, WebcError> {
-        self.evaluate(&format!("`{name}`"), code, opts, || {
-            self.data_scope(opts, false)
-        })
+        let scope = self.local_scope(opts, false);
+        self.evaluate(&format!("`{name}`"), code, opts, &scope)
     }
 }
 
@@ -1312,12 +1320,12 @@ impl Renderer<'_> {
         for (raw, value) in &attrs {
             let (name, private, script) = peek_attribute(raw);
             let value = if script {
-                let scope = scope.get_or_insert_with(|| self.data_scope(opts, true));
+                let scope = scope.get_or_insert_with(|| self.local_scope(opts, true));
                 self.evaluate(
                     &format!("the dynamic attribute `{raw}`"),
                     value,
                     opts,
-                    || scope.clone(),
+                    scope,
                 )?
             } else {
                 Value::String(value.as_str().into())
@@ -1592,21 +1600,31 @@ fn parse_loop(attr: &str) -> Option<(bool, LoopNames, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Evaluator, PageScope};
+    use crate::{Evaluator, PageScope, Session};
     use brrrty_js::Value;
 
     /// Answers an expression that is a key of the scope it is handed.
     struct Lookup;
+    struct LookupSession(Value);
 
     impl Evaluator for Lookup {
-        fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
-            match scope {
-                Value::Object(o) => o
-                    .get(code)
-                    .cloned()
-                    .ok_or_else(|| format!("`{code}` is not defined")),
-                _ => Err("no scope".into()),
+        fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+            Ok(Box::new(LookupSession(data.clone())))
+        }
+    }
+
+    impl Session for LookupSession {
+        fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+            if code == "$data" {
+                return Ok(self.0.clone());
             }
+            let find = |v: &Value| match v {
+                Value::Object(o) => o.get(code).cloned(),
+                _ => None,
+            };
+            find(local)
+                .or_else(|| page_data.then(|| find(&self.0)).flatten())
+                .ok_or_else(|| format!("`{code}` is not defined"))
         }
     }
 
@@ -1629,10 +1647,8 @@ mod tests {
             ..Options::default()
         };
         let read = |opts: &Options, name: &str| {
-            let Value::Object(o) = renderer.data_scope(opts, false) else {
-                panic!("scope is an object")
-            };
-            o.get(name).cloned()
+            let scope = renderer.local_scope(opts, false);
+            renderer.evaluate("`@text`", name, opts, &scope).ok()
         };
         assert_eq!(read(&opts, "title"), Some(Value::String("hi".into())));
         // A prop of the component shadows the page's data.
@@ -1653,7 +1669,7 @@ mod tests {
         // With no page data and no evaluator, an expression is refused.
         let bare = Renderer::new(&webc, "page".to_string(), None);
         assert!(matches!(
-            bare.evaluate("`@text`", "title", &opts, || Value::Undefined),
+            bare.evaluate("`@text`", "title", &opts, &(Value::Undefined, true)),
             Err(WebcError::Unsupported { .. })
         ));
     }

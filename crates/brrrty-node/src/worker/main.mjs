@@ -2636,6 +2636,7 @@ try {
 
 const requestPromiseCache = new Map();
 // The JSON text last sent for each load, by call mode and path.
+const scopeData = new Map(); // page id -> the data of a page being rendered (WebC expressions)
 const lastSent = new Map();
 let argument;
 
@@ -3867,17 +3868,34 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    case "scopeOpen": {
+      // A page's data, kept for the expressions of its WebC components.
+      scopeData.set(req.sid, fromWire(req.data));
+      return { okText: "null" };
+    }
+    case "scopeClose": {
+      scopeData.delete(req.sid);
+      return { okText: "null" };
+    }
     case "evalExpr": {
-      // A WebC expression: the scope's keys are its variables (sloppy mode, for `with`).
-      // A throw refuses, naming the expression.
+      // A WebC expression: the keys of the local scope, then the page's data, are its variables
+      // (sloppy mode, for `with`). A throw refuses, naming the expression.
       cantVouch("an expression ran as JavaScript");
       const code = String(req.code);
-      const wired = fromWire(req.scope);
+      if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
+      const page = scopeData.get(req.sid);
+      const local = fromWire(req.scope);
+      const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
-      const scope = new Proxy(wired, {
-        has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
-        get: (t, k) => (k === Symbol.unscopables ? undefined : t[k]),
+      const scope = new Proxy(local, {
+        has: (t, k) => typeof k === "string" && (k in t || k === "$data" || fromPage(k) || !(k in globalThis)),
+        get: (t, k) => {
+          if (k === Symbol.unscopables) return undefined;
+          if (k in t) return t[k];
+          if (k === "$data") return page;
+          return fromPage(k) ? page[k] : undefined;
+        },
       });
       let value;
       try {

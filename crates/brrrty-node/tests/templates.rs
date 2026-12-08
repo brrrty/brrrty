@@ -418,23 +418,33 @@ fn an_expression_is_evaluated_against_a_scope() {
     }
     let t = site(&[]);
     let mut w = start(&t, &[]);
-    let scope = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
-    let d = ok(w.eval_expression("title + \"!\"", &scope));
+    let page = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
+    let none = Value::from_json(&serde_json::json!({}));
+    assert!(matches!(w.scope_open(7, &page), JsResult::Ok(())));
+    let d = ok(w.eval_expression(7, true, "title + \"!\"", &none));
     assert_eq!(d.value, Value::String("hi!".into()));
-    let d = ok(w.eval_expression("items.map(x => x * 2)", &scope));
+    let d = ok(w.eval_expression(7, true, "items.map(x => x * 2)", &none));
     let Value::Array(a) = &d.value else {
         panic!("{:?}", d.value)
     };
     assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
     // A variable the scope doesn't give is `undefined`, as in @11ty/webc; Node's globals
     // (`Math`, `process`) are still there, as they are for it.
-    let d = ok(w.eval_expression("missing", &scope));
+    let d = ok(w.eval_expression(7, true, "missing", &none));
     assert_eq!(d.value, Value::Undefined);
-    let d = ok(w.eval_expression("typeof process + Math.max(1, 2)", &scope));
+    let d = ok(w.eval_expression(7, true, "typeof process + Math.max(1, 2)", &none));
     assert_eq!(d.value, Value::String("object2".into()));
-    let why = match w.eval_expression("missing.x", &scope) {
+    let why = match w.eval_expression(7, true, "missing.x", &none) {
         JsResult::Refused(r) => r.why,
         other => panic!("{other:?}"),
     };
     assert!(why.contains("missing.x"), "{why}");
+    // The local layer shadows the page's data; `$data` is the page's; a component's own
+    // markup (`page_data` off) doesn't see the page's keys.
+    let local = Value::from_json(&serde_json::json!({ "title": "mine" }));
+    let d = ok(w.eval_expression(7, true, "title + $data.title", &local));
+    assert_eq!(d.value, Value::String("minehi".into()));
+    let d = ok(w.eval_expression(7, false, "typeof items + $data.items.length", &none));
+    assert_eq!(d.value, Value::String("undefined2".into()));
+    assert!(matches!(w.scope_close(7), JsResult::Ok(())));
 }

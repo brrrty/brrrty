@@ -434,6 +434,7 @@ impl<'a> JsSession<'a> {
             impure: Mutex::new(Vec::new()),
             filters: Mutex::new(None),
             again: self.again.clone(),
+            next_page: Default::default(),
         }))
     }
 
@@ -485,6 +486,8 @@ pub(crate) struct JsCalls {
     /// The runtime asked for the build to be run again (see
     /// [`RuntimeFailure::again`]).
     again: Arc<std::sync::atomic::AtomicBool>,
+    /// The next page id for [`JsCalls::open_page`].
+    next_page: std::sync::atomic::AtomicU64,
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -961,12 +964,46 @@ impl JsCalls {
 }
 
 impl JsCalls {
-    /// Evaluate the JavaScript expression `code` with `scope`'s keys as its
-    /// variables (a WebC component's `@text`, `:attr`, `webc:if`...). `Err` is
-    /// why it can't: the expression threw, Brrrty can't follow it, or the
+    /// Keep `data` in the runtime as one page's data, for its WebC
+    /// expressions: the page's id, and how it ends (see
+    /// [`JsCalls::close_page`]). It is sent once per page render.
+    pub fn open_page(&self, data: &Value) -> Result<u64, String> {
+        let id = self
+            .next_page
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.run_page(|rt| rt.scope_open(id, data)).map(|()| id)
+    }
+
+    /// Forget a page's data.
+    pub fn close_page(&self, id: u64) {
+        let _ = self.run_page(|rt| rt.scope_close(id));
+    }
+
+    fn run_page(&self, f: impl FnOnce(&mut dyn JsRuntime) -> JsResult<()>) -> Result<(), String> {
+        match self.with(f) {
+            JsResult::Ok(()) => Ok(()),
+            JsResult::Thrown(e) => Err(format!("it threw: {}", e.message)),
+            JsResult::Refused(r) => {
+                self.note_refusal(&r);
+                Err(r.why)
+            }
+            JsResult::Failed(f) => Err(worker_failed_with(&f).message),
+        }
+    }
+
+    /// Evaluate the JavaScript expression `code` for page `id` (see
+    /// [`JsCalls::open_page`]) with `local`'s keys as its variables, over the
+    /// page's data (a WebC component's `@text`, `:attr`, `webc:if`...). `Err`
+    /// is why it can't: the expression threw, Brrrty can't follow it, or the
     /// runtime stopped (which also stops the build).
-    pub fn eval_expression(&self, code: &str, scope: &Value) -> Result<Value, String> {
-        match self.with(|rt| rt.eval_expression(code, scope)) {
+    pub fn eval_expression(
+        &self,
+        id: u64,
+        page_data: bool,
+        code: &str,
+        local: &Value,
+    ) -> Result<Value, String> {
+        match self.with(|rt| rt.eval_expression(id, page_data, code, local)) {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
                 None => Ok(d.value),
