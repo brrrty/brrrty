@@ -4332,6 +4332,34 @@ fn webc_expressions_read_the_pages_data() {
     );
 }
 
+/// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
+/// see the page's data.
+#[test]
+fn webc_expressions_work_beside_an_11ty_js_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        (
+            "t.11ty.js",
+            "export default function (data) { return `<p>${data.title}</p>`; }\nexport const data = { title: 'js' };",
+        ),
+        (
+            "index.webc",
+            "---\ntitle: Hi\n---\n<h1 @text=\"title\"></h1><b webc:for=\"p of collections.all\" @text=\"p.url\"></b>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(out.starts_with("<h1>Hi</h1><b>"), "{out}");
+}
+
 /// A page's data (with the collections, which hold every page) goes to the worker once per
 /// page render, not once per expression: a build with a few expressions per page and a loop over
 /// every page took 120 s at 100 pages when each expression sent it all again.

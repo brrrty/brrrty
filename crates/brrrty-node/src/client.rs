@@ -2081,13 +2081,13 @@ impl JsRuntime for Worker {
     }
 
     fn scope_open(&mut self, id: u64, data: &Value) -> JsResult<()> {
-        // The data goes the way a call's arguments do: objects the worker
-        // has seen (the collections, shared by every page) are sent as
-        // references, not again.
+        // The data goes the way a render's does: the page's own object in
+        // place, what it holds (the collections, shared by every page) as
+        // references the worker has seen; a guarded `collections` may cross.
         let mut added = Added::default();
         let mut text = String::with_capacity(1024);
         let _ = write!(text, "{{\"op\":\"scopeOpen\",\"sid\":{id},\"data\":");
-        if let Err(why) = self.table.argument(data, false, &mut text, &mut added) {
+        if let Err(why) = self.table.page_data(data, true, &mut text, &mut added) {
             return JsResult::Refused(Refusal::new(why));
         }
         text.push('}');
