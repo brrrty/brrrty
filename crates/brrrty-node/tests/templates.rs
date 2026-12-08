@@ -412,6 +412,31 @@ fn js_front_matter_declarations_become_data() {
 }
 
 #[test]
+fn a_scope_opens_on_page_data_holding_a_guarded_collections() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[]);
+    let mut w = start(&t, &[]);
+    let collections = std::sync::Arc::new(indexmap::IndexMap::from([(
+        "post".to_string(),
+        Value::from_json(&serde_json::json!([1])),
+    )]));
+    let id = brrrty_js::traps::object_id(&collections);
+    brrrty_js::traps::open(id);
+    let mut page = indexmap::IndexMap::new();
+    page.insert("title".to_string(), Value::String("hi".into()));
+    page.insert("collections".to_string(), Value::Object(collections));
+    let page = Value::Object(std::sync::Arc::new(page));
+    let none = Value::from_json(&serde_json::json!({}));
+    let opened = w.scope_open(9, &page);
+    brrrty_js::traps::close(id);
+    assert!(matches!(opened, JsResult::Ok(())), "{opened:?}");
+    let d = ok(w.eval_expression(9, true, "collections.post.length", &none));
+    assert_eq!(d.value, Value::Number(1.0));
+}
+
+#[test]
 fn an_expression_is_evaluated_against_a_scope() {
     if node().is_none() {
         return;
