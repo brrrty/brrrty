@@ -1338,7 +1338,8 @@ impl Renderer<'_> {
         }
         let mut merged = merge_attributes(evaluated)?;
         // `@attributes` (bare, it is `@attributes="webc.attributes"`): an
-        // object whose public keys are assigned over the attributes.
+        // object whose keys are assigned over the attributes (a key like
+        // `@x` is written as is: webc filters nothing by name here).
         if let Some(code) = el.attr("@attributes") {
             let code = if code.is_empty() {
                 "webc.attributes"
@@ -1349,9 +1350,6 @@ impl Renderer<'_> {
             match extra {
                 Value::Object(map) => {
                     for (name, value) in map.iter() {
-                        if name.starts_with('@') || name.starts_with("webc:") {
-                            continue;
-                        }
                         let attr = FinalAttr {
                             name: name.clone(),
                             value: value.clone(),
@@ -1364,7 +1362,14 @@ impl Renderer<'_> {
                     }
                 }
                 Value::Undefined | Value::Null => {}
-                _ => {
+                Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Date(_)
+                | Value::Map(_)
+                | Value::Function(_)
+                | Value::Url(_) => {
                     return Err(WebcError::Invalid(format!(
                         "`@attributes=\"{code}\"` must be an object of attributes{}",
                         self.location(&opts.closest_parent)
