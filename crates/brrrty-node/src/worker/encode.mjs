@@ -9,6 +9,7 @@
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
+//   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //

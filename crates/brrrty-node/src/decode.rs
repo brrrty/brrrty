@@ -31,6 +31,14 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         d.safe = true;
         return Ok(d);
     }
+    // A `URL` a filter returned: its `href`, which a template may print and nothing else.
+    if let Json::Object(o) = json
+        && o.len() == 1
+        && let Some(Json::String(s)) = o.get("$url")
+    {
+        d.value = Value::Url(s.as_str().into());
+        return Ok(d);
+    }
     let mut path = Vec::new();
     d.value = value(json, &mut path, &mut d, false, refs)?;
     Ok(d)

@@ -80,6 +80,15 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
                 "Nunjucks would print the function's JavaScript source; call it with `()` instead",
             ));
         }
+        // `String(url)` and printing are its `href`.
+        Val::V(Value::Url(href)) if hint == Hint::String => Value::String(href.clone()),
+        Val::V(Value::Url(_)) => {
+            // A comparison or a calculation would meet the object: only printing is exact.
+            return Err(unsupported(
+                "a URL a JavaScript function returned can only be printed, not used as a value",
+            )
+            .with_help("Return `url.href` (or the part you need) from the filter as text"));
+        }
         Val::V(p) => p.clone(),
         Val::Safe(s) => Value::String(s.0.clone()),
         Val::Arr(a) => {
@@ -699,6 +708,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_as_value("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
+        Val::V(Value::Url(_)) => {
+            brrrty_js::functions::used_url("reads a property of");
+            return Ok(Prop::Value(Val::undef()));
+        }
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -841,6 +854,10 @@ pub(crate) fn has_own(obj: &Val, key: &str) -> R<bool> {
         // A function's own properties (`name`, `length`, `prototype`).
         Val::V(Value::Function(_)) => {
             brrrty_js::functions::used_as_value("reads the properties of");
+            false
+        }
+        Val::V(Value::Url(_)) => {
+            brrrty_js::functions::used_url("reads the properties of");
             false
         }
         _ => false,

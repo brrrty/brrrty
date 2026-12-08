@@ -124,6 +124,10 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDat
         Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Function(_) => {
             jsdate::parse(&crate::ops::to_js_string(v, tz), tz).unwrap_or(f64::NAN)
         }
+        Value::Url(_) => {
+            brrrty_js::functions::used_url("reads a date from");
+            f64::NAN
+        }
     };
     if ms.is_nan() {
         return Ok(None);

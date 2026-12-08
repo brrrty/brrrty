@@ -199,6 +199,11 @@ pub fn json(v: &Value) -> Option<String> {
     Some(match v {
         // JSON.stringify gives undefined for a function, as for undefined.
         Value::Undefined | Value::Function(_) => return None,
+        // Only printing a URL crosses; serializing it is a trap.
+        Value::Url(_) => {
+            brrrty_js::functions::used_url("serializes");
+            return None;
+        }
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) if n.is_finite() => js_number_to_string(*n),

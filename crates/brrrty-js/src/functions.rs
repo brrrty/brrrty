@@ -19,6 +19,8 @@ use crate::value::FnHandle;
 pub const FUNCTION_PREFIX: &str = "function.";
 /// The trap prefix for a Map a filter can't follow (not a function).
 pub const MAP_PREFIX: &str = "map.";
+/// The prefix of a trap for a `URL` from a JavaScript function used as anything but printed text.
+pub const URL_PREFIX: &str = "url.";
 
 /// What `this` is inside a call.
 #[derive(Debug, Clone, Copy)]
@@ -284,7 +286,8 @@ fn holds_map(v: &Value) -> bool {
             | Value::Number(_)
             | Value::String(_)
             | Value::Date(_)
-            | Value::Function(_) => false,
+            | Value::Function(_)
+            | Value::Url(_) => false,
         }
     }
     walk(v, &mut Default::default())
@@ -304,9 +307,14 @@ pub fn check_filter_args_with<'a>(
 ) {
     let mut function = false;
     let mut map = false;
+    let mut url = false;
     for v in values {
+        url |= matches!(v, Value::Url(_));
         function |= matches!(v, Value::Function(_));
         map |= holds_map(v);
+    }
+    if url {
+        used_url(&format!("passes to the `{name}` filter"));
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {
         crate::traps::record(format!(
@@ -325,5 +333,14 @@ pub fn check_filter_args_with<'a>(
 pub fn used_as_value(how: &str) {
     crate::traps::record(format!(
         "{FUNCTION_PREFIX}this page {how} a function from JavaScript data as a value, which 11ty shows as JavaScript's own text for it"
+    ));
+}
+
+/// Record that a page used a `URL` a JavaScript function returned as anything but printed
+/// text: only its `href` crosses, so a property, a filter or a comparison can't be followed.
+/// `how` says how ("reads `pathname` of").
+pub fn used_url(how: &str) {
+    crate::traps::record(format!(
+        "{URL_PREFIX}this page {how} a URL a JavaScript function returned, which Brrrty can only print as its `href`; return `url.href` or the part you need as text"
     ));
 }

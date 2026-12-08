@@ -109,6 +109,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Date(_) => "a date",
         Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
+        Value::Url(_) => "a URL",
     }
 }
 

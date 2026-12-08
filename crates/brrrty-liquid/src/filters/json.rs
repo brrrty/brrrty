@@ -109,6 +109,10 @@ impl Writer<'_> {
         match value {
             // JSON.stringify leaves functions out, as it does undefined.
             Value::Undefined | Value::Function(_) => return Ok(false),
+            Value::Url(_) => {
+                brrrty_js::functions::used_url("serializes");
+                return Ok(false);
+            }
             Value::Null => self.out.push_str("null"),
             Value::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) if n.is_finite() => self.out.push_str(&js_number_to_string(*n)),
