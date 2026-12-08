@@ -194,7 +194,7 @@ struct Options {
     /// (and, as in `@11ty/webc`, between its later siblings once it exists).
     inherited_buckets: Option<Rc<RefCell<Vec<String>>>>,
     /// `componentProps`: the attributes of the nearest host component.
-    component_props: Rc<Props>,
+    component_props: Rc<ComponentProps>,
     /// `hostComponentData`: the same, for attributes (`:attr`) to read.
     host_data: Option<Rc<Props>>,
     /// `injectedData`: the `webc:for` item.
@@ -288,6 +288,7 @@ impl<'a> Renderer<'a> {
         }
         scope.extend(
             opts.component_props
+                .all
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
@@ -298,7 +299,7 @@ impl<'a> Renderer<'a> {
         );
         webc.insert(
             "attributes".to_string(),
-            Value::Object(std::sync::Arc::new((*opts.component_props).clone())),
+            Value::Object(std::sync::Arc::new(opts.component_props.public())),
         );
         scope.insert("webc".to_string(), Value::Object(std::sync::Arc::new(webc)));
         (Value::Object(std::sync::Arc::new(scope)), use_global)
@@ -617,12 +618,39 @@ fn attributes_string(attrs: &[FinalAttr]) -> String {
 }
 
 /// `normalizeAttributesForData`: the attributes as the variables a component
-/// reads (`my-prop` is `myProp`).
-fn props_of(attrs: &[FinalAttr]) -> Props {
-    attrs
-        .iter()
-        .map(|a| (camel_case(&a.name), a.value.clone()))
-        .collect()
+/// reads (`my-prop` is `myProp`), each prop keeping its privacy.
+#[derive(Default)]
+struct ComponentProps {
+    all: Props,
+    /// Names (as written in `all`) of the private props. webc marks the
+    /// attribute's own name, so `@my-prop`, which is read as `myProp`, is
+    /// not marked.
+    private: HashSet<String>,
+}
+
+impl ComponentProps {
+    fn of(attrs: &[FinalAttr]) -> Self {
+        let mut props = Self::default();
+        for a in attrs {
+            let key = camel_case(&a.name);
+            if a.private && key == a.name {
+                props.private.insert(key.clone());
+            } else {
+                props.private.remove(&key);
+            }
+            props.all.insert(key, a.value.clone());
+        }
+        props
+    }
+
+    /// `getPublicAttributesAsObject`: what `webc.attributes` holds.
+    fn public(&self) -> Props {
+        self.all
+            .iter()
+            .filter(|(k, _)| !self.private.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
 }
 
 fn camel_case(name: &str) -> String {
@@ -1008,7 +1036,7 @@ impl Renderer<'_> {
             .filter(|b| !b.is_empty());
         self.add_to_inherited_buckets(bucket.as_deref(), el, tag, &mut opts);
         if component.is_some() {
-            opts.component_props = Rc::new(props_of(&attrs));
+            opts.component_props = Rc::new(ComponentProps::of(&attrs));
         }
 
         // `@html` and `@text` are the default slot of a host component, and
@@ -1361,10 +1389,8 @@ impl Renderer<'_> {
                         }
                     }
                 }
-                Value::Undefined | Value::Null => {}
-                Value::Bool(_)
-                | Value::Number(_)
-                | Value::String(_)
+                Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) => {}
+                Value::String(_)
                 | Value::Array(_)
                 | Value::Date(_)
                 | Value::Map(_)
@@ -1694,7 +1720,10 @@ mod tests {
         // A prop of the component shadows the page's data.
         let mut props = Props::new();
         props.insert("n".to_string(), Value::Number(2.0));
-        opts.component_props = Rc::new(props);
+        opts.component_props = Rc::new(ComponentProps {
+            all: props,
+            ..ComponentProps::default()
+        });
         assert_eq!(read(&opts, "n"), Some(Value::Number(2.0)));
         // `$data` is the page's data.
         assert!(matches!(read(&opts, "$data"), Some(Value::Object(_))));
