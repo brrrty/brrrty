@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.49 - 2026-12-08
+
+- WebC `webc:for="(i, c) in text"` over a string now loops over it as `@11ty/webc` 0.11.3 does (a JS `for ... in`): one item per UTF-16 code unit, keyed by its index. A character outside the Basic Multilingual Plane (an emoji, for example) counts as two items, and each half is written as U+FFFD, as Node writes it. Before, the loop wrote nothing. `of` over a string is still refused (#311).
+
 ## 0.2.48 - 2026-12-08
 
 - WebC `@attributes` now works when the build has a JS runtime, as `@11ty/webc` 0.11.3 does. `@attributes="expr"` writes the keys of the object it evaluates to over the element's attributes. A bare `@attributes` writes the component's public attributes (`webc.attributes`), so private `@prop`s stay out. A key that overwrites a private attribute stays private. `false`, `0`, `null` and `undefined` add nothing. A string or array is refused. Before, Brrrty refused every page that used `@attributes`. `webc:setup`, `webc:type`, `webc:scoped` and expressions in a project with no JS runtime are still refused (#311).
