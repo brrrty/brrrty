@@ -635,3 +635,49 @@ fn an_aliased_layout_reading_this_page_is_refused_like_a_js_layout() {
         "{out}"
     );
 }
+
+/// The config registers a module loader (as `import "tsx/esm"` does) that the aliased files
+/// need: the replay check's worker loads the config before it runs any template's module code.
+#[test]
+fn aliased_files_that_need_a_loader_the_config_registers_pass_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "reg.mjs",
+            "import { register } from \"node:module\";\nregister(\"./hooks.mjs\", import.meta.url);\n",
+        ),
+        (
+            "hooks.mjs",
+            "export async function load(url, context, next) {\n  if (url.split(\"?\")[0].endsWith(\".jsx\")) {\n    const r = await next(url, { ...context, format: \"module\" });\n    return { ...r, format: \"module\" };\n  }\n  return next(url, context);\n}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import \"./reg.mjs\";\nexport default function (c) {\n  c.addTemplateFormats(\"11ty.jsx\");\n  c.addExtension(\"11ty.jsx\", { key: \"11ty.js\", compile() { return async function (d) { return \"<p>\" + await this.defaultRenderer(d) + \"</p>\"; }; } });\n  return { dir: { input: \"src\", includes: \"_includes\" } };\n}\n",
+        ),
+        (
+            "src/_includes/layout.11ty.jsx",
+            "export default function (d) { return \"L:\" + d.content; }\n",
+        ),
+        (
+            "src/a.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"a\"; }\n",
+        ),
+        (
+            "src/b.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"b\"; }\n",
+        ),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(
+        o.status.success() && !out.contains("js-data-impure"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>L:<p>a</p></p>"
+    );
+}
