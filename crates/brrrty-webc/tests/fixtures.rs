@@ -6,7 +6,38 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brrrty_webc::{Components, Rendered, Webc, WebcError};
+use brrrty_js::Value;
+use brrrty_webc::{Components, Evaluator, PageScope, Rendered, Webc, WebcError};
+
+/// Evaluates the only expressions the fixtures use: `a.b.c` paths and `!path`.
+struct Paths;
+
+impl Evaluator for Paths {
+    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
+        let code = code.trim();
+        if let Some(rest) = code.strip_prefix('!') {
+            return Ok(Value::Bool(!self.eval(rest, scope)?.js_truthy()));
+        }
+        let mut parts = code.split('.');
+        let first = parts.next().unwrap_or_default();
+        let Value::Object(vars) = scope else {
+            return Err("no scope".into());
+        };
+        let mut cur = vars
+            .get(first)
+            .cloned()
+            .ok_or_else(|| format!("{first} is not defined"))?;
+        for part in parts {
+            if matches!(cur, Value::Undefined | Value::Null) {
+                return Err(format!(
+                    "cannot read properties of {cur:?} (reading '{part}')"
+                ));
+            }
+            cur = cur.get(part);
+        }
+        Ok(cur)
+    }
+}
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -24,7 +55,15 @@ fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
     }
     let input = dir.join("input.webc");
     let source = fs::read_to_string(&input).unwrap();
-    Webc::new(dir, components).render(&source, Some(&input), None)
+    // A fixture's `data.json` is the page's data.
+    let data = fs::read_to_string(dir.join("data.json"))
+        .map(|d| Value::from_json(&serde_json::from_str(&d).unwrap()))
+        .ok();
+    let page = data.as_ref().map(|data| PageScope {
+        data,
+        evaluator: &Paths,
+    });
+    Webc::new(dir, components).render(&source, Some(&input), page)
 }
 
 /// The bundles `@11ty/webc` returns next to the HTML, in `tools/render.mjs`'s

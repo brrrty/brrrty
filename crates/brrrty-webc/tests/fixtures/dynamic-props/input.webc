@@ -1,0 +1,8 @@
+<p @text="title"></p>
+<p @html="markup"></p>
+<p @raw="markup"></p>
+<p @text="user.name">kept? no</p>
+<p @text="empty">fallback</p>
+<my-card :title="title" @sub="sub" :n="user.name"></my-card>
+<my-card @text="sub" title="static"></my-card>
+<a :href="url" :class="cls" class="x" :hidden="nothing" :data-name="user.name">link</a>

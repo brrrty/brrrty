@@ -1,0 +1,4 @@
+<div @text="title"></div><small @text="sub"></small>
+<p @text="$data.title"></p>
+<p @text="n"></p>
+<slot></slot>
