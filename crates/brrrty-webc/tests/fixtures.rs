@@ -298,3 +298,18 @@ fn the_pages_data_goes_to_the_evaluator_once_per_render() {
     webc.render("<p>plain</p>", None, Some(page)).unwrap();
     assert_eq!(counter.0.get(), 2);
 }
+
+/// `for (k in "ab")` walks a string's indexes, so `webc:for="(i, c) in s"`
+/// gives each character (the `@11ty/webc` loop is a JS `for ... in`).
+#[test]
+fn for_in_walks_a_string_like_webc() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.json"), "{\"word\":\"ab\"}").unwrap();
+    fs::write(
+        dir.path().join("input.webc"),
+        "<b webc:for=\"(i, c) in word\" @text=\"c\" :data-i=\"i\"></b>",
+    )
+    .unwrap();
+    let got = render(dir.path()).unwrap();
+    assert_eq!(got, "<b data-i=\"0\">a</b>\n<b data-i=\"1\">b</b>");
+}

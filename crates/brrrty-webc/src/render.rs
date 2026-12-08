@@ -1217,6 +1217,17 @@ impl Renderer<'_> {
                     .enumerate()
                     .map(|(i, v)| (i.to_string(), v.clone()))
                     .collect(),
+                // `for (k in "ab")` walks the string's indexes.
+                // JS strings are UTF-16: one item per code unit, a lone
+                // surrogate half written as U+FFFD the way Node does.
+                Value::String(text) => text
+                    .encode_utf16()
+                    .enumerate()
+                    .map(|(i, u)| {
+                        let unit = String::from_utf16_lossy(&[u]);
+                        (i.to_string(), Value::String(unit.into()))
+                    })
+                    .collect(),
                 _ => Vec::new(),
             };
             for (i, (key, value)) in entries.into_iter().enumerate() {
