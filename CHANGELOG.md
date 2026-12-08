@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.45 - 2026-12-08
+
+- `addExtension` with `key: "11ty.js"` (or `11ty.cjs`, `11ty.mjs`) in the JS config now works, as 11ty's custom engine aliasing its JavaScript templates does. The file runs as a JavaScript template. `compile` gets `this.defaultRenderer`, which renders it, and `compile` can be left out. The file's `data` export is its data. Files of the extension also work as layouts, and an aliased layout reading `this.page` is refused as a `.11ty.js` layout's is. A dotted custom extension (`a.11ty.jsx`) comes off whole in `fileSlug`, `filePathStem` and the default permalink. Before, Brrrty refused every page of a site that aliased the extension (#487).
+
 ## 0.2.44 - 2026-12-08
 
 - The JS config runs 11ty's `HtmlBasePlugin` natively when its options only spell out the plugin's defaults (`baseHref: "/"`, `extensions: "html"`) under the default `pathPrefix`, including options computed by a helper function. Before, Brrrty ran the plugin's own code as config and refused every page. Any other `baseHref` still runs the real plugin and refuses (#484).
