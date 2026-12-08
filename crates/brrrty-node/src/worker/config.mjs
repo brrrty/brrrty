@@ -643,9 +643,12 @@ function configRecorder() {
       }
       const entry = Object.assign({ key: extension, extension }, options);
       const name = String(extension).toLowerCase();
-      if (entry.key !== entry.extension) notedAt("addExtension (an alias, option `key`)");
+      // An alias of the JavaScript template format runs the file as `11ty.js` does (its
+      // `defaultRenderer`); an alias of any other format is not modelled.
+      const jsAlias = ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
+      if (entry.key !== entry.extension && !jsAlias) notedAt("addExtension (an alias, option `key`)");
       else if (["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"].includes(name)) notedAt(`addExtension ("${name}", a built-in format)`);
-      else if (typeof entry.compile !== "function") notedAt("addExtension (without `compile`)");
+      else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
         (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });

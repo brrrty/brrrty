@@ -31,6 +31,7 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
         front_matter,
         None,
         None,
+        None,
     )
 }
 
@@ -43,8 +44,9 @@ fn resolve_value(
     data: &Data,
     subdir: Option<usize>,
     output_ext: Option<&str>,
+    custom: Option<&str>,
 ) -> Result<Permalink, Problem> {
-    let default_permalink = |rel: &Path| default_permalink(rel, subdir, output_ext);
+    let default_permalink = |rel: &Path| default_permalink(rel, subdir, output_ext, custom);
     match permalink {
         None => Ok(default_permalink(rel)),
         Some(Value::Bool(false)) => Ok(Permalink::Skip),
@@ -134,7 +136,12 @@ fn build(segments: &[String], trailing_slash: bool) -> Permalink {
     Permalink::Write { url, output_rel }
 }
 
-fn default_permalink(rel: &Path, subdir: Option<usize>, output_ext: Option<&str>) -> Permalink {
+fn default_permalink(
+    rel: &Path,
+    subdir: Option<usize>,
+    output_ext: Option<&str>,
+    custom: Option<&str>,
+) -> Permalink {
     let mut segments: Vec<String> = rel
         .parent()
         .into_iter()
@@ -150,6 +157,12 @@ fn default_permalink(rel: &Path, subdir: Option<usize>, output_ext: Option<&str>
         let n = n.to_string_lossy();
         match crate::page::without_js_extension(&n) {
             Some(base) => base.to_string(),
+            // A custom extension (`addExtension`) comes off whole, dots and all.
+            None if custom.is_some_and(|c| crate::page::without_extension(&n, c).is_some()) => {
+                crate::page::without_extension(&n, custom.unwrap_or_default())
+                    .unwrap_or_default()
+                    .to_string()
+            }
             None => rel
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -276,6 +289,8 @@ pub(crate) struct Locator<'a> {
     /// A custom extension's `outputFileExtension` (not `html`): the default permalink is
     /// `<name>.<it>`, with no folder of its own.
     pub output_ext: Option<&'a str>,
+    /// The name of the page's custom extension (`addExtension`), if it has one.
+    pub custom: Option<&'a str>,
 }
 
 impl Locator<'_> {
@@ -382,6 +397,7 @@ impl Locator<'_> {
             data,
             self.subdir,
             self.output_ext,
+            self.custom,
         )?;
         let (url, output_path) = match &permalink {
             Permalink::Write { url, output_rel } => {
@@ -617,15 +633,15 @@ mod tests {
     #[test]
     fn default_permalinks_take_the_page_folder() {
         assert_eq!(
-            default_permalink(Path::new("list.liquid"), Some(2), None),
+            default_permalink(Path::new("list.liquid"), Some(2), None, None),
             w("/list/2/", "list/2/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("index.liquid"), Some(1), None),
+            default_permalink(Path::new("index.liquid"), Some(1), None, None),
             w("/1/", "1/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("posts/posts.md"), Some(1), None),
+            default_permalink(Path::new("posts/posts.md"), Some(1), None, None),
             w("/posts/1/", "posts/1/index.html")
         );
     }

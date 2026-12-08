@@ -524,3 +524,160 @@ fn a_list_in_eleventy_computed_of_an_extension_page_is_refused_naming_the_key() 
         text(&o)
     );
 }
+
+const KEY_ALIAS_CONFIG: &str = r#"module.exports = function (c) {
+  c.addTemplateFormats("x.mjs");
+  c.addExtension("x.mjs", {
+    key: "11ty.js",
+    compile: function () {
+      return async function (data) {
+        const content = await this.defaultRenderer(data);
+        return "<p>" + content + "</p>";
+      };
+    },
+  });
+};
+"#;
+
+#[test]
+fn a_key_alias_of_11ty_js_runs_the_file_as_a_js_template_and_wraps_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", KEY_ALIAS_CONFIG),
+        (
+            "src/a.x.mjs",
+            "export default function () { return \"plain\"; }\n",
+        ),
+        (
+            "src/_includes/post.x.mjs",
+            "export default function (data) { return \"L:\" + data.content; }\n",
+        ),
+        (
+            "src/index.x.mjs",
+            "export const data = { layout: \"post.x.mjs\", t: \"T\" };\nexport function render(data) { return \"hello \" + data.t; }\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "<p>plain</p>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<p>L:<p>hello T</p></p>"
+    );
+}
+
+/// Several aliased pages with module code that reads the clock, and a shared aliased layout:
+/// the replay check loads them in another order and must see the same data.
+#[test]
+fn aliased_pages_and_layouts_pass_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = vec![
+        ("eleventy.config.js".into(), KEY_ALIAS_CONFIG.into()),
+        (
+            "src/_includes/post.x.mjs".into(),
+            "const t = Date.now();\nexport const data = { shared: t > 0 };\nexport default function (data) { return \"L:\" + data.content; }\n".into(),
+        ),
+    ];
+    for n in ["a", "b", "c", "d"] {
+        files.push((
+            format!("src/{n}.x.mjs"),
+            format!("const t = Date.now();\nexport const data = {{ n: \"{n}\", ok: t > 0 }};\nexport function render(d) {{ return \"{n}\" + d.n; }}\n"),
+        ));
+        files.push((
+            format!("src/m{n}.md"),
+            "---\nlayout: post.x.mjs\n---\nhi\n".into(),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(
+        o.status.success() && !out.contains("js-data-impure"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>aa</p>"
+    );
+}
+
+#[test]
+fn an_aliased_layout_reading_this_page_is_refused_like_a_js_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", KEY_ALIAS_CONFIG),
+        (
+            "src/_includes/post.x.mjs",
+            "export default function (data) { return this.page.url + data.content; }\n",
+        ),
+        ("src/a.md", "---\nlayout: post.x.mjs\n---\nA\n"),
+        ("src/b.md", "---\nlayout: post.x.mjs\n---\nB\n"),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("reads `this.page` in a JavaScript layout"),
+        "{out}"
+    );
+}
+
+/// The config registers a module loader (as `import "tsx/esm"` does) that the aliased files
+/// need: the replay check's worker loads the config before it runs any template's module code.
+#[test]
+fn aliased_files_that_need_a_loader_the_config_registers_pass_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "reg.mjs",
+            "import { register } from \"node:module\";\nregister(\"./hooks.mjs\", import.meta.url);\n",
+        ),
+        (
+            "hooks.mjs",
+            "export async function load(url, context, next) {\n  if (url.split(\"?\")[0].endsWith(\".jsx\")) {\n    const r = await next(url, { ...context, format: \"module\" });\n    return { ...r, format: \"module\" };\n  }\n  return next(url, context);\n}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import \"./reg.mjs\";\nexport default function (c) {\n  c.addTemplateFormats(\"11ty.jsx\");\n  c.addExtension(\"11ty.jsx\", { key: \"11ty.js\", compile() { return async function (d) { return \"<p>\" + await this.defaultRenderer(d) + \"</p>\"; }; } });\n  return { dir: { input: \"src\", includes: \"_includes\" } };\n}\n",
+        ),
+        (
+            "src/_includes/layout.11ty.jsx",
+            "export default function (d) { return \"L:\" + d.content; }\n",
+        ),
+        (
+            "src/a.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"a\"; }\n",
+        ),
+        (
+            "src/b.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"b\"; }\n",
+        ),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(
+        o.status.success() && !out.contains("js-data-impure"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>L:<p>a</p></p>"
+    );
+}

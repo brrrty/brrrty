@@ -321,7 +321,15 @@ fn loads_reordered(
     };
     // A replay worker, handed no clock of its own: each load brings its own.
     send(w, r#"{"op":"feedClock","values":[]}"#, None)?;
-    let split = log.global_end.min(log.loads.len());
+    // The config, its argument and the setup before the first template or data file load run
+    // first, in the build's order, as they do before any module code in the build: a loader
+    // the config registers (`import "tsx/esm"`) must be in place when a template imports.
+    let first_load = log
+        .loads
+        .iter()
+        .position(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
+        .unwrap_or(log.loads.len());
+    let split = log.global_end.max(first_load).min(log.loads.len());
     for r in &log.loads[..split] {
         send(w, &r.text, Some(&feed(r)))?;
     }

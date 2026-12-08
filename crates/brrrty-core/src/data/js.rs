@@ -325,8 +325,9 @@ impl<'a> JsSession<'a> {
         shown: &Path,
         ext: &str,
         content: &str,
+        layout: bool,
     ) -> JsTemplateLoad {
-        self.load_template_as(full, shown, false, Some((ext, content)))
+        self.load_template_as(full, shown, layout, Some((ext, content)))
     }
 
     fn load_template_as(
@@ -341,7 +342,7 @@ impl<'a> JsSession<'a> {
         };
         let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
         let r = match custom {
-            Some((ext, content)) => rt.load_custom_template(&full, ext, content),
+            Some((ext, content)) => rt.load_custom_template(&full, ext, content, layout),
             None => rt.load_template(&full, layout),
         };
         self.loads += 1;

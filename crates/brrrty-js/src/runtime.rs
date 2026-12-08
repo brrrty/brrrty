@@ -545,6 +545,7 @@ pub trait JsRuntime: Send {
         file: &Path,
         ext: &str,
         content: &str,
+        layout: bool,
     ) -> JsResult<LoadedTemplate>;
     /// Render a loaded template with the page's `data` (for a layout, with
     /// `content`), as 11ty's JavaScript engine does: `first` is the `page`

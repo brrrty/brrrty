@@ -2830,11 +2830,11 @@ function invalidTemplate(message) {
 async function loadTemplate(req) {
   let made;
   if (req.custom) {
-    const inst = customInstance(req.custom.ext, req.path, req.custom.content);
+    const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     loadedRoots.set(root, req.path);
     loadRecords.set(root, completeRecord(root, false));
-    templates.push({ inst, file: req.path, layout: false, pageSet: false });
+    templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
     return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
   }
   const early = preloaded.get(req.path);
@@ -2875,7 +2875,13 @@ function customThisConfig() {
 // `getInstanceFromInputPath` makes, read as `getJavaScriptData` reads them.
 async function customExtraData(ext, inputPath) {
   const entry = customExtensions.get(String(ext).toLowerCase());
-  if (entry.getData === false || !("getData" in entry)) return;
+  if (entry.getData === false) return;
+  if (!("getData" in entry)) {
+    // An alias of `11ty.js` takes the data the aliased engine reads from the file.
+    if (!isJsAlias(entry)) return;
+    const { data } = await aliasMade(inputPath);
+    return data;
+  }
   await runCustomInit(entry);
   if (typeof entry.getData === "function") return entry.getData(inputPath);
   let keys = new Set(entry.getData === true ? ["data"] : Array.isArray(entry.getData) ? entry.getData : []);
@@ -2911,18 +2917,63 @@ async function runCustomInit(entry) {
 // The instances `renderString` made, by extension, file and string.
 const customStrings = new Map();
 
-function customInstance(ext, inputPath, content) {
+// What an aliased file's module made: once per file, by the replay check's preload when it
+// ran (in the reordered order) or by the first load or render.
+const aliasMades = new Map();
+function aliasMade(file) {
+  let p = aliasMades.get(file);
+  if (!p) aliasMades.set(file, (p = makeTemplate(file)));
+  return p;
+}
+
+function customExtensionOf(file) {
+  const name = path.basename(String(file)).toLowerCase();
+  for (const ext of customExtensions.keys()) if (name.length > ext.length + 1 && name.endsWith(`.${ext}`)) return ext;
+  return undefined;
+}
+
+// An entry whose `key` aliases the JavaScript template format: 11ty's `Custom` engine gives it
+// that engine as its default, whose render runs the file as a `11ty.js` template.
+function isJsAlias(entry) {
+  return entry.key !== entry.extension && ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
+}
+
+function customInstance(ext, inputPath, content, layout = false) {
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
+  let inner;
+  let innerTrapped = false;
   return {
+    get aliasedRender() {
+      return inner?.render;
+    },
     async render(data) {
       if (!compiled) {
         await runCustomInit(entry);
-        const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer: undefined };
-        compiled = Promise.resolve(entry.compile.call(self, content, inputPath)).then((fn) => {
+        // `defaultRenderer`: the aliased engine's render function for this file.
+        const outer = this;
+        const defaultRenderer = isJsAlias(entry)
+          ? async (d) => {
+              inner ||= (await aliasMade(inputPath)).inst;
+              // A layout's `this.page` is whichever page renders it first: refused, as a
+              // `11ty.js` layout's is.
+              if (layout) {
+                if (!innerTrapped && !inner.page) {
+                  innerTrapped = true;
+                  trapKey(inner, "page", LAYOUT_PAGE);
+                }
+              } else if (inner.page === undefined && outer.page !== undefined) inner.page = outer.page;
+              if (inner.eleventy === undefined && outer.eleventy !== undefined) inner.eleventy = outer.eleventy;
+              Object.assign(inner, filterFunctions(inner));
+              return inner.render.call(inner, d);
+            }
+          : undefined;
+        const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer };
+        const made = typeof entry.compile === "function" ? entry.compile.call(self, content, inputPath) : defaultRenderer;
+        compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
-          return fn.bind({ defaultRenderer: undefined });
+          return fn.bind({ defaultRenderer });
         });
       }
       const fn = await compiled;
@@ -3148,7 +3199,9 @@ async function renderTemplate(t, data, first) {
 }
 
 function describeRender(inst) {
-  return typeof inst.render === "function" ? describeFn(inst.render) : "the template's render";
+  // A custom extension's instance describes the aliased file's render, not its own wrapper.
+  const render = inst.aliasedRender ?? inst.render;
+  return typeof render === "function" ? describeFn(render) : "the template's render";
 }
 
 // Why a render that just ran can't be used, if it can't.
@@ -4081,8 +4134,19 @@ async function handle(req) {
         clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
         const before = clockFeed.length;
         try {
-          if (item.kind === "template" && customExtensions.has(path.extname(item.path).slice(1).toLowerCase())) {
-            // A custom template's file is not a module: its load makes it.
+          if (item.kind === "template" && customExtensionOf(item.path)) {
+            // A custom template's file is not a module: its load makes it, unless it aliases
+            // `11ty.js`: then the file is a module, run now like any template's.
+            if (isJsAlias(customExtensions.get(customExtensionOf(item.path)))) {
+              const p = makeTemplate(item.path);
+              p.catch(() => {});
+              aliasMades.set(item.path, p);
+              try {
+                await p;
+              } catch {
+                // Its load reports it.
+              }
+            }
           } else if (item.kind === "template") {
             try {
               preloaded.set(item.path, { made: await makeTemplate(item.path) });

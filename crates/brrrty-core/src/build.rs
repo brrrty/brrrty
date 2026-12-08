@@ -28,7 +28,7 @@ use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines};
 use crate::order::{OrderLayout, OrderTemplate};
-use crate::page::{file_path_stem, file_slug, resolve_date};
+use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{Located, Locator, Permalink};
@@ -294,6 +294,7 @@ struct Deferred {
     permalink_from: Option<String>,
     permalink_line: Option<usize>,
     output_ext: Option<String>,
+    custom: Option<String>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -526,7 +527,14 @@ fn load_js_templates(
         let shown = input_rel.join(rel);
         let loaded = match config.custom_extension(rel) {
             Some(c) => {
-                match load_custom_page(js, layouts.front_js(), &input.join(rel), &shown, &c.name) {
+                match load_custom_page(
+                    js,
+                    layouts.front_js(),
+                    &input.join(rel),
+                    &shown,
+                    &c.name,
+                    false,
+                ) {
                     Ok(Some((load, front))) => {
                         // The file's front matter is the template's data.
                         let own = match &load {
@@ -573,10 +581,15 @@ fn load_js_templates(
             .collect();
         files.sort();
         for full in files {
-            let is_js = full
+            let file_name = full
                 .file_name()
-                .is_some_and(|n| crate::page::without_js_extension(&n.to_string_lossy()).is_some());
-            if !is_js {
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let is_js = crate::page::without_js_extension(&file_name).is_some();
+            let custom = config
+                .custom_extension(Path::new(&file_name.to_lowercase()))
+                .map(|c| c.name.clone());
+            if !is_js && custom.is_none() {
                 // Another language's layout names the next by its front matter.
                 if let Ok(text) = fs::read_to_string(&full)
                     && let Ok((front, _)) =
@@ -587,10 +600,27 @@ fn load_js_templates(
                 continue;
             }
             let shown = crate::options::root_relative(root, &full);
-            let r = match js.load_template(&full, &shown, true) {
-                JsTemplateLoad::Loaded(t) => js_template_data(&t.data, &shown).map(|d| (t.id, d)),
-                JsTemplateLoad::Failed(p) => Err(p),
-                JsTemplateLoad::Unavailable => return None,
+            let r = match &custom {
+                Some(ext) => {
+                    match load_custom_page(js, layouts.front_js(), &full, &shown, ext, true) {
+                        Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
+                            js_template_data(&t.data, &shown).map(|own| {
+                                let mut data = front;
+                                data.extend(own);
+                                (t.id, data)
+                            })
+                        }
+                        Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
+                        Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
+                    }
+                }
+                None => match js.load_template(&full, &shown, true) {
+                    JsTemplateLoad::Loaded(t) => {
+                        js_template_data(&t.data, &shown).map(|d| (t.id, d))
+                    }
+                    JsTemplateLoad::Failed(p) => Err(p),
+                    JsTemplateLoad::Unavailable => return None,
+                },
             };
             if let Ok((_, d)) = &r {
                 names.extend(layout_name(d));
@@ -645,6 +675,7 @@ fn load_custom_page(
     full: &Path,
     shown: &Path,
     ext: &str,
+    layout: bool,
 ) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -657,7 +688,7 @@ fn load_custom_page(
     })?;
     let (front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
-    match js.load_custom_template(full, shown, ext, body) {
+    match js.load_custom_template(full, shown, ext, body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
     }
@@ -1125,6 +1156,15 @@ fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
         .map_or("html", |c| c.output.as_str())
 }
 
+/// The name of the custom extension (`addExtension`) of the template at `rel`, if it has one.
+fn custom_ext_name<'a>(shared: &'a Shared<'_>, rel: &Path) -> Option<&'a str> {
+    shared
+        .custom_extensions
+        .iter()
+        .find(|c| rel_has_extension(rel, &c.name))
+        .map(|c| c.name.as_str())
+}
+
 /// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
 /// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
@@ -1134,6 +1174,7 @@ fn add_page_keys(
     rel: &Path,
     syntax: &str,
     output_ext: &str,
+    custom: Option<&str>,
     date: Option<chrono::DateTime<chrono::Utc>>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
@@ -1142,8 +1183,11 @@ fn add_page_keys(
     };
     let string = |s: String| Value::String(s.into());
     page.insert("inputPath".into(), string(input_name.to_string()));
-    page.insert("fileSlug".into(), string(file_slug(rel)));
-    page.insert("filePathStem".into(), string(file_path_stem(rel)));
+    page.insert("fileSlug".into(), string(file_slug_of(rel, custom)));
+    page.insert(
+        "filePathStem".into(),
+        string(file_path_stem_of(rel, custom)),
+    );
     page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
     if let Some(date) = date {
@@ -1379,6 +1423,7 @@ fn load_page_inner(
             rel,
             &syntax,
             page_output_ext(shared, rel),
+            custom_ext_name(shared, rel),
             None,
         )));
         let given = data.get("date");
@@ -1488,6 +1533,7 @@ fn load_page_inner(
                 rel,
                 &syntax,
                 page_output_ext(shared, rel),
+                custom_ext_name(shared, rel),
                 Some(date_ms),
             );
             let given_page = Value::Object(Arc::new(given_page));
@@ -1556,6 +1602,7 @@ fn load_page_inner(
         rel,
         &syntax,
         page_output_ext(shared, rel),
+        custom_ext_name(shared, rel),
         Some(date),
     );
     // A JavaScript template's `rawInput` is 11ty's instance object: a
@@ -1619,6 +1666,7 @@ fn load_page_inner(
         subdir: None,
         traps: &traps,
         output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
+        custom: custom_ext_name(shared, rel),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
@@ -1770,6 +1818,7 @@ fn load_page_inner(
             permalink_from: from("permalink"),
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
+            custom: locator.custom.map(str::to_string),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -2120,6 +2169,7 @@ impl Deferred {
             subdir: None,
             traps: &self.source.traps,
             output_ext: self.output_ext.as_deref(),
+            custom: self.custom.as_deref(),
         };
         let place = Place {
             shared,
@@ -3163,6 +3213,13 @@ fn build_once(
         opts.config.layout_extensions(),
     );
     layouts.set_excerpt(opts.config.front_matter_excerpt.clone());
+    layouts.set_custom_extensions(
+        opts.config
+            .custom_extensions
+            .iter()
+            .map(|c| c.name.clone())
+            .collect(),
+    );
     let data_dir = input_rel.join(opts.config.data_dir());
     let (globals, output_shown) = globals(opts, &root, &input_rel);
     // 11ty sets the config's `addGlobalData` values, adds its `eleventy`
