@@ -26,7 +26,7 @@ const VOID_ELEMENTS: &[&str] = &[
 ];
 
 /// Attributes Brrrty can't render yet, and what to call them in the error.
-const UNSUPPORTED_ATTRS: &[&str] = &["@attributes", "webc:setup", "webc:type", "webc:scoped"];
+const UNSUPPORTED_ATTRS: &[&str] = &["webc:setup", "webc:type", "webc:scoped"];
 
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
@@ -194,7 +194,7 @@ struct Options {
     /// (and, as in `@11ty/webc`, between its later siblings once it exists).
     inherited_buckets: Option<Rc<RefCell<Vec<String>>>>,
     /// `componentProps`: the attributes of the nearest host component.
-    component_props: Rc<Props>,
+    component_props: Rc<ComponentProps>,
     /// `hostComponentData`: the same, for attributes (`:attr`) to read.
     host_data: Option<Rc<Props>>,
     /// `injectedData`: the `webc:for` item.
@@ -288,6 +288,7 @@ impl<'a> Renderer<'a> {
         }
         scope.extend(
             opts.component_props
+                .all
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
@@ -298,7 +299,7 @@ impl<'a> Renderer<'a> {
         );
         webc.insert(
             "attributes".to_string(),
-            Value::Object(std::sync::Arc::new((*opts.component_props).clone())),
+            Value::Object(std::sync::Arc::new(opts.component_props.public())),
         );
         scope.insert("webc".to_string(), Value::Object(std::sync::Arc::new(webc)));
         (Value::Object(std::sync::Arc::new(scope)), use_global)
@@ -498,6 +499,21 @@ struct FinalAttr {
 }
 
 impl FinalAttr {
+    /// The one way to write an attribute into a set, as assigning to webc's
+    /// attribute object: an existing key keeps its place and its privacy
+    /// marker (webc defines the marker once, `Object.assign` leaves it), a
+    /// new key is appended with the given privacy.
+    fn assign(attrs: &mut Vec<FinalAttr>, name: String, value: Value, private: bool) {
+        match attrs.iter_mut().find(|a| a.name == name) {
+            Some(existing) => existing.value = value,
+            None => attrs.push(FinalAttr {
+                name,
+                value,
+                private,
+            }),
+        }
+    }
+
     /// The value as the template string `${value}` makes it.
     fn text(&self) -> String {
         self.value.to_js_string()
@@ -542,12 +558,7 @@ fn merge_attributes(attrs: Vec<FinalAttr>) -> Result<Vec<FinalAttr>, WebcError> 
                 split_into(&attr.text(), delimiter, parts);
             }
             None => {
-                if let Some(existing) = out.iter_mut().find(|a| a.name == attr.name) {
-                    existing.value = attr.value;
-                    existing.private = attr.private;
-                } else {
-                    out.push(attr);
-                }
+                FinalAttr::assign(&mut out, attr.name, attr.value, attr.private);
             }
         }
     }
@@ -617,12 +628,39 @@ fn attributes_string(attrs: &[FinalAttr]) -> String {
 }
 
 /// `normalizeAttributesForData`: the attributes as the variables a component
-/// reads (`my-prop` is `myProp`).
-fn props_of(attrs: &[FinalAttr]) -> Props {
-    attrs
-        .iter()
-        .map(|a| (camel_case(&a.name), a.value.clone()))
-        .collect()
+/// reads (`my-prop` is `myProp`), each prop keeping its privacy.
+#[derive(Default)]
+struct ComponentProps {
+    all: Props,
+    /// Names (as written in `all`) of the private props. webc marks the
+    /// attribute's own name, so `@my-prop`, which is read as `myProp`, is
+    /// not marked.
+    private: HashSet<String>,
+}
+
+impl ComponentProps {
+    fn of(attrs: &[FinalAttr]) -> Self {
+        let mut props = Self::default();
+        for a in attrs {
+            let key = camel_case(&a.name);
+            if a.private && key == a.name {
+                props.private.insert(key.clone());
+            } else {
+                props.private.remove(&key);
+            }
+            props.all.insert(key, a.value.clone());
+        }
+        props
+    }
+
+    /// `getPublicAttributesAsObject`: what `webc.attributes` holds.
+    fn public(&self) -> Props {
+        self.all
+            .iter()
+            .filter(|(k, _)| !self.private.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
 }
 
 fn camel_case(name: &str) -> String {
@@ -1008,7 +1046,7 @@ impl Renderer<'_> {
             .filter(|b| !b.is_empty());
         self.add_to_inherited_buckets(bucket.as_deref(), el, tag, &mut opts);
         if component.is_some() {
-            opts.component_props = Rc::new(props_of(&attrs));
+            opts.component_props = Rc::new(ComponentProps::of(&attrs));
         }
 
         // `@html` and `@text` are the default slot of a host component, and
@@ -1337,6 +1375,36 @@ impl Renderer<'_> {
             });
         }
         let mut merged = merge_attributes(evaluated)?;
+        // `@attributes` (bare, it is `@attributes="webc.attributes"`): an
+        // object whose keys are assigned over the attributes (a key like
+        // `@x` is written as is: webc filters nothing by name here).
+        if let Some(code) = el.attr("@attributes") {
+            let code = if code.is_empty() {
+                "webc.attributes"
+            } else {
+                code
+            };
+            let extra = self.evaluate_attribute("@attributes", code, opts)?;
+            match extra {
+                Value::Object(map) => {
+                    for (name, value) in map.iter() {
+                        FinalAttr::assign(&mut merged, name.clone(), value.clone(), false);
+                    }
+                }
+                Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) => {}
+                Value::String(_)
+                | Value::Array(_)
+                | Value::Date(_)
+                | Value::Map(_)
+                | Value::Function(_)
+                | Value::Url(_) => {
+                    return Err(WebcError::Invalid(format!(
+                        "`@attributes=\"{code}\"` must be an object of attributes{}",
+                        self.location(&opts.closest_parent)
+                    )));
+                }
+            }
+        }
         if opts.is_matching_slot_source {
             merged.retain(|a| a.name != "slot");
         }
@@ -1654,7 +1722,10 @@ mod tests {
         // A prop of the component shadows the page's data.
         let mut props = Props::new();
         props.insert("n".to_string(), Value::Number(2.0));
-        opts.component_props = Rc::new(props);
+        opts.component_props = Rc::new(ComponentProps {
+            all: props,
+            ..ComponentProps::default()
+        });
         assert_eq!(read(&opts, "n"), Some(Value::Number(2.0)));
         // `$data` is the page's data.
         assert!(matches!(read(&opts, "$data"), Some(Value::Object(_))));
