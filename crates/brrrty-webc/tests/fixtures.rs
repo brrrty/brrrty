@@ -208,3 +208,38 @@ fn import_cannot_leave_the_project() {
         "{err}"
     );
 }
+
+#[test]
+fn bad_flow_control_and_props_fail_like_webc() {
+    let data = Value::from_json(&serde_json::json!({ "a": "x", "b": "y" }));
+    let page = PageScope {
+        data: &data,
+        evaluator: &Paths,
+    };
+    let render = |source: &str| {
+        Webc::new("/", Components::new())
+            .render(source, None, Some(page))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(render("<p webc:else>x</p>").contains("webc:else expected an webc:if"));
+    assert!(
+        render("<p webc:if=\"a\"></p><b></b><p webc:elseif=\"b\"></p>")
+            .contains("webc:elseif expected")
+    );
+    let both = render("<p @text=\"a\" @html=\"b\"></p>");
+    assert!(
+        both.contains("cannot have more than one of: @html=\"b\", @text=\"a\""),
+        "{both}"
+    );
+    let bad = render("<p webc:for=\"nonsense\"></p>");
+    assert!(
+        bad.contains("Invalid webc:for attribute value: nonsense"),
+        "{bad}"
+    );
+    let not_array = render("<p webc:for=\"i of a\"></p>");
+    assert!(
+        not_array.contains("webc:for") && not_array.contains("not an array"),
+        "{not_array}"
+    );
+}
