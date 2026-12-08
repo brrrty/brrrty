@@ -2,4 +2,4 @@
 const gone = "g";
 return;
 </script>
-<i @text="title"></i>
+<i @text="typeof gone"></i>

@@ -3690,7 +3690,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 // pattern's plain names, or an object pattern's `key: name` and shorthand properties. (Nothing
 // else: not a nested pattern, a default, a rest or a class.) The script keeps a name only if it is
 // defined where the script ends.
-function setupNames(tree, own) {
+function setupNames(tree) {
   const names = new Set();
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
@@ -3700,13 +3700,9 @@ function setupNames(tree, own) {
     }
     if (node.type === "FunctionDeclaration") {
       names.add(node.id.name);
-      own.add(node.id.name);
     }
     if (node.type === "VariableDeclarator") {
       const id = node.id;
-      const all = [];
-      declaredNames(id, all);
-      for (const n of all) own.add(n);
       if (id.type === "ArrayPattern") {
         for (const e of id.elements) if (e && e.type === "Identifier") names.add(e.name);
       } else if (id.type === "ObjectPattern") {
@@ -3719,6 +3715,33 @@ function setupNames(tree, own) {
   };
   visit(tree);
   return [...names];
+}
+
+// The names the script declares in its own scope, which hide the page's keys from the code that
+// reads them: a walk that stops at function and class bodies, so a local of a nested helper hides nothing.
+function setupOwn(tree) {
+  const own = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+      if (node.id) own.add(node.id.name);
+      return;
+    }
+    if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ClassExpression") return;
+    if (node.type === "VariableDeclarator") {
+      const all = [];
+      declaredNames(node.id, all);
+      for (const n of all) own.add(n);
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  // `tree` is the script inside the async wrapper: start at the wrapper's body.
+  visit(tree.body[0].expression.callee.body.body);
+  return own;
 }
 
 function setupSharedWhy(file, run) {
@@ -3939,9 +3962,11 @@ async function handle(req) {
       const acorn = acornParser();
       if (acorn === null) return { refused: "Brrrty cannot read the declarations of a `webc:setup` script (no parser in this Node)" };
       let names;
-      const own = new Set();
+      let own;
       try {
-        names = setupNames(acorn.parse(`(async function() {\n${code}\n})();`, { ecmaVersion: "latest", sourceType: "script" }), own);
+        const tree = acorn.parse(`(async function() {\n${code}\n})();`, { ecmaVersion: "latest", sourceType: "script" });
+        names = setupNames(tree);
+        own = setupOwn(tree);
       } catch (e) {
         return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
       }
@@ -3961,7 +3986,8 @@ async function handle(req) {
       });
       const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
       try {
-        run.declared = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope);
+        // A top-level `return` ends the script with no data, as in webc.
+        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope)) ?? {};
       } catch (e) {
         if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
