@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.44 - 2026-12-08
+
+- The JS config runs 11ty's `HtmlBasePlugin` natively when its options only spell out the plugin's defaults (`baseHref: "/"`, `extensions: "html"`) under the default `pathPrefix`, including options computed by a helper function. Before, Brrrty ran the plugin's own code as config and refused every page. Any other `baseHref` still runs the real plugin and refuses (#484).
+
 ## 0.2.43 - 2026-12-08
 
 - A Nunjucks or Liquid filter from the JS config that returns a `URL` now prints as its `href`, as `String(url)` does in 11ty (Nunjucks escapes it like any string). Before, Brrrty refused every page that used such a filter. Any other use of the URL (a property such as `.pathname`, another filter, a comparison, JSON, or passing it to a JavaScript function) is still refused, and the refusal names the URL, so the page is never written with an empty value instead (#481).
