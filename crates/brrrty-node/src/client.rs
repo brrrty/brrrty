@@ -3015,6 +3015,8 @@ pub fn encode(v: &Value) -> Json {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }
         Value::Function(h) => json!({"$f": h.0}),
+        // Never handed to the worker: `wire::Writer` refuses it.
+        Value::Url(_) => json!({"$u": 1}),
     }
 }
 

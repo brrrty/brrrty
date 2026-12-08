@@ -554,7 +554,8 @@ fn anonymous(v: &Value) -> Value {
         | Value::Bool(_)
         | Value::Number(_)
         | Value::String(_)
-        | Value::Date(_) => v.clone(),
+        | Value::Date(_)
+        | Value::Url(_) => v.clone(),
     }
 }
 

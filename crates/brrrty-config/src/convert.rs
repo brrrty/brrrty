@@ -110,6 +110,11 @@ pub fn to_dynamic(v: &Value) -> Dynamic {
                 .collect(),
         ),
         Value::Function(h) => Dynamic::from(JsFunction(*h)),
+        // Only printing a URL crosses exactly.
+        Value::Url(_) => {
+            brrrty_js::functions::used_url("hands to a Rhai filter");
+            Dynamic::UNIT
+        }
     }
 }
 

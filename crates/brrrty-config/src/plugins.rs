@@ -74,9 +74,12 @@ fn get(v: &Value, key: &str) -> Value {
 fn type_of(v: &Value) -> &'static str {
     match v {
         Value::Undefined => "undefined",
-        Value::Null | Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Map(_) => {
-            "object"
-        }
+        Value::Null
+        | Value::Array(_)
+        | Value::Object(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Url(_) => "object",
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",
         Value::String(_) => "string",

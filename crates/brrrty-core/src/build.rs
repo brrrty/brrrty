@@ -2376,6 +2376,17 @@ fn missing_data_problem(
             ),
         );
     }
+    // A `URL` from a JavaScript function used as more than printed text.
+    if let Some(why) = undefined
+        .iter()
+        .find_map(|n| n.strip_prefix(brrrty_js::functions::URL_PREFIX))
+    {
+        return Some(
+            Problem::error(codes::JS_DATA_VALUE, why.to_string()).with_help(
+                "A URL a filter returns can only be printed here. Return `url.href`, or the part you need (`url.pathname`), from the filter as text.",
+            ),
+        );
+    }
     if let Some(p) = collections_problem(undefined, state) {
         return Some(p);
     }
@@ -4964,6 +4975,7 @@ fn js_kind(v: &Value) -> String {
         Value::Date(_) => "a Date".to_string(),
         Value::Map(_) => "a Map".to_string(),
         Value::Function(_) => "a function".to_string(),
+        Value::Url(_) => "a URL".to_string(),
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),
     }

@@ -73,6 +73,10 @@ fn empty_equals(other: &Val) -> bool {
         Value::Map(_) => true,
         // `Object.keys(date)` is empty, and so is a function's.
         Value::Date(_) | Value::Function(_) => true,
+        Value::Url(_) => {
+            brrrty_js::functions::used_url("compares");
+            false
+        }
         _ => false,
     }
 }
@@ -311,6 +315,10 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
         // A function's own `name` and `length`: JavaScript's to say.
         Value::Function(_) => {
             brrrty_js::functions::used_as_value("reads a property of");
+            None
+        }
+        Value::Url(_) => {
+            brrrty_js::functions::used_url("reads a property of");
             None
         }
         _ => None,

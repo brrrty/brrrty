@@ -345,6 +345,13 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 impl Writer<'_> {
     /// Write `v`; what it holds, as [`GUARDED`] and [`DYNAMIC`].
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
+        if let Value::Url(_) = v {
+            // Only its `href` is known here: a function handed it would read a different object.
+            return Err(format!(
+                "{}a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
+                brrrty_js::REFUSAL_PREFIX
+            ));
+        }
         if let Value::Map(entries) = v {
             // A Map is rebuilt by the worker from its entries, each
             // written as any other value is.
@@ -617,7 +624,8 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Function(h) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
-        Value::Array(_) | Value::Object(_) | Value::Map(_) => out.push_str("null"),
+        // Refused before it gets here (see `Writer::value`).
+        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) => out.push_str("null"),
     }
 }
 

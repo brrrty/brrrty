@@ -26,6 +26,10 @@ pub enum Value {
     /// Templates can call it; any other use of it is a trap (see
     /// [`crate::functions`]).
     Function(FnHandle),
+    /// A `URL` a JavaScript function returned, as its `href`. Printing it writes the `href`, as
+    /// `String(url)` does; any other use (a property, a filter, a comparison) is a trap, because
+    /// the object's other parts don't cross.
+    Url(Arc<str>),
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
@@ -61,7 +65,8 @@ impl Value {
                 | Value::Object(_)
                 | Value::Map(_)
                 | Value::Date(_)
-                | Value::Function(_),
+                | Value::Function(_)
+                | Value::Url(_),
                 _,
             ) => false,
         }
@@ -101,7 +106,8 @@ impl Value {
             | Value::Object(_)
             | Value::Date(_)
             | Value::Map(_)
-            | Value::Function(_) => true,
+            | Value::Function(_)
+            | Value::Url(_) => true,
         }
     }
 
@@ -138,6 +144,8 @@ impl Value {
                 crate::functions::used_as_value("prints");
                 String::new()
             }
+            // `String(url)` is its `href`: the one use of a URL that crosses exactly.
+            Value::Url(href) => href.to_string(),
         }
     }
 
@@ -157,6 +165,10 @@ impl Value {
             Value::Date(d) => d.timestamp_millis() as f64,
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
+                f64::NAN
+            }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a number from");
                 f64::NAN
             }
         }
@@ -206,6 +218,10 @@ impl Value {
                 crate::functions::used_as_value("reads a property of");
                 Value::Undefined
             }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a property of");
+                Value::Undefined
+            }
             _ => Value::Undefined,
         }
     }
@@ -217,9 +233,17 @@ impl Value {
             crate::functions::used_as_value("uses as a key");
             return Value::Undefined;
         }
+        if matches!(i, Value::Url(_)) {
+            crate::functions::used_url("uses as a key");
+            return Value::Undefined;
+        }
         match self {
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a property of");
+                Value::Undefined
+            }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a property of");
                 Value::Undefined
             }
             Value::Array(a) => match i {
