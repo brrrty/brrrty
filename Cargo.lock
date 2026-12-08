@@ -340,6 +340,7 @@ name = "brrrty-node"
 version = "0.2.49"
 dependencies = [
  "brrrty-js",
+ "brrrty-webc",
  "chrono",
  "indexmap",
  "libc",

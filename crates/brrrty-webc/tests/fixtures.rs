@@ -127,7 +127,8 @@ fn fixtures_match_webc() {
     let mut names: Vec<_> = fs::read_dir(fixtures())
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
+        // A `needs-js` fixture runs in the worker: brrrty-node's `webc_setup` test.
+        .filter(|p| p.is_dir() && !p.join("needs-js").exists())
         .collect();
     names.sort();
     assert!(names.len() >= 14, "fixtures went missing");

@@ -25,3 +25,6 @@ libc = "0.2.191"
 [[bench]]
 name = "hundred"
 harness = false
+
+[dev-dependencies]
+brrrty-webc = { path = "../brrrty-webc", version = "0.2.49" }
