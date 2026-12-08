@@ -2107,12 +2107,27 @@ impl JsRuntime for Worker {
         unit(self.request(Request::new("scopeClose", text), "a page's data"))
     }
 
+    fn eval_setup(&mut self, id: u64, key: &str, file: &str, code: &str) -> JsResult<Decoded> {
+        let mut text = String::with_capacity(256);
+        let _ = write!(text, "{{\"op\":\"evalSetup\",\"sid\":{id},\"key\":");
+        crate::wire::string(&mut text, key);
+        text.push_str(",\"file\":");
+        crate::wire::string(&mut text, file);
+        text.push_str(",\"code\":");
+        crate::wire::string(&mut text, code);
+        text.push('}');
+        self.earlier = None;
+        self.request(Request::new("evalSetup", text), "a webc:setup script")
+    }
+
     fn eval_expression(
         &mut self,
         id: u64,
         page_data: bool,
         code: &str,
         local: &Value,
+        under: &Value,
+        setup: Option<&str>,
     ) -> JsResult<Decoded> {
         let mut added = Added::default();
         let mut text = String::with_capacity(256);
@@ -2124,6 +2139,14 @@ impl JsRuntime for Worker {
         text.push_str(",\"scope\":");
         if let Err(why) = self.table.argument(local, false, &mut text, &mut added) {
             return JsResult::Refused(Refusal::new(why));
+        }
+        text.push_str(",\"under\":");
+        if let Err(why) = self.table.argument(under, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        if let Some(key) = setup {
+            text.push_str(",\"setup\":");
+            crate::wire::string(&mut text, key);
         }
         text.push('}');
         self.earlier = None;

@@ -4362,6 +4362,33 @@ fn webc_setup_declarations_are_the_components_data() {
     );
 }
 
+/// A `webc:setup` script that throws stops the build, naming the component.
+#[test]
+fn a_throwing_webc_setup_is_refused_naming_the_component() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        (
+            "_components/my-card.webc",
+            "<script webc:setup>const x = nope.deep;</script><i @text=\"x\"></i>",
+        ),
+        ("index.webc", "<my-card></my-card>"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(
+        out.contains("webc:setup") && out.contains("my-card.webc"),
+        "{out}"
+    );
+}
+
 /// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
 /// see the page's data.
 #[test]

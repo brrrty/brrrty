@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
-use brrrty_webc::{Components, Evaluator, PageScope, Rendered, Session, Webc, WebcError};
+use brrrty_webc::{
+    Components, Evaluator, ExprScope, PageScope, Rendered, Session, Webc, WebcError,
+};
 
 /// Evaluates the only expressions the fixtures use: `a.b.c` paths and `!path`.
 struct Paths;
@@ -21,17 +23,25 @@ impl Evaluator for Paths {
 struct PathsSession(Value);
 
 impl Session for PathsSession {
-    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+    fn eval(&self, code: &str, scope: &ExprScope<'_>) -> Result<Value, String> {
+        let (page_data, local) = (scope.page_data, scope.local);
         let mut vars = match (page_data, &self.0) {
             (true, Value::Object(o)) => (**o).clone(),
             // value-wildcard-ok: only an object has keys to read
             _ => Default::default(),
         };
+        if let Value::Object(u) = scope.under {
+            vars.extend(u.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         if let Value::Object(l) = local {
             vars.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         vars.insert("$data".to_string(), self.0.clone());
         paths(code, &Value::Object(std::sync::Arc::new(vars)))
+    }
+
+    fn setup(&self, _key: &str, _file: &str, _code: &str) -> Result<(), String> {
+        Err("the fixture evaluator runs no setup scripts".to_string())
     }
 }
 
@@ -156,7 +166,6 @@ fn unsupported_constructs_name_themselves() {
         ),
         ("<p webc:if=\"x\"></p>", "`webc:if`"),
         ("<p webc:for=\"x of y\"></p>", "`webc:for`"),
-        ("<script webc:setup>let a = 1</script>", "`webc:setup`"),
         ("<template webc:type=\"md\">x</template>", "`webc:type`"),
         ("<style webc:scoped>p{}</style>", "`webc:scoped`"),
     ];

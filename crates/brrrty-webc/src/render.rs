@@ -26,7 +26,7 @@ const VOID_ELEMENTS: &[&str] = &[
 ];
 
 /// Attributes Brrrty can't render yet, and what to call them in the error.
-const UNSUPPORTED_ATTRS: &[&str] = &["webc:setup", "webc:type", "webc:scoped"];
+const UNSUPPORTED_ATTRS: &[&str] = &["webc:type", "webc:scoped"];
 
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
@@ -172,6 +172,16 @@ struct Component {
     root_mode: Option<String>,
     root_attrs: Vec<Attr>,
     slot_targets: HashSet<String>,
+    /// The text of the first top-level `webc:setup` element.
+    setup: Option<String>,
+}
+
+/// What an expression reads besides the page's data (see
+/// [`crate::ExprScope`]): the `bool` is whether the page's data is visible.
+struct Scope {
+    local: Value,
+    under: Value,
+    page_data: bool,
 }
 
 #[derive(Default)]
@@ -240,6 +250,8 @@ struct Renderer<'a> {
     edges: RefCell<Vec<(String, String)>>,
     assets: RefCell<Collected>,
     page: Option<PageScope<'a>>,
+    /// The components whose `webc:setup` ran for this page.
+    setups: RefCell<HashSet<String>>,
     /// The page's evaluator session, opened by its first expression.
     session: std::cell::OnceCell<Result<Box<dyn crate::Session + 'a>, String>>,
 }
@@ -254,6 +266,7 @@ impl<'a> Renderer<'a> {
             assets: RefCell::new(Collected::default()),
             page,
             session: std::cell::OnceCell::new(),
+            setups: RefCell::new(HashSet::new()),
         }
     }
 
@@ -275,14 +288,15 @@ impl<'a> Renderer<'a> {
     /// page itself, not in the components it uses); `$data` is the page's
     /// data wherever you are. The page's data is not copied here: the
     /// session already has it.
-    fn local_scope(&self, opts: &Options, with_host: bool) -> (Value, bool) {
+    fn local_scope(&self, opts: &Options, with_host: bool) -> Scope {
         let use_global = self
             .authored_in_component(opts)
             .is_none_or(|c| c.key == self.page_key);
-        let mut scope = Props::new();
+        let mut under = Props::new();
         if let Some(injected) = &opts.injected {
-            scope.extend(injected.iter().map(|(k, v)| (k.clone(), v.clone())));
+            under.extend(injected.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        let mut scope = Props::new();
         if with_host && let Some(host) = &opts.host_data {
             scope.extend(host.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -302,7 +316,11 @@ impl<'a> Renderer<'a> {
             Value::Object(std::sync::Arc::new(opts.component_props.public())),
         );
         scope.insert("webc".to_string(), Value::Object(std::sync::Arc::new(webc)));
-        (Value::Object(std::sync::Arc::new(scope)), use_global)
+        Scope {
+            local: Value::Object(std::sync::Arc::new(scope)),
+            under: Value::Object(std::sync::Arc::new(under)),
+            page_data: use_global,
+        }
     }
 
     /// Evaluate the expression `code` of `what` (`` `@text` ``, ``the dynamic
@@ -313,7 +331,7 @@ impl<'a> Renderer<'a> {
         what: &str,
         code: &str,
         opts: &Options,
-        scope: &(Value, bool),
+        scope: &Scope,
     ) -> Result<Value, WebcError> {
         let Some(page) = self.page else {
             return Err(self.unsupported(what, &opts.closest_parent));
@@ -330,7 +348,28 @@ impl<'a> Renderer<'a> {
                     at()
                 ))
             })?;
-        session.eval(code, scope.1, &scope.0).map_err(|why| {
+        // The component's `webc:setup` runs before its first expression on a page.
+        let setup = match self.authored_in_component(opts) {
+            Some(c) => match &c.setup {
+                Some(script) => {
+                    if self.setups.borrow_mut().insert(c.key.clone()) {
+                        session
+                            .setup(&c.key, &c.key, script)
+                            .map_err(WebcError::Invalid)?;
+                    }
+                    Some(c.key.clone())
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let expr = crate::ExprScope {
+            page_data: scope.page_data,
+            local: &scope.local,
+            under: &scope.under,
+            setup: setup.as_deref(),
+        };
+        session.eval(code, &expr).map_err(|why| {
             WebcError::Invalid(format!(
                 "could not evaluate {what}=\"{code}\"{}: {why}",
                 at()
@@ -731,6 +770,21 @@ impl Renderer<'_> {
             .filter(|e| e.has_attr("webc:root"))
             .flat_map(|e| e.attrs.iter().filter(|(n, _)| n != "webc:root").cloned())
             .collect();
+        let setup = top
+            .iter()
+            .find_map(|n| match &**n {
+                Node::Element(e) if e.has_attr("webc:setup") => Some(e),
+                _ => None,
+            })
+            .map(|e| {
+                e.children
+                    .iter()
+                    .filter_map(|c| match &**c {
+                        Node::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            });
         let mut slots = Vec::new();
         find_all_elements(&nodes, "slot", &mut slots);
         let slot_targets = slots
@@ -748,18 +802,17 @@ impl Renderer<'_> {
             root_mode,
             root_attrs,
             slot_targets,
+            setup,
         })
     }
 
     /// What `ComponentManager.parse` evaluates before any rendering.
     fn check_top_level(&self, component: &Component) -> Result<(), WebcError> {
         for node in top_level_nodes(&component.nodes) {
-            if let Node::Element(el) = &*node {
-                for attr in ["webc:setup", "webc:scoped"] {
-                    if el.has_attr(attr) {
-                        return Err(self.unsupported(&format!("`{attr}`"), &component.key));
-                    }
-                }
+            if let Node::Element(el) = &*node
+                && el.has_attr("webc:scoped")
+            {
+                return Err(self.unsupported("`webc:scoped`", &component.key));
             }
         }
         Ok(())
@@ -992,7 +1045,7 @@ impl Renderer<'_> {
         looping: bool,
         out: &mut String,
     ) -> Result<Meta, WebcError> {
-        if el.has_attr("webc:ignore") {
+        if el.has_attr("webc:ignore") || el.has_attr("webc:setup") {
             return Ok(Meta::default());
         }
         if el.has_attr("webc:for") && !looping {
@@ -1693,7 +1746,12 @@ mod tests {
     }
 
     impl Session for LookupSession {
-        fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+        fn setup(&self, _key: &str, _file: &str, _code: &str) -> Result<(), String> {
+            Err("no setup".to_string())
+        }
+
+        fn eval(&self, code: &str, scope: &crate::ExprScope<'_>) -> Result<Value, String> {
+            let (page_data, local) = (scope.page_data, scope.local);
             if code == "$data" {
                 return Ok(self.0.clone());
             }
@@ -1751,7 +1809,16 @@ mod tests {
         // With no page data and no evaluator, an expression is refused.
         let bare = Renderer::new(&webc, "page".to_string(), None);
         assert!(matches!(
-            bare.evaluate("`@text`", "title", &opts, &(Value::Undefined, true)),
+            bare.evaluate(
+                "`@text`",
+                "title",
+                &opts,
+                &Scope {
+                    local: Value::Undefined,
+                    under: Value::Undefined,
+                    page_data: true
+                }
+            ),
             Err(WebcError::Unsupported { .. })
         ));
     }

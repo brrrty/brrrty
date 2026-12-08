@@ -2637,6 +2637,7 @@ try {
 const requestPromiseCache = new Map();
 // The JSON text last sent for each load, by call mode and path.
 const scopeData = new Map(); // page id -> the data of a page being rendered (WebC expressions)
+const scopeSetup = new Map(); // page id -> component key -> what its `webc:setup` declared
 const lastSent = new Map();
 let argument;
 
@@ -3875,6 +3876,54 @@ async function handle(req) {
     }
     case "scopeClose": {
       scopeData.delete(req.sid);
+      scopeSetup.delete(req.sid);
+      return { okText: "null" };
+    }
+    case "evalSetup": {
+      // A component's `<script webc:setup>`: what it declares at the top level (var, let,
+      // const, function, class) is kept for the page, for the component's expressions. It sees
+      // the page's data, as @11ty/webc's setup does (it runs in top-level component mode).
+      cantVouch("a webc:setup script ran as JavaScript");
+      if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
+      const page = scopeData.get(req.sid);
+      const code = String(req.code);
+      const acorn = acornParser();
+      if (acorn === null) return { refused: "Brrrty cannot read the declarations of a `webc:setup` script (no parser in this Node)" };
+      const names = [];
+      try {
+        const tree = acorn.parse(code, { ecmaVersion: "latest", allowAwaitOutsideFunction: true, sourceType: "script" });
+        for (const node of tree.body) {
+          if (node.type === "VariableDeclaration") {
+            for (const d of node.declarations) declaredNames(d.id, names);
+          } else if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+            names.push(node.id.name);
+          }
+        }
+      } catch (e) {
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
+      }
+      const unique = [...new Set(names)];
+      const has = (k) => page !== null && typeof page === "object" && Object.hasOwn(page, k);
+      const scope = new Proxy({}, {
+        has: (t, k) => typeof k === "string" && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
+        get: (t, k) => {
+          if (k === Symbol.unscopables) return undefined;
+          if (k === "$data") return page;
+          if (k === "webc") return { helpers: {}, attributes: undefined };
+          return has(k) ? page[k] : undefined;
+        },
+      });
+      let declared;
+      try {
+        declared = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;return {${unique.map((n) => `${JSON.stringify(n)}: ${n}`).join(",")}};\n}`)(scope);
+      } catch (e) {
+        if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
+        const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${msg}` };
+      }
+      if (!scopeSetup.has(req.sid)) scopeSetup.set(req.sid, new Map());
+      scopeSetup.get(req.sid).set(String(req.key), declared);
+      encodedLive = false;
       return { okText: "null" };
     }
     case "evalExpr": {
@@ -3885,14 +3934,20 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
+      // The component's `webc:setup` data sits between its props (in `local`) and what was
+      // injected (the `webc:for` item, in `under`).
+      const setup = req.setup === undefined || req.setup === null ? {} : (scopeSetup.get(req.sid)?.get(String(req.setup)) ?? {});
+      const under = req.under === undefined || req.under === null ? {} : fromWire(req.under);
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k === "$data" || fromPage(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
+          if (k in setup) return setup[k];
+          if (k in under) return under[k];
           if (k === "$data") return page;
           return fromPage(k) ? page[k] : undefined;
         },

@@ -991,6 +991,24 @@ impl JsCalls {
         }
     }
 
+    /// Run a component's `webc:setup` script for page `id` (see [`JsCalls::open_page`]); what
+    /// it declares is read by that component's expressions (`setup` of
+    /// [`JsCalls::eval_expression`]). `Err` is why it can't.
+    pub fn eval_setup(&self, id: u64, key: &str, file: &str, code: &str) -> Result<(), String> {
+        match self.with(|rt| rt.eval_setup(id, key, file, code)) {
+            JsResult::Ok(d) => match returned_problem(&d) {
+                Some(why) => Err(why),
+                None => Ok(()),
+            },
+            JsResult::Thrown(e) => Err(format!("it threw: {}", e.message)),
+            JsResult::Refused(r) => {
+                self.note_refusal(&r);
+                Err(r.why)
+            }
+            JsResult::Failed(f) => Err(worker_failed_with(&f).message),
+        }
+    }
+
     /// Evaluate the JavaScript expression `code` for page `id` (see
     /// [`JsCalls::open_page`]) with `local`'s keys as its variables, over the
     /// page's data (a WebC component's `@text`, `:attr`, `webc:if`...). `Err`
@@ -1002,8 +1020,10 @@ impl JsCalls {
         page_data: bool,
         code: &str,
         local: &Value,
+        under: &Value,
+        setup: Option<&str>,
     ) -> Result<Value, String> {
-        match self.with(|rt| rt.eval_expression(id, page_data, code, local)) {
+        match self.with(|rt| rt.eval_expression(id, page_data, code, local, under, setup)) {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
                 None => Ok(d.value),
