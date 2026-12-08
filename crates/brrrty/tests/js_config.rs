@@ -5101,3 +5101,55 @@ fn a_url_handed_to_another_filter_is_still_refused() {
     assert!(text(&o).contains("URL"), "{}", text(&o));
     assert!(!t.path().join("_site/a/index.html").exists());
 }
+
+/// A `URL` a filter returns is only safe to print: every other use of it (a property, a second
+/// filter, `set`/`assign` then a property) is 11ty's object, so Brrrty refuses the page naming
+/// `URL` and never writes the empty `[]` (brrrty#481, bounce 1).
+#[test]
+fn a_url_a_filter_returns_is_refused_unless_printed() {
+    if !has_node() {
+        return;
+    }
+    let cases = [
+        ("a.liquid", "[{{ \"/x/\" | abs | path }}]"),
+        (
+            "b.liquid",
+            "{% assign u = \"/x/\" | abs %}[{{ u.pathname }}]",
+        ),
+        ("c.njk", "{% set u = \"/x/\" | abs %}[{{ u.pathname }}]"),
+        ("d.njk", "[{{ (\"/x/\" | abs).pathname }}]"),
+        ("e.njk", "[{{ \"/x/\" | abs | path }}]"),
+        ("f.liquid", "[{{ \"/x/\" | abs | size }}]"),
+        ("g.njk", "[{{ \"/x/\" | abs | length }}]"),
+        ("h.liquid", "[{{ \"/x/\" | abs | split: \"/\" | size }}]"),
+        ("i.njk", "{% set u = \"/x/\" | abs %}[{{ u | path }}]"),
+        ("j.liquid", "{% assign u = \"/x/\" | abs %}[{{ u | path }}]"),
+        (
+            "k.njk",
+            "{% set u = \"/x/\" | abs %}{% if u == \"https://example.com/x/\" %}[same]{% endif %}",
+        ),
+    ];
+    for (name, source) in cases {
+        let (t, o) = build_with(
+            &[
+                (
+                    "eleventy.config.js",
+                    "module.exports = (c) => {\n  c.addFilter(\"abs\", (p) => new URL(p, \"https://example.com\"));\n  c.addFilter(\"path\", (u) => u.pathname);\n  return { dir: { input: \"src\" } };\n};\n",
+                ),
+                (&format!("src/{name}"), source),
+            ],
+            &[],
+        );
+        let stem = name.split('.').next().unwrap();
+        let out = t.path().join(format!("_site/{stem}/index.html"));
+        // 11ty writes `[/x/]` (or, for a comparison of the object, no match); Brrrty never
+        // writes `[]` and never writes a page it can't stand behind.
+        assert!(
+            !o.status.success() && !out.exists() && text(&o).contains("URL"),
+            "{name}: status {:?}, wrote {:?}\n{}",
+            o.status,
+            fs::read_to_string(&out).ok(),
+            text(&o)
+        );
+    }
+}
