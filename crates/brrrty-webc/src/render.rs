@@ -1217,6 +1217,12 @@ impl Renderer<'_> {
                     .enumerate()
                     .map(|(i, v)| (i.to_string(), v.clone()))
                     .collect(),
+                // `for (k in "ab")` walks the string's indexes.
+                Value::String(text) => text
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| (i.to_string(), Value::String(c.to_string().into())))
+                    .collect(),
                 _ => Vec::new(),
             };
             for (i, (key, value)) in entries.into_iter().enumerate() {
