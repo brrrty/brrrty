@@ -102,6 +102,13 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
 
+// True when every key of HtmlBasePlugin's options holds the value the plugin defaults to under
+// the default `pathPrefix`; `runPlugins` checks that `pathPrefix` is `/`.
+function htmlBaseDefaults(options) {
+  if (typeof options !== "object" || Array.isArray(options)) return false;
+  return Object.entries(options).every(([k, v]) => (k === "baseHref" && v === "/") || (k === "extensions" && v === "html"));
+}
+
 function holdsFunction(v, seen = new Set()) {
   if (typeof v === "function") return true;
   if (!v || typeof v !== "object" || seen.has(v)) return false;
@@ -423,7 +430,10 @@ function configRecorder() {
       queue.push({ fn, options, native });
       return;
     }
-    if (native && !(options && Object.keys(options).length > 0)) {
+    // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
+    // change nothing, so they are the same as none.
+    const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
+    if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
       queue.push({ fn, options, native });
       return;
