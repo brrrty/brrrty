@@ -11,8 +11,12 @@ use crate::assets::Collected;
 use crate::dom::{self, Attr, Element, Node};
 use crate::graph::DepGraph;
 use brrrty_js::Value;
+use indexmap::IndexMap;
 
 use crate::{Components, PageScope, WebcError};
+
+/// The variables an expression reads: a JavaScript object's own keys.
+type Props = IndexMap<String, Value>;
 
 const FAKE_FS_PATH: &str = "_webc_raw_input_string";
 
@@ -21,20 +25,8 @@ const VOID_ELEMENTS: &[&str] = &[
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 
-/// Attributes that need JavaScript, and what to call them in the error.
-const UNSUPPORTED_ATTRS: &[&str] = &[
-    "@text",
-    "@html",
-    "@raw",
-    "@attributes",
-    "webc:if",
-    "webc:elseif",
-    "webc:else",
-    "webc:for",
-    "webc:setup",
-    "webc:type",
-    "webc:scoped",
-];
+/// Attributes Brrrty can't render yet, and what to call them in the error.
+const UNSUPPORTED_ATTRS: &[&str] = &["@attributes", "webc:setup", "webc:type", "webc:scoped"];
 
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
@@ -113,6 +105,7 @@ impl Webc {
         renderer.check_top_level(&page)?;
         let opts = Options {
             closest_parent: key.clone(),
+            authored_in: key.clone(),
             ..Options::default()
         };
         let mut out = String::new();
@@ -200,6 +193,42 @@ struct Options {
     /// `inheritedBuckets`: shared between an element and everything below it
     /// (and, as in `@11ty/webc`, between its later siblings once it exists).
     inherited_buckets: Option<Rc<RefCell<Vec<String>>>>,
+    /// `componentProps`: the attributes of the nearest host component.
+    component_props: Rc<Props>,
+    /// `hostComponentData`: the same, for attributes (`:attr`) to read.
+    host_data: Option<Rc<Props>>,
+    /// `injectedData`: the `webc:for` item.
+    injected: Option<Rc<Props>>,
+    /// `authoredInComponent` and `authoredInParentComponent`: where slotted
+    /// content was written, which decides if it reads the page's data.
+    authored_in: String,
+    authored_in_parent: Option<String>,
+    /// `renderingModeOverride = "component"`: set by `@html`.
+    component_mode: bool,
+}
+
+/// `previousSiblingFlowControl` and a node's own `currentNodeMetadata`:
+/// the last `webc:if`/`webc:elseif`/`webc:else` among the siblings.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Flow {
+    #[default]
+    None,
+    If,
+    ElseIf,
+    Else,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Siblings {
+    flow: Flow,
+    success: bool,
+}
+
+/// What a node tells the next sibling.
+#[derive(Clone, Copy, Default)]
+struct Meta {
+    flow: Flow,
+    result: bool,
 }
 
 struct Renderer<'a> {
@@ -211,6 +240,8 @@ struct Renderer<'a> {
     edges: RefCell<Vec<(String, String)>>,
     assets: RefCell<Collected>,
     page: Option<PageScope<'a>>,
+    /// The page's evaluator session, opened by its first expression.
+    session: std::cell::OnceCell<Result<Box<dyn crate::Session + 'a>, String>>,
 }
 
 impl<'a> Renderer<'a> {
@@ -222,28 +253,100 @@ impl<'a> Renderer<'a> {
             edges: RefCell::new(Vec::new()),
             assets: RefCell::new(Collected::default()),
             page,
+            session: std::cell::OnceCell::new(),
         }
     }
 
-    /// Evaluate `code` where the page's data is in scope and `local` (a
-    /// component's own variables, such as a `webc:for` item) shadows it.
-    // Nothing calls it until the directives that need it are built.
-    #[allow(dead_code)]
-    fn evaluate(&self, code: &str, local: &BTreeMap<String, Value>) -> Result<Value, String> {
-        let Some(page) = self.page else {
-            return Err(format!(
-                "cannot evaluate `{code}`: this render has no page data or evaluator"
-            ));
+    /// `AstSerializer.getAuthoredInComponent`: the component whose markup
+    /// the node was written in. Slotted content was written in the host's.
+    fn authored_in_component(&self, opts: &Options) -> Option<Rc<Component>> {
+        let key = if opts.is_slottable_content && !opts.authored_in.is_empty() {
+            &opts.authored_in
+        } else {
+            &opts.closest_parent
         };
-        let mut scope = match page.data {
-            Value::Object(o) => (**o).clone(),
-            _ => Default::default(),
-        };
-        for (k, v) in local {
-            scope.insert(k.clone(), v.clone());
+        self.cache.borrow().get(key).cloned()
+    }
+
+    /// `DataCascade.getData`: what an expression reads on top of the page's
+    /// data. From the lowest priority up: the `webc:for` item, the host's
+    /// attributes (`with_host`, for attributes only) and the component's
+    /// props. The `bool` is whether the page's data is visible too (in the
+    /// page itself, not in the components it uses); `$data` is the page's
+    /// data wherever you are. The page's data is not copied here: the
+    /// session already has it.
+    fn local_scope(&self, opts: &Options, with_host: bool) -> (Value, bool) {
+        let use_global = self
+            .authored_in_component(opts)
+            .is_none_or(|c| c.key == self.page_key);
+        let mut scope = Props::new();
+        if let Some(injected) = &opts.injected {
+            scope.extend(injected.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        page.evaluator
-            .eval(code, &Value::Object(std::sync::Arc::new(scope)))
+        if with_host && let Some(host) = &opts.host_data {
+            scope.extend(host.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        scope.extend(
+            opts.component_props
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        let mut webc = Props::new();
+        webc.insert(
+            "helpers".to_string(),
+            Value::Object(std::sync::Arc::new(Props::new())),
+        );
+        webc.insert(
+            "attributes".to_string(),
+            Value::Object(std::sync::Arc::new((*opts.component_props).clone())),
+        );
+        scope.insert("webc".to_string(), Value::Object(std::sync::Arc::new(webc)));
+        (Value::Object(std::sync::Arc::new(scope)), use_global)
+    }
+
+    /// Evaluate the expression `code` of `what` (`` `@text` ``, ``the dynamic
+    /// attribute `:class` ``) in `scope`. With no evaluator the construct is
+    /// refused; an expression that throws is an error naming it and the file.
+    fn evaluate(
+        &self,
+        what: &str,
+        code: &str,
+        opts: &Options,
+        scope: &(Value, bool),
+    ) -> Result<Value, WebcError> {
+        let Some(page) = self.page else {
+            return Err(self.unsupported(what, &opts.closest_parent));
+        };
+        let at = || self.location(&opts.closest_parent);
+        // The page's data goes over once, on the first expression.
+        let session = self
+            .session
+            .get_or_init(|| page.evaluator.session(page.data))
+            .as_ref()
+            .map_err(|why| {
+                WebcError::Invalid(format!(
+                    "could not evaluate {what}=\"{code}\"{}: {why}",
+                    at()
+                ))
+            })?;
+        session.eval(code, scope.1, &scope.0).map_err(|why| {
+            WebcError::Invalid(format!(
+                "could not evaluate {what}=\"{code}\"{}: {why}",
+                at()
+            ))
+        })
+    }
+
+    /// `evaluateAttribute`: for `@text`, `@html`, `@raw`, `webc:if`,
+    /// `webc:elseif` and `webc:for`.
+    fn evaluate_attribute(
+        &self,
+        name: &str,
+        code: &str,
+        opts: &Options,
+    ) -> Result<Value, WebcError> {
+        let scope = self.local_scope(opts, false);
+        self.evaluate(&format!("`{name}`"), code, opts, &scope)
     }
 }
 
@@ -354,7 +457,7 @@ fn top_level_nodes(nodes: &[Rc<Node>]) -> Vec<Rc<Node>> {
 fn has_text_content(el: &Element) -> bool {
     el.children
         .iter()
-        .any(|c| matches!(&**c, Node::Text(t) if !t.trim().is_empty()))
+        .any(|c| matches!(&**c, Node::Text(t) if !js_trim(t).is_empty()))
 }
 
 // ---- entities -------------------------------------------------------------
@@ -390,35 +493,60 @@ fn escape_attribute(s: &str) -> String {
 
 struct FinalAttr {
     name: String,
-    value: String,
+    value: Value,
     private: bool,
 }
 
-/// `peekAttribute` + `mergeAttributes` for attributes that need no
-/// evaluation: `@x` is a private prop, `webc:*` is private, `class` and
-/// `style` merge (and move to the end).
-fn merge_attributes(attrs: &[Attr]) -> Vec<FinalAttr> {
+impl FinalAttr {
+    /// The value as the template string `${value}` makes it.
+    fn text(&self) -> String {
+        self.value.to_js_string()
+    }
+}
+
+/// `AttributeSerializer.peekAttribute`: the attribute's name, whether it is
+/// private to the component (`@prop`, `webc:*`) and whether its value is an
+/// expression (`:attr`, `:@prop`).
+fn peek_attribute(raw: &str) -> (&str, bool, bool) {
+    if let Some(rest) = raw.strip_prefix(":@") {
+        (rest, true, true)
+    } else if let Some(rest) = raw.strip_prefix('@') {
+        (rest, true, false)
+    } else if let Some(rest) = raw.strip_prefix(':') {
+        (rest, false, true)
+    } else {
+        (raw, raw.starts_with("webc:"), false)
+    }
+}
+
+/// `mergeAttributes`: `class` and `style` merge (and move to the end).
+fn merge_attributes(attrs: Vec<FinalAttr>) -> Result<Vec<FinalAttr>, WebcError> {
     let mut style: Vec<String> = Vec::new();
     let mut class: Vec<String> = Vec::new();
     let mut out: Vec<FinalAttr> = Vec::new();
-    for (raw, value) in attrs {
-        let (name, private) = match raw.strip_prefix('@') {
-            Some(rest) => (rest, true),
-            None => (raw.as_str(), raw.starts_with("webc:")),
+    for attr in attrs {
+        let target = match attr.name.as_str() {
+            "style" => Some((&mut style, ';')),
+            "class" => Some((&mut class, ' ')),
+            _ => None,
         };
-        match name {
-            "style" => split_into(value, ';', &mut style),
-            "class" => split_into(value, ' ', &mut class),
-            _ => {
-                if let Some(existing) = out.iter_mut().find(|a| a.name == name) {
-                    existing.value = value.clone();
-                    existing.private = private;
+        match target {
+            Some((parts, delimiter)) => {
+                if matches!(attr.value, Value::Undefined | Value::Null) {
+                    return Err(WebcError::Invalid(format!(
+                        "could not merge the `{}` attribute: its value is {}",
+                        attr.name,
+                        attr.text()
+                    )));
+                }
+                split_into(&attr.text(), delimiter, parts);
+            }
+            None => {
+                if let Some(existing) = out.iter_mut().find(|a| a.name == attr.name) {
+                    existing.value = attr.value;
+                    existing.private = attr.private;
                 } else {
-                    out.push(FinalAttr {
-                        name: name.to_string(),
-                        value: value.clone(),
-                        private,
-                    });
+                    out.push(attr);
                 }
             }
         }
@@ -430,35 +558,87 @@ fn merge_attributes(attrs: &[Attr]) -> Vec<FinalAttr> {
         if !value.is_empty() {
             out.push(FinalAttr {
                 name: name.to_string(),
-                value,
+                value: Value::String(value.into()),
                 private: false,
             });
         }
     }
-    out
+    Ok(out)
+}
+
+/// What `String.prototype.trim` removes.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
 }
 
 fn split_into(value: &str, delimiter: char, out: &mut Vec<String>) {
     for part in value.split(delimiter) {
-        let part = part.trim();
+        let part = js_trim(part);
         if !part.is_empty() {
             out.push(part.to_string());
         }
     }
 }
 
+/// `AttributeSerializer.getString`: private attributes stay out, so do
+/// values that are falsy (other than the empty string), and an empty value
+/// is a bare attribute.
 fn attributes_string(attrs: &[FinalAttr]) -> String {
     let mut s = String::new();
     for a in attrs.iter().filter(|a| !a.private) {
+        let empty = matches!(&a.value, Value::String(v) if v.is_empty());
+        if !a.value.js_truthy() && !empty {
+            continue;
+        }
         s.push(' ');
         s.push_str(&a.name);
-        if !a.value.is_empty() {
+        let text = a.text();
+        if !text.is_empty() {
             s.push_str("=\"");
-            s.push_str(&escape_attribute(&a.value));
+            s.push_str(&escape_attribute(&text));
             s.push('"');
         }
     }
     s
+}
+
+/// `normalizeAttributesForData`: the attributes as the variables a component
+/// reads (`my-prop` is `myProp`).
+fn props_of(attrs: &[FinalAttr]) -> Props {
+    attrs
+        .iter()
+        .map(|a| (camel_case(&a.name), a.value.clone()))
+        .collect()
+}
+
+fn camel_case(name: &str) -> String {
+    if !name.contains('-') {
+        return name.to_string();
+    }
+    let mut parts = name.split('-');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
 }
 
 // ---- the renderer -----------------------------------------------------------
@@ -649,8 +829,12 @@ impl Renderer<'_> {
         unescaped: bool,
         out: &mut String,
     ) -> Result<(), WebcError> {
+        // `getChildContent`: flow control carries from one sibling to the next.
+        let mut previous = Siblings::default();
         for node in nodes {
-            self.compile_node(node, slots, opts, unescaped, out)?;
+            let meta = self.compile_node(node, slots, opts, unescaped, previous, out)?;
+            previous.flow = meta.flow;
+            previous.success = previous.success || meta.result;
         }
         Ok(())
     }
@@ -661,10 +845,20 @@ impl Renderer<'_> {
         slots: &Rc<Slots>,
         opts: &Options,
         parent_unescaped: bool,
+        previous: Siblings,
         out: &mut String,
-    ) -> Result<(), WebcError> {
+    ) -> Result<Meta, WebcError> {
+        // Text and comments don't end an `webc:if` chain.
+        let passthrough = Meta {
+            flow: previous.flow,
+            result: previous.success,
+        };
+        let mut meta = Meta::default();
         match &**node {
             Node::Text(text) => {
+                if previous.flow != Flow::None && js_trim(text).is_empty() {
+                    meta = passthrough;
+                }
                 if opts.raw_mode || parent_unescaped {
                     out.push_str(text);
                 } else {
@@ -672,6 +866,9 @@ impl Renderer<'_> {
                 }
             }
             Node::Comment(data) => {
+                if previous.flow != Flow::None {
+                    meta = passthrough;
+                }
                 // Three dashes (or more) make a server-only comment.
                 if !(data.starts_with('-') && data.ends_with('-')) {
                     out.push_str("<!--");
@@ -680,13 +877,21 @@ impl Renderer<'_> {
                 }
             }
             Node::Doctype(name) => {
-                if self.mode_page(&opts.closest_parent) {
+                if self.page_mode(opts) {
                     out.push_str(&format!("<!doctype {name}>\n"));
                 }
             }
-            Node::Element(el) => self.compile_element(el, slots, opts.clone(), out)?,
+            Node::Element(el) => {
+                meta = self.compile_element(el, slots, opts.clone(), previous, false, out)?;
+            }
         }
-        Ok(())
+        Ok(meta)
+    }
+
+    /// The rendering mode of the component the node is in: a page keeps its
+    /// doctype and `<html>`.
+    fn page_mode(&self, opts: &Options) -> bool {
+        !opts.component_mode && self.mode_page(&opts.closest_parent)
     }
 
     fn is_bundled_tag(&self, el: &Element, tag: &str, opts: &Options) -> bool {
@@ -710,7 +915,11 @@ impl Renderer<'_> {
         if root_mode_of(el).as_deref() == Some("merge") {
             return Ok(true);
         }
-        if self.is_bundled_tag(el, tag, opts) {
+        let bundled = self.is_bundled_tag(el, tag, opts);
+        if !bundled && (el.has_attr("@html") || el.has_attr("@text")) {
+            return Ok(false);
+        }
+        if bundled {
             return Ok(true);
         }
         let found;
@@ -735,15 +944,22 @@ impl Renderer<'_> {
         Ok(tag == "slot")
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compile_element(
         &self,
         el: &Element,
         slots: &Rc<Slots>,
         mut opts: Options,
+        previous: Siblings,
+        looping: bool,
         out: &mut String,
-    ) -> Result<(), WebcError> {
+    ) -> Result<Meta, WebcError> {
         if el.has_attr("webc:ignore") {
-            return Ok(());
+            return Ok(Meta::default());
+        }
+        if el.has_attr("webc:for") && !looping {
+            self.loop_content(el, slots, &opts, out)?;
+            return Ok(Meta::default());
         }
         for attr in UNSUPPORTED_ATTRS {
             if el.has_attr(attr) {
@@ -756,24 +972,23 @@ impl Renderer<'_> {
                 return Err(self.unsupported("`<template webc:raw>`", &opts.closest_parent));
             }
         }
-        if let Some((name, _)) = el.attrs.iter().find(|(n, _)| n.starts_with(':')) {
-            return Err(self.unsupported(
-                &format!("the dynamic attribute `{name}`"),
-                &opts.closest_parent,
-            ));
-        }
         if is_declarative_shadow_dom(el) || el.has_attr("webc:nobundle") {
             opts.skip_bundle = true;
         }
 
         let tag = tag_name(el);
-        let page_mode = self.mode_page(&opts.closest_parent);
+        let page_mode = self.page_mode(&opts);
         let mut component = None;
         if root_mode_of(el).is_none() {
             component = match el.attr("webc:import") {
                 Some(src) if !src.is_empty() => Some(self.import_component(src, tag, &opts)?),
                 _ => self.get_component(tag, &opts)?,
             };
+        }
+
+        let (meta, skip) = self.run_flow_control(el, &opts, previous)?;
+        if skip {
+            return Ok(meta);
         }
 
         if !opts.raw_mode
@@ -789,11 +1004,31 @@ impl Renderer<'_> {
         let bucket = attrs
             .iter()
             .find(|a| a.name == "webc:bucket")
-            .map(|a| a.value.as_str())
+            .map(FinalAttr::text)
             .filter(|b| !b.is_empty());
-        self.add_to_inherited_buckets(bucket, el, tag, &mut opts);
+        self.add_to_inherited_buckets(bucket.as_deref(), el, tag, &mut opts);
+        if component.is_some() {
+            opts.component_props = Rc::new(props_of(&attrs));
+        }
 
+        // `@html` and `@text` are the default slot of a host component, and
+        // the content of any other element.
         let mut definition_has_content: Option<bool> = None;
+        let mut default_from_prop = None;
+        if let Some(text) = self.prop_content(el, slots, &mut opts)? {
+            if !opts.raw_mode && component.is_some() {
+                default_from_prop = Some(text);
+            } else if self.asset_type(tag, el, &opts).is_some() {
+                return Err(self.unsupported(
+                    &format!("`@html`/`@text`/`@raw` on <{tag}>, which is bundled"),
+                    &opts.closest_parent,
+                ));
+            } else {
+                definition_has_content = Some(!js_trim(&text).is_empty());
+                out.push_str(&text);
+            }
+        }
+
         if !opts.raw_mode
             && let Some(component) = &component
         {
@@ -803,8 +1038,15 @@ impl Renderer<'_> {
             }
             opts.closest_parent = component.key.clone();
             opts.host_attrs = el.attrs.clone();
-            let component_slots = Rc::new(slotted_content(el));
+            opts.host_data = Some(Rc::new(
+                attrs
+                    .iter()
+                    .map(|a| (a.name.clone(), a.value.clone()))
+                    .collect(),
+            ));
+            let component_slots = Rc::new(slotted_content(el, default_from_prop));
             opts.is_slottable_content = false;
+            opts.authored_in_parent = Some(opts.authored_in.clone());
             let mut shadow = String::new();
             self.compile_children(
                 &component.nodes,
@@ -813,7 +1055,7 @@ impl Renderer<'_> {
                 false,
                 &mut shadow,
             )?;
-            definition_has_content = Some(!shadow.trim().is_empty());
+            definition_has_content = Some(!js_trim(&shadow).is_empty());
             out.push_str(&shadow);
         }
 
@@ -847,7 +1089,194 @@ impl Renderer<'_> {
         if page_mode && tag == "body" {
             out.push('\n');
         }
+        Ok(meta)
+    }
+
+    /// `runFlowControl`: `webc:if`, `webc:elseif` and `webc:else`. Returns
+    /// what the node tells its next sibling, and whether it renders nothing.
+    fn run_flow_control(
+        &self,
+        el: &Element,
+        opts: &Options,
+        previous: Siblings,
+    ) -> Result<(Meta, bool), WebcError> {
+        let (flow, code) = if let Some(code) = el.attr("webc:if") {
+            (Flow::If, code)
+        } else if let Some(code) = el.attr("webc:elseif") {
+            (Flow::ElseIf, code)
+        } else if el.has_attr("webc:else") {
+            (Flow::Else, "")
+        } else {
+            return Ok((Meta::default(), false));
+        };
+        if flow != Flow::If && !matches!(previous.flow, Flow::If | Flow::ElseIf) {
+            let name = if flow == Flow::Else {
+                "webc:else"
+            } else {
+                "webc:elseif"
+            };
+            return Err(WebcError::Invalid(format!(
+                "{name} expected an webc:if or webc:elseif on the previous sibling!{}",
+                self.location(&opts.closest_parent)
+            )));
+        }
+        let mut meta = Meta {
+            flow,
+            result: false,
+        };
+        if flow == Flow::If || (flow == Flow::ElseIf && !previous.success) {
+            let name = if flow == Flow::If {
+                "webc:if"
+            } else {
+                "webc:elseif"
+            };
+            // An attribute with no value is false.
+            let value = !code.is_empty() && self.evaluate_attribute(name, code, opts)?.js_truthy();
+            meta.result = value;
+            return Ok((meta, !value));
+        }
+        Ok((meta, previous.success))
+    }
+
+    /// `getLoopContent`: `webc:for="item of items"`, `"(item, i) of items"`
+    /// and `"(key, value, i) in object"`. The element renders once per item
+    /// and the results join with a newline.
+    fn loop_content(
+        &self,
+        el: &Element,
+        slots: &Rc<Slots>,
+        opts: &Options,
+        out: &mut String,
+    ) -> Result<(), WebcError> {
+        let attr = el.attr("webc:for").unwrap_or_default();
+        if attr.is_empty() {
+            return Ok(());
+        }
+        let (object, keys, content) = parse_loop(attr).ok_or_else(|| {
+            WebcError::Invalid(format!(
+                "Invalid webc:for attribute value: {attr}{}",
+                self.location(&opts.closest_parent)
+            ))
+        })?;
+        let looped = self.evaluate_attribute("webc:for", &content, opts)?;
+        if !looped.js_truthy() {
+            return Ok(());
+        }
+        let mut items: Vec<Props> = Vec::new();
+        let set = |p: &mut Props, name: Option<&String>, v: Value| {
+            if let Some(name) = name {
+                p.insert(name.clone(), v);
+            }
+        };
+        if object {
+            let entries: Vec<(String, Value)> = match &looped {
+                Value::Object(o) => Value::js_entries(o)
+                    .into_iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                Value::Array(a) => a
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (i.to_string(), v.clone()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (i, (key, value)) in entries.into_iter().enumerate() {
+                let mut p = Props::new();
+                set(&mut p, keys.0.as_ref(), Value::String(key.into()));
+                set(&mut p, keys.1.as_ref(), value);
+                set(&mut p, keys.2.as_ref(), Value::Number(i as f64));
+                items.push(p);
+            }
+        } else {
+            let Value::Array(array) = &looped else {
+                return Err(WebcError::Invalid(format!(
+                    "could not loop over `webc:for=\"{attr}\"`{}: `{content}` is not an array",
+                    self.location(&opts.closest_parent)
+                )));
+            };
+            for (i, value) in array.iter().enumerate() {
+                let mut p = Props::new();
+                set(&mut p, keys.0.as_ref(), value.clone());
+                set(&mut p, keys.1.as_ref(), Value::Number(i as f64));
+                items.push(p);
+            }
+        }
+        let mut pieces = Vec::new();
+        for item in items {
+            let mut inner = opts.clone();
+            inner.injected = Some(Rc::new(item));
+            let mut html = String::new();
+            self.compile_element(el, slots, inner, Siblings::default(), true, &mut html)?;
+            if !html.is_empty() {
+                pieces.push(html);
+            }
+        }
+        out.push_str(&pieces.join("\n"));
         Ok(())
+    }
+
+    /// `getPropContentAst`: the text `@text`, `@html` or `@raw` gives, or
+    /// `None` when the element has none of them (or they are empty).
+    fn prop_content(
+        &self,
+        el: &Element,
+        slots: &Rc<Slots>,
+        opts: &mut Options,
+    ) -> Result<Option<String>, WebcError> {
+        let get = |name: &str| el.attr(name).filter(|v| !v.is_empty());
+        let (html, text, raw) = (get("@html"), get("@text"), get("@raw"));
+        if [html, text, raw].iter().flatten().count() > 1 {
+            let show = |name: &str, v: Option<&str>| {
+                v.map(|v| format!("{name}=\"{v}\""))
+                    .unwrap_or_else(|| name.to_string())
+            };
+            return Err(WebcError::Invalid(format!(
+                "Node {} cannot have more than one of: {}, {}, or {}. Pick one!{}",
+                tag_name(el),
+                show("@html", html),
+                show("@text", text),
+                show("@raw", raw),
+                self.location(&opts.closest_parent)
+            )));
+        }
+        let Some((name, code)) = html
+            .map(|c| ("@html", c))
+            .or(text.map(|c| ("@text", c)))
+            .or(raw.map(|c| ("@raw", c)))
+        else {
+            return Ok(None);
+        };
+        let value = self.evaluate_attribute(name, code, opts)?;
+        let content = if value.js_truthy() {
+            value.to_js_string()
+        } else {
+            String::new()
+        };
+        Ok(Some(match name {
+            "@html" => self.compile_string(&content, el, slots, opts)?,
+            "@text" => escape_text(&content),
+            _ => content,
+        }))
+    }
+
+    /// `compileString`: `@html`'s result is WebC too.
+    fn compile_string(
+        &self,
+        content: &str,
+        el: &Element,
+        slots: &Rc<Slots>,
+        opts: &mut Options,
+    ) -> Result<String, WebcError> {
+        if el.has_attr("webc:raw") || !content.contains('<') {
+            return Ok(content.to_string());
+        }
+        let parsed = self.parse_component(&opts.closest_parent, content);
+        opts.component_mode = true;
+        opts.raw_mode = false;
+        let mut out = String::new();
+        self.compile_children(&parsed.nodes, slots, opts, false, &mut out)?;
+        Ok(out)
     }
 
     fn render_start_tag(
@@ -885,7 +1314,29 @@ impl Renderer<'_> {
         }
         let shown = (opts.raw_mode && !el.has_attr("webc:nokeep"))
             || !self.is_tag_ignored(el, component, page_mode, opts)?;
-        let mut merged = merge_attributes(&attrs);
+        // `evaluateAttributesArray`: `:attr` and `:@prop` are expressions.
+        let mut scope = None;
+        let mut evaluated = Vec::new();
+        for (raw, value) in &attrs {
+            let (name, private, script) = peek_attribute(raw);
+            let value = if script {
+                let scope = scope.get_or_insert_with(|| self.local_scope(opts, true));
+                self.evaluate(
+                    &format!("the dynamic attribute `{raw}`"),
+                    value,
+                    opts,
+                    scope,
+                )?
+            } else {
+                Value::String(value.as_str().into())
+            };
+            evaluated.push(FinalAttr {
+                name: name.to_string(),
+                value,
+                private,
+            });
+        }
+        let mut merged = merge_attributes(evaluated)?;
         if opts.is_matching_slot_source {
             merged.retain(|a| a.name != "slot");
         }
@@ -954,12 +1405,12 @@ impl Renderer<'_> {
         };
         if let Some(own) = attrs
             .iter()
-            .find(|a| a.name == "webc:bucket" && !a.value.is_empty())
+            .find(|a| a.name == "webc:bucket" && !a.text().is_empty())
         {
             if opts.inherited_buckets.is_none() {
                 buckets = vec![DEFAULT_BUCKET.to_string()];
             }
-            buckets.push(own.value.clone());
+            buckets.push(own.text());
         }
         self.assets
             .borrow_mut()
@@ -1008,6 +1459,9 @@ impl Renderer<'_> {
         if name == "default" {
             if !slots.default.is_empty() {
                 opts.is_slottable_content = true;
+                if let Some(parent) = opts.authored_in_parent.take() {
+                    opts.authored_in = parent;
+                }
                 return self.compile_children(
                     &slots.default,
                     slots,
@@ -1018,6 +1472,7 @@ impl Renderer<'_> {
             }
             // No content for the default slot: its fallback, with no slots to use.
             opts.is_slottable_content = false;
+            opts.authored_in = opts.closest_parent.clone();
             return self.compile_children(
                 &slot.children,
                 &Rc::new(Slots::default()),
@@ -1028,21 +1483,32 @@ impl Renderer<'_> {
         }
         if let Some(node) = slots.named.get(name) {
             opts.is_slottable_content = true;
-            return self.compile_node(node, slots, opts, false, out);
+            if let Some(parent) = opts.authored_in_parent.take() {
+                opts.authored_in = parent;
+            }
+            return self
+                .compile_node(node, slots, opts, false, Siblings::default(), out)
+                .map(|_| ());
         }
         // A named slot nothing fills renders its fallback with the same slots.
         opts.is_slottable_content = false;
+        opts.authored_in = opts.closest_parent.clone();
         self.compile_children(&slot.children, slots, opts, false, out)
     }
 }
 
 /// `getSlottedContentNodes`: top-level children with a `slot` attribute are
 /// named slots (the last one wins), everything else is the default slot.
-fn slotted_content(host: &Element) -> Slots {
+fn slotted_content(host: &Element, from_prop: Option<String>) -> Slots {
     let mut slots = Slots {
         default_unescaped: unescaped_parent(tag_name(host)),
         ..Slots::default()
     };
+    // `@html` and `@text` come first, as a text node (escaped again, as in
+    // `@11ty/webc`).
+    if let Some(text) = from_prop {
+        slots.default.push(Rc::new(Node::Text(text)));
+    }
     for child in &host.children {
         let name = match &**child {
             Node::Element(c) => c.attr("slot").filter(|s| !s.is_empty()),
@@ -1094,29 +1560,76 @@ fn ignore_component_parent_tag(
     !has_declarative_shadow_dom
 }
 
+/// `Looping.parse`: whether the loop is over an object (`in`), the names it
+/// gives (key, value, index for an object; value, index for an array) and
+/// the expression to loop over.
+type LoopNames = (Option<String>, Option<String>, Option<String>);
+
+fn parse_loop(attr: &str) -> Option<(bool, LoopNames, String)> {
+    for (delimiter, object) in [(" in ", true), (" of ", false)] {
+        if !attr.contains(delimiter) {
+            continue;
+        }
+        let mut parts = attr.split(delimiter);
+        let names = js_trim(parts.next()?);
+        let content = parts.next()?;
+        let names = names
+            .strip_prefix('(')
+            .and_then(|n| n.strip_suffix(')'))
+            .unwrap_or(names);
+        let mut names = names.split(',').map(|n| Some(js_trim(n).to_string()));
+        let (a, b, c) = (
+            names.next()?,
+            names.next().flatten(),
+            names.next().flatten(),
+        );
+        if !object {
+            return Some((false, (a, b, None), content.to_string()));
+        }
+        let t = js_trim(content);
+        let content = if t.starts_with('{') && t.ends_with('}') {
+            format!("({t})")
+        } else {
+            t.to_string()
+        };
+        return Some((true, (a, b, c), content));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Evaluator, PageScope};
+    use crate::{Evaluator, PageScope, Session};
     use brrrty_js::Value;
 
     /// Answers an expression that is a key of the scope it is handed.
     struct Lookup;
+    struct LookupSession(Value);
 
     impl Evaluator for Lookup {
-        fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
-            match scope {
-                Value::Object(o) => o
-                    .get(code)
-                    .cloned()
-                    .ok_or_else(|| format!("`{code}` is not defined")),
-                _ => Err("no scope".into()),
+        fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+            Ok(Box::new(LookupSession(data.clone())))
+        }
+    }
+
+    impl Session for LookupSession {
+        fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+            if code == "$data" {
+                return Ok(self.0.clone());
             }
+            let find = |v: &Value| match v {
+                Value::Object(o) => o.get(code).cloned(),
+                _ => None,
+            };
+            find(local)
+                .or_else(|| page_data.then(|| find(&self.0)).flatten())
+                .ok_or_else(|| format!("`{code}` is not defined"))
         }
     }
 
     #[test]
-    fn a_component_reads_the_page_data_and_its_own_variables_through_the_evaluator() {
+    fn a_component_reads_the_page_data_only_at_the_top_and_its_props_everywhere() {
         let data = Value::from_json(&serde_json::json!({ "title": "hi", "n": 1 }));
         let page = PageScope {
             data: &data,
@@ -1124,17 +1637,40 @@ mod tests {
         };
         let webc = Webc::new(".", Components::new());
         let renderer = Renderer::new(&webc, "page".to_string(), Some(page));
-        let mut local = BTreeMap::new();
-        local.insert("n".to_string(), Value::Number(2.0));
-        assert_eq!(
-            renderer.evaluate("title", &local),
-            Ok(Value::String("hi".into()))
+        renderer.cache.borrow_mut().insert(
+            "page".to_string(),
+            renderer.parse_component("page", "<p></p>"),
         );
-        // A variable of the component shadows the page's.
-        assert_eq!(renderer.evaluate("n", &local), Ok(Value::Number(2.0)));
-        assert!(renderer.evaluate("nope", &local).is_err());
+        let mut opts = Options {
+            closest_parent: "page".to_string(),
+            authored_in: "page".to_string(),
+            ..Options::default()
+        };
+        let read = |opts: &Options, name: &str| {
+            let scope = renderer.local_scope(opts, false);
+            renderer.evaluate("`@text`", name, opts, &scope).ok()
+        };
+        assert_eq!(read(&opts, "title"), Some(Value::String("hi".into())));
+        // A prop of the component shadows the page's data.
+        let mut props = Props::new();
+        props.insert("n".to_string(), Value::Number(2.0));
+        opts.component_props = Rc::new(props);
+        assert_eq!(read(&opts, "n"), Some(Value::Number(2.0)));
+        // `$data` is the page's data.
+        assert!(matches!(read(&opts, "$data"), Some(Value::Object(_))));
+        // A component's own markup doesn't see the page's data directly.
+        let inner = renderer.parse_component("inner", "<p></p>");
+        renderer
+            .cache
+            .borrow_mut()
+            .insert("inner".to_string(), inner);
+        opts.closest_parent = "inner".to_string();
+        assert_eq!(read(&opts, "title"), None);
         // With no page data and no evaluator, an expression is refused.
         let bare = Renderer::new(&webc, "page".to_string(), None);
-        assert!(bare.evaluate("title", &local).is_err());
+        assert!(matches!(
+            bare.evaluate("`@text`", "title", &opts, &(Value::Undefined, true)),
+            Err(WebcError::Unsupported { .. })
+        ));
     }
 }

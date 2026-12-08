@@ -6,7 +6,59 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brrrty_webc::{Components, Rendered, Webc, WebcError};
+use brrrty_js::Value;
+use brrrty_webc::{Components, Evaluator, PageScope, Rendered, Session, Webc, WebcError};
+
+/// Evaluates the only expressions the fixtures use: `a.b.c` paths and `!path`.
+struct Paths;
+
+impl Evaluator for Paths {
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+        Ok(Box::new(PathsSession(data.clone())))
+    }
+}
+
+struct PathsSession(Value);
+
+impl Session for PathsSession {
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+        let mut vars = match (page_data, &self.0) {
+            (true, Value::Object(o)) => (**o).clone(),
+            // value-wildcard-ok: only an object has keys to read
+            _ => Default::default(),
+        };
+        if let Value::Object(l) = local {
+            vars.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        vars.insert("$data".to_string(), self.0.clone());
+        paths(code, &Value::Object(std::sync::Arc::new(vars)))
+    }
+}
+
+fn paths(code: &str, scope: &Value) -> Result<Value, String> {
+    {
+        let code = code.trim();
+        if let Some(rest) = code.strip_prefix('!') {
+            return Ok(Value::Bool(!paths(rest, scope)?.js_truthy()));
+        }
+        let mut parts = code.split('.');
+        let first = parts.next().unwrap_or_default();
+        let Value::Object(vars) = scope else {
+            return Err("no scope".into());
+        };
+        // `@11ty/webc` reads a variable that isn't there as `undefined`.
+        let mut cur = vars.get(first).cloned().unwrap_or(Value::Undefined);
+        for part in parts {
+            if matches!(cur, Value::Undefined | Value::Null) {
+                return Err(format!(
+                    "cannot read properties of {cur:?} (reading '{part}')"
+                ));
+            }
+            cur = cur.get(part);
+        }
+        Ok(cur)
+    }
+}
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -24,7 +76,15 @@ fn render_assets(dir: &Path) -> Result<Rendered, WebcError> {
     }
     let input = dir.join("input.webc");
     let source = fs::read_to_string(&input).unwrap();
-    Webc::new(dir, components).render(&source, Some(&input), None)
+    // A fixture's `data.json` is the page's data.
+    let data = fs::read_to_string(dir.join("data.json"))
+        .map(|d| Value::from_json(&serde_json::from_str(&d).unwrap()))
+        .ok();
+    let page = data.as_ref().map(|data| PageScope {
+        data,
+        evaluator: &Paths,
+    });
+    Webc::new(dir, components).render(&source, Some(&input), page)
 }
 
 /// The bundles `@11ty/webc` returns next to the HTML, in `tools/render.mjs`'s
@@ -95,8 +155,6 @@ fn unsupported_constructs_name_themselves() {
             "dynamic attribute `:class`",
         ),
         ("<p webc:if=\"x\"></p>", "`webc:if`"),
-        ("<p webc:elseif=\"x\"></p>", "`webc:elseif`"),
-        ("<p webc:else></p>", "`webc:else`"),
         ("<p webc:for=\"x of y\"></p>", "`webc:for`"),
         ("<script webc:setup>let a = 1</script>", "`webc:setup`"),
         ("<template webc:type=\"md\">x</template>", "`webc:type`"),
@@ -172,4 +230,71 @@ fn import_cannot_leave_the_project() {
         err.to_string().contains("must be in the project root"),
         "{err}"
     );
+}
+
+#[test]
+fn bad_flow_control_and_props_fail_like_webc() {
+    let data = Value::from_json(&serde_json::json!({ "a": "x", "b": "y" }));
+    let page = PageScope {
+        data: &data,
+        evaluator: &Paths,
+    };
+    let render = |source: &str| {
+        Webc::new("/", Components::new())
+            .render(source, None, Some(page))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(render("<p webc:else>x</p>").contains("webc:else expected an webc:if"));
+    assert!(
+        render("<p webc:if=\"a\"></p><b></b><p webc:elseif=\"b\"></p>")
+            .contains("webc:elseif expected")
+    );
+    let both = render("<p @text=\"a\" @html=\"b\"></p>");
+    assert!(
+        both.contains("cannot have more than one of: @html=\"b\", @text=\"a\""),
+        "{both}"
+    );
+    let bad = render("<p webc:for=\"nonsense\"></p>");
+    assert!(
+        bad.contains("Invalid webc:for attribute value: nonsense"),
+        "{bad}"
+    );
+    let not_array = render("<p webc:for=\"i of a\"></p>");
+    assert!(
+        not_array.contains("webc:for") && not_array.contains("not an array"),
+        "{not_array}"
+    );
+}
+
+/// Counts how often a page's data is handed to the evaluator.
+struct CountingEvaluator(std::cell::Cell<usize>);
+
+impl Evaluator for CountingEvaluator {
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String> {
+        self.0.set(self.0.get() + 1);
+        Paths.session(data)
+    }
+}
+
+/// A page's data crosses to the evaluator once per render, however many expressions it has
+/// (it is the big part of an expression's cost: the collections ride along), and not at all
+/// when it has none.
+#[test]
+fn the_pages_data_goes_to_the_evaluator_once_per_render() {
+    let data = Value::from_json(&serde_json::json!({ "a": "x", "b": "y", "c": ["1", "2"] }));
+    let counter = CountingEvaluator(Default::default());
+    let page = PageScope {
+        data: &data,
+        evaluator: &counter,
+    };
+    let webc = Webc::new("/", Components::new());
+    let many = "<p @text=\"a\"></p><p @text=\"b\"></p><p :x=\"a\" webc:if=\"b\"></p><i webc:for=\"i of c\" @text=\"i\"></i>";
+    let html = webc.render(many, None, Some(page)).unwrap().html;
+    assert!(html.contains("<p>x</p><p>y</p>"), "{html}");
+    assert_eq!(counter.0.get(), 1);
+    webc.render(many, None, Some(page)).unwrap();
+    assert_eq!(counter.0.get(), 2);
+    webc.render("<p>plain</p>", None, Some(page)).unwrap();
+    assert_eq!(counter.0.get(), 2);
 }

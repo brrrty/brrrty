@@ -34,6 +34,39 @@ pub(crate) struct Langs<'a> {
     pub webc: &'a brrrty_webc::Webc,
 }
 
+/// Runs a WebC component's expressions in the build's JavaScript runtime.
+struct CallsEval {
+    calls: Arc<crate::data::JsCalls>,
+}
+
+impl brrrty_webc::Evaluator for CallsEval {
+    fn session(&self, data: &Value) -> Result<Box<dyn brrrty_webc::Session + '_>, String> {
+        let id = self.calls.open_page(data)?;
+        Ok(Box::new(CallsSession {
+            calls: &self.calls,
+            id,
+        }))
+    }
+}
+
+/// One page render's expressions; dropping it forgets the page's data.
+struct CallsSession<'a> {
+    calls: &'a crate::data::JsCalls,
+    id: u64,
+}
+
+impl brrrty_webc::Session for CallsSession<'_> {
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
+        self.calls.eval_expression(self.id, page_data, code, local)
+    }
+}
+
+impl Drop for CallsSession<'_> {
+    fn drop(&mut self) {
+        self.calls.close_page(self.id);
+    }
+}
+
 /// A template ready to render.
 #[derive(Clone)]
 pub(crate) enum Compiled {
@@ -207,9 +240,15 @@ impl Langs<'_> {
                 // 11ty's plugin compiles pages and layouts with no slots: a layout's
                 // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
                 // (refused by the engine for now).
-                let _ = data;
-                let r =
-                    crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref(), None));
+                // Expressions run in the JavaScript runtime the build started
+                // for the config and data; with none, they are refused.
+                let evaluator = crate::data::js_calls().map(|calls| CallsEval { calls });
+                let r = crate::contain::catch(|| {
+                    let page = evaluator
+                        .as_ref()
+                        .map(|evaluator| brrrty_webc::PageScope { data, evaluator });
+                    self.webc.render(&w.source, w.path.as_deref(), page)
+                });
                 match r {
                     Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
                         // 11ty puts these in the page's bundles; Brrrty doesn't yet,

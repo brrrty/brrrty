@@ -4301,6 +4301,112 @@ fn template_formats_accept_webc() {
     }
 }
 
+/// WebC's expressions (`@text`, `:attr`, `webc:if`, `webc:for`) run in the JS config's
+/// runtime, reading the page's data (front matter and `_data`).
+#[test]
+fn webc_expressions_read_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        ("_data/items.json", r#"["a", "<b>"]"#),
+        (
+            "_components/my-card.webc",
+            "<i @text=\"name\"></i><i @text=\"$data.title\"></i>",
+        ),
+        (
+            "index.webc",
+            "---\ntitle: Hi & bye\n---\n<h1 @text=\"title.toUpperCase()\"></h1><my-card :name=\"title + '!'\"></my-card>\n<ul><li webc:for=\"item of items\" @text=\"item\"></li></ul><p webc:if=\"items.length > 5\">many</p><p webc:else :class=\"'few'\">few</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<h1>HI &amp; BYE</h1><i>Hi &amp; bye!</i><i>Hi &amp; bye</i>\n<ul><li>a</li>\n<li>&lt;b&gt;</li></ul><p class=\"few\">few</p>"
+    );
+}
+
+/// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
+/// see the page's data.
+#[test]
+fn webc_expressions_work_beside_an_11ty_js_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        (
+            "t.11ty.js",
+            "export default function (data) { return `<p>${data.title}</p>`; }\nexport const data = { title: 'js' };",
+        ),
+        (
+            "index.webc",
+            "---\ntitle: Hi\n---\n<h1 @text=\"title\"></h1><b webc:for=\"p of collections.all\" @text=\"p.url\"></b>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(out.starts_with("<h1>Hi</h1><b>"), "{out}");
+}
+
+/// A page's data (with the collections, which hold every page) goes to the worker once per
+/// page render, not once per expression: a build with a few expressions per page and a loop over
+/// every page took 120 s at 100 pages when each expression sent it all again.
+#[test]
+fn webc_expressions_do_not_resend_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let body = "x".repeat(10_000);
+    let mut files = vec![
+        ("brrrty.config.rhai".to_string(), "config.set_js_config(\"node\");\n".to_string()),
+        (
+            "eleventy.config.js".to_string(),
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#.to_string(),
+        ),
+        (
+            "_includes/layout.webc".to_string(),
+            "<h1 @text=\"title\"></h1><h2 @text=\"title\"></h2><div @raw=\"content\"></div><p webc:if=\"tags\" @text=\"tags\"></p><ul><li webc:for=\"p of collections.all\" @text=\"p.url\"></li></ul>".to_string(),
+        ),
+    ];
+    for i in 0..60 {
+        files.push((
+            format!("p{i}.md"),
+            format!("---\ntitle: P{i}\ntags: post\nlayout: layout.webc\n---\n{body}\n"),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let started = std::time::Instant::now();
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    // About 2 s in a debug build; sending the data for every expression took over a minute.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "60 pages took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        fs::read_to_string(t.path().join("_site/p7/index.html"))
+            .unwrap()
+            .contains("<h1>P7</h1>")
+    );
+}
+
 /// A non-template extension in the JS config's `templateFormats` is copied through.
 #[test]
 fn template_formats_copy_non_template_extensions() {

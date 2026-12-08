@@ -10,10 +10,11 @@
 //! `@11ty/eleventy-plugin-webc` (`webc:bucket`, `webc:keep`, `webc:nobundle`):
 //! [`Webc::render`] returns the code next to the HTML.
 //!
-//! Everything that needs JavaScript (`@text`, `@html`, `@raw`, `@attributes`,
-//! `:attr`, `webc:if`, `webc:elseif`, `webc:else`, `webc:for`, `webc:setup`)
-//! or a CSS rewriter (`webc:type`, `webc:scoped`) returns
-//! [`WebcError::Unsupported`] naming the construct.
+//! Expressions (`@text`, `@html`, `@raw`, `:attr`, `webc:if`, `webc:elseif`,
+//! `webc:else`, `webc:for`) run through the [`Evaluator`] a render is given
+//! with the page's data; without one they return [`WebcError::Unsupported`]
+//! naming the construct, as do `@attributes`, `webc:setup` and the CSS
+//! rewriter's `webc:type` and `webc:scoped`.
 
 mod assets;
 mod dom;
@@ -28,10 +29,21 @@ pub use render::{Rendered, Webc};
 use brrrty_js::Value;
 
 /// Evaluates the JavaScript expressions in a component (`@text`, `:attr`,
-/// `webc:if`, `webc:for`): `code` with the keys of the object `scope` as its
-/// variables. `Err` is why it can't (a refusal, or a throw).
+/// `webc:if`, `webc:for`). A render opens one [`Session`] with the page's
+/// data, so the data crosses to the evaluator once per page, not once per
+/// expression.
 pub trait Evaluator {
-    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String>;
+    /// Start evaluating for a page with `data`. `Err` is why it can't.
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String>;
+}
+
+/// One page render's evaluator. Dropping it releases the page's data.
+pub trait Session {
+    /// `code`, with the keys of the object `local` as its variables, over
+    /// the page's data (its keys too when `page_data` is set; `$data` is
+    /// always the page's data). `local` shadows the page's data. `Err` is
+    /// why it can't (a refusal, or a throw).
+    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String>;
 }
 
 /// What a page gives its components to read: its data, and the evaluator
@@ -47,7 +59,7 @@ pub struct PageScope<'a> {
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
     #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or scoped CSS"
+        "WebC {construct} is not supported yet{location}: Brrrty runs a component's expressions only when the build has a JavaScript runtime (a JS config or JS data), and has no `@attributes`, `webc:setup`, `webc:type` or scoped CSS"
     )]
     Unsupported {
         /// The construct, e.g. "`@text`" or "`<style>` bundling".

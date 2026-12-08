@@ -411,6 +411,7 @@ version = "0.2.46"
 dependencies = [
  "brrrty-js",
  "html5ever",
+ "indexmap",
  "markup5ever_rcdom",
  "serde_json",
  "tempfile",

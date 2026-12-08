@@ -412,24 +412,64 @@ fn js_front_matter_declarations_become_data() {
 }
 
 #[test]
+fn a_scope_opens_on_page_data_holding_a_guarded_collections() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[]);
+    let mut w = start(&t, &[]);
+    let collections = std::sync::Arc::new(indexmap::IndexMap::from([(
+        "post".to_string(),
+        Value::from_json(&serde_json::json!([1])),
+    )]));
+    let id = brrrty_js::traps::object_id(&collections);
+    brrrty_js::traps::open(id);
+    let mut page = indexmap::IndexMap::new();
+    page.insert("title".to_string(), Value::String("hi".into()));
+    page.insert("collections".to_string(), Value::Object(collections));
+    let page = Value::Object(std::sync::Arc::new(page));
+    let none = Value::from_json(&serde_json::json!({}));
+    let opened = w.scope_open(9, &page);
+    brrrty_js::traps::close(id);
+    assert!(matches!(opened, JsResult::Ok(())), "{opened:?}");
+    let d = ok(w.eval_expression(9, true, "collections.post.length", &none));
+    assert_eq!(d.value, Value::Number(1.0));
+}
+
+#[test]
 fn an_expression_is_evaluated_against_a_scope() {
     if node().is_none() {
         return;
     }
     let t = site(&[]);
     let mut w = start(&t, &[]);
-    let scope = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
-    let d = ok(w.eval_expression("title + \"!\"", &scope));
+    let page = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
+    let none = Value::from_json(&serde_json::json!({}));
+    assert!(matches!(w.scope_open(7, &page), JsResult::Ok(())));
+    let d = ok(w.eval_expression(7, true, "title + \"!\"", &none));
     assert_eq!(d.value, Value::String("hi!".into()));
-    let d = ok(w.eval_expression("items.map(x => x * 2)", &scope));
+    let d = ok(w.eval_expression(7, true, "items.map(x => x * 2)", &none));
     let Value::Array(a) = &d.value else {
         panic!("{:?}", d.value)
     };
     assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
-    // A global the scope doesn't give is a reference error, not a leak from the worker.
-    let why = match w.eval_expression("missing.x", &scope) {
+    // A variable the scope doesn't give is `undefined`, as in @11ty/webc; Node's globals
+    // (`Math`, `process`) are still there, as they are for it.
+    let d = ok(w.eval_expression(7, true, "missing", &none));
+    assert_eq!(d.value, Value::Undefined);
+    let d = ok(w.eval_expression(7, true, "typeof process + Math.max(1, 2)", &none));
+    assert_eq!(d.value, Value::String("object2".into()));
+    let why = match w.eval_expression(7, true, "missing.x", &none) {
         JsResult::Refused(r) => r.why,
         other => panic!("{other:?}"),
     };
     assert!(why.contains("missing.x"), "{why}");
+    // The local layer shadows the page's data; `$data` is the page's; a component's own
+    // markup (`page_data` off) doesn't see the page's keys.
+    let local = Value::from_json(&serde_json::json!({ "title": "mine" }));
+    let d = ok(w.eval_expression(7, true, "title + $data.title", &local));
+    assert_eq!(d.value, Value::String("minehi".into()));
+    let d = ok(w.eval_expression(7, false, "typeof items + $data.items.length", &none));
+    assert_eq!(d.value, Value::String("undefined2".into()));
+    assert!(matches!(w.scope_close(7), JsResult::Ok(())));
 }
