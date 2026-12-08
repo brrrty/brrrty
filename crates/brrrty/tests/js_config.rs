@@ -5170,7 +5170,10 @@ fn event_handlers_get_the_configs_dir_not_the_command_line_output() {
         &["--output", "out"],
     );
     assert!(o.status.success(), "{}", text(&o));
-    assert!(t.path().join("_site/hook.txt").exists(), "hook.txt not in _site");
+    assert!(
+        t.path().join("_site/hook.txt").exists(),
+        "hook.txt not in _site"
+    );
     assert!(!t.path().join("out/hook.txt").exists(), "hook.txt in out");
     assert!(t.path().join("out/index.html").exists());
     let d = std::fs::read_to_string(t.path().join("dirs.txt")).unwrap();
