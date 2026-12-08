@@ -862,14 +862,7 @@ function configRecorder() {
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
-    const dirs = {
-      input: dirValue("input") ?? ".",
-      includes: dirValue("includes") ?? "_includes",
-      data: dirValue("data") ?? "_data",
-      output: dirValue("output") ?? "_site",
-      layouts: dirValue("layouts"),
-    };
-    const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
+    const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     for (const name of names) {
       try {
         await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
