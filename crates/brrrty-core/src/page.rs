@@ -31,12 +31,26 @@ static PATH_DATE: LazyLock<Regex> =
 /// The file name without its template extension: `.11ty.js` (and `.cjs`,
 /// `.mjs`) whole, as 11ty's `removeTemplateExtension` does, else the last
 /// extension.
-fn stem(path: &Path) -> &str {
+fn stem<'a>(path: &'a Path, custom: Option<&str>) -> &'a str {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if let Some(base) = without_js_extension(name) {
         return base;
     }
+    // A custom extension (`addExtension`), whole: `a.11ty.jsx` is `a`.
+    if let Some(base) = custom.and_then(|ext| without_extension(name, ext)) {
+        return base;
+    }
     path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+}
+
+/// `name` without the extension `ext` (any case, its dot too), when it ends with it.
+pub(crate) fn without_extension<'a>(name: &'a str, ext: &str) -> Option<&'a str> {
+    let cut = name.len().checked_sub(ext.len() + 1)?;
+    (cut > 0
+        && name.is_char_boundary(cut)
+        && name.as_bytes()[cut] == b'.'
+        && name[cut + 1..].eq_ignore_ascii_case(ext))
+    .then(|| &name[..cut])
 }
 
 /// `name` without `.11ty.js`, `.11ty.cjs` or `.11ty.mjs` (in any case),
@@ -63,7 +77,12 @@ fn strip_date(name: &str) -> &str {
 /// `YYYY-MM-DD-` removed, or the parent folder name (same strip) for `index.*` files
 /// (`""` at the input root).
 pub fn file_slug(rel_to_input: &Path) -> String {
-    let stem = strip_date(stem(rel_to_input));
+    file_slug_of(rel_to_input, None)
+}
+
+/// [`file_slug`] of a file of the custom extension `custom`, if it is one.
+pub fn file_slug_of(rel_to_input: &Path, custom: Option<&str>) -> String {
+    let stem = strip_date(stem(rel_to_input, custom));
     if stem == "index" {
         return rel_to_input
             .parent()
@@ -79,13 +98,18 @@ pub fn file_slug(rel_to_input: &Path) -> String {
 /// extension, with the file name's date prefix removed as in [`file_slug`]
 /// (but `index` kept).
 pub fn file_path_stem(rel_to_input: &Path) -> String {
+    file_path_stem_of(rel_to_input, None)
+}
+
+/// [`file_path_stem`] of a file of the custom extension `custom`, if it is one.
+pub fn file_path_stem_of(rel_to_input: &Path, custom: Option<&str>) -> String {
     let mut parts: Vec<String> = rel_to_input
         .parent()
         .into_iter()
         .flat_map(|p| p.components())
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    parts.push(strip_date(stem(rel_to_input)).to_string());
+    parts.push(strip_date(stem(rel_to_input, custom)).to_string());
     format!("/{}", parts.join("/"))
 }
 

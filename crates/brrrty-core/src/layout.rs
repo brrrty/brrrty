@@ -107,6 +107,9 @@ pub(crate) struct Layouts<'a> {
     js: Option<JsLayouts>,
     /// `---js` front matter evaluated beforehand, by canonical path.
     front_js: crate::frontmatter::FrontJs,
+    /// The names of the custom extensions (`addExtension`): a layout of one runs in Node, as a
+    /// JavaScript layout does.
+    custom: Vec<String>,
 }
 
 /// JavaScript layouts loaded in Node, by canonical path: each instance's id
@@ -144,7 +147,21 @@ impl<'a> Layouts<'a> {
             excerpt: None,
             js: None,
             front_js: Default::default(),
+            custom: Vec::new(),
         }
+    }
+
+    /// Keep the custom extensions (`addExtension`) the config added.
+    pub fn set_custom_extensions(&mut self, custom: Vec<String>) {
+        self.custom = custom;
+    }
+
+    /// Whether `name` is a file of a custom extension.
+    pub fn is_custom(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.custom
+            .iter()
+            .any(|c| name.len() > c.len() + 1 && name.ends_with(&format!(".{c}")))
     }
 
     /// Applies the front matter excerpt option to layouts.
@@ -168,7 +185,10 @@ impl<'a> Layouts<'a> {
                     Ok(t) if t.is_dir() => stack.push(path),
                     Ok(_) => {
                         let name = e.file_name();
-                        if crate::page::without_js_extension(&name.to_string_lossy()).is_some() {
+                        let name = name.to_string_lossy();
+                        if crate::page::without_js_extension(&name).is_some()
+                            || self.is_custom(&name)
+                        {
                             out.push(path);
                         }
                     }
@@ -434,6 +454,7 @@ impl<'a> Layouts<'a> {
         } else if [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
             .iter()
             .any(|x| lower.ends_with(x))
+            || self.is_custom(&lower)
         {
             return match self.js.as_ref().and_then(|js| js.get(&real)) {
                 Some(Ok((id, data))) => Ok(Arc::new(LayoutFile {

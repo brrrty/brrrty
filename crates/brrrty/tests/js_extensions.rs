@@ -526,8 +526,8 @@ fn a_list_in_eleventy_computed_of_an_extension_page_is_refused_naming_the_key() 
 }
 
 const KEY_ALIAS_CONFIG: &str = r#"module.exports = function (c) {
-  c.addTemplateFormats("11ty.foo");
-  c.addExtension("11ty.foo", {
+  c.addTemplateFormats("x.mjs");
+  c.addExtension("x.mjs", {
     key: "11ty.js",
     compile: function () {
       return async function (data) {
@@ -547,16 +547,16 @@ fn a_key_alias_of_11ty_js_runs_the_file_as_a_js_template_and_wraps_it() {
     let t = site(&[
         ("eleventy.config.js", KEY_ALIAS_CONFIG),
         (
-            "src/a.11ty.foo",
-            "module.exports = function () { return \"plain\"; };\n",
+            "src/a.x.mjs",
+            "export default function () { return \"plain\"; }\n",
         ),
         (
-            "src/_includes/post.11ty.foo",
-            "module.exports = function (data) { return \"L:\" + data.content; };\n",
+            "src/_includes/post.x.mjs",
+            "export default function (data) { return \"L:\" + data.content; }\n",
         ),
         (
-            "src/index.11ty.foo",
-            "module.exports = { data: { layout: \"post.11ty.foo\", t: \"T\" }, render(data) { return \"hello \" + data.t; } };\n",
+            "src/index.x.mjs",
+            "export const data = { layout: \"post.x.mjs\", t: \"T\" };\nexport function render(data) { return \"hello \" + data.t; }\n",
         ),
     ]);
     let o = build(t.path());
