@@ -4301,6 +4301,37 @@ fn template_formats_accept_webc() {
     }
 }
 
+/// WebC's expressions (`@text`, `:attr`, `webc:if`, `webc:for`) run in the JS config's
+/// runtime, reading the page's data (front matter and `_data`).
+#[test]
+fn webc_expressions_read_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        ("_data/items.json", r#"["a", "<b>"]"#),
+        (
+            "_components/my-card.webc",
+            "<i @text=\"name\"></i><i @text=\"$data.title\"></i>",
+        ),
+        (
+            "index.webc",
+            "---\ntitle: Hi & bye\n---\n<h1 @text=\"title.toUpperCase()\"></h1><my-card :name=\"title + '!'\"></my-card>\n<ul><li webc:for=\"item of items\" @text=\"item\"></li></ul><p webc:if=\"items.length > 5\">many</p><p webc:else :class=\"'few'\">few</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<h1>HI &amp; BYE</h1><i>Hi &amp; bye!</i><i>Hi &amp; bye</i>\n<ul><li>a</li>\n<li>&lt;b&gt;</li></ul><p class=\"few\">few</p>"
+    );
+}
+
 /// A non-template extension in the JS config's `templateFormats` is copied through.
 #[test]
 fn template_formats_copy_non_template_extensions() {

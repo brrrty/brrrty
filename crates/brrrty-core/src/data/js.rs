@@ -960,6 +960,27 @@ impl JsCalls {
     }
 }
 
+impl JsCalls {
+    /// Evaluate the JavaScript expression `code` with `scope`'s keys as its
+    /// variables (a WebC component's `@text`, `:attr`, `webc:if`...). `Err` is
+    /// why it can't: the expression threw, Brrrty can't follow it, or the
+    /// runtime stopped (which also stops the build).
+    pub fn eval_expression(&self, code: &str, scope: &Value) -> Result<Value, String> {
+        match self.with(|rt| rt.eval_expression(code, scope)) {
+            JsResult::Ok(d) => match returned_problem(&d) {
+                Some(why) => Err(why),
+                None => Ok(d.value),
+            },
+            JsResult::Thrown(e) => Err(format!("it threw: {}", e.message)),
+            JsResult::Refused(r) => {
+                self.note_refusal(&r);
+                Err(r.why)
+            }
+            JsResult::Failed(f) => Err(worker_failed_with(&f).message),
+        }
+    }
+}
+
 const RENDER_REFUSED_HELP: &str = "11ty runs this in its own JavaScript, where Brrrty can't follow it; the rest of the site still builds.";
 
 const IMPURE_HELP: &str = "Brrrty loads files and builds pages in a different order than 11ty, so code whose result depends on what ran before it gives different pages. Nothing was written. Make each function, render and module return the same thing for the same input: move counters, registries and random values out of code that pages share (a helper several templates or data files import), and out of functions pages call.";

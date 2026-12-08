@@ -426,7 +426,12 @@ fn an_expression_is_evaluated_against_a_scope() {
         panic!("{:?}", d.value)
     };
     assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
-    // A global the scope doesn't give is a reference error, not a leak from the worker.
+    // A variable the scope doesn't give is `undefined`, as in @11ty/webc; Node's globals
+    // (`Math`, `process`) are still there, as they are for it.
+    let d = ok(w.eval_expression("missing", &scope));
+    assert_eq!(d.value, Value::Undefined);
+    let d = ok(w.eval_expression("typeof process + Math.max(1, 2)", &scope));
+    assert_eq!(d.value, Value::String("object2".into()));
     let why = match w.eval_expression("missing.x", &scope) {
         JsResult::Refused(r) => r.why,
         other => panic!("{other:?}"),

@@ -3872,7 +3872,13 @@ async function handle(req) {
       // A throw refuses, naming the expression.
       cantVouch("an expression ran as JavaScript");
       const code = String(req.code);
-      const scope = fromWire(req.scope);
+      const wired = fromWire(req.scope);
+      // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
+      // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
+      const scope = new Proxy(wired, {
+        has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
+        get: (t, k) => (k === Symbol.unscopables ? undefined : t[k]),
+      });
       let value;
       try {
         value = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) { return (\n${code}\n); }`)(scope);

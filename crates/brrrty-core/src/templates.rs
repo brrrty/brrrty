@@ -34,6 +34,17 @@ pub(crate) struct Langs<'a> {
     pub webc: &'a brrrty_webc::Webc,
 }
 
+/// Runs a WebC component's expressions in the build's JavaScript runtime.
+struct CallsEval {
+    calls: Arc<crate::data::JsCalls>,
+}
+
+impl brrrty_webc::Evaluator for CallsEval {
+    fn eval(&self, code: &str, scope: &Value) -> Result<Value, String> {
+        self.calls.eval_expression(code, scope)
+    }
+}
+
 /// A template ready to render.
 #[derive(Clone)]
 pub(crate) enum Compiled {
@@ -207,9 +218,15 @@ impl Langs<'_> {
                 // 11ty's plugin compiles pages and layouts with no slots: a layout's
                 // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
                 // (refused by the engine for now).
-                let _ = data;
-                let r =
-                    crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref(), None));
+                // Expressions run in the JavaScript runtime the build started
+                // for the config and data; with none, they are refused.
+                let evaluator = crate::data::js_calls().map(|calls| CallsEval { calls });
+                let r = crate::contain::catch(|| {
+                    let page = evaluator
+                        .as_ref()
+                        .map(|evaluator| brrrty_webc::PageScope { data, evaluator });
+                    self.webc.render(&w.source, w.path.as_deref(), page)
+                });
                 match r {
                     Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
                         // 11ty puts these in the page's bundles; Brrrty doesn't yet,

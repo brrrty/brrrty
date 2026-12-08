@@ -10,10 +10,11 @@
 //! `@11ty/eleventy-plugin-webc` (`webc:bucket`, `webc:keep`, `webc:nobundle`):
 //! [`Webc::render`] returns the code next to the HTML.
 //!
-//! Everything that needs JavaScript (`@text`, `@html`, `@raw`, `@attributes`,
-//! `:attr`, `webc:if`, `webc:elseif`, `webc:else`, `webc:for`, `webc:setup`)
-//! or a CSS rewriter (`webc:type`, `webc:scoped`) returns
-//! [`WebcError::Unsupported`] naming the construct.
+//! Expressions (`@text`, `@html`, `@raw`, `:attr`, `webc:if`, `webc:elseif`,
+//! `webc:else`, `webc:for`) run through the [`Evaluator`] a render is given
+//! with the page's data; without one they return [`WebcError::Unsupported`]
+//! naming the construct, as do `@attributes`, `webc:setup` and the CSS
+//! rewriter's `webc:type` and `webc:scoped`.
 
 mod assets;
 mod dom;
@@ -47,7 +48,7 @@ pub struct PageScope<'a> {
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
     #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation or scoped CSS"
+        "WebC {construct} is not supported yet{location}: Brrrty runs a component's expressions only when the build has a JavaScript runtime (a JS config or JS data), and has no `@attributes`, `webc:setup`, `webc:type` or scoped CSS"
     )]
     Unsupported {
         /// The construct, e.g. "`@text`" or "`<style>` bundling".
