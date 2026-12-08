@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.43 - 2026-12-08
+
+- A Nunjucks or Liquid filter from the JS config that returns a `URL` now prints as its `href`, as `String(url)` does in 11ty (Nunjucks escapes it like any string). Before, Brrrty refused every page that used such a filter. Any other use of the URL (a property such as `.pathname`, another filter, a comparison, JSON, or passing it to a JavaScript function) is still refused, and the refusal names the URL, so the page is never written with an empty value instead (#481).
+- The JS config recognises 11ty's input-path-to-URL transform by the package name it really carries (`@11ty/eleventy/inputpath-to-url-transform-plugin`) and runs it natively (#478).
+
 ## 0.2.42 - 2026-12-07
 
 - The JS config now recognises 11ty's built-in `RenderPlugin`, `HtmlBasePlugin` and input-path-to-URL transform as they ship in 11ty 4.x (`@awesome.me/buildawesome`), and runs them natively as it already did for 3.x. 4.x renamed the plugin functions and the events they listen to, so Brrrty ran their code as config and refused every page of a site that registered them. Brrrty now matches them by the package name each plugin carries plus their code, not by function or event names. `brrrty init` also ports these plugins when they're imported from `@awesome.me/buildawesome` (#471).
