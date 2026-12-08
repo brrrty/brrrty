@@ -1218,10 +1218,15 @@ impl Renderer<'_> {
                     .map(|(i, v)| (i.to_string(), v.clone()))
                     .collect(),
                 // `for (k in "ab")` walks the string's indexes.
+                // JS strings are UTF-16: one item per code unit, a lone
+                // surrogate half written as U+FFFD the way Node does.
                 Value::String(text) => text
-                    .chars()
+                    .encode_utf16()
                     .enumerate()
-                    .map(|(i, c)| (i.to_string(), Value::String(c.to_string().into())))
+                    .map(|(i, u)| {
+                        let unit = String::from_utf16_lossy(&[u]);
+                        (i.to_string(), Value::String(unit.into()))
+                    })
                     .collect(),
                 _ => Vec::new(),
             };
