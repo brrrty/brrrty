@@ -1,0 +1,1 @@
+<attr-card id="a" @label="L" data-x="y" @my-prop="m"></attr-card>
