@@ -5190,7 +5190,8 @@ fn event_dir_is_the_configs_own_dir_object() {
         let (t, o) = build_with(&[("eleventy.config.js", cfg), ("index.md", "hello")], &args);
         assert!(o.status.success(), "{}", text(&o));
         let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(t.path().join("ev.json")).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(t.path().join("ev.json")).unwrap())
+                .unwrap();
         assert_eq!(v["dir"], v["cfg"], "event dir differs from userConfig.dir");
         assert_eq!(v["same"], true, "event dir is not userConfig.dir itself");
         assert_eq!(v["dir"]["output"], "ret");

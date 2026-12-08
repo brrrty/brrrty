@@ -862,14 +862,7 @@ function configRecorder() {
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
-    const dirs = {
-      input: dirValue("input", false) ?? ".",
-      includes: dirValue("includes", false) ?? "_includes",
-      data: dirValue("data", false) ?? "_data",
-      output: dirValue("output", false) ?? "_site",
-      layouts: dirValue("layouts", false),
-    };
-    const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
+    const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     for (const name of names) {
       try {
         await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
@@ -893,10 +886,9 @@ function configRecorder() {
   // the command line.
   const dirSources = { exported: {}, returned: {}, cli: {} };
   // Like 11ty's `setViaConfigObject`: an `undefined` key, or a falsy `input`, is skipped.
-  // `withCli: false` is 11ty's plain `dir` (what event handlers get): no command-line layer.
-  const dirValue = (key, withCli = true) => {
+  const dirValue = (key) => {
     let out;
-    for (const src of [dirSources.exported, values.dir, dirSources.returned, ...(withCli ? [dirSources.cli] : [])]) {
+    for (const src of [dirSources.exported, values.dir, dirSources.returned, dirSources.cli]) {
       const v = src?.[key];
       if (v !== undefined && (key !== "input" || v)) out = v;
     }
