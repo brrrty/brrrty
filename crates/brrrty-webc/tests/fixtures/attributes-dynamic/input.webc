@@ -1,0 +1,2 @@
+<p class="k" @attributes="extra">x</p>
+<attr-card id="a" title="t">in</attr-card>
