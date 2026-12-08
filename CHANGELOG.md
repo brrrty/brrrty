@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.46 - 2026-12-08
+
+- In the JS config, `eleventy.before` and `eleventy.after` handlers now get 11ty's `dir`: the config's own `eleventyConfig.dir` object (the defaults plus the `dir` the config returns or exports). Before, `dir.output` followed `--output` and the set-directory calls, so a handler that wrote files to `dir.output` put them in a different folder than 11ty does, with no error. `directories` still follows `--output`, as in 11ty (#490).
+
 ## 0.2.45 - 2026-12-08
 
 - `addExtension` with `key: "11ty.js"` (or `11ty.cjs`, `11ty.mjs`) in the JS config now works, as 11ty's custom engine aliasing its JavaScript templates does. The file runs as a JavaScript template. `compile` gets `this.defaultRenderer`, which renders it, and `compile` can be left out. The file's `data` export is its data. Files of the extension also work as layouts, and an aliased layout reading `this.page` is refused as a `.11ty.js` layout's is. A dotted custom extension (`a.11ty.jsx`) comes off whole in `fileSlug`, `filePathStem` and the default permalink. Before, Brrrty refused every page of a site that aliased the extension (#487).
