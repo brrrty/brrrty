@@ -1,0 +1,2 @@
+<p @label="L" @attributes="extra">x</p>
+<attr-card @label="L" @attributes="extra"></attr-card>
