@@ -32,9 +32,9 @@ for (const name of readdirSync(fixtures).sort()) {
   page.defineComponents(components);
   // A fixture's data.json is the page data (what the plugin passes as global data).
   const dataFile = path.join(dir, "data.json");
-  if (existsSync(dataFile)) page.setData(JSON.parse(readFileSync(dataFile, "utf8")));
+  const data = existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, "utf8")) : {};
   try {
-    const { html, css, js, buckets } = await page.compile();
+    const { html, css, js, buckets } = await page.compile({ data });
     mkdirSync(path.join(out, name), { recursive: true });
     writeFileSync(path.join(out, name, "expected.html"), html);
     // Fixtures that commit an expected.assets.json also pin the bundles.
