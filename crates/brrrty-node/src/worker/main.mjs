@@ -3512,13 +3512,19 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
     // carry the safe marking, so it is refused like any other object.
     const safe = safeString === "refuse" ? undefined : safeStringText(result);
+    // A `URL` a Nunjucks or Liquid filter returns is printed as its `href` (`String(url)`), not
+    // marked safe. When another filter takes it next (`link.keep`) that filter reads the object,
+    // so it stays refused.
+    const href = safe === undefined && safeString !== "refuse" && !(link !== null && link.keep !== null) ? urlText(result) : undefined;
     const sent = safe === undefined ? undefined : encodeValue(safe, register);
     text =
       typeof sent === "string"
         ? safeString === "keep"
           ? JSON.stringify({ $s: sent })
           : JSON.stringify(sent)
-        : JSON.stringify(encodeValue(result, register));
+        : href !== undefined
+          ? JSON.stringify(href)
+          : JSON.stringify(encodeValue(result, register));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
@@ -3528,6 +3534,19 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     keptResults.set(link.keep, result);
   }
   return { okText: text, value: result };
+}
+
+// The `href` of a `URL` (the class itself, not a subclass), or undefined for any other value.
+function urlText(v) {
+  try {
+    if (v !== null && typeof v === "object" && Object.getPrototypeOf(v) === URL.prototype) {
+      const href = Object.getOwnPropertyDescriptor(URL.prototype, "href").get.call(v);
+      return wellFormed(href) ? href : undefined;
+    }
+  } catch {
+    // Not one.
+  }
+  return undefined;
 }
 
 // The text of a Nunjucks `SafeString` (a `String` subclass object with a `val` string, made by
