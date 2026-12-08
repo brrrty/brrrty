@@ -499,6 +499,21 @@ struct FinalAttr {
 }
 
 impl FinalAttr {
+    /// The one way to write an attribute into a set, as assigning to webc's
+    /// attribute object: an existing key keeps its place and its privacy
+    /// marker (webc defines the marker once, `Object.assign` leaves it), a
+    /// new key is appended with the given privacy.
+    fn assign(attrs: &mut Vec<FinalAttr>, name: String, value: Value, private: bool) {
+        match attrs.iter_mut().find(|a| a.name == name) {
+            Some(existing) => existing.value = value,
+            None => attrs.push(FinalAttr {
+                name,
+                value,
+                private,
+            }),
+        }
+    }
+
     /// The value as the template string `${value}` makes it.
     fn text(&self) -> String {
         self.value.to_js_string()
@@ -543,12 +558,7 @@ fn merge_attributes(attrs: Vec<FinalAttr>) -> Result<Vec<FinalAttr>, WebcError> 
                 split_into(&attr.text(), delimiter, parts);
             }
             None => {
-                if let Some(existing) = out.iter_mut().find(|a| a.name == attr.name) {
-                    existing.value = attr.value;
-                    existing.private = attr.private;
-                } else {
-                    out.push(attr);
-                }
+                FinalAttr::assign(&mut out, attr.name, attr.value, attr.private);
             }
         }
     }
@@ -1378,15 +1388,7 @@ impl Renderer<'_> {
             match extra {
                 Value::Object(map) => {
                     for (name, value) in map.iter() {
-                        let attr = FinalAttr {
-                            name: name.clone(),
-                            value: value.clone(),
-                            private: false,
-                        };
-                        match merged.iter_mut().find(|a| a.name == *name) {
-                            Some(existing) => *existing = attr,
-                            None => merged.push(attr),
-                        }
+                        FinalAttr::assign(&mut merged, name.clone(), value.clone(), false);
                     }
                 }
                 Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) => {}
