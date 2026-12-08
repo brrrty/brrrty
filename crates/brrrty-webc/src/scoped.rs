@@ -37,9 +37,10 @@ fn digest(hasher: &mut Sha256) -> String {
 /// Prefix every selector in `css` with `.prefix`, as `CssPrefixer.process`.
 /// `Err` names what isn't supported.
 pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
-    let css = strip_comments(css);
+    let css = mark_comments(css);
     let mut out = String::new();
-    let mut rest = css.trim();
+    let between_rules = |c: char| c == COMMENT || c.is_whitespace();
+    let mut rest = css.trim_matches(between_rules);
     while !rest.is_empty() {
         if rest.starts_with('@') {
             return Err("an at-rule inside `<style webc:scoped>`".to_string());
@@ -55,16 +56,22 @@ pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
         let selectors = prefix_selectors(&rest[..open], prefix)?;
         let body = declarations(&rest[open + 1..close])?;
         out.push_str(&format!("{selectors}{{{body}}}"));
-        rest = rest[close + 1..].trim_start();
+        rest = rest[close + 1..].trim_start_matches(between_rules);
     }
     Ok(out)
 }
 
-fn strip_comments(css: &str) -> String {
+/// Marks where a comment was. A comment ends a token (css-syntax-3), so it
+/// can't just vanish: in a value it's a word break, and anywhere else the
+/// marker is a character no selector or property accepts, so it's refused.
+const COMMENT: char = '\u{1}';
+
+fn mark_comments(css: &str) -> String {
     let mut out = String::new();
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
+        out.push(COMMENT);
         match rest[start + 2..].find("*/") {
             Some(end) => rest = &rest[start + 2 + end + 2..],
             None => return out,
@@ -250,6 +257,7 @@ fn classify(word: &str) -> Option<Token> {
 
 fn declarations(body: &str) -> Result<String, String> {
     let mut out = Vec::new();
+    let body = body.replace(COMMENT, " ");
     for declaration in body.split(';') {
         let declaration = declaration.trim();
         if declaration.is_empty() {
@@ -367,7 +375,12 @@ mod tests {
             let want = out.replacen("a{", ".w a{", 1);
             assert_eq!(prefix_css(css, "w").unwrap(), want, "{css}");
         }
-        for css in ["a/**/b{c:d}", "a/**/{c:d}", "a{co/**/lor:red}", "a /**/ b{c:d}"] {
+        for css in [
+            "a/**/b{c:d}",
+            "a/**/{c:d}",
+            "a{co/**/lor:red}",
+            "a /**/ b{c:d}",
+        ] {
             assert!(prefix_css(css, "w").is_err(), "{css}");
         }
     }
