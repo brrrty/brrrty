@@ -5179,3 +5179,21 @@ fn event_handlers_get_the_configs_dir_not_the_command_line_output() {
     let d = std::fs::read_to_string(t.path().join("dirs.txt")).unwrap();
     assert_eq!(d.trim(), "./out/");
 }
+
+#[test]
+fn event_dir_is_the_configs_own_dir_object() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "const fs = require(\"fs\");\nmodule.exports = function (c) {\n  c.setOutputDirectory(\"dist\");\n  c.on(\"eleventy.after\", ({ dir, directories }) => {\n    fs.writeFileSync(\"ev.json\", JSON.stringify({ dir, same: dir === c.dir, cfg: c.dir, out: directories.output }));\n  });\n  return { dir: { output: \"ret\" } };\n};\n";
+    for (args, want_out) in [(vec![], "./ret/"), (vec!["--output", "out"], "./out/")] {
+        let (t, o) = build_with(&[("eleventy.config.js", cfg), ("index.md", "hello")], &args);
+        assert!(o.status.success(), "{}", text(&o));
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(t.path().join("ev.json")).unwrap()).unwrap();
+        assert_eq!(v["dir"], v["cfg"], "event dir differs from userConfig.dir");
+        assert_eq!(v["same"], true, "event dir is not userConfig.dir itself");
+        assert_eq!(v["dir"]["output"], "ret");
+        assert_eq!(v["out"], want_out);
+    }
+}
