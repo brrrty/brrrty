@@ -402,6 +402,56 @@ module.exports = (c) => {
     assert_eq!(list(get(&d.value, "functions")).len(), 3);
 }
 
+/// `addPlugin(HtmlBasePlugin, opts())` with options that spell out the plugin's defaults
+/// (`baseHref: "/"`, `extensions: "html"`, computed by a helper) is the same plugin as with
+/// none, so it is native; any other `baseHref` or option still runs the real plugin.
+#[test]
+fn html_base_with_default_valued_options_is_native() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+const helper = { opts: () => ({ baseHref: "/", extensions: "html" }), other: () => ({ baseHref: "/x/" }) };
+module.exports = (c) => {
+  c.addPlugin(eleventyHtmlBasePlugin, helper.opts());
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+
+    // A different `baseHref` changes the URLs: the real plugin runs and is refused.
+    let t = site(&[(
+        "eleventy.config.js",
+        &cfg.replace("helper.opts()", "helper.other()"),
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
+}
+
 /// HtmlBasePlugin is native only under the default `pathPrefix` (`/`): with another, the
 /// real plugin runs and its `addUrlTransform` call is recorded, so the build refuses.
 #[test]
