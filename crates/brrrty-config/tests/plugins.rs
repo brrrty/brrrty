@@ -1051,7 +1051,10 @@ fn a_plain_highlight_tag_refused_as_a_variable_says_why() {
                 "articles/a.md",
                 "x\n{% highlight yaml %}\na: 1\n{% endhighlight %}\n",
             ),
-            ("articles/articles.11tydata.js", "module.exports = { computedThing: 1 };"),
+            (
+                "articles/articles.11tydata.js",
+                "module.exports = { computedThing: 1 };",
+            ),
             ("b.md", "```css\na{}\n```\n"),
         ],
     );
