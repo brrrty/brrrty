@@ -3750,7 +3750,13 @@ fn build_once(
         js_wanted,
     )
     .or_else(|| {
-        imports_gap(&templates, &input_rel, has_config, &config_names).map(|why| Gap {
+        imports_gap(
+            &templates,
+            &input_rel,
+            has_config && opts.config.js_started.is_none(),
+            &config_names,
+        )
+        .map(|why| Gap {
             why,
             follows: false,
             help: None,

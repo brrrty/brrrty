@@ -5304,3 +5304,88 @@ fn event_dir_is_the_configs_own_dir_object() {
         assert_eq!(v["out"], want_out);
     }
 }
+
+const UNDEFINED_PAGINATION_CONFIG: &str = r#"module.exports = function (c) {
+  c.addCollection("notes", (api) => api.getFilteredByGlob("src/n/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// A page that paginates a collection that no template tags and the loaded JS
+/// config doesn't add paginates nothing: 11ty writes no pages for it, and the
+/// other pages that read `collections` build.
+#[test]
+fn js_config_undefined_paginated_collection_writes_no_pages() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (".eleventy.js", UNDEFINED_PAGINATION_CONFIG),
+            ("src/n/a.md", "---\ntags: [personal]\n---\nhi\n"),
+            (
+                "src/p.njk",
+                "---\npagination:\n  data: collections.photos\n  size: 2\n  alias: posts\npermalink: \"/photos/{{ pagination.pageNumber }}/\"\n---\n{% for p in posts %}{{ p.url }}{% endfor %}\n",
+            ),
+            ("src/c.njk", "{{ collections.notes | length }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/c/index.html")).unwrap(),
+        "1"
+    );
+    assert!(!t.path().join("_site/photos").exists());
+}
+
+/// A collection the JS config adds still paginates.
+#[test]
+fn js_config_added_collection_still_paginates() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (".eleventy.js", UNDEFINED_PAGINATION_CONFIG),
+            ("src/n/a.md", "---\ntags: [personal]\n---\nhi\n"),
+            (
+                "src/p.njk",
+                "---\npagination:\n  data: collections.notes\n  size: 2\n  alias: posts\npermalink: \"/notes/{{ pagination.pageNumber }}/\"\n---\n{% for p in posts %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/notes/0/index.html")).unwrap(),
+        "/n/a/\n"
+    );
+}
+
+/// `generatePageOnEmptyData` still writes one empty page for a collection
+/// nothing defines, as it does for any empty paginated data.
+#[test]
+fn js_config_undefined_collection_with_generate_page_on_empty_data() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (".eleventy.js", UNDEFINED_PAGINATION_CONFIG),
+            (
+                "src/p.njk",
+                "---\npagination:\n  data: collections.photos\n  size: 2\n  alias: posts\n  generatePageOnEmptyData: true\npermalink: \"/photos/{{ pagination.pageNumber }}/\"\n---\nn={{ posts | length }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/photos/0/index.html")).unwrap(),
+        "n=0\n"
+    );
+}
