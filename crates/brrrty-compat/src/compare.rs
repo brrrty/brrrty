@@ -21,10 +21,11 @@ fn kind(path: &Path) -> Kind {
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
-        Some("html" | "htm" | "xml" | "svg") => Kind::Markup,
-        Some("css" | "js" | "mjs" | "json" | "txt" | "md" | "asc" | "webmanifest" | "map") => {
-            Kind::Text
-        }
+        Some("html" | "htm" | "xml" | "svg" | "atom" | "rss" | "xsl" | "xslt") => Kind::Markup,
+        Some(
+            "css" | "js" | "mjs" | "json" | "txt" | "md" | "asc" | "webmanifest" | "map" | "ics"
+            | "vtt" | "csv" | "yml" | "yaml" | "tsv",
+        ) => Kind::Text,
         _ => Kind::Binary,
     }
 }
