@@ -133,6 +133,74 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 // --- What the site's code reads. ---
 
 const root = process.cwd();
+
+// The replay check runs the build's calls again after (or while) the build wrote its output. A
+// function that looks at files there (eleventy-img reuses an image it finds, and then reports
+// the size without its `transform`) must find what the first run found. So in a replay worker the
+// file reads that ask whether something exists, or open it, answer "not there" for a file under
+// the project folder (so the output folder, wherever the config put it) that is newer than the build's start; the working folder, and so every path
+// the code sees, stays the same as the first run's. Hiding starts when the calls do (`callsBegin`), so
+// loading the files is unaffected.
+const hideFiles = { root: null, began: Number(process.env.BRRRTY_BUILD_BEGAN_MS) };
+delete process.env.BRRRTY_BUILD_BEGAN_MS;
+if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
+  const lstat = fs.lstatSync.bind(fs);
+  const hidden = (p) => {
+    if (hideFiles.root === null) return false;
+    let abs;
+    try {
+      abs = path.resolve(typeof p === "string" ? p : p instanceof URL ? fileURLToPath(p) : Buffer.isBuffer(p) ? p.toString() : "");
+    } catch {
+      return false;
+    }
+    if (abs !== hideFiles.root && !abs.startsWith(hideFiles.root + path.sep)) return false;
+    // A cache a library keeps (eleventy-fetch's `.cache`) is state the replay needs as it is.
+    if (path.relative(hideFiles.root, abs).split(path.sep).includes(".cache")) return false;
+    try {
+      const st = lstat(abs);
+      return st.isFile() && st.mtimeMs >= hideFiles.began;
+    } catch {
+      return false;
+    }
+  };
+  const gone = (p, call) =>
+    Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
+  const wrapSync = (name, ifHidden) => {
+    const real = fs[name];
+    fs[name] = function (p, ...rest) {
+      if (hidden(p)) return ifHidden(p, name, rest);
+      return real.call(this, p, ...rest);
+    };
+  };
+  const throws = (p, name) => { throw gone(p, name.replace(/Sync$/, "")); };
+  wrapSync("existsSync", () => false);
+  for (const n of ["accessSync", "readFileSync", "openSync"]) wrapSync(n, throws);
+  for (const n of ["statSync", "lstatSync"]) {
+    wrapSync(n, (p, name, rest) => (rest[0] && rest[0].throwIfNoEntry === false ? undefined : throws(p, name)));
+  }
+  for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
+    const real = fs[n];
+    fs[n] = function (p, ...rest) {
+      const cb = rest[rest.length - 1];
+      if (typeof cb === "function" && hidden(p)) return void process.nextTick(cb, gone(p, n));
+      return real.call(this, p, ...rest);
+    };
+  }
+  {
+    const real = fs.exists;
+    fs.exists = function (p, cb) {
+      if (hidden(p)) return void process.nextTick(cb, false);
+      return real.call(this, p, cb);
+    };
+  }
+  for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
+    const real = fs.promises[n];
+    fs.promises[n] = function (p, ...rest) {
+      if (hidden(p)) return Promise.reject(gone(p, n));
+      return real.call(this, p, ...rest);
+    };
+  }
+}
 const reads = new Set();
 
 // `process.argv` as `npx @11ty/eleventy` (with `--serve` under `brrrty
@@ -3972,6 +4040,7 @@ async function handle(req) {
     }
     case "callsBegin": {
       // The data files are loaded: from here on the clock marks a call.
+      if (Number.isFinite(hideFiles.began)) hideFiles.root = root;
       clockPhase = "calls";
       clockFeed = null;
       const changed = [];

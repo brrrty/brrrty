@@ -56,6 +56,9 @@ pub(crate) struct Loads {
     pub walk: Option<String>,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
+    /// When the first run began, in milliseconds since the Unix epoch: a file in the
+    /// output folder older than this was there before the build.
+    pub began_ms: u128,
 }
 
 /// The requests the first run made once the data had loaded.

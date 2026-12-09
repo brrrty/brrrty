@@ -421,6 +421,10 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     // A plugin that caches under `.cache` (eleventy-fetch does, in the folder Node runs in)
     // leaves nothing there either.
     let _cache = brrrty::cleanup::NewFilesGuard::new(root.join(".cache"));
+    // So does a plugin whose options name the output folder itself (`outputDir: "_site/img"`):
+    // the build that follows must find the folder as it was, or eleventy-img answers from the
+    // files doctor wrote.
+    let _site = brrrty::cleanup::NewFilesGuard::new(root.join("_site"));
     let flags = Flags {
         input: args.input,
         output: match (&temp, &scratch) {

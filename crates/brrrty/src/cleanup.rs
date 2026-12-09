@@ -63,44 +63,80 @@ impl Drop for TempFolder {
     }
 }
 
-/// Removes, when dropped, what a run added to a folder: the folder itself if it was not there
-/// before, else the entries that were not.
+/// Removes, when dropped, what a run added to a folder, at any depth: the folder itself if it
+/// was not there before, else every file and folder that was not.
 pub struct NewFilesGuard {
     dir: PathBuf,
-    before: Option<std::collections::HashSet<std::ffi::OsString>>,
+    before: Option<std::collections::HashSet<PathBuf>>,
+}
+
+/// Every path under `dir`, relative to it.
+fn tree(dir: &std::path::Path) -> Option<std::collections::HashSet<PathBuf>> {
+    fn walk(
+        base: &std::path::Path,
+        at: &std::path::Path,
+        out: &mut std::collections::HashSet<PathBuf>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(at) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if let Ok(rel) = p.strip_prefix(base) {
+                out.insert(rel.to_path_buf());
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(base, &p, out);
+            }
+        }
+    }
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut out = std::collections::HashSet::new();
+    walk(dir, dir, &mut out);
+    Some(out)
 }
 
 impl NewFilesGuard {
     pub fn new(dir: PathBuf) -> NewFilesGuard {
-        let before = std::fs::read_dir(&dir)
-            .ok()
-            .map(|r| r.filter_map(|e| e.ok().map(|e| e.file_name())).collect());
+        let before = tree(&dir);
         NewFilesGuard { dir, before }
     }
 }
 
 impl Drop for NewFilesGuard {
     fn drop(&mut self) {
-        match &self.before {
-            None => {
-                let _ = std::fs::remove_dir_all(&self.dir);
-            }
-            Some(before) => {
-                let Ok(entries) = std::fs::read_dir(&self.dir) else {
-                    return;
+        let Some(before) = &self.before else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            return;
+        };
+        fn sweep(
+            base: &std::path::Path,
+            at: &std::path::Path,
+            before: &std::collections::HashSet<PathBuf>,
+        ) {
+            let Ok(entries) = std::fs::read_dir(at) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                let Ok(rel) = p.strip_prefix(base) else {
+                    continue;
                 };
-                for e in entries.flatten() {
-                    if !before.contains(&e.file_name()) {
-                        let p = e.path();
-                        let _ = if p.is_dir() {
-                            std::fs::remove_dir_all(&p)
-                        } else {
-                            std::fs::remove_file(&p)
-                        };
-                    }
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                if !before.contains(rel) {
+                    let _ = if is_dir {
+                        std::fs::remove_dir_all(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                } else if is_dir {
+                    sweep(base, &p, before);
                 }
             }
         }
+        sweep(&self.dir, &self.dir, before);
     }
 }
 
