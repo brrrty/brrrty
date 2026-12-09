@@ -319,6 +319,33 @@ mod tests {
         );
     }
 
+    /// luxon's `fromISO` accepts hour-only and hour-minute times (and the
+    /// basic, colon-less forms), always reading a zoneless time as UTC.
+    #[test]
+    fn short_iso_times() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        for (input, want) in [
+            ("1978-11-20T19", "1978-11-20T19:00:00+00:00"),
+            ("1978-11-20T19:30", "1978-11-20T19:30:00+00:00"),
+            ("1978-11-20T1930", "1978-11-20T19:30:00+00:00"),
+            ("1978-11-20T193015", "1978-11-20T19:30:15+00:00"),
+            ("1978-11-20T19:30:15.5", "1978-11-20T19:30:15.500+00:00"),
+            ("1978-11-20T19Z", "1978-11-20T19:00:00+00:00"),
+            ("1978-11-20T19:30+02:00", "1978-11-20T17:30:00+00:00"),
+            ("1978-11-20T19+02", "1978-11-20T17:00:00+00:00"),
+            ("1978-11-20 19:30", "1978-11-20T19:30:00+00:00"),
+        ] {
+            let fm = fm_date(input);
+            let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch)
+                .unwrap_or_else(|e| panic!("{input}: {e:?}"));
+            assert_eq!(got.to_rfc3339(), want, "{input}");
+        }
+        for bad in ["1978-11-20T25", "1978-11-20T19:60", "1978-11-20T"] {
+            let fm = fm_date(bad);
+            assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch).is_err());
+        }
+    }
+
     /// Probed: 11ty skips a falsy `date` (`getMappedDate` tests
     /// `if (dateValue)`): the path date, else the file's creation time.
     #[test]
