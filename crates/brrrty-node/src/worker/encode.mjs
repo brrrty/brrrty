@@ -155,17 +155,27 @@ function encodeValue(value, register) {
   const stack = [];
   const stackPaths = [];
   const path = [];
-  // Each list, object and Map finished so far -> its index and whether it
-  // was passed by reference. A second path to one gets `{ $i }`, so Brrrty
-  // decodes one value, not two copies (`===` and `uniq` see identity).
+  // Each list, object and Map finished so far gets an index (what Brrrty's
+  // decoder counts). One that 11ty passes by reference is also kept in
+  // `seen`, so a second by-reference path to it gets `{ $i }`: Brrrty decodes
+  // one value, not two copies (`===` and `uniq` see identity).
   const seen = new Map();
-  const order = [];
+  const kept = [];
   let finished = 0;
 
   function done(v, wire, byReference) {
-    seen.set(v, { id: finished++, byReference });
-    order.push(v);
+    const id = finished++;
+    if (byReference) {
+      seen.set(v, { id });
+      kept.push(v);
+    }
     return wire;
+  }
+
+  // Forget what was finished after the first `count` values.
+  function rewind(count) {
+    while (kept.length && seen.get(kept[kept.length - 1]).id >= count) seen.delete(kept.pop());
+    finished = count;
   }
 
   function encodeString(s) {
@@ -211,19 +221,15 @@ function encodeValue(value, register) {
     if (at !== -1) {
       return { $x: `a circular reference to ${pathText(stackPaths[at])}` };
     }
-    const again = seen.get(v);
-    if (again) {
-      // A plain object first met as a copy may now be passed as it is, where
-      // its hidden properties would stay readable.
-      const proto = Object.getPrototypeOf(v);
-      if ((proto === Object.prototype || proto === null) && !Array.isArray(v) && !again.byReference && (shared || (objectIsFrozen(v) && !frozenByUs.has(v)))) {
-        const hidden = unseen(v, false);
-        if (hidden.length) return { $x: `an object with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
-        again.byReference = true;
-      }
-      return { $i: again.id };
-    }
     const proto = Object.getPrototypeOf(v);
+    // Whether 11ty passes this occurrence as it is (a list, a Map, a frozen
+    // object, or anything inside one of those) or copies it into a new `{}`.
+    // Decided once, here: only a by-reference occurrence is recorded in `seen`
+    // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
+    const plainObject = proto === Object.prototype || proto === null;
+    const byReference = !plainObject || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    const again = byReference ? seen.get(v) : undefined;
+    if (again) return { $i: again.id };
     if (proto === Date.prototype) {
       const extra = Object.keys(v);
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
@@ -272,8 +278,7 @@ function encodeValue(value, register) {
       stackPaths.pop();
       return done(v, out, true);
     }
-    if (proto === Object.prototype || proto === null) {
-      const byReference = shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    if (plainObject) {
       if (byReference) {
         const hidden = unseen(v, false);
         if (hidden.length) return { $x: `an object with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
@@ -298,8 +303,7 @@ function encodeValue(value, register) {
             // which values they have seen.
             const beforeCount = finished;
             const first = enc(v[key], byReference);
-            while (order.length > beforeCount) seen.delete(order.pop());
-            finished = beforeCount;
+            rewind(beforeCount);
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
