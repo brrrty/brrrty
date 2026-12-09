@@ -2986,18 +2986,20 @@ fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
     assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
 }
 
-/// One object reached by two paths stays one object: `===` and `uniq`
-/// compare by identity in 11ty.
+/// 11ty copies a plain object each time its data merge meets one, and passes
+/// lists, Maps and frozen objects as they are: `===` and `uniq` see that.
 #[test]
-fn an_object_reached_by_two_paths_keeps_its_identity() {
+fn an_object_reached_by_two_paths_keeps_its_identity_only_where_11ty_shares_it() {
     if !has_node() {
         return;
     }
+    let cmp = |a: &str, b: &str| format!("{{% if d.{a} == d.{b} %}}yes{{% else %}}no{{% endif %}}");
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
             "src/_data/d.js",
-            "const o = { t: \"b\" };\nmodule.exports = { r: o, same: [o, o] };",
+            "const o = { t: \"b\" };\nconst p = { t: \"p\" };\nconst f = Object.freeze({ t: \"f\" });\n\
+             module.exports = { r: o, same: [o, o], a: p, b: p, fa: f, fb: f };",
         ),
         (
             "src/o.liquid",
@@ -3007,15 +3009,21 @@ fn an_object_reached_by_two_paths_keeps_its_identity() {
             "src/n.njk",
             "{% if d.same[0] === d.r %}yes{% else %}no{% endif %}|{{ d.same | length }}",
         ),
+        (
+            "src/c.liquid",
+            &[
+                cmp("same[0]", "same[1]"),
+                cmp("same[0]", "r"),
+                cmp("a", "b"),
+                cmp("fa", "fb"),
+            ]
+            .join("|"),
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/o/index.html")).unwrap(),
-        "yes|1"
-    );
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/n/index.html")).unwrap(),
-        "yes|2"
-    );
+    let read = |f: &str| fs::read_to_string(t.path().join(f)).unwrap();
+    assert_eq!(read("_site/o/index.html"), "no|1");
+    assert_eq!(read("_site/n/index.html"), "no|2");
+    assert_eq!(read("_site/c/index.html"), "yes|no|no|yes");
 }
