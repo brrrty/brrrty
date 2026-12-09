@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.51 - 2026-12-08
+
+- The HTML base filters `htmlBaseUrl` and `transformWithHtmlBase` now resolve a relative URL against the calling page's URL when no page URL argument is given, as 11ty's `this.page.url` does, in Nunjucks and Liquid. Before, Brrrty refused the page and asked for `page.url` as the third argument (#501).
+
 ## 0.2.50 - 2026-12-08
 
 - Front matter dates with a short ISO time now work, as luxon's `fromISO` reads them in 11ty: hour only (`1978-11-20T19`), hour and minute (`T19:30`), basic forms (`T1930`, `T193015`), and offsets such as `+02` and `-0530`. A time with no zone is UTC. Before, Brrrty refused the page with `date-invalid`, along with every page that read a collection it was in (#500).
