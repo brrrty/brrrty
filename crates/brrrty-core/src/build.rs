@@ -1628,7 +1628,17 @@ fn load_page_inner(
             let full = shared.input.join(rel);
             (c.name.clone(), full.canonicalize().unwrap_or(full))
         });
-    let plan = computed_plan(&data, &shown, &text, data_engine, extension)?;
+    let plan = if pre_1_0(&shared.global) && data.contains_key("renderData") {
+        computed_plan(
+            &with_render_data(&data),
+            &shown,
+            &text,
+            data_engine,
+            extension,
+        )?
+    } else {
+        computed_plan(&data, &shown, &text, data_engine, extension)?
+    };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
     // 11ty puts `collections` here, after the page's own data and before
@@ -2194,6 +2204,29 @@ impl Deferred {
                 }
             })
     }
+}
+
+/// The installed 11ty is older than 1.0, which renders `renderData` values.
+fn pre_1_0(global: &Data) -> bool {
+    let Some(Value::Object(e)) = global.get("eleventy") else {
+        return false;
+    };
+    matches!(e.get("version"), Some(Value::String(v)) if v.split('.').next() == Some("0"))
+}
+
+/// `data` with its `renderData` also a computed entry: 11ty before 1.0
+/// rendered those values like `eleventyComputed` ones.
+fn with_render_data(data: &Data) -> Data {
+    let mut out = data.clone();
+    let mut computed = match out.get("eleventyComputed") {
+        Some(Value::Object(o)) => (**o).clone(),
+        _ => IndexMap::new(),
+    };
+    if let Some(render) = data.get("renderData") {
+        computed.insert("renderData".into(), render.clone());
+    }
+    out.insert("eleventyComputed".into(), Value::Object(Arc::new(computed)));
+    out
 }
 
 /// The page's computed data, if it has any: refused when 11ty would abort,
