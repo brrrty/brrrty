@@ -1239,9 +1239,14 @@ fn html_base_filters_use_the_current_page_url_for_relative_urls() {
             "src/sub/f.njk",
             "---\npermalink: /sub/feed.xml\n---\n{{ \"b/\" | htmlBaseUrl(\"https://ex.org/\") }}|{{ '<a href=\"c/\">x</a>' | transformWithHtmlBase(\"https://ex.org/\") | safe }}",
         ),
+        (
+            "src/sub/l.liquid",
+            "---\npermalink: /sub/l.txt\n---\n{{ \"b/\" | htmlBaseUrl: \"https://ex.org/\" }}",
+        ),
     ]);
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "sub/l.txt"), "https://ex.org/sub/b/");
     assert_eq!(
         read(t.path(), "sub/feed.xml"),
         "https://ex.org/sub/b/|<a href=\"https://ex.org/sub/c/\">x</a>"
