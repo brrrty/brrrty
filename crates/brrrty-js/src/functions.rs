@@ -21,6 +21,7 @@ pub const FUNCTION_PREFIX: &str = "function.";
 pub const MAP_PREFIX: &str = "map.";
 /// The prefix of a trap for a `URL` from a JavaScript function used as anything but printed text.
 pub const URL_PREFIX: &str = "url.";
+pub const PRINTABLE_PREFIX: &str = "printable.";
 
 /// What `this` is inside a call.
 #[derive(Debug, Clone, Copy)]
@@ -287,7 +288,8 @@ fn holds_map(v: &Value) -> bool {
             | Value::String(_)
             | Value::Date(_)
             | Value::Function(_)
-            | Value::Url(_) => false,
+            | Value::Url(_)
+            | Value::Printable(_) => false,
         }
     }
     walk(v, &mut Default::default())
@@ -308,13 +310,18 @@ pub fn check_filter_args_with<'a>(
     let mut function = false;
     let mut map = false;
     let mut url = false;
+    let mut printable = false;
     for v in values {
         url |= matches!(v, Value::Url(_));
+        printable |= matches!(v, Value::Printable(_));
         function |= matches!(v, Value::Function(_));
         map |= holds_map(v);
     }
     if url {
         used_url(&format!("passes to the `{name}` filter"));
+    }
+    if printable {
+        used_printable(&format!("passes to the `{name}` filter"));
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {
         crate::traps::record(format!(
@@ -341,6 +348,15 @@ pub fn used_as_value(how: &str) {
 /// `how` says how ("reads `pathname` of").
 pub fn used_url(how: &str) {
     crate::traps::record(format!(
-        "{URL_PREFIX}this page {how} a URL or an object with a `toString()` from JavaScript, which Brrrty can only print as its text; give the page a string (`url.href`, `String(object)` or the part you need) instead"
+        "{URL_PREFIX}this page {how} a URL a JavaScript function returned, which Brrrty can only print as its `href`; return `url.href` or the part you need as text"
+    ));
+}
+
+/// Record that a page used an object from JavaScript data that has a `toString()` (an instance
+/// of a class of the site's own) as anything but printed text: only its text crosses, so a
+/// property, a loop, a filter or a comparison can't be followed. `how` says how ("loops over").
+pub fn used_printable(how: &str) {
+    crate::traps::record(format!(
+        "{PRINTABLE_PREFIX}this page {how} an object from JavaScript data that has a `toString()`, which Brrrty can only print as its text; give the page a string (`String(object)` or the part you need) instead"
     ));
 }

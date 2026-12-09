@@ -188,6 +188,10 @@ pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
             brrrty_js::functions::used_url("reads the size of");
             Value::Undefined
         }
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("reads the size of");
+            Value::Undefined
+        }
         _ => Value::Undefined,
     };
     Ok(if len.js_truthy() {

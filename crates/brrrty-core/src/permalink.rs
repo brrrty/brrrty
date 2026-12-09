@@ -112,6 +112,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
         Value::Url(_) => "a URL",
+        Value::Printable(_) => "an object",
     }
 }
 

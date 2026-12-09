@@ -204,6 +204,10 @@ pub fn json(v: &Value) -> Option<String> {
             brrrty_js::functions::used_url("serializes");
             return None;
         }
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("serializes");
+            return None;
+        }
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) if n.is_finite() => js_number_to_string(*n),

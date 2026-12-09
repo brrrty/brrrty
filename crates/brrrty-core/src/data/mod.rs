@@ -310,7 +310,7 @@ pub(crate) fn json_text(v: &Value) -> String {
             Value::Undefined | Value::Null | Value::Function(_) => J::Null,
             Value::Bool(b) => J::Bool(*b),
             Value::Number(n) => serde_json::Number::from_f64(*n).map_or(J::Null, J::Number),
-            Value::String(s) | Value::Url(s) => J::String(s.to_string()),
+            Value::String(s) | Value::Url(s) | Value::Printable(s) => J::String(s.to_string()),
             Value::Array(a) => J::Array(a.iter().map(to_json).collect()),
             Value::Object(o) => J::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
             Value::Map(_) => J::Object(serde_json::Map::new()),

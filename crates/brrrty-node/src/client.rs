@@ -3061,7 +3061,7 @@ pub fn encode(v: &Value) -> Json {
         }
         Value::Function(h) => json!({"$f": h.0}),
         // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) => json!({"$u": 1}),
+        Value::Url(_) | Value::Printable(_) => json!({"$u": 1}),
     }
 }
 

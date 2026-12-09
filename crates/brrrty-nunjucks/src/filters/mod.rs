@@ -135,10 +135,10 @@ pub(crate) fn run(
     brrrty_js::functions::check_filter_args_with(
         name,
         args.iter().filter_map(|a| {
-            // `safe` writes `String(url)` unescaped, which is the printed text.
+            // `safe` writes `String(x)` unescaped, which is the printed text.
             let safe_url = name == "safe"
                 && matches!(filter, Filter::Builtin(_))
-                && matches!(a, Val::V(Value::Url(_)));
+                && matches!(a, Val::V(Value::Url(_) | Value::Printable(_)));
             match a {
                 Val::V(v) if !safe_url => Some(v),
                 _ => None,

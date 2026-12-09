@@ -9,8 +9,8 @@
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
-//   URL            {"$url": "<href>"}  (printed as its text, any other use refused; also an instance of a
-//                  class of the site's own with a `toString()`, as its text)
+//   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
+//   class instance {"$printable": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use refused)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -315,7 +315,7 @@ function encodeValue(value, register) {
       return { $o: entries };
     }
     const text = classInstanceText(v);
-    if (text !== undefined) return { $url: text };
+    if (text !== undefined) return { $printable: text };
     return { $x: describeObject(v) };
   }
 

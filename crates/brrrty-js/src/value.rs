@@ -30,6 +30,11 @@ pub enum Value {
     /// `String(url)` does; any other use (a property, a filter, a comparison) is a trap, because
     /// the object's other parts don't cross.
     Url(Arc<str>),
+    /// An instance of a class of the site's own, from JavaScript data, as its `toString()` text.
+    /// Printing it (and joining it) writes the text, as 11ty does; every other use (a property, a
+    /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
+    /// is not a `Url`: a URL has no keys of its own, an instance does.
+    Printable(Arc<str>),
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
@@ -66,7 +71,8 @@ impl Value {
                 | Value::Map(_)
                 | Value::Date(_)
                 | Value::Function(_)
-                | Value::Url(_),
+                | Value::Url(_)
+                | Value::Printable(_),
                 _,
             ) => false,
         }
@@ -107,7 +113,8 @@ impl Value {
             | Value::Date(_)
             | Value::Map(_)
             | Value::Function(_)
-            | Value::Url(_) => true,
+            | Value::Url(_)
+            | Value::Printable(_) => true,
         }
     }
 
@@ -145,7 +152,7 @@ impl Value {
                 String::new()
             }
             // `String(url)` is its `href`: the one use of a URL that crosses exactly.
-            Value::Url(href) => href.to_string(),
+            Value::Url(href) | Value::Printable(href) => href.to_string(),
         }
     }
 
@@ -169,6 +176,10 @@ impl Value {
             }
             Value::Url(_) => {
                 crate::functions::used_url("reads a number from");
+                f64::NAN
+            }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a number from");
                 f64::NAN
             }
         }
@@ -222,6 +233,10 @@ impl Value {
                 crate::functions::used_url("reads a property of");
                 Value::Undefined
             }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a property of");
+                Value::Undefined
+            }
             _ => Value::Undefined,
         }
     }
@@ -237,6 +252,10 @@ impl Value {
             crate::functions::used_url("uses as a key");
             return Value::Undefined;
         }
+        if matches!(i, Value::Printable(_)) {
+            crate::functions::used_printable("uses as a key");
+            return Value::Undefined;
+        }
         match self {
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a property of");
@@ -244,6 +263,10 @@ impl Value {
             }
             Value::Url(_) => {
                 crate::functions::used_url("reads a property of");
+                Value::Undefined
+            }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
             Value::Array(a) => match i {
