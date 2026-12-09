@@ -420,16 +420,44 @@ fn render_data_site(eleventy: Option<&str>) -> tempfile::TempDir {
     t
 }
 
-/// 11ty before 1.0 renders the strings under `renderData` with the page's engine.
+/// 11ty 0.11 and 0.12 render the strings under `renderData` on every page.
 #[test]
-fn render_data_is_rendered_for_pre_1_0_eleventy() {
-    let t = render_data_site(Some("0.10.0"));
+fn render_data_is_rendered_for_eleventy_0_11() {
+    let t = render_data_site(Some("0.11.1"));
     let r = run(t.path());
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(
         read(t.path(), "index.html"),
         "<title>Acc page</title>|name|false"
     );
+}
+
+/// 11ty 0.5 to 0.10 render it only on pagination pages: others stay raw.
+#[test]
+fn render_data_stays_raw_on_a_plain_page_for_eleventy_0_10() {
+    let t = render_data_site(Some("0.10.0"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>{{ name }} page</title>|name|false"
+    );
+}
+
+/// ...and renders it on a paginated page.
+#[test]
+fn render_data_is_rendered_on_a_paginated_page_for_eleventy_0_10() {
+    let t = render_data_site(Some("0.10.0"));
+    write(
+        t.path(),
+        "src/tag.njk",
+        "---\npagination:\n  data: tags\n  size: 1\n  alias: tag\npermalink: \"{{ tag }}/index.html\"\ntags: []\nrenderData:\n  title: \"{{ tag }} page\"\n---\n<title>{{ renderData.title }}</title>",
+    );
+    write(t.path(), "src/_data/tags.json", "[\"a\",\"b\"]");
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "a/index.html"), "<title>a page</title>");
+    assert_eq!(read(t.path(), "b/index.html"), "<title>b page</title>");
 }
 
 /// 11ty 1.0 and later leave `renderData` as plain data.

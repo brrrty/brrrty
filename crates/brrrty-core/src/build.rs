@@ -1628,7 +1628,9 @@ fn load_page_inner(
             let full = shared.input.join(rel);
             (c.name.clone(), full.canonicalize().unwrap_or(full))
         });
-    let plan = if pre_1_0(&shared.global) && data.contains_key("renderData") {
+    let plan = if renders_render_data(&shared.global, data.contains_key("pagination"))
+        && data.contains_key("renderData")
+    {
         computed_plan(
             &with_render_data(&data),
             &shown,
@@ -2206,12 +2208,25 @@ impl Deferred {
     }
 }
 
-/// The installed 11ty is older than 1.0, which renders `renderData` values.
-fn pre_1_0(global: &Data) -> bool {
+/// Whether the installed 11ty renders `renderData` values. 0.5 to 0.10 did it
+/// only in `getRenderedData()`, which the build calls for pagination pages;
+/// 0.11 and 0.12 moved it into computed data, so every page. 1.0 dropped it.
+/// (In 0.11/0.12 it runs after the first computed round, so an
+/// `eleventyComputed` value reading `renderData.x` sees the raw string there;
+/// Brrrty gives it the rendered one. Rare, left as is.)
+fn renders_render_data(global: &Data, paginated: bool) -> bool {
     let Some(Value::Object(e)) = global.get("eleventy") else {
         return false;
     };
-    matches!(e.get("version"), Some(Value::String(v)) if v.split('.').next() == Some("0"))
+    let Some(Value::String(v)) = e.get("version") else {
+        return false;
+    };
+    let mut parts = v.split('.');
+    if parts.next() != Some("0") {
+        return false;
+    }
+    let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    minor >= 11 || paginated
 }
 
 /// `data` with its `renderData` also a computed entry: 11ty before 1.0
