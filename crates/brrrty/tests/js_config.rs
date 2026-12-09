@@ -5361,3 +5361,107 @@ export default function (eleventyConfig) {
     let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
     assert_eq!(html.trim(), "h=40", "{s}");
 }
+
+fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {
+    if !has_node() {
+        return None;
+    }
+    let img = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img/site");
+    if !img.join("node_modules/@11ty/eleventy-img").exists() {
+        eprintln!("skipped: no eleventy-img fixture");
+        return None;
+    }
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg),
+    ];
+    files.extend_from_slice(pages);
+    let t = site(&files);
+    fs::create_dir_all(t.path().join("src/img")).unwrap();
+    fs::copy(
+        img.join("src/img/gradient.png"),
+        t.path().join("src/img/gradient.png"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(img.join("node_modules"), t.path().join("node_modules")).unwrap();
+    Some(t)
+}
+
+/// `brrrty doctor` ran the config's JS before the build, and an image written under `_site/` by
+/// a plugin whose options name that folder was still there for the build, which then got
+/// eleventy-img's answer for an image it finds on disk (the size without the `transform`).
+/// A memoized `Image()` per image, as sites write it, and an empty `_site` before doctor.
+#[test]
+fn doctor_leaves_no_images_for_the_build_to_find() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+const memo = new Map();
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    social: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has(data.cover)) memo.set(data.cover, Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/img/", outputDir: "_site/img/",
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => ({ height: s.jpeg[0].height })));
+      return memo.get(data.cover);
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\nh={{ social.height }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page), ("src/b.njk", page)]) else {
+        return;
+    };
+    let d = run(t.path(), "doctor", &[]);
+    assert!(
+        !t.path().join("_site").exists(),
+        "doctor wrote into _site: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for f in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{f}/index.html"))).expect(&s);
+        assert_eq!(html.trim(), "h=40", "{s}");
+    }
+}
+
+/// The replays run in the folder the build ran in, so a computed value that comes from the
+/// working folder or an absolute path is the same in every pass, and the order check passes.
+#[test]
+fn the_replays_see_the_same_paths_as_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        (
+            "eleventy.config.js",
+            "import path from \"node:path\";\nexport default function (c) {\n  c.addGlobalData(\"eleventyComputed\", { abs: (data) => path.resolve(data.page.inputPath) + \"|\" + process.cwd() });\n  return { dir: { input: \"src\" } };\n}\n",
+        ),
+        ("src/index.njk", "{{ abs }}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    let root = fs::canonicalize(t.path()).unwrap();
+    assert_eq!(
+        html.trim(),
+        format!("{0}/src/index.njk|{0}", root.display()),
+        "{s}"
+    );
+}
