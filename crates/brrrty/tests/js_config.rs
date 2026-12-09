@@ -5364,3 +5364,28 @@ fn js_config_added_collection_still_paginates() {
         "/n/a/\n"
     );
 }
+
+/// `generatePageOnEmptyData` still writes one empty page for a collection
+/// nothing defines, as it does for any empty paginated data.
+#[test]
+fn js_config_undefined_collection_with_generate_page_on_empty_data() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (".eleventy.js", UNDEFINED_PAGINATION_CONFIG),
+            (
+                "src/p.njk",
+                "---\npagination:\n  data: collections.photos\n  size: 2\n  alias: posts\n  generatePageOnEmptyData: true\npermalink: \"/photos/{{ pagination.pageNumber }}/\"\n---\nn={{ posts | length }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/photos/0/index.html")).unwrap(),
+        "n=0\n"
+    );
+}
