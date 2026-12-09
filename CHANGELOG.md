@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.50 - 2026-12-08
+
+- Front matter dates with a short ISO time now work, as luxon's `fromISO` reads them in 11ty: hour only (`1978-11-20T19`), hour and minute (`T19:30`), basic forms (`T1930`, `T193015`), and offsets such as `+02` and `-0530`. A time with no zone is UTC. Before, Brrrty refused the page with `date-invalid`, along with every page that read a collection it was in (#500).
+
 ## 0.2.49 - 2026-12-08
 
 - WebC `webc:for="(i, c) in text"` over a string now loops over it as `@11ty/webc` 0.11.3 does (a JS `for ... in`): one item per UTF-16 code unit, keyed by its index. A character outside the Basic Multilingual Plane (an emoji, for example) counts as two items, and each half is written as U+FFFD, as Node writes it. Before, the loop wrote nothing. `of` over a string is still refused (#311).
