@@ -2218,10 +2218,10 @@ fn pre_1_0(global: &Data) -> bool {
 /// rendered those values like `eleventyComputed` ones.
 fn with_render_data(data: &Data) -> Data {
     let mut out = data.clone();
-    let mut computed = match out.get("eleventyComputed") {
-        Some(Value::Object(o)) => (**o).clone(),
-        _ => IndexMap::new(),
-    };
+    let mut computed = IndexMap::new();
+    if let Some(Value::Object(o)) = out.get("eleventyComputed") {
+        computed.clone_from(o);
+    }
     if let Some(render) = data.get("renderData") {
         computed.insert("renderData".into(), render.clone());
     }
