@@ -174,9 +174,10 @@ fn parse_short_iso(text: &str) -> Option<DateTime<Utc>> {
         nanos = format!("{f:0<9}").parse().ok()?;
     }
     // luxon allows hour 24 only when every smaller unit is zero, and reads
-    // it as midnight at the start of the next day.
+    // it as midnight at the start of the next day. It floors the fraction to
+    // whole milliseconds first, so `.0001` still counts as zero.
     let naive = if part(0) == 24 {
-        if part(1) != 0 || part(2) != 0 || nanos != 0 {
+        if part(1) != 0 || part(2) != 0 || nanos / 1_000_000 != 0 {
             return None;
         }
         date.succ_opt()?.and_hms_opt(0, 0, 0)?
@@ -395,6 +396,8 @@ mod tests {
             ("1978-11-20T24:00", "1978-11-21T00:00:00+00:00"),
             ("1978-11-20T24:00:00", "1978-11-21T00:00:00+00:00"),
             ("1978-11-20T24:00:00.000", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00.0001", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00.000999", "1978-11-21T00:00:00+00:00"),
             ("1978-11-20T24+02", "1978-11-20T22:00:00+00:00"),
             ("1978-11-30T24", "1978-12-01T00:00:00+00:00"),
             ("1978-12-31T24:00:00Z", "1979-01-01T00:00:00+00:00"),
