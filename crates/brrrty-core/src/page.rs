@@ -173,7 +173,16 @@ fn parse_short_iso(text: &str) -> Option<DateTime<Utc>> {
         }
         nanos = format!("{f:0<9}").parse().ok()?;
     }
-    let naive = date.and_hms_nano_opt(part(0), part(1), part(2), nanos)?;
+    // luxon allows hour 24 only when every smaller unit is zero, and reads
+    // it as midnight at the start of the next day.
+    let naive = if part(0) == 24 {
+        if part(1) != 0 || part(2) != 0 || nanos != 0 {
+            return None;
+        }
+        date.succ_opt()?.and_hms_opt(0, 0, 0)?
+    } else {
+        date.and_hms_nano_opt(part(0), part(1), part(2), nanos)?
+    };
     let offset_secs: i64 = match zone {
         "" | "Z" => 0,
         z => {
