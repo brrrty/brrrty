@@ -56,9 +56,6 @@ pub(crate) struct Loads {
     pub walk: Option<String>,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
-    /// When the first run began, in milliseconds since the Unix epoch: a file in the
-    /// output folder older than this was there before the build.
-    pub began_ms: u128,
 }
 
 /// The requests the first run made once the data had loaded.
@@ -235,20 +232,8 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(());
     }
-    // A private copy of the output folder as the build found it: a call that looks at files
-    // (eleventy-img does) must not find what the first run wrote, as the first run didn't.
-    let scratch = tempfile::Builder::new()
-        .prefix("brrrty-replay-")
-        .tempdir()
-        .map_err(|e| runtime(format!("the replay check couldn't make a folder: {e}")))?;
-    let mut w = Worker::start_as(
-        &loads.node,
-        &loads.root,
-        loads.run_mode,
-        Some(loads),
-        Some(scratch.path()),
-    )
-    .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
+    let mut w = Worker::start_as(&loads.node, &loads.root, loads.run_mode, Some(loads))
+        .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     let out = work_with(&mut w, loads, reverse, rx, cancelled);
     // Its process id is no longer this worker's once it is dropped.
