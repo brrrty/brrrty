@@ -194,6 +194,8 @@ struct Global {
     layout_unknown: bool,
     /// The `layout` names it sets.
     layouts: Vec<String>,
+    /// Every top-level key it sets, which a template's variable could be.
+    keys: BTreeSet<String>,
 }
 
 impl Global {
@@ -202,18 +204,22 @@ impl Global {
             engine: false,
             layout_unknown: false,
             layouts: Vec::new(),
+            keys: BTreeSet::new(),
         };
-        let mut key = |k: &str, value: Option<&Value>| match k {
-            "templateEngineOverride" => g.engine = true,
-            "eleventyComputed" => {
-                g.engine = true;
-                g.layout_unknown = true;
+        let mut key = |k: &str, value: Option<&Value>| {
+            g.keys.insert(k.to_string());
+            match k {
+                "templateEngineOverride" => g.engine = true,
+                "eleventyComputed" => {
+                    g.engine = true;
+                    g.layout_unknown = true;
+                }
+                "layout" => match value {
+                    Some(v) => layout_names(v, &mut g.layouts, &mut g.layout_unknown),
+                    None => g.layout_unknown = true,
+                },
+                _ => {}
             }
-            "layout" => match value {
-                Some(v) => layout_names(v, &mut g.layouts, &mut g.layout_unknown),
-                None => g.layout_unknown = true,
-            },
-            _ => {}
         };
         for (k, v) in config {
             key(k, Some(v));
@@ -399,7 +405,17 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
         }
     }
     let mut seen: Vec<bool> = vec![false; files.len()];
+    let mut resolved: BTreeSet<String> = BTreeSet::new();
+    let mut vars: Vec<String> = Vec::new();
     loop {
+        for v in std::mem::take(&mut vars) {
+            if resolved.insert(v.clone()) {
+                match variable_files(files, g, yaml_engine, &v) {
+                    Some(found) => found.iter().for_each(|n| add(n, &mut names)),
+                    None => unknown = true,
+                }
+            }
+        }
         if unknown {
             for f in files.iter_mut() {
                 f.front = Readers::ANY;
@@ -414,7 +430,11 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
             }
             seen[i] = true;
             for (text, _, readers) in f.parts() {
-                if readers.some() && !included(text, &mut |n| add(n, &mut names)) {
+                if readers.some()
+                    && !included(text, &mut |n| add(n, &mut names), &mut |v| {
+                        vars.push(v.to_string())
+                    })
+                {
                     unknown = true;
                 }
             }
@@ -438,7 +458,7 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
                 grew = true;
             }
         }
-        if !grew && !unknown {
+        if !grew && !unknown && vars.is_empty() {
             return;
         }
     }
@@ -542,7 +562,7 @@ fn statements<'t>(body: &'t str, line: usize, depth: usize, out: &mut Vec<Tag<'t
 /// The files `text`'s include tags ([`INCLUDE_TAGS`], as [`all_tags`]
 /// finds them) name, given to `name`; false when one names its file with
 /// anything but one string, which could be any file.
-fn included(text: &str, name: &mut dyn FnMut(&str)) -> bool {
+fn included(text: &str, name: &mut dyn FnMut(&str), var: &mut dyn FnMut(&str)) -> bool {
     for tag in all_tags(text) {
         if tag.unknown || (!tag.closed && tag_named(tag.text, "liquid").is_some()) {
             return false;
@@ -552,10 +572,122 @@ fn included(text: &str, name: &mut dyn FnMut(&str)) -> bool {
         };
         match literal(args).filter(|_| tag.closed) {
             Some(file) => name(file),
-            None => return false,
+            None => match variable(args).filter(|_| tag.closed) {
+                Some(v) => var(v),
+                None => return false,
+            },
         }
     }
     true
+}
+
+/// The variable an include tag's arguments (up to the tag's end) name
+/// its file with, when they start with one plain name (no dots, filters or
+/// operators) and go on only as [`literal`] allows.
+fn variable(args: &str) -> Option<&str> {
+    let args = args.trim_start();
+    let end = args
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(args.len());
+    let name = &args[..end];
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let after = args[end..].trim_start();
+    let word = after
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    let plain = after.trim_end().trim_end_matches('-').is_empty()
+        || ["with", "ignore", "only"].contains(&word);
+    plain.then_some(name)
+}
+
+/// The file names the variable `var` could hold, when every place the
+/// project sets that name gives literal strings and at least one does;
+/// None when anything else (a template, a script, a computed value, a
+/// global data file, an assignment in a template) could set it.
+fn variable_files(files: &[File], g: &Global, yaml_engine: bool, var: &str) -> Option<Vec<String>> {
+    if g.keys.contains(var) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for f in files {
+        let ext = extension(&f.rel);
+        if is_page_ext(&ext) {
+            if assigns(&f.text, var) {
+                return None;
+            }
+            match split_front_matter(&f.text, yaml_engine) {
+                Ok((front, _)) => {
+                    strings_under(&Value::Object(std::sync::Arc::new(front)), var, &mut out)?
+                }
+                Err(_) if yaml_engine => return None,
+                Err(_) => {}
+            }
+        } else if ext == "json" {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&f.text) {
+                strings_under(&Value::from_json(&v), var, &mut out)?;
+            }
+        } else if (matches!(ext.as_str(), "js" | "cjs" | "mjs" | "rhai") || assigns(&f.text, var))
+            && f.text.contains(var)
+        {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether `text` could set `name` in a template: it appears assigned
+/// (`name =`), or as a loop, macro or capture variable.
+fn assigns(text: &str, name: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(name) {
+        let start = from + at;
+        let end = start + name.len();
+        from = end;
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if text[..start].ends_with(word) || text[end..].starts_with(word) {
+            continue;
+        }
+        let after = text[end..].trim_start();
+        let before = text[..start].trim_end();
+        let prev = before.rsplit(|c: char| !word(c)).next().unwrap_or("");
+        if (after.starts_with('=') && !after.starts_with("=="))
+            || before.ends_with(',')
+            || ["set", "for", "macro", "capture", "assign", "as"].contains(&prev)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The strings under every key named `key`, at any depth, added to `out`;
+/// None when one is not a plain string (a template, a number, a list).
+fn strings_under(data: &Value, key: &str, out: &mut Vec<String>) -> Option<()> {
+    match data {
+        Value::Object(o) => {
+            for (k, v) in o.iter() {
+                if k == key {
+                    match v {
+                        Value::String(s) if !s.contains("{{") && !s.contains("{%") => {
+                            out.push(s.to_string())
+                        }
+                        _ => return None,
+                    }
+                }
+                strings_under(v, key, out)?;
+            }
+        }
+        Value::Array(a) => {
+            for v in a.iter() {
+                strings_under(v, key, out)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
 }
 
 /// The file an include tag's arguments (up to the tag's end) name, when
@@ -1128,7 +1260,7 @@ mod tests {
             "liquid ".repeat(MAX_LIQUID_DEPTH + 1)
         );
         assert!(all_tags(&deep).iter().any(|t| t.unknown));
-        assert!(!included(&deep, &mut |_| {}));
+        assert!(!included(&deep, &mut |_| {}, &mut |_| {}));
         assert!(tags(&deep, false).iter().any(|(_, l)| l.starts_with("{{")));
     }
 

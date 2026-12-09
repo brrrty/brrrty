@@ -1076,7 +1076,7 @@ fn a_variable_include_naming_literal_files_does_not_refuse_plain_highlight_tags(
         MARKER,
         &[
             (
-                "_layouts/category.njk",
+                "_includes/category.njk",
                 "{% include cardname %}{{ content | safe }}",
             ),
             ("_includes/card.njk", "<p>card</p>"),
@@ -1122,7 +1122,7 @@ fn a_variable_include_with_an_unresolvable_name_still_refuses() {
         let (t, r) = site(
             MARKER,
             &[
-                ("_layouts/category.njk", layout),
+                ("_includes/category.njk", layout),
                 ("_includes/card.njk", "<p>card</p>"),
                 ("a.md", a),
                 ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
