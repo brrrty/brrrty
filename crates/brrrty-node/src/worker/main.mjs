@@ -2312,6 +2312,55 @@ function launchWatcher() {
 }
 const launched = unprovable === null ? launchWatcher() : null;
 delete process.env.BRRRTY_ROLE;
+const replayScratch = process.env.BRRRTY_REPLAY_SCRATCH;
+const buildBeganMs = Number(process.env.BRRRTY_BUILD_BEGAN_MS);
+delete process.env.BRRRTY_REPLAY_SCRATCH;
+delete process.env.BRRRTY_BUILD_BEGAN_MS;
+
+// A replay's calls run after the build wrote its output, and a function that looks at the files
+// there (eleventy-img reuses an image it finds, and then reports the size without its
+// `transform`) would answer differently from the first run, which found none. So the replay
+// works in a folder of its own whose links lead to everything in the project but the output
+// folder, and the output folder in it holds only what was there when the build began (hard
+// links, so a write there can't reach the build's files that are not in it).
+function isolateOutput() {
+  if (!replayScratch || !Number.isFinite(buildBeganMs)) return;
+  try {
+    const rel = path.relative(root, path.resolve(root, customConfig.directories.output));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
+    const link = (from, to) => {
+      for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+        const a = path.join(from, e.name);
+        const b = path.join(to, e.name);
+        if (e.isDirectory()) {
+          fs.mkdirSync(b);
+          link(a, b);
+        } else if (e.isFile() && fs.statSync(a).mtimeMs < buildBeganMs) {
+          fs.linkSync(a, b);
+        }
+      }
+    };
+    const mirror = (from, to, segs) => {
+      for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+        const a = path.join(from, e.name);
+        const b = path.join(to, e.name);
+        if (e.name !== segs[0]) {
+          fs.symlinkSync(a, b);
+        } else if (segs.length === 1) {
+          fs.mkdirSync(b);
+          link(a, b);
+        } else {
+          fs.mkdirSync(b);
+          mirror(a, b, segs.slice(1));
+        }
+      }
+    };
+    mirror(root, replayScratch, rel.split(path.sep));
+    process.chdir(replayScratch);
+  } catch {
+    // The replay goes on in the project's own folder, as it did before.
+  }
+}
 
 // Turn the watcher on and try it: each kind of write a frozen object
 // refuses must be counted, on this Node. False when it can't be relied on.
@@ -3972,6 +4021,7 @@ async function handle(req) {
     }
     case "callsBegin": {
       // The data files are loaded: from here on the clock marks a call.
+      isolateOutput();
       clockPhase = "calls";
       clockFeed = null;
       const changed = [];

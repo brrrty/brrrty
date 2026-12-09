@@ -632,7 +632,7 @@ impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
     pub fn start(node: &NodeInfo, root: &Path, run_mode: RunMode) -> Result<Worker, WorkerError> {
-        Worker::start_as(node, root, run_mode, None)
+        Worker::start_as(node, root, run_mode, None, None)
     }
 
     /// [`Worker::start`]; `replay` for one of the replay check's workers.
@@ -641,8 +641,9 @@ impl Worker {
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Loads>,
+        scratch: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true)
+        Worker::start_checked(node, root, run_mode, replay, true, scratch)
     }
 
     /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
@@ -660,7 +661,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, None, order_check)
+        Worker::start_checked(node, root, run_mode, None, order_check, None)
     }
 
     fn start_checked(
@@ -669,6 +670,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Loads>,
         order_check: bool,
+        scratch: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
@@ -701,8 +703,12 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        if replay.is_some() {
+        if let Some(loads) = replay {
             cmd.env("BRRRTY_ROLE", "replay");
+            if let Some(dir) = scratch {
+                cmd.env("BRRRTY_REPLAY_SCRATCH", dir)
+                    .env("BRRRTY_BUILD_BEGAN_MS", loads.began_ms.to_string());
+            }
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -1785,6 +1791,16 @@ impl Worker {
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
+            began_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default()
+                .saturating_sub(
+                    self.stats
+                        .started
+                        .map(|t| t.elapsed().as_millis())
+                        .unwrap_or_default(),
+                ),
         });
         let replays = [
             crate::replay::Handle::start(loads.clone(), true),
