@@ -173,7 +173,17 @@ fn parse_short_iso(text: &str) -> Option<DateTime<Utc>> {
         }
         nanos = format!("{f:0<9}").parse().ok()?;
     }
-    let naive = date.and_hms_nano_opt(part(0), part(1), part(2), nanos)?;
+    // luxon allows hour 24 only when every smaller unit is zero, and reads
+    // it as midnight at the start of the next day. It floors the fraction to
+    // whole milliseconds first, so `.0001` still counts as zero.
+    let naive = if part(0) == 24 {
+        if part(1) != 0 || part(2) != 0 || nanos / 1_000_000 != 0 {
+            return None;
+        }
+        date.succ_opt()?.and_hms_opt(0, 0, 0)?
+    } else {
+        date.and_hms_nano_opt(part(0), part(1), part(2), nanos)?
+    };
     let offset_secs: i64 = match zone {
         "" | "Z" => 0,
         z => {
@@ -381,13 +391,32 @@ mod tests {
             ("1978-11-20T19:30+02:00", "1978-11-20T17:30:00+00:00"),
             ("1978-11-20T19+02", "1978-11-20T17:00:00+00:00"),
             ("1978-11-20 19:30", "1978-11-20T19:30:00+00:00"),
+            // luxon reads hour 24 with nothing after it as the next midnight.
+            ("1978-11-20T24", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00.000", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00.0001", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24:00:00.000999", "1978-11-21T00:00:00+00:00"),
+            ("1978-11-20T24+02", "1978-11-20T22:00:00+00:00"),
+            ("1978-11-30T24", "1978-12-01T00:00:00+00:00"),
+            ("1978-12-31T24:00:00Z", "1979-01-01T00:00:00+00:00"),
         ] {
             let fm = fm_date(input);
             let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch)
                 .unwrap_or_else(|e| panic!("{input}: {e:?}"));
             assert_eq!(got.to_rfc3339(), want, "{input}");
         }
-        for bad in ["1978-11-20T25", "1978-11-20T19:60", "1978-11-20T"] {
+        for bad in [
+            "1978-11-20T25",
+            "1978-11-20T19:60",
+            "1978-11-20T",
+            "1978-11-20T24:01",
+            "1978-11-20T24:00:01",
+            "1978-11-20T24:00:00.001",
+            "1978-11-20T24:00:00.001Z",
+            "1978-11-20T24:00:00.001+00:00",
+        ] {
             let fm = fm_date(bad);
             assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch).is_err());
         }
