@@ -1065,3 +1065,108 @@ fn a_plain_highlight_tag_refused_as_a_variable_says_why() {
         "{msg}"
     );
 }
+
+/// A layout's `{% include name %}`, where every page that sets `name`
+/// gives a literal file, can include only those files: it must not make
+/// every page possibly Nunjucks, which turns a plain `{% highlight yaml %}`
+/// into a variable language (brrrty#522).
+#[test]
+fn a_variable_include_naming_literal_files_does_not_refuse_plain_highlight_tags() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "_includes/category.njk",
+                "{% include cardname %}{{ content | safe }}",
+            ),
+            ("_includes/card.njk", "<p>card</p>"),
+            (
+                "a.md",
+                "---\nlayout: category.njk\ncardname: card.njk\n---\nhi\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", errors(&r));
+    assert!(out(&t, "b/index.html").is_some());
+}
+
+/// A variable include whose name the scan can't resolve to literal files
+/// still counts every file as read by either language.
+#[test]
+fn a_variable_include_with_an_unresolvable_name_still_refuses() {
+    for (layout, a) in [
+        // No page sets it.
+        ("{% include cardname %}", "---\nlayout: category.njk\n---\n"),
+        // A page sets it with a template.
+        (
+            "{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: \"{{ x }}.njk\"\n---\n",
+        ),
+        // The layout computes it.
+        (
+            "{% set cardname = x %}{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: card.njk\n---\n",
+        ),
+        // A dotted name.
+        (
+            "{% include page.card %}",
+            "---\nlayout: category.njk\ncard: card.njk\n---\n",
+        ),
+        // A non-string value.
+        (
+            "{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: [card.njk]\n---\n",
+        ),
+    ] {
+        let (t, r) = site(
+            MARKER,
+            &[
+                ("_includes/category.njk", layout),
+                ("_includes/card.njk", "<p>card</p>"),
+                ("a.md", a),
+                ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+            ],
+        );
+        assert!(
+            out(&t, "b/index.html").is_none() && !errors(&r).is_empty(),
+            "{layout:?} {a:?}"
+        );
+    }
+}
+
+/// Liquid reads a `{% highlight %}` body as text, so an include tag inside
+/// one (a page about Jekyll) names no file and must not make every page
+/// possibly Nunjucks (brrrty#522).
+#[test]
+fn an_include_tag_inside_a_liquid_highlight_body_is_not_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.md",
+                "{% highlight html %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", errors(&r));
+    assert!(out(&t, "b/index.html").is_some());
+}
+
+/// Nunjucks parses the body of a `{% highlight %}` as a template, so an
+/// include tag inside one still counts.
+#[test]
+fn an_include_tag_inside_a_nunjucks_highlight_body_is_still_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.njk",
+                "{% highlight \"html\" %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(out(&t, "b/index.html").is_none(), "{:#?}", errors(&r));
+}
