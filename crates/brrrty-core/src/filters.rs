@@ -33,6 +33,8 @@ pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn, takes_safe: boo
         }
         let mut ctx = brrrty_liquid::FilterCtx::new(env.timezone);
         ctx.vars = env.vars.clone();
+        ctx.page = env.page.clone();
+        ctx.eleventy = env.eleventy.clone();
         ctx.safe = std::iter::once(env.input_safe)
             .chain(env.args_safe.iter().copied())
             .enumerate()

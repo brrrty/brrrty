@@ -1225,6 +1225,34 @@ fn transform_with_html_base_rewrites_urls_against_a_full_url_base() {
     );
 }
 
+/// `htmlBaseUrl` and `transformWithHtmlBase` of a relative URL resolve it
+/// against the calling page's url (11ty's `this.page.url`) when no page url
+/// argument is given.
+#[test]
+fn html_base_filters_use_the_current_page_url_for_relative_urls() {
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "src/sub/f.njk",
+            "---\npermalink: /sub/feed.xml\n---\n{{ \"b/\" | htmlBaseUrl(\"https://ex.org/\") }}|{{ '<a href=\"c/\">x</a>' | transformWithHtmlBase(\"https://ex.org/\") | safe }}",
+        ),
+        (
+            "src/sub/l.liquid",
+            "---\npermalink: /sub/l.txt\n---\n{{ \"b/\" | htmlBaseUrl: \"https://ex.org/\" }}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "sub/l.txt"), "https://ex.org/sub/b/");
+    assert_eq!(
+        read(t.path(), "sub/feed.xml"),
+        "https://ex.org/sub/b/|<a href=\"https://ex.org/sub/c/\">x</a>"
+    );
+}
+
 /// 11ty adds the `inputPathToUrl` filter to every site: a source file's
 /// path becomes that template's URL, with its `?query` and `#hash` kept,
 /// found from the input folder or relative to the page calling it.

@@ -1,0 +1,5 @@
+---
+permalink: /sub/deep/
+---
+a={{ "b/" | htmlBaseUrl("https://ex.org/") }}
+t={{ '<a href="c/">x</a>' | transformWithHtmlBase("https://ex.org/") | safe }}
