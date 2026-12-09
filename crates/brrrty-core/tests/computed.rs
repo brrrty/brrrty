@@ -402,3 +402,44 @@ fn a_computed_key_under_page_sets_it_on_the_page() {
     assert!(errors(&r).is_empty(), "{:?}", r.problems);
     assert_eq!(read(t.path(), "p/index.html"), "es|/p/");
 }
+
+fn render_data_site(eleventy: Option<&str>) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    if let Some(v) = eleventy {
+        write(
+            t.path(),
+            "node_modules/@11ty/eleventy/package.json",
+            &format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{v}\"}}"),
+        );
+    }
+    write(
+        t.path(),
+        "src/index.njk",
+        "---\nname: Acc\nrenderData:\n  title: \"{{ name }} page\"\n  sorted: name\n  rev: false\n---\n<title>{{ renderData.title }}</title>|{{ renderData.sorted }}|{{ renderData.rev }}",
+    );
+    t
+}
+
+/// 11ty before 1.0 renders the strings under `renderData` with the page's engine.
+#[test]
+fn render_data_is_rendered_for_pre_1_0_eleventy() {
+    let t = render_data_site(Some("0.10.0"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>Acc page</title>|name|false"
+    );
+}
+
+/// 11ty 1.0 and later leave `renderData` as plain data.
+#[test]
+fn render_data_is_plain_data_for_eleventy_1_and_later() {
+    let t = render_data_site(Some("2.0.1"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>{{ name }} page</title>|name|false"
+    );
+}
