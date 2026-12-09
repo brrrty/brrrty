@@ -141,9 +141,56 @@ fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(d) = DateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f%#z") {
         return Some(d.with_timezone(&Utc));
     }
-    chrono::NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
-        .ok()
-        .map(|d| d.and_utc())
+    parse_short_iso(&normalized)
+}
+
+/// The ISO 8601 shapes luxon's `fromISO` reads that RFC 3339 does not:
+/// `YYYY-MM-DDT` plus `HH`, `HH:MM`, `HHMM`, `HH:MM:SS` or `HHMMSS`, an
+/// optional fraction of the last unit's second, and an optional zone (`Z`,
+/// `+HH`, `+HH:MM`, `+HHMM`). No zone means UTC.
+fn parse_short_iso(text: &str) -> Option<DateTime<Utc>> {
+    let (date, time) = text.split_once('T')?;
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let zone_at = time.find(['Z', '+', '-']).unwrap_or(time.len());
+    let (clock, zone) = time.split_at(zone_at);
+    let (clock, fraction) = match clock.split_once(['.', ',']) {
+        Some((c, f)) => (c, Some(f)),
+        None => (clock, None),
+    };
+    let digits: String = clock.chars().filter(|c| *c != ':').collect();
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || !matches!(digits.len(), 2 | 4 | 6) {
+        return None;
+    }
+    let part = |i: usize| -> u32 {
+        digits
+            .get(i * 2..i * 2 + 2)
+            .map_or(0, |d| d.parse().unwrap_or(0))
+    };
+    let mut nanos = 0u32;
+    if let Some(f) = fraction {
+        if f.is_empty() || f.len() > 9 || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        nanos = format!("{f:0<9}").parse().ok()?;
+    }
+    let naive = date.and_hms_nano_opt(part(0), part(1), part(2), nanos)?;
+    let offset_secs: i64 = match zone {
+        "" | "Z" => 0,
+        z => {
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            let body: String = z[1..].chars().filter(|c| *c != ':').collect();
+            if !body.bytes().all(|b| b.is_ascii_digit()) || !matches!(body.len(), 2 | 4) {
+                return None;
+            }
+            let h: i64 = body[..2].parse().ok()?;
+            let m: i64 = body.get(2..4).map_or(Some(0), |m| m.parse().ok())?;
+            if h > 23 || m > 59 {
+                return None;
+            }
+            sign * (h * 3600 + m * 60)
+        }
+    };
+    Some(naive.and_utc() - chrono::Duration::seconds(offset_secs))
 }
 
 /// Resolves a page's date as 11ty's `getMappedDate` does: a truthy `date` in
