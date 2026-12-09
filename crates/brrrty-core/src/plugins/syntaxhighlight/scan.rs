@@ -431,9 +431,12 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
             seen[i] = true;
             for (text, _, readers) in f.parts() {
                 if readers.some()
-                    && !included(text, &mut |n| add(n, &mut names), &mut |v| {
-                        vars.push(v.to_string())
-                    })
+                    && !included(
+                        text,
+                        readers.nunjucks,
+                        &mut |n| add(n, &mut names),
+                        &mut |v| vars.push(v.to_string()),
+                    )
                 {
                     unknown = true;
                 }
@@ -562,8 +565,25 @@ fn statements<'t>(body: &'t str, line: usize, depth: usize, out: &mut Vec<Tag<'t
 /// The files `text`'s include tags ([`INCLUDE_TAGS`], as [`all_tags`]
 /// finds them) name, given to `name`; false when one names its file with
 /// anything but one string, which could be any file.
-fn included(text: &str, name: &mut dyn FnMut(&str), var: &mut dyn FnMut(&str)) -> bool {
+fn included(
+    text: &str,
+    nunjucks: bool,
+    name: &mut dyn FnMut(&str),
+    var: &mut dyn FnMut(&str),
+) -> bool {
+    // Liquid reads a `{% highlight %}` body as text; Nunjucks parses it.
+    let mut in_highlight = false;
     for tag in all_tags(text) {
+        if !nunjucks && !tag.unknown {
+            if in_highlight {
+                in_highlight = tag_named(tag.text, "endhighlight").is_none();
+                continue;
+            }
+            if tag_named(tag.text, "highlight").is_some() {
+                in_highlight = true;
+                continue;
+            }
+        }
         if tag.unknown || (!tag.closed && tag_named(tag.text, "liquid").is_some()) {
             return false;
         }
@@ -1262,7 +1282,7 @@ mod tests {
             "liquid ".repeat(MAX_LIQUID_DEPTH + 1)
         );
         assert!(all_tags(&deep).iter().any(|t| t.unknown));
-        assert!(!included(&deep, &mut |_| {}, &mut |_| {}));
+        assert!(!included(&deep, true, &mut |_| {}, &mut |_| {}));
         assert!(tags(&deep, false).iter().any(|(_, l)| l.starts_with("{{")));
     }
 
