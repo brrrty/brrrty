@@ -1134,3 +1134,39 @@ fn a_variable_include_with_an_unresolvable_name_still_refuses() {
         );
     }
 }
+
+/// Liquid reads a `{% highlight %}` body as text, so an include tag inside
+/// one (a page about Jekyll) names no file and must not make every page
+/// possibly Nunjucks (brrrty#522).
+#[test]
+fn an_include_tag_inside_a_liquid_highlight_body_is_not_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.md",
+                "{% highlight html %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", errors(&r));
+    assert!(out(&t, "b/index.html").is_some());
+}
+
+/// Nunjucks parses the body of a `{% highlight %}` as a template, so an
+/// include tag inside one still counts.
+#[test]
+fn an_include_tag_inside_a_nunjucks_highlight_body_is_still_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.njk",
+                "{% highlight \"html\" %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(out(&t, "b/index.html").is_none(), "{:#?}", errors(&r));
+}
