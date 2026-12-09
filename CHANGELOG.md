@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.52 - 2026-12-08
+
+- Front matter dates with hour 24 now work, as luxon's `fromISO` reads them in 11ty: `1978-11-20T24`, `T24:00` and `T24:00:00` (with or without a zone) are midnight at the start of the next day. As in luxon, every smaller unit must be zero after the fraction is cut to whole milliseconds, so `T24:00:00.0001` also works and `T24:01` or `T24:00:00.001` are still refused. Before, Brrrty refused the page with `date-invalid` (#503).
+
 ## 0.2.51 - 2026-12-08
 
 - The HTML base filters `htmlBaseUrl` and `transformWithHtmlBase` now resolve a relative URL against the calling page's URL when no page URL argument is given, as 11ty's `this.page.url` does, in Nunjucks and Liquid. Before, Brrrty refused the page and asked for `page.url` as the third argument (#501).
