@@ -674,6 +674,7 @@ fn strings_under(data: &Value, key: &str, out: &mut Vec<String>) -> Option<()> {
                         Value::String(s) if !s.contains("{{") && !s.contains("{%") => {
                             out.push(s.to_string())
                         }
+                        // value-wildcard-ok: any non-string value could be anything
                         _ => return None,
                     }
                 }
@@ -685,6 +686,7 @@ fn strings_under(data: &Value, key: &str, out: &mut Vec<String>) -> Option<()> {
                 strings_under(v, key, out)?;
             }
         }
+        // value-wildcard-ok: scalars hold no keys
         _ => {}
     }
     Some(())
