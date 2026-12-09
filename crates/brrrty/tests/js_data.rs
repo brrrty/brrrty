@@ -3092,3 +3092,60 @@ fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
     assert!(!out.contains("Brrrty a URL"), "{out}");
     assert!(!t.path().join("_site/index.html").exists());
 }
+
+const R_CLASS: &str = "class R { constructor() { this.css = \"a\"; this.n = 2; } toString() { return \"TXT\"; } }\n\
+                       module.exports = { r: new R() };";
+
+fn class_instance_page_is_refused(page: &str, source: &str, says: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (page, source),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains(says), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_looped_over_with_two_names_in_nunjucks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% for k, v in d.r %}{{ k }}={{ v }};{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_looped_over_in_liquid_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% for x in d.r %}[{{ x }}]{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_in_a_tablerow_or_comparison_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% tablerow x in d.r %}{{ x }}{% endtablerow %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% if d.r == \"TXT\" %}yes{% endif %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
