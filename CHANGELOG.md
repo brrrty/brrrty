@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.55 - 2026-12-09
+
+- With a JS config loaded (`set_js_config("node")`), a page that paginates `collections.<name>`, where no page has that tag and the config adds no such collection, now paginates an empty collection, as 11ty does: it writes no pages, or one page with `generatePageOnEmptyData`. Pages that read `collections` build too. Before, Brrrty refused that page and every page that read `collections`, saying the config may add the collection (#521).
+
 ## 0.2.54 - 2026-12-09
 
 - A list, Map or frozen object that JavaScript data reaches by two paths is now one value in templates, where 11ty passes it as it is: Liquid `==`, Nunjucks `===` and `uniq` see it as the same object. A plain object that 11ty copies at a path is still a separate copy there, as in 11ty. Before, Brrrty decoded each path as its own copy, so these pages could differ from 11ty with no error (#516).
