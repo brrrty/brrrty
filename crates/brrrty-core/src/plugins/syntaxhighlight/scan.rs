@@ -338,12 +338,16 @@ fn local_override(input: &Path, input_rel: &Path, rel: &Path) -> bool {
         .iter()
         .any(|shown| {
             let full = input.join(shown.strip_prefix(input_rel).unwrap_or(shown));
-            if extension(&full) != "json" {
+            let ext = extension(&full);
+            if !matches!(ext.as_str(), "json" | "js" | "cjs" | "mjs") {
                 return true;
             }
             let Ok(text) = fs::read_to_string(&full) else {
                 return true;
             };
+            if ext != "json" {
+                return !js_data_is_plain(&text);
+            }
             match serde_json::from_str::<serde_json::Value>(&text) {
                 Ok(serde_json::Value::Object(o)) => {
                     o.contains_key("templateEngineOverride") || o.contains_key("eleventyComputed")
@@ -352,6 +356,37 @@ fn local_override(input: &Path, input_rel: &Path, rel: &Path) -> bool {
                 Err(_) => true,
             }
         })
+}
+
+/// Whether a JS data file provably can't set `templateEngineOverride`
+/// or computed data: it never says either word, and has no way to build
+/// a key or pull in other code (`require`, `import`, spreads, computed
+/// keys, `Object.*`, `eval`, `Function`, `process`).
+fn js_data_is_plain(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if [
+        "override",
+        "computed",
+        "require",
+        "import",
+        "eval",
+        "function(",
+        "process",
+        "object.",
+        "reflect",
+        "...",
+        "]:",
+        "] =",
+        "]=",
+        "`",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+    {
+        return false;
+    }
+    // Strings joined into a key name.
+    !(text.contains("\"+") || text.contains("' +") || text.contains("'+") || text.contains("\" +"))
 }
 
 /// Marks every file a read template could include, or name as its
@@ -987,7 +1022,15 @@ mod tests {
             ("docs/docs.json", "{\"templateEngineOverride\": \"njk,md\"}"),
             ("docs/docs.json", "{\"eleventyComputed\": {}}"),
             ("docs/docs.json", "not json"),
-            ("docs/CHANGELOG.11tydata.js", "module.exports = {};"),
+            (
+                "docs/CHANGELOG.11tydata.js",
+                "module.exports = require('./x');",
+            ),
+            (
+                "docs/CHANGELOG.11tydata.js",
+                "module.exports = { templateEngineOverride: 'njk' };",
+            ),
+            ("docs/CHANGELOG.11tydata.js", "module.exports = { ...x };"),
             ("docs/CHANGELOG.11tydata.rhai", "#{}"),
             ("_data/templateEngineOverride.json", "\"njk\""),
         ] {
@@ -997,6 +1040,21 @@ mod tests {
             );
         }
         // Data that doesn't set it leaves the page alone.
+        assert!(
+            found_in(
+                &[
+                    changelog,
+                    (
+                        "docs/CHANGELOG.11tydata.js",
+                        "module.exports = { tags: ['x'] };"
+                    )
+                ],
+                None,
+                BOTH,
+                &none
+            )
+            .is_empty()
+        );
         assert!(
             found_in(
                 &[changelog, ("docs/docs.json", "{\"tags\": \"x\"}")],
