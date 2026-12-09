@@ -122,8 +122,12 @@ function classInstanceText(v) {
     const fn = v.toString;
     if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
     if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
+    // Each engine prints it its own way (LiquidJS with `String(v)`, which runs `Symbol.toPrimitive`
+    // first; Nunjucks with `toString()` on every print): refuse unless all of them agree.
     const text = fn.call(v);
-    return typeof text === "string" && wellFormed(text) ? text : undefined;
+    if (typeof text !== "string" || !wellFormed(text)) return undefined;
+    if (String(v) !== text || v.toString() !== text) return undefined;
+    return text;
   } catch {
     return undefined;
   }

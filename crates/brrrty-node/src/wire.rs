@@ -347,9 +347,8 @@ impl Writer<'_> {
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
         if let Value::Url(_) = v {
             // Only its `href` is known here: a function handed it would read a different object.
-            return Err(format!(
-                "{}a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
-                brrrty_js::REFUSAL_PREFIX
+            return Err(String::from(
+                "a URL or an object with a `toString()` from JavaScript data can't be handed to a function, because only its text crosses (a URL's `href`)",
             ));
         }
         if let Value::Map(entries) = v {
