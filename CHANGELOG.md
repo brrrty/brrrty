@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.53 - 2026-12-09
+
+- `renderData` front matter is now rendered as 11ty before 1.0 renders it, when the project's installed `@11ty/eleventy` is 0.x. 0.5 to 0.10 render it only on pagination pages, and 0.11 and 0.12 on every page. Each string under it, in arrays and nested objects too, is rendered with the page's engine, skipping the Markdown pass. 1.0 and later still treat it as plain data. Before, Brrrty always wrote the raw strings, so pages differed from 11ty 0.x with no error (#515).
+- When `brrrty doctor` compares its output with 11ty's, it now shows a text diff for differing `.atom`, `.rss`, `.xsl`, `.ics`, `.vtt`, `.csv`, `.tsv` and YAML files, instead of "binary files differ" (#506).
+
 ## 0.2.52 - 2026-12-08
 
 - Front matter dates with hour 24 now work, as luxon's `fromISO` reads them in 11ty: `1978-11-20T24`, `T24:00` and `T24:00:00` (with or without a zone) are midnight at the start of the next day. As in luxon, every smaller unit must be zero after the fraction is cut to whole milliseconds, so `T24:00:00.0001` also works and `T24:01` or `T24:00:00.001` are still refused. Before, Brrrty refused the page with `date-invalid` (#503).
