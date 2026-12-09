@@ -5304,3 +5304,60 @@ fn event_dir_is_the_configs_own_dir_object() {
         assert_eq!(v["out"], want_out);
     }
 }
+
+/// eleventy-img answers from the files it finds on disk: a second `Image()` call for the same
+/// image, with the output already written, reports the untransformed size. The order check
+/// replays the build's calls in other workers, and those must not find the files the build
+/// wrote, or the page gets (or is refused for) a different height than 11ty's first build.
+#[test]
+fn the_replays_do_not_see_the_images_the_build_wrote() {
+    if !has_node() {
+        return;
+    }
+    let img = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img/site");
+    if !img.join("node_modules/@11ty/eleventy-img").exists() {
+        eprintln!("skipped: no eleventy-img fixture");
+        return;
+    }
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    social: (data) => {
+      if (typeof data.cover !== "string") return null;
+      return Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/img/", outputDir: "_site/img/",
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => ({ url: s.jpeg[0].url, width: s.jpeg[0].width, height: s.jpeg[0].height }));
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg),
+        (
+            "src/index.njk",
+            "---\ncover: img/gradient.png\n---\nh={{ social.height }}\n",
+        ),
+    ]);
+    fs::create_dir_all(t.path().join("src/img")).unwrap();
+    fs::copy(
+        img.join("src/img/gradient.png"),
+        t.path().join("src/img/gradient.png"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(img.join("node_modules"), t.path().join("node_modules")).unwrap();
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
