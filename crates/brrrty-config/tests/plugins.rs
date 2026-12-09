@@ -1199,3 +1199,60 @@ fn a_highlight_tag_with_front_matter_follows_render_order() {
     assert!(errs[0].message.contains("loaded YAML"), "{:?}", errs[0]);
     assert_eq!(out(&t, "a/index.html"), None);
 }
+
+/// Ways a template or page can set an include's variable that the scan must
+/// treat as unresolved, so the refusal still names the file the language
+/// comes from (brrrty#529).
+#[test]
+fn a_variable_include_set_by_an_alias_or_macro_parameter_is_unresolved() {
+    let layout = "{% include cardname %}{{ content }}";
+    let snippet = "{% highlight regex %}\na+\n{% endhighlight %}\n";
+    let z = "{% highlight js %}\nlet a = /x/;\n{% endhighlight %}\n";
+    for (name, setter) in [
+        (
+            "alias",
+            (
+                "p.md",
+                "---\nlayout: category.liquid\ncards: [snippet.txt]\npagination: {data: cards, size: 1, alias: cardname}\npermalink: \"p{{ pagination.pageNumber }}/\"\n---\n",
+            ),
+        ),
+        (
+            "macro",
+            (
+                "_includes/m.njk",
+                "{% macro card(cardname) %}x{% endmacro %}",
+            ),
+        ),
+        (
+            "tablerow",
+            (
+                "_includes/m.liquid",
+                "{% tablerow cardname in rows %}x{% endtablerow %}",
+            ),
+        ),
+        (
+            "import",
+            ("_includes/m.njk", "{% from \"x.njk\" import cardname %}"),
+        ),
+    ] {
+        let (_t, r) = site(
+            MARKER,
+            &[
+                ("_includes/category.liquid", layout),
+                ("_includes/card.liquid", "<p>card</p>"),
+                ("snippet.txt", snippet),
+                ("z.md", z),
+                (
+                    "a.md",
+                    "---\nlayout: category.liquid\ncardname: card.liquid\n---\n",
+                ),
+                setter,
+            ],
+        );
+        let msgs: Vec<&str> = errors(&r).iter().map(|e| e.message.as_str()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("src/snippet.txt:1")),
+            "{name}: {msgs:#?}"
+        );
+    }
+}
