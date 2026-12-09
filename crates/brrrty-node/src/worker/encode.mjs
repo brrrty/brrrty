@@ -10,6 +10,8 @@
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
+//   seen again     {"$i": <n>}  (the n-th list, object or Map finished so far, counting from 0:
+//                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -153,6 +155,18 @@ function encodeValue(value, register) {
   const stack = [];
   const stackPaths = [];
   const path = [];
+  // Each list, object and Map finished so far -> its index and whether it
+  // was passed by reference. A second path to one gets `{ $i }`, so Brrrty
+  // decodes one value, not two copies (`===` and `uniq` see identity).
+  const seen = new Map();
+  const order = [];
+  let finished = 0;
+
+  function done(v, wire, byReference) {
+    seen.set(v, { id: finished++, byReference });
+    order.push(v);
+    return wire;
+  }
 
   function encodeString(s) {
     return wellFormed(s) ? s : { $x: "a string with a lone surrogate" };
@@ -197,6 +211,18 @@ function encodeValue(value, register) {
     if (at !== -1) {
       return { $x: `a circular reference to ${pathText(stackPaths[at])}` };
     }
+    const again = seen.get(v);
+    if (again) {
+      // A plain object first met as a copy may now be passed as it is, where
+      // its hidden properties would stay readable.
+      const proto = Object.getPrototypeOf(v);
+      if ((proto === Object.prototype || proto === null) && !Array.isArray(v) && !again.byReference && (shared || (objectIsFrozen(v) && !frozenByUs.has(v)))) {
+        const hidden = unseen(v, false);
+        if (hidden.length) return { $x: `an object with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
+        again.byReference = true;
+      }
+      return { $i: again.id };
+    }
     const proto = Object.getPrototypeOf(v);
     if (proto === Date.prototype) {
       const extra = Object.keys(v);
@@ -219,7 +245,7 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return { $m: entries };
+      return done(v, { $m: entries }, true);
     }
     if (stack.length >= MAX_DEPTH) {
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
@@ -244,7 +270,7 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return out;
+      return done(v, out, true);
     }
     if (proto === Object.prototype || proto === null) {
       const byReference = shared || (objectIsFrozen(v) && !frozenByUs.has(v));
@@ -268,7 +294,12 @@ function encodeValue(value, register) {
             encodedLive = true;
             // 11ty reads a getter as many times as it copies the data, so
             // one that changes between reads has no single value.
+            // Each read is encoded from the same start, so the two agree on
+            // which values they have seen.
+            const beforeCount = finished;
             const first = enc(v[key], byReference);
+            while (order.length > beforeCount) seen.delete(order.pop());
+            finished = beforeCount;
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
@@ -282,7 +313,7 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return { $o: entries };
+      return done(v, { $o: entries }, byReference);
     }
     return { $x: describeObject(v) };
   }
