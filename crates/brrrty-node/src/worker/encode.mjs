@@ -109,8 +109,16 @@ function unseen(v, isArray) {
 // can print it as 11ty does; every other use of it is refused, as its parts don't cross.
 function classInstanceText(v) {
   try {
-    const proto = Object.getPrototypeOf(v);
+    // Every class on the chain is JavaScript code: a subclass of a built-in (a `String`, an
+    // `Array`, an `Error`) keeps its parts and its writing rules (a SafeString stays unescaped),
+    // which don't cross.
+    let proto = Object.getPrototypeOf(v);
     if (!proto || proto === Object.prototype) return undefined;
+    for (; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      const ctor = ownDescriptor(proto, "constructor");
+      if (!ctor || typeof ctor.value !== "function" || Function.prototype.toString.call(ctor.value).includes("[native code]")) return undefined;
+    }
+    if (proto !== Object.prototype) return undefined;
     const fn = v.toString;
     if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
     if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
