@@ -640,14 +640,23 @@ fn variable_files(files: &[File], g: &Global, yaml_engine: bool, var: &str) -> O
             }
             match split_front_matter(&f.text, yaml_engine) {
                 Ok((front, _)) => {
-                    strings_under(&Value::Object(std::sync::Arc::new(front)), var, &mut out)?
+                    let front = Value::Object(std::sync::Arc::new(front));
+                    // A pagination `alias: name` sets it from the paginated data.
+                    if aliases(&front, var) {
+                        return None;
+                    }
+                    strings_under(&front, var, &mut out)?
                 }
                 Err(_) if yaml_engine => return None,
                 Err(_) => {}
             }
         } else if ext == "json" {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&f.text) {
-                strings_under(&Value::from_json(&v), var, &mut out)?;
+                let v = Value::from_json(&v);
+                if aliases(&v, var) {
+                    return None;
+                }
+                strings_under(&v, var, &mut out)?;
             }
         } else if (matches!(ext.as_str(), "js" | "cjs" | "mjs" | "rhai") || assigns(&f.text, var))
             && f.text.contains(var)
@@ -658,8 +667,22 @@ fn variable_files(files: &[File], g: &Global, yaml_engine: bool, var: &str) -> O
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether any key `alias` under `data` is the string `name`: a pagination
+/// alias, which sets `name` from the paginated data.
+fn aliases(data: &Value, name: &str) -> bool {
+    match data {
+        Value::Object(o) => o.iter().any(|(k, v)| {
+            (k == "alias" && matches!(v, Value::String(s) if s.trim() == name)) || aliases(v, name)
+        }),
+        Value::Array(a) => a.iter().any(|v| aliases(v, name)),
+        // value-wildcard-ok: scalars hold no keys
+        _ => false,
+    }
+}
+
 /// Whether `text` could set `name` in a template: it appears assigned
-/// (`name =`), or as a loop, macro or capture variable.
+/// (`name =`), or as a loop, macro, capture, `tablerow` or import variable,
+/// or a macro's first parameter.
 fn assigns(text: &str, name: &str) -> bool {
     let mut from = 0;
     while let Some(at) = text[from..].find(name) {
@@ -673,9 +696,21 @@ fn assigns(text: &str, name: &str) -> bool {
         let after = text[end..].trim_start();
         let before = text[..start].trim_end();
         let prev = before.rsplit(|c: char| !word(c)).next().unwrap_or("");
+        // `{% macro card(name` : the first parameter, no default or comma before it.
+        let first_param = before.strip_suffix('(').is_some_and(|b| {
+            let mut words = b
+                .trim_end()
+                .rsplit(|c: char| !word(c))
+                .filter(|w| !w.is_empty());
+            words.next().is_some() && words.next() == Some("macro")
+        });
         if (after.starts_with('=') && !after.starts_with("=="))
             || before.ends_with(',')
-            || ["set", "for", "macro", "capture", "assign", "as"].contains(&prev)
+            || first_param
+            || [
+                "set", "for", "macro", "capture", "assign", "as", "tablerow", "import",
+            ]
+            .contains(&prev)
         {
             return true;
         }
