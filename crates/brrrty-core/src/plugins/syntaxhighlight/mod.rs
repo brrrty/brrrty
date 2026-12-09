@@ -438,8 +438,12 @@ impl Page<'_> {
             let recorded = match what {
                 Some(what) => RECORD.with(|r| match r.borrow_mut().as_mut() {
                     Some(rec) => {
-                        rec.needs_yaml
-                            .get_or_insert_with(|| (self.at.clone(), what));
+                        // YAML this page loaded earlier (in 11ty's order)
+                        // is loaded for this block too.
+                        if !rec.loaded_yaml {
+                            rec.needs_yaml
+                                .get_or_insert_with(|| (self.at.clone(), what));
+                        }
                         true
                     }
                     None => false,
