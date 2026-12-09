@@ -3027,3 +3027,68 @@ fn a_class_instance_read_as_an_object_still_refuses_the_page() {
     assert!(text(&o).contains("only print as its text"), "{}", text(&o));
     assert!(!t.path().join("_site/index.html").exists());
 }
+
+#[test]
+fn a_class_instance_with_a_symbol_to_primitive_is_refused_not_printed_by_to_string() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class P { [Symbol.toPrimitive]() { return \"prim\"; } toString() { return \"ts\"; } }\n\
+             module.exports = { p: new P() };",
+        ),
+        ("src/index.liquid", "{{ d.p }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_whose_to_string_changes_between_calls_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "let n = 0;\n\
+             class C { toString() { n += 1; return \"call\" + n; } }\n\
+             module.exports = { c: new C() };",
+        ),
+        ("src/index.njk", "{{ d.c }}{{ d.c }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { toString() { return \"r\"; } }\n\
+             module.exports = { r: new R() };",
+        ),
+        (
+            "src/index.11tydata.js",
+            "module.exports = { eleventyComputed: { t: (data) => String(data.d.r) } };",
+        ),
+        ("src/index.njk", "{{ t }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("an object with a `toString()`"), "{out}");
+    assert!(!out.contains("Brrrty a URL"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
