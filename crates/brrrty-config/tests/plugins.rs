@@ -1037,3 +1037,31 @@ fn render_options_brrrty_does_not_have_are_refused() {
     assert!(p.message.contains("render"), "{}", p.message);
     assert!(p.message.contains("tagName"), "{}", p.message);
 }
+
+/// A plain `{% highlight yaml %}` in a page that a data file could give
+/// another template language is refused (Nunjucks would read `yaml` as a
+/// variable), but the message says so instead of calling `{{ yaml }}` the
+/// language the page names.
+#[test]
+fn a_plain_highlight_tag_refused_as_a_variable_says_why() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "articles/a.md",
+                "x\n{% highlight yaml %}\na: 1\n{% endhighlight %}\n",
+            ),
+            ("articles/articles.11tydata.js", "module.exports = {};"),
+            ("b.md", "```css\na{}\n```\n"),
+        ],
+    );
+    assert!(out(&t, "b/index.html").is_none());
+    let errs = errors(&r);
+    let msg = &errs[0].message;
+    assert!(
+        msg.contains("src/articles/a.md:2 has `{% highlight yaml %}`")
+            && msg.contains("Nunjucks reads `yaml` as a variable")
+            && !msg.contains("names the language `{{ yaml }}`"),
+        "{msg}"
+    );
+}

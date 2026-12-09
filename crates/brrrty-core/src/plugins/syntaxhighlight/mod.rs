@@ -268,6 +268,16 @@ impl State {
                     "a `{% highlight %}` tag highlights code in the language".to_string()
                 } else if *line == 0 {
                     format!("{} highlights code in the language", path.display())
+                } else if let Some(written) = language
+                    .strip_prefix("{{ ")
+                    .and_then(|l| l.strip_suffix(" }}"))
+                {
+                    // A tag Nunjucks could read, where what follows its name
+                    // is an expression, not a language.
+                    return Err(Refusal(format!(
+                        "{}:{line} has `{{% highlight {written} %}}`, and Nunjucks reads `{written}` as a variable that could name any language (a data file, layout or include could make Nunjucks read this file). Loading one could change Prism's `{key}` grammar for every page 11ty renders after that one, and Brrrty doesn't have the changed grammar",
+                        path.display()
+                    )));
                 } else {
                     format!("{}:{line} names the language", path.display())
                 };
