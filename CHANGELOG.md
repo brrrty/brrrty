@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.57 - 2026-12-09
+
+- A `{% highlight markdown %}` (or `md`) tag whose code starts with front matter now builds when a page 11ty renders earlier loaded YAML, and highlights the front matter as YAML, just as a ```` ```markdown ```` fence with the same code does. Before, Brrrty refused the tag even then. When no earlier page loads YAML, the tag is still refused, and the message now names the tag (#528).
+
 ## 0.2.56 - 2026-12-09
 
 - A plain `{% highlight yaml %}` (or any other plain language) is no longer refused as "a variable that could name any language" in two cases. The first is a layout or include that names its file with a variable, `{% include cardname %}`, when the project's front matter and JSON give that name only plain strings. The second is an `{% include %}` tag inside a `{% highlight %}` body that only Liquid reads, where it is text. Before, either one made Brrrty treat every file as possibly read by Nunjucks, and refuse every page with a highlight tag (#522).

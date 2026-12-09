@@ -1,6 +1,6 @@
 [package]
 name = "brrrty"
-version = "0.2.56"
+version = "0.2.57"
 description = "Brrrty, a fast static site generator compatible with Eleventy (11ty) projects."
 edition.workspace = true
 rust-version.workspace = true
@@ -21,14 +21,14 @@ name = "brrrty"
 path = "src/main.rs"
 
 [dependencies]
-brrrty-compat = { path = "../brrrty-compat", version = "0.2.56" }
-brrrty-config = { path = "../brrrty-config", version = "0.2.56" }
-brrrty-core = { path = "../brrrty-core", version = "0.2.56" }
-brrrty-js = { path = "../brrrty-js", version = "0.2.56" }
-brrrty-liquid = { path = "../brrrty-liquid", version = "0.2.56" }
-brrrty-markdown = { path = "../brrrty-markdown", version = "0.2.56" }
-brrrty-node = { path = "../brrrty-node", version = "0.2.56" }
-brrrty-serve = { path = "../brrrty-serve", version = "0.2.56" }
+brrrty-compat = { path = "../brrrty-compat", version = "0.2.57" }
+brrrty-config = { path = "../brrrty-config", version = "0.2.57" }
+brrrty-core = { path = "../brrrty-core", version = "0.2.57" }
+brrrty-js = { path = "../brrrty-js", version = "0.2.57" }
+brrrty-liquid = { path = "../brrrty-liquid", version = "0.2.57" }
+brrrty-markdown = { path = "../brrrty-markdown", version = "0.2.57" }
+brrrty-node = { path = "../brrrty-node", version = "0.2.57" }
+brrrty-serve = { path = "../brrrty-serve", version = "0.2.57" }
 clap = { version = "4.6.7", features = ["derive"] }
 miette = { version = "7.6.0", features = ["fancy"] }
 # 8.2.2 is newer than two weeks; stay on 8.2.1.
