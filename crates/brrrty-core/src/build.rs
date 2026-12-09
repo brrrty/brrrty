@@ -1628,7 +1628,19 @@ fn load_page_inner(
             let full = shared.input.join(rel);
             (c.name.clone(), full.canonicalize().unwrap_or(full))
         });
-    let plan = computed_plan(&data, &shown, &text, data_engine, extension)?;
+    let plan = if renders_render_data(&shared.global, data.contains_key("pagination"))
+        && data.contains_key("renderData")
+    {
+        computed_plan(
+            &with_render_data(&data),
+            &shown,
+            &text,
+            data_engine,
+            extension,
+        )?
+    } else {
+        computed_plan(&data, &shown, &text, data_engine, extension)?
+    };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
     // 11ty puts `collections` here, after the page's own data and before
@@ -2194,6 +2206,42 @@ impl Deferred {
                 }
             })
     }
+}
+
+/// Whether the installed 11ty renders `renderData` values. 0.5 to 0.10 did it
+/// only in `getRenderedData()`, which the build calls for pagination pages;
+/// 0.11 and 0.12 moved it into computed data, so every page. 1.0 dropped it.
+/// (In 0.11/0.12 it runs after the first computed round, so an
+/// `eleventyComputed` value reading `renderData.x` sees the raw string there;
+/// Brrrty gives it the rendered one. Rare, left as is.)
+fn renders_render_data(global: &Data, paginated: bool) -> bool {
+    let Some(Value::Object(e)) = global.get("eleventy") else {
+        return false;
+    };
+    let Some(Value::String(v)) = e.get("version") else {
+        return false;
+    };
+    let mut parts = v.split('.');
+    if parts.next() != Some("0") {
+        return false;
+    }
+    let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    minor >= 11 || paginated
+}
+
+/// `data` with its `renderData` also a computed entry: 11ty before 1.0
+/// rendered those values like `eleventyComputed` ones.
+fn with_render_data(data: &Data) -> Data {
+    let mut out = data.clone();
+    let mut computed = IndexMap::new();
+    if let Some(Value::Object(o)) = out.get("eleventyComputed") {
+        computed.clone_from(o);
+    }
+    if let Some(render) = data.get("renderData") {
+        computed.insert("renderData".into(), render.clone());
+    }
+    out.insert("eleventyComputed".into(), Value::Object(Arc::new(computed)));
+    out
 }
 
 /// The page's computed data, if it has any: refused when 11ty would abort,

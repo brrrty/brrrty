@@ -402,3 +402,72 @@ fn a_computed_key_under_page_sets_it_on_the_page() {
     assert!(errors(&r).is_empty(), "{:?}", r.problems);
     assert_eq!(read(t.path(), "p/index.html"), "es|/p/");
 }
+
+fn render_data_site(eleventy: Option<&str>) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    if let Some(v) = eleventy {
+        write(
+            t.path(),
+            "node_modules/@11ty/eleventy/package.json",
+            &format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{v}\"}}"),
+        );
+    }
+    write(
+        t.path(),
+        "src/index.njk",
+        "---\nname: Acc\nrenderData:\n  title: \"{{ name }} page\"\n  sorted: name\n  rev: false\n---\n<title>{{ renderData.title }}</title>|{{ renderData.sorted }}|{{ renderData.rev }}",
+    );
+    t
+}
+
+/// 11ty 0.11 and 0.12 render the strings under `renderData` on every page.
+#[test]
+fn render_data_is_rendered_for_eleventy_0_11() {
+    let t = render_data_site(Some("0.11.1"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>Acc page</title>|name|false"
+    );
+}
+
+/// 11ty 0.5 to 0.10 render it only on pagination pages: others stay raw.
+#[test]
+fn render_data_stays_raw_on_a_plain_page_for_eleventy_0_10() {
+    let t = render_data_site(Some("0.10.0"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>{{ name }} page</title>|name|false"
+    );
+}
+
+/// ...and renders it on a paginated page.
+#[test]
+fn render_data_is_rendered_on_a_paginated_page_for_eleventy_0_10() {
+    let t = render_data_site(Some("0.10.0"));
+    write(
+        t.path(),
+        "src/tag.njk",
+        "---\npagination:\n  data: tags\n  size: 1\n  alias: tag\npermalink: \"{{ tag }}/index.html\"\ntags: []\nrenderData:\n  title: \"{{ tag }} page\"\n---\n<title>{{ renderData.title }}</title>",
+    );
+    write(t.path(), "src/_data/tags.json", "[\"a\",\"b\"]");
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(t.path(), "a/index.html"), "<title>a page</title>");
+    assert_eq!(read(t.path(), "b/index.html"), "<title>b page</title>");
+}
+
+/// 11ty 1.0 and later leave `renderData` as plain data.
+#[test]
+fn render_data_is_plain_data_for_eleventy_1_and_later() {
+    let t = render_data_site(Some("2.0.1"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>{{ name }} page</title>|name|false"
+    );
+}
