@@ -64,10 +64,17 @@ impl Drop for TempFolder {
 }
 
 /// Removes, when dropped, what a run added to a folder, at any depth: the folder itself if it
-/// was not there before, else every file and folder that was not.
+/// was not there before, else every file and folder that was not. `node_modules` and `.git`
+/// are never looked into, and nothing at or under `keep` is removed.
 pub struct NewFilesGuard {
     dir: PathBuf,
+    keep: Option<PathBuf>,
     before: Option<std::collections::HashSet<PathBuf>>,
+}
+
+/// Folders that are neither walked nor swept.
+fn is_skipped(name: &std::ffi::OsStr) -> bool {
+    name == "node_modules" || name == ".git"
 }
 
 /// Every path under `dir`, relative to it.
@@ -82,6 +89,9 @@ fn tree(dir: &std::path::Path) -> Option<std::collections::HashSet<PathBuf>> {
         };
         for e in entries.flatten() {
             let p = e.path();
+            if is_skipped(&e.file_name()) {
+                continue;
+            }
             if let Ok(rel) = p.strip_prefix(base) {
                 out.insert(rel.to_path_buf());
             }
@@ -99,9 +109,9 @@ fn tree(dir: &std::path::Path) -> Option<std::collections::HashSet<PathBuf>> {
 }
 
 impl NewFilesGuard {
-    pub fn new(dir: PathBuf) -> NewFilesGuard {
+    pub fn new(dir: PathBuf, keep: Option<PathBuf>) -> NewFilesGuard {
         let before = tree(&dir);
-        NewFilesGuard { dir, before }
+        NewFilesGuard { dir, keep, before }
     }
 }
 
@@ -115,6 +125,7 @@ impl Drop for NewFilesGuard {
             base: &std::path::Path,
             at: &std::path::Path,
             before: &std::collections::HashSet<PathBuf>,
+            keep: Option<&std::path::Path>,
         ) {
             let Ok(entries) = std::fs::read_dir(at) else {
                 return;
@@ -124,6 +135,9 @@ impl Drop for NewFilesGuard {
                 let Ok(rel) = p.strip_prefix(base) else {
                     continue;
                 };
+                if is_skipped(&e.file_name()) || keep.is_some_and(|k| p.starts_with(k)) {
+                    continue;
+                }
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                 if !before.contains(rel) {
                     let _ = if is_dir {
@@ -132,11 +146,11 @@ impl Drop for NewFilesGuard {
                         std::fs::remove_file(&p)
                     };
                 } else if is_dir {
-                    sweep(base, &p, before);
+                    sweep(base, &p, before, keep);
                 }
             }
         }
-        sweep(&self.dir, &self.dir, before);
+        sweep(&self.dir, &self.dir, before, self.keep.as_deref());
     }
 }
 
