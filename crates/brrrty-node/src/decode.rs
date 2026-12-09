@@ -123,6 +123,7 @@ fn value(
                     .and_then(|id| refs.get(usize::try_from(id).ok()?))
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
+                ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
                 ("$u", _) => Value::Undefined,
                 ("$hole", _) if in_array => Value::Undefined,
                 ("$n", Json::String(s)) => Value::Number(match s.as_str() {

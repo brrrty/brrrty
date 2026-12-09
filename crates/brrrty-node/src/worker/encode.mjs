@@ -9,7 +9,8 @@
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
-//   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
+//   URL            {"$url": "<href>"}  (printed as its text, any other use refused; also an instance of a
+//                  class of the site's own with a `toString()`, as its text)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -101,6 +102,23 @@ function unseen(v, isArray) {
   });
   const known = symbols.filter((s) => WELL_KNOWN.has(s)).map((s) => s.description);
   return [...hidden, ...known];
+}
+
+// The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
+// `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
+// can print it as 11ty does; every other use of it is refused, as its parts don't cross.
+function classInstanceText(v) {
+  try {
+    const proto = Object.getPrototypeOf(v);
+    if (!proto || proto === Object.prototype) return undefined;
+    const fn = v.toString;
+    if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
+    if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
+    const text = fn.call(v);
+    return typeof text === "string" && wellFormed(text) ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function pathText(path) {
@@ -284,6 +302,8 @@ function encodeValue(value, register) {
       stackPaths.pop();
       return { $o: entries };
     }
+    const text = classInstanceText(v);
+    if (text !== undefined) return { $url: text };
     return { $x: describeObject(v) };
   }
 

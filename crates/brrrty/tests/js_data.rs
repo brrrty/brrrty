@@ -3023,9 +3023,7 @@ fn a_class_instance_read_as_an_object_still_refuses_the_page() {
         ("src/index.njk", "{{ styles.css }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert!(
-        !o.status.success() || !t.path().join("_site/index.html").exists(),
-        "{}",
-        text(&o)
-    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("only print as its text"), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
 }

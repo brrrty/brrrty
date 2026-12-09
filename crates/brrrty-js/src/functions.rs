@@ -341,6 +341,6 @@ pub fn used_as_value(how: &str) {
 /// `how` says how ("reads `pathname` of").
 pub fn used_url(how: &str) {
     crate::traps::record(format!(
-        "{URL_PREFIX}this page {how} a URL a JavaScript function returned, which Brrrty can only print as its `href`; return `url.href` or the part you need as text"
+        "{URL_PREFIX}this page {how} a URL or an object with a `toString()` from JavaScript, which Brrrty can only print as its text; give the page a string (`url.href`, `String(object)` or the part you need) instead"
     ));
 }
