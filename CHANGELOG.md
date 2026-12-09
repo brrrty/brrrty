@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.56 - 2026-12-09
+
+- A plain `{% highlight yaml %}` (or any other plain language) is no longer refused as "a variable that could name any language" in two cases. The first is a layout or include that names its file with a variable, `{% include cardname %}`, when the project's front matter and JSON give that name only plain strings. The second is an `{% include %}` tag inside a `{% highlight %}` body that only Liquid reads, where it is text. Before, either one made Brrrty treat every file as possibly read by Nunjucks, and refuse every page with a highlight tag (#522).
+
 ## 0.2.55 - 2026-12-09
 
 - With a JS config loaded (`set_js_config("node")`), a page that paginates `collections.<name>`, where no page has that tag and the config adds no such collection, now paginates an empty collection, as 11ty does: it writes no pages, or one page with `generatePageOnEmptyData`. Pages that read `collections` build too. Before, Brrrty refused that page and every page that read `collections`, saying the config may add the collection (#521).
