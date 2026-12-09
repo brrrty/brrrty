@@ -1170,3 +1170,28 @@ fn an_include_tag_inside_a_nunjucks_highlight_body_is_still_an_include() {
     );
     assert!(out(&t, "b/index.html").is_none(), "{:#?}", errors(&r));
 }
+
+/// Markdown's front matter is highlighted as YAML only once a page 11ty
+/// rendered earlier loaded YAML; a `{% highlight %}` tag settles that the
+/// same way a fence does.
+#[test]
+fn a_highlight_tag_with_front_matter_follows_render_order() {
+    let tag = "---\ntitle: a\n---\n{% highlight markdown %}\n---\ntitle: x\n---\n# hi\n{% endhighlight %}\n";
+    let fence = "---\ntitle: a\n---\n```markdown\n---\ntitle: x\n---\n# hi\n```\n";
+    let yaml = "{% highlight yaml %}\na: 1\n{% endhighlight %}\n";
+    // An earlier page loaded YAML: both build, and alike.
+    let (t, r) = site(MARKER, &[("0.md", yaml), ("a.md", tag)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let tagged = out(&t, "a/index.html").unwrap();
+    let (t, r) = site(MARKER, &[("0.md", yaml), ("a.md", fence)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(tagged, out(&t, "a/index.html").unwrap());
+    // No page loads YAML first: still refused.
+    let (t, r) = site(MARKER, &[("a.md", tag)]);
+    let errs = errors(&r);
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert_eq!(errs[0].code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
+    assert!(errs[0].message.contains("`{% highlight %}`"), "{:?}", errs[0]);
+    assert!(errs[0].message.contains("loaded YAML"), "{:?}", errs[0]);
+    assert_eq!(out(&t, "a/index.html"), None);
+}
