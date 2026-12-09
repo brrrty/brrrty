@@ -5465,3 +5465,72 @@ fn the_replays_see_the_same_paths_as_the_build() {
         "{s}"
     );
 }
+
+fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(at).unwrap().flatten() {
+            let p = e.path();
+            if e.file_name() == "node_modules" {
+                continue;
+            }
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Doctor leaves the project as it found it wherever a plugin writes: in a configured output
+/// folder that is not `_site`, or outside it (`public/img`). Then a build into another folder,
+/// as the corpus harness does after doctor, still gets the transformed image size.
+#[test]
+fn doctor_leaves_the_project_as_it_found_it_wherever_images_go() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+const memo = new Map();
+const opts = (dir) => ({
+  widths: [64], formats: ["jpeg"], urlPath: "/img/",
+  outputDir: path.join(import.meta.dirname, dir),
+  manualCacheKey: "k" + dir,
+  transform: (sharp) => sharp.flatten({ background: "#fff" })
+    .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+});
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    inside: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has("i")) memo.set("i", Image(path.join("src", data.cover), opts("docs/img")).then((s) => s.jpeg[0].height));
+      return memo.get("i");
+    },
+    outside: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has("o")) memo.set("o", Image(path.join("src", data.cover), opts("public/img")).then((s) => s.jpeg[0].height));
+      return memo.get("o");
+    },
+  });
+  return { dir: { input: "src", output: "docs" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\ni={{ inside }} o={{ outside }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page)]) else {
+        return;
+    };
+    let before = files_under(t.path());
+    let d = run(t.path(), "doctor", &[]);
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor left files: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &["--output", "elsewhere"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
+    assert_eq!(html.trim(), "i=40 o=40", "{s}");
+}
