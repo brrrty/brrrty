@@ -166,6 +166,7 @@ impl SyntaxHighlight {
             at: None,
             error_on_invalid: self.options.error_on_invalid_language,
             fence: None,
+            tag: false,
             state: State {
                 keys: self.loaded.clone(),
                 added: HashMap::new(),
@@ -322,6 +323,8 @@ pub struct Page<'a> {
     state: State,
     /// The language of the Markdown fence being highlighted.
     fence: Option<String>,
+    /// A `{% highlight %}` tag is being highlighted.
+    tag: bool,
 }
 
 impl Page<'_> {
@@ -425,11 +428,18 @@ impl Page<'_> {
             self.state
                 .unchanged("yaml")
                 .map_err(|r| Error::Unsupported(r.0))?;
-            let recorded = match &self.fence {
-                Some(fence) => RECORD.with(|r| match r.borrow_mut().as_mut() {
+            // A fence or a tag: the problem, if no earlier page loaded YAML,
+            // names which.
+            let what = match (&self.fence, self.tag) {
+                (Some(fence), _) => Some(Some(fence.clone())),
+                (None, true) => Some(None),
+                (None, false) => None,
+            };
+            let recorded = match what {
+                Some(what) => RECORD.with(|r| match r.borrow_mut().as_mut() {
                     Some(rec) => {
                         rec.needs_yaml
-                            .get_or_insert_with(|| (self.at.clone(), fence.clone()));
+                            .get_or_insert_with(|| (self.at.clone(), what));
                         true
                     }
                     None => false,
@@ -511,7 +521,10 @@ impl Page<'_> {
         } else {
             content
         };
-        let html = self.code(content, language)?;
+        self.tag = true;
+        let html = self.code(content, language);
+        self.tag = false;
+        let html = html?;
         let group = HighlightLinesGroup::new(numbers, " ")?;
         let wrap = self.options.always_wrap_line_highlights || !numbers.is_empty();
         // `split(/\r?\n/)`.
@@ -554,10 +567,14 @@ thread_local! {
 pub(crate) struct Record {
     /// The first fence that needs YAML loaded by an earlier page: its file
     /// and line, when known, and its language.
-    pub needs_yaml: Option<(Option<(PathBuf, usize)>, String)>,
+    /// The language is `None` for a `{% highlight %}` tag.
+    pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
 }
+
+/// Where a fence or tag needs YAML, and its language (`None`: a tag).
+pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 
 /// Records what highlighting needs and loads on this thread until
 /// [`Recording::finish`].

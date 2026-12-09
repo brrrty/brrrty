@@ -1191,7 +1191,11 @@ fn a_highlight_tag_with_front_matter_follows_render_order() {
     let errs = errors(&r);
     assert_eq!(errs.len(), 1, "{errs:#?}");
     assert_eq!(errs[0].code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
-    assert!(errs[0].message.contains("`{% highlight %}`"), "{:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("`{% highlight %}`"),
+        "{:?}",
+        errs[0]
+    );
     assert!(errs[0].message.contains("loaded YAML"), "{:?}", errs[0]);
     assert_eq!(out(&t, "a/index.html"), None);
 }
