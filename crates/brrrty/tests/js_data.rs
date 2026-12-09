@@ -2985,3 +2985,37 @@ fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
 }
+
+/// One object reached by two paths stays one object: `===` and `uniq`
+/// compare by identity in 11ty.
+#[test]
+fn an_object_reached_by_two_paths_keeps_its_identity() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const o = { t: \"b\" };\nmodule.exports = { r: o, same: [o, o] };",
+        ),
+        (
+            "src/o.liquid",
+            "{% if d.same[0] == d.r %}yes{% else %}no{% endif %}|{{ d.same | uniq | size }}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.same[0] === d.r %}yes{% else %}no{% endif %}|{{ d.same | length }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/o/index.html")).unwrap(),
+        "yes|1"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/n/index.html")).unwrap(),
+        "yes|2"
+    );
+}
