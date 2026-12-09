@@ -2985,3 +2985,47 @@ fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
 }
+
+#[test]
+fn a_class_instance_with_its_own_to_string_prints_as_that_text() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "<style>{{ styles | safe }}</style>"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{color:red}</style>"
+    );
+}
+
+#[test]
+fn a_class_instance_read_as_an_object_still_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "{{ styles.css }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(
+        !o.status.success() || !t.path().join("_site/index.html").exists(),
+        "{}",
+        text(&o)
+    );
+}
