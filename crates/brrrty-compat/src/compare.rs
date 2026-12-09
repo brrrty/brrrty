@@ -21,10 +21,11 @@ fn kind(path: &Path) -> Kind {
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
-        Some("html" | "htm" | "xml" | "svg") => Kind::Markup,
-        Some("css" | "js" | "mjs" | "json" | "txt" | "md" | "asc" | "webmanifest" | "map") => {
-            Kind::Text
-        }
+        Some("html" | "htm" | "xml" | "svg" | "atom" | "rss" | "xsl" | "xslt") => Kind::Markup,
+        Some(
+            "css" | "js" | "mjs" | "json" | "txt" | "md" | "asc" | "webmanifest" | "map" | "ics"
+            | "vtt" | "csv" | "yml" | "yaml" | "tsv",
+        ) => Kind::Text,
         _ => Kind::Binary,
     }
 }
@@ -135,5 +136,18 @@ mod tests {
             panic!("different");
         };
         assert_eq!(diff, "binary files differ (1 byte vs 2 bytes)");
+    }
+
+    #[test]
+    fn differing_feeds_get_a_text_diff() {
+        for name in ["feed.atom", "feed.rss", "feed.xml"] {
+            let a = b"<feed>\n<title>a</title>\n</feed>\n";
+            let b = b"<feed>\n<title>b</title>\n</feed>\n";
+            let out = compare_file(Path::new(name), a, b, &AllowList::empty());
+            let Outcome::Different { diff } = out else {
+                panic!("{name}: different");
+            };
+            assert!(diff.contains("-<title>a</title>"), "{name}: {diff}");
+        }
     }
 }
