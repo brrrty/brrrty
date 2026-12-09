@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.54 - 2026-12-09
+
+- A list, Map or frozen object that JavaScript data reaches by two paths is now one value in templates, where 11ty passes it as it is: Liquid `==`, Nunjucks `===` and `uniq` see it as the same object. A plain object that 11ty copies at a path is still a separate copy there, as in 11ty. Before, Brrrty decoded each path as its own copy, so these pages could differ from 11ty with no error (#516).
+
 ## 0.2.53 - 2026-12-09
 
 - `renderData` front matter is now rendered as 11ty before 1.0 renders it, when the project's installed `@11ty/eleventy` is 0.x. 0.5 to 0.10 render it only on pagination pages, and 0.11 and 0.12 on every page. Each string under it, in arrays and nested objects too, is rendered with the page's engine, skipping the Markdown pass. 1.0 and later still treat it as plain data. Before, Brrrty always wrote the raw strings, so pages differed from 11ty 0.x with no error (#515).
