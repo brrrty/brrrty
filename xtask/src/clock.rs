@@ -64,8 +64,13 @@ pub fn brrrty_doctor_in(brrrty: &Path, offline: bool) -> std::process::Command {
     brrrty_in(brrrty, offline)
 }
 
+/// A Brrrty build for timing: as a user runs it, with no `NODE_OPTIONS` preload
+/// (a preload makes the Node worker walk what it could freeze, which is slower),
+/// and nothing compared, so the frozen clock isn't needed.
 pub fn brrrty_timed_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
-    brrrty_build_in(brrrty, Path::new("/repo"), offline)
+    let mut c = brrrty_in(brrrty, offline);
+    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string());
+    c
 }
 
 fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {

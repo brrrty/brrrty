@@ -41,7 +41,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, brrrty_timed_build_in, shim_path,
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in,
+    brrrty_timed_build_in, shim_path,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.
@@ -1310,7 +1311,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_timed_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .current_dir(&host);
@@ -1331,7 +1332,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // One more build, not timed, with the phase trace on: the log says where the time went.
     if !t.brrrty_host_ms.is_empty() {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_timed_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .env("BRRRTY_JS_TRACE", "1")
