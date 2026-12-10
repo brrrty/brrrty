@@ -34,6 +34,7 @@ mod scan;
 pub mod serve_lock;
 mod survey;
 mod templates;
+pub mod trace;
 mod yaml;
 
 pub use brrrty_nunjucks::LexOptions;

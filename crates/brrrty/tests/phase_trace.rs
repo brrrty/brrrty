@@ -20,7 +20,12 @@ fn trace(set: bool) -> String {
 #[test]
 fn the_trace_names_each_phase_of_a_build_in_order() {
     let err = trace(true);
-    let names = ["config loaded", "templates loaded", "pages rendered", "build done"];
+    let names = [
+        "config loaded",
+        "templates loaded",
+        "pages rendered",
+        "build done",
+    ];
     let mut at = 0;
     for n in names {
         let found = err[at..]
