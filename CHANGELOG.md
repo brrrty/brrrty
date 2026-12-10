@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.59 - 2026-12-10
+
+- With a JS config loaded, a collection callback that calls `getAll()` now builds when 11ty's add order is unknown (two JavaScript data files that cover different templates), provided the callback's result is the same in any order, for example `getAll().filter(...).sort(by date)` with no tied dates among the pages it keeps. Before, Brrrty refused `getAll()` outright on such sites. A result that does depend on the order, like a tie in the callback's own sort or an unsorted list, is still refused (#545).
+- When a Pug template changes shared data, the refusal now names that data instead of giving the generic `js-data-impure` message (#544).
+- Builds with JavaScript data start the replay check's Node processes alongside the worker's and ask Node for its version once per process, which makes them faster (#538, #539, #541).
+
 ## 0.2.58 - 2026-12-09
 
 - A `{% highlight markdown %}` tag or ```` ```markdown ```` fence whose code starts with front matter now builds when the same page loaded YAML earlier in 11ty's render order (a `{% highlight yaml %}` tag before it, or any `{% highlight yaml %}` tag before a fence, since Liquid renders before Markdown), and highlights the front matter as YAML, as 11ty does. Before, Brrrty refused it unless an earlier page loaded YAML. A Markdown block before the page's own YAML block on a page with no earlier YAML is still refused (#532).
