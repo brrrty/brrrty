@@ -1048,7 +1048,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run = move |input: &brrrty_core::CollectionInput| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1112,6 +1112,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     unordered,
                     by_date,
                     Value::Bool(input.tied_dates),
+                    Value::Bool(trial),
                 ],
                 Settle::Await,
             )
@@ -1126,7 +1127,58 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 failed(why)
             })
     };
+    // When the order 11ty added the pages in is unknown, a callback whose result is the
+    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
+    // first, and keep the refusal for a result that differs (ties, no sort).
+    #[allow(clippy::result_large_err)]
+    let run = move |input: &brrrty_core::CollectionInput| {
+        // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
+        // dates (the worker does that), so only the callback's own result decides.
+        if input.unordered.is_some()
+            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
+            && same_result(&a, &b)
+        {
+            return Ok(a);
+        }
+        run_once(input, false)
+    };
     std::sync::Arc::new(run)
+}
+
+/// `input` with its templates added in the opposite order. The pages of one template are
+/// always added together and in order (11ty), so they keep their order.
+fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, p) in input.pages.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g) if input.pages[g.start].input_path == p.input_path => g.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    let order: Vec<usize> = groups.iter().rev().flat_map(|g| g.clone()).collect();
+    let mut new_pos = vec![0; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_pos[old] = new;
+    }
+    let map = |v: &[usize]| v.iter().map(|&i| new_pos[i]).collect::<Vec<_>>();
+    brrrty_core::CollectionInput {
+        pages: order.iter().map(|&i| input.pages[i].clone()).collect(),
+        sorted: map(&input.sorted),
+        by_date: map(&input.by_date),
+        ..input.clone()
+    }
+}
+
+/// Whether two results of a collection callback are the same list of the same pages.
+fn same_result(a: &Value, b: &Value) -> bool {
+    if let (Value::Array(x), Value::Array(y)) = (a, b) {
+        return x.len() == y.len()
+            && x.iter()
+                .zip(y.iter())
+                .all(|(p, q)| p.strict_equals(q) || p == q);
+    }
+
+    a == b
 }
 
 /// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
