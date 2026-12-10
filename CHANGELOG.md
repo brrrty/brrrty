@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.60 - 2026-12-10
+
+- After `pagination.items.reverse()`, a page, include or layout can now read `pagination.pageNumber`, `pagination.pages.length`, `pagination.href`, `pagination.hrefs` and the page-link keys, since none of them can see the reversed items. Before, any later read of `pagination` made Brrrty refuse the page. Reads that could see the reversed items (`pagination.items`, `pagination.pages[n]`, looping over `pagination.pages`, the alias) are still refused (#550).
+
 ## 0.2.59 - 2026-12-10
 
 - With a JS config loaded, a collection callback that calls `getAll()` now builds when 11ty's add order is unknown (two JavaScript data files that cover different templates), provided the callback's result is the same in any order, for example `getAll().filter(...).sort(by date)` with no tied dates among the pages it keeps. Before, Brrrty refused `getAll()` outright on such sites. A result that does depend on the order, like a tie in the callback's own sort or an unsorted list, is still refused (#545).
