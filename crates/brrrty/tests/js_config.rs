@@ -5406,8 +5406,14 @@ fn sort_by_an_items_template_parsed_name() {
     let files = |attr: &str| {
         vec![
             ("eleventy.config.js".to_string(), config.to_string()),
-            ("src/p/b.md".to_string(), "---\ntitle: B\n---\nb\n".to_string()),
-            ("src/p/a.md".to_string(), "---\ntitle: A\n---\na\n".to_string()),
+            (
+                "src/p/b.md".to_string(),
+                "---\ntitle: B\n---\nb\n".to_string(),
+            ),
+            (
+                "src/p/a.md".to_string(),
+                "---\ntitle: A\n---\na\n".to_string(),
+            ),
             (
                 "src/index.njk".to_string(),
                 format!(
@@ -5432,5 +5438,9 @@ fn sort_by_an_items_template_parsed_name() {
     assert!(o.status.success(), "{}", text(&o));
     let (_t, o) = run_with("template.inputContent");
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("`template` of a collection item"), "{}", text(&o));
+    assert!(
+        text(&o).contains("`template` of a collection item"),
+        "{}",
+        text(&o)
+    );
 }
