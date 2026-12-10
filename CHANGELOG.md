@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.62 - 2026-12-10
+
+- Fenced code and highlight tags in `java` and `properties` now highlight as 11ty's syntax highlight plugin does (Prism 1.30.0). Before, Brrrty refused pages with them (#554).
+
 ## 0.2.61 - 2026-12-10
 
 - A Nunjucks `sort` or `groupby` attribute path through a collection item's `template.parsed` (for example `sort(false, true, "template.parsed.name")`) now builds, giving Node's `path.parse` of the item's `inputPath` (`root`, `dir`, `base`, `ext`, `name`) as 11ty does. Before, Brrrty refused any read of an item's `template`. Other `template` members are still refused (#553).
