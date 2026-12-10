@@ -1533,3 +1533,66 @@ fn collection_item_filters_work_from_a_javascript_template() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(read(t.path(), "b/index.html"), "[/a/|/c/|1]");
 }
+
+/// A config collection may call `getAll()` when two JavaScript data files make
+/// the add order unknown, as long as its result is the same under any order of
+/// the pages: here a sort by date with no ties.
+fn get_all_sorted_site(dates: [&str; 3]) -> tempfile::TempDir {
+    let page =
+        |title: &str, date: &str| format!("---\ntitle: {title}\ndate: {date}\n---\n{title}\n");
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.addCollection(\"everything\", (api) => api.getAll().filter((i) => i.data.title).sort((x, y) => y.date - x.date));\n};\n",
+        ),
+        (
+            "src/a/a.11tydata.js",
+            "module.exports = { tags: [\"x\"] };\n",
+        ),
+        (
+            "src/b/b.11tydata.js",
+            "module.exports = { tags: [\"y\"] };\n",
+        ),
+        ("src/a/one.md", &page("A1", dates[0])),
+        ("src/b/two.md", &page("B1", dates[1])),
+        (
+            "src/index.njk",
+            &format!(
+                "---\ntitle: Home\ndate: {}\n---\n{{% for p in collections.everything %}}{{{{ p.data.title }}}}\n{{% endfor %}}",
+                dates[2]
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn get_all_is_allowed_when_the_callback_sorts_to_one_order() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nB1\nA1\n", "{out}");
+}
+
+#[test]
+fn get_all_is_still_refused_when_the_sort_has_tied_dates() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-01-01", "2024-03-01"]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+}
