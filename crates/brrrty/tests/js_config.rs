@@ -5491,3 +5491,42 @@ fn an_items_template_parsed_reads_in_every_engine() {
     assert!(out.contains("`template` of a collection item"), "{out}");
     assert!(out.contains("`template.parsed`"), "{out}");
 }
+
+#[test]
+fn liquid_property_filters_read_an_items_template_parsed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("projs", (api) => api.getFilteredByGlob("src/p/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let run = |body: &str| {
+        let owned = [
+            ("eleventy.config.js", config),
+            ("src/p/a.tar.md", "---\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ntitle: B\n---\nb\n"),
+            ("src/index.liquid", body),
+        ];
+        let (t, o) = build_with(&owned, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+    };
+    for (body, want) in [
+        (
+            "{% assign s = collections.projs | where: \"template.parsed.name\", \"b\" %}{% for p in s %}[{{ p.url }}]{% endfor %}",
+            "[/p/b/]",
+        ),
+        (
+            "{% assign s = collections.projs | find: \"template.parsed.name\", \"b\" %}[{{ s.url }}]",
+            "[/p/b/]",
+        ),
+        (
+            "{% assign g = collections.projs | group_by: \"template.parsed.ext\" %}{% for x in g %}[{{ x.name }}:{{ x.items.size }}]{% endfor %}",
+            "[.md:2]",
+        ),
+    ] {
+        assert_eq!(run(body).trim(), want, "{body}");
+    }
+}
