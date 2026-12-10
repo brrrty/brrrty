@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.67 - 2026-12-10
+
+- With a JS config loaded, `addCollection("all", fn)` (and Rhai `add_collection("all", ...)`) now replaces `collections.all`, as 11ty does. Pages that read `collections.all`, paginate it, or paginate `collections` get the config's value. Before, Brrrty refused the name. An empty or bracketed name is still refused (#572, #574).
+
 ## 0.2.66 - 2026-12-10
 
 - Front matter with a block sequence indented by a tab under a key (`tags:` then a tab-indented `- item`) now builds, reading the entries as an unindented list. 11ty 2 (js-yaml 3) builds this for a single entry. 11ty 3 (js-yaml 4) refuses any tab in indentation. Before, Brrrty refused it with `tabs disallowed within this context`. A tab before a nested mapping key is still refused (#568, #569).
