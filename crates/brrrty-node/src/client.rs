@@ -530,9 +530,6 @@ pub struct Worker {
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
     guards: Vec<(Vec<(String, String)>, Value)>,
-    /// What the worker was started with, for the replay check.
-    node: NodeInfo,
-    run_mode: RunMode,
     /// Decode each reply's value. The replay check's workers don't: they
     /// compare replies as text.
     pub(crate) decode: Arc<AtomicBool>,
@@ -552,9 +549,11 @@ pub struct Worker {
     load_handles: u64,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
-    /// The replay check's two workers, started as soon as there is
-    /// something for them to check.
+    /// The replay check's two workers: their Node starts with this
+    /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// The replays have been sent how this worker loaded the data.
+    replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
     /// The longest a request took.
@@ -569,8 +568,6 @@ pub struct Worker {
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
     frozen: bool,
-    /// Why this worker was started walking, when Brrrty asked it to.
-    walk: Option<String>,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
 }
@@ -640,7 +637,7 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&Option<String>>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true)
     }
@@ -667,13 +664,13 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&Option<String>>,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let walk = match replay {
-            Some(loads) => loads.walk.clone(),
+            Some(walk) => walk.clone(),
             None => walk_roots().starting(root),
         };
         // Linux takes no single argument of 128 KiB or more, so Node reads
@@ -738,6 +735,19 @@ impl Worker {
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
+        // The replay check's Node starts now, while this one loads.
+        let replays = (replay.is_none() && order_check).then(|| {
+            let boot = || crate::replay::Boot {
+                node: node.clone(),
+                root: root.to_path_buf(),
+                run_mode,
+                walk: walk.clone(),
+            };
+            [
+                crate::replay::Handle::start(boot(), true),
+                crate::replay::Handle::start(boot(), false),
+            ]
+        });
         Ok(Worker {
             _source_dir: source_dir,
             mux,
@@ -759,8 +769,6 @@ impl Worker {
             last_seq: 0,
             table: Table::with_refs(refs),
             guards: Vec::new(),
-            node: node.clone(),
-            run_mode,
             decode,
             load_log: Vec::new(),
             global_end: 0,
@@ -769,7 +777,8 @@ impl Worker {
             calls_begun: false,
             load_handles: 0,
             cli_dirs: (None, None),
-            replays: None,
+            replays,
+            replays_started: false,
             order_check,
             slowest: Duration::ZERO,
             deadline: None,
@@ -780,7 +789,6 @@ impl Worker {
                 ..Stats::default()
             },
             frozen: false,
-            walk,
             walks: None,
         })
     }
@@ -967,7 +975,7 @@ impl Worker {
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
-        if self.calls_begun && self.replays.is_none() && reqs.iter().any(|r| logged(r.op)) {
+        if self.calls_begun && !self.replays_started && reqs.iter().any(|r| logged(r.op)) {
             self.start_replays();
             handed = true;
         }
@@ -1774,30 +1782,32 @@ impl Worker {
         if !self.order_check {
             return;
         }
+        if self.replays_started {
+            return;
+        }
+        self.replays_started = true;
+        let Some(replays) = &self.replays else {
+            return;
+        };
         let loads = Arc::new(crate::replay::Loads {
-            node: self.node.clone(),
             root: self.root.clone(),
-            run_mode: self.run_mode,
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
-            walk: self.walk.clone(),
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
-        let replays = [
-            crate::replay::Handle::start(loads.clone(), true),
-            crate::replay::Handle::start(loads, false),
-        ];
+        for r in replays {
+            r.loads(loads.clone());
+        }
         for (line, dynamic) in &self.table.lines {
             if !dynamic {
-                for r in &replays {
+                for r in replays {
                     r.line(line.clone());
                 }
             }
         }
-        self.replays = Some(replays);
     }
 
     /// The worker can't go on: say why, with Node's exit status when it
