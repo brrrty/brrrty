@@ -5557,7 +5557,11 @@ fn js_get_filtered_by_glob_braces() {
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
-    let dir = ["dist", "_site"].iter().map(|d| t.path().join(d)).find(|d| d.exists()).unwrap();
+    let dir = ["dist", "_site"]
+        .iter()
+        .map(|d| t.path().join(d))
+        .find(|d| d.exists())
+        .unwrap();
     let stub = fs::read_to_string(dir.join("en/content/uk/blog/a/index.html")).unwrap();
     assert!(stub.contains("stub /content/uk/blog/a/"), "{stub}");
     assert!(!dir.join("en/content/uk/other/b/index.html").exists());
