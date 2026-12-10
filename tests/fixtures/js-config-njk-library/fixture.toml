@@ -1,5 +1,7 @@
-# setLibrary("njk", new nunjucks.Environment(new FileSystemLoader([...]), { trimBlocks, lstripBlocks })):
+# setLibrary("njk", new nunjucks.Environment(new FileSystemLoader([...]), { autoescape: false, trimBlocks, lstripBlocks })):
 # the site's own Nunjucks environment renders the templates, in Node (#548): includes and extends
 # resolve through its loader, its global and the config's filter are on it.
 node = true
 input = "src"
+# autoescape is off so the expected output doesn't depend on a `SafeString` crossing two nunjucks
+# copies (the refresh runs 11ty from its own folder, apart from the site's `nunjucks`).
