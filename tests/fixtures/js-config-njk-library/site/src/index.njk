@@ -1,0 +1,9 @@
+---
+title: Home
+layout: wrap.njk
+---
+{% extends "shell.njk" %}
+{% block body %}
+{% include "card.njk" %}
+<p>{{ greet(title) }}</p>
+{% endblock %}

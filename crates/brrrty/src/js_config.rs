@@ -696,12 +696,19 @@ fn add_filters(
     let mut preprocess_runner = None;
     let mut events_runner = None;
     let mut markdown_runner = None;
+    let mut njk_runner = None;
     let mut date_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
             Some("markdownRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     markdown_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("njkRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    njk_runner = Some(*h);
                 }
                 continue;
             }
@@ -1003,6 +1010,13 @@ fn add_filters(
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
             rhai_highlight_unused: false,
+        });
+    }
+    if let Some(runner) = njk_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("nunjucks", "nunjucks"));
+        config.js_functions.push(stats.clone());
+        config.js_njk = Some(brrrty_core::JsNjk {
+            run: njk_run(runner, shown, stats),
         });
     }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
@@ -1325,6 +1339,40 @@ fn markdown_run(
             Err(why) => Err(why),
         }
     })
+}
+
+/// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the
+/// worker).
+fn njk_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::NjkFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(
+        move |source: &str, data: &Value, name: &str, file: Option<&str>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (Nunjucks environment from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            let args = [
+                Value::String(source.into()),
+                data.clone(),
+                Value::String(name.into()),
+                file.map_or(Value::Undefined, |f| Value::String(f.into())),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            called
+        },
+    )
 }
 
 /// Emit the build events to the handlers the config registered (see `runEvents` in the worker).

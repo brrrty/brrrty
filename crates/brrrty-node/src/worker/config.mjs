@@ -308,6 +308,89 @@ function markdownRunner(library, amendments, findHighlighter) {
   };
 }
 
+// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
+// 11ty adds its filters and globals to that environment, then renders each template as
+// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
+// resolve through the environment's own loader. Shortcodes and async filters would need the
+// same wiring: they are refused rather than left out.
+//
+// The filters Brrrty has natively (11ty's own `url` and `slugify`, the collection item filters, a
+// filter from brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
+// call goes to Brrrty and back during the one render, so each template renders once and the site's
+// own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
+//
+// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
+// `eleventy` of the template being rendered.
+//
+// A render that throws in the site's own code (a filter, a global, the loader, a template error)
+// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
+// and Brrrty says it is its own gap.
+function njkRunner(env, functions, values) {
+  let ready = false;
+  let host = null;
+  const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
+  const augment = (fn) =>
+    function (...args) {
+      const ctx = this && this.ctx;
+      return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
+    };
+  const hostFilter = (name) => {
+    if (host === null) host = filterFunctions();
+    const f = host[name];
+    if (typeof f !== "function") {
+      throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
+    }
+    return function (...args) {
+      const ctx = this && this.ctx;
+      return f.apply({ ctx, page: ctx && ctx.page, eleventy: ctx && ctx.eleventy }, args.map((a) => (isSafe(a) ? String(a) : a)));
+    };
+  };
+  const prepare = () => {
+    ready = true;
+    for (const f of functions) {
+      const forNunjucks = f.engine === "all" || f.engine === "nunjucks";
+      if (!forNunjucks) continue;
+      if (f.kind === "shortcode" || f.kind === "pairedShortcode") {
+        throw new Error(`the ${f.kind === "shortcode" ? "shortcode" : "paired shortcode"} \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      }
+      if (f.kind !== "filter") continue;
+      if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      env.addFilter(f.name, augment(f.fn));
+    }
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value) : value);
+    const getFilter = env.getFilter.bind(env);
+    env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
+  };
+  return (source, data, name, file) => {
+    if (!ready) prepare();
+    // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
+    // context nunjucks copies, and is a global that refuses when the template reads it.
+    const ctx = {};
+    const withheld = [];
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) withheld.push([key, d]);
+      else ctx[key] = data[key];
+    }
+    const saved = withheld.map(([key]) => [key, Object.getOwnPropertyDescriptor(env.globals, key)]);
+    for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
+    let html;
+    try {
+      html = env.renderString(source, ctx, file ? { path: file } : {});
+    } catch (e) {
+      if (e && e.brrrtyRefusal) throw e;
+      return { brrrtyThrew: String((e && e.message) || e) };
+    } finally {
+      for (const [key, d] of saved) {
+        if (d) Object.defineProperty(env.globals, key, d);
+        else delete env.globals[key];
+      }
+    }
+    return html;
+  };
+}
+
 // 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
@@ -528,7 +611,15 @@ function configRecorder() {
     highlighterSource(stub);
     return found;
   };
+  // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
+  // in Node (see `njkRunner`).
+  let njkEnvironment;
   methods.setLibrary = (name, lib) => {
+    if (String(name).toLowerCase() === "njk") {
+      if (!lib || typeof lib.renderString !== "function") throw new Error('setLibrary("njk", env): the library needs a `renderString(source, data)` method (a `nunjucks.Environment`)');
+      njkEnvironment = lib;
+      return;
+    }
     if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
     if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
     markdownLibrary = lib;
@@ -1020,6 +1111,9 @@ function configRecorder() {
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+      }
+      if (njkEnvironment !== undefined) {
+        functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

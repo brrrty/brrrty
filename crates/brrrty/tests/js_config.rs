@@ -5389,3 +5389,187 @@ fn js_config_undefined_collection_with_generate_page_on_empty_data() {
         "n=0\n"
     );
 }
+
+/// A stand-in for a `nunjucks.Environment`: enough of its API for `setLibrary("njk", env)`.
+const NJK_STUB_ENV: &str = r#"const env = {
+  filters: {},
+  globals: {},
+  getFilter(n) { if (!this.filters[n]) throw new Error("filter not found: " + n); return this.filters[n]; },
+  addFilter(n, f) { this.filters[n] = f; },
+  addGlobal(n, v) { this.globals[n] = v; },
+  renderString(src, data) { return RENDER; },
+};"#;
+
+fn njk_stub_config(render: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// The site's own environment throwing is 11ty's failure too, and the help says so.
+#[test]
+fn an_njk_library_that_throws_fails_the_page_as_the_sites_own_error() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"(() => { throw new Error("kaboom"); })()"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("kaboom"), "{s}");
+    assert!(s.contains("11ty stops the build when"), "{s}");
+    assert!(!s.contains("gap in how Brrrty"), "{s}");
+}
+
+/// A filter Brrrty doesn't have and the environment lacks is Brrrty's gap, not the site's
+/// throw: the help says 11ty builds it.
+#[test]
+fn an_njk_library_missing_a_filter_is_a_brrrty_gap_not_an_11ty_failure() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"this.getFilter("noSuchFilter")("x")"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("noSuchFilter"), "{s}");
+    assert!(s.contains("gap in how Brrrty"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+}
+
+/// 11ty's own filters are on the site's environment: `url` runs for it, with the config's
+/// `pathPrefix`.
+#[test]
+fn an_njk_library_gets_11tys_own_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"this.getFilter("url")("/x/") + this.getFilter("slugify")("A B")"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/x/a-b"
+    );
+}
+
+/// The environment calls its filters as nunjucks does: `getFilter(name).call(context, ...)`, with
+/// the page's data as `context.ctx`.
+fn njk_stub_ctx_config(render: &str, extra: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); {extra} return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// A site's own filter runs once per call, and a filter Brrrty answers (`url`) doesn't render the
+/// template again: 11ty writes `x#1 /y/`, a second round would write `x#2 /y/`.
+#[test]
+fn an_njk_library_runs_the_sites_filters_once_beside_a_filter_brrrty_answers() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"(() => { const c = { ctx: data }; return this.getFilter("count").call(c, "x") + " " + this.getFilter("url").call(c, "/y/"); })()"#,
+                    r##"let n = 0; c.addFilter("count", (s) => s + "#" + (++n));"##,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x#1 /y/"
+    );
+}
+
+/// 11ty's collection filters take collection items (which JSON can't carry): the next post of a
+/// collection through the environment.
+#[test]
+fn an_njk_library_gets_the_collection_item_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"(() => { const col = data.collections.post; const n = this.getFilter("getNextCollectionItem").call({ ctx: data }, col, col[0]); return n ? n.url : "none"; })()"#,
+                ),
+            ),
+            ("src/posts/a.njk", "---\ntags: post\n---\n{{ 1 }}"),
+            ("src/posts/b.njk", "---\ntags: post\n---\n{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap(),
+        "/posts/b/"
+    );
+}
+
+/// A config filter on the environment has 11ty's `this`: `page`, `eleventy` and `ctx` of the
+/// template being rendered.
+#[test]
+fn an_njk_library_gives_config_filters_11tys_this() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"this.getFilter("where").call({ ctx: data }, "x")"#,
+                    r#"c.addFilter("where", function (s) { return s + "@" + this.page.url + (this.ctx === undefined ? "!" : "") + (this.eleventy === undefined ? "?" : ""); });"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x@/"
+    );
+}

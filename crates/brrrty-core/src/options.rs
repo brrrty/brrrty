@@ -267,6 +267,9 @@ pub struct ConfigOptions {
     /// The site's markdown-it from the JS config (`setLibrary("md", ...)`, `amendLibrary("md", ...)`):
     /// it renders every page's Markdown, in Node.
     pub js_markdown: Option<JsMarkdown>,
+    /// The site's own Nunjucks environment from the JS config (`setLibrary("njk", env)`): it
+    /// renders every Nunjucks template, in Node.
+    pub js_njk: Option<JsNjk>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
@@ -785,6 +788,27 @@ pub struct JsMarkdown {
 pub type MarkdownFn = std::sync::Arc<
     dyn Fn(&str, Option<&brrrty_js::Value>, &[&str]) -> Result<String, String> + Send + Sync,
 >;
+
+/// The Nunjucks environment the JS config gave with `setLibrary("njk", ...)`.
+#[derive(Clone)]
+pub struct JsNjk {
+    /// `run(source, data, name, file)`: the environment's render of one template.
+    pub run: NjkFn,
+}
+
+/// `(template source, its data, the name for errors, its file) -> what the environment gave`: the
+/// html as a string, or `{ brrrtyThrew }` (the site's own code threw).
+pub type NjkFn = std::sync::Arc<
+    dyn Fn(&str, &brrrty_js::Value, &str, Option<&str>) -> Result<brrrty_js::Value, String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsNjk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsNjk").finish_non_exhaustive()
+    }
+}
 
 impl std::fmt::Debug for JsMarkdown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
