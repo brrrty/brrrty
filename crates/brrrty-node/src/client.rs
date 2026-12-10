@@ -552,6 +552,8 @@ pub struct Worker {
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// The replays have been sent how this worker loaded the data.
+    replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
     /// The longest a request took.
@@ -776,6 +778,7 @@ impl Worker {
             load_handles: 0,
             cli_dirs: (None, None),
             replays,
+            replays_started: false,
             order_check,
             slowest: Duration::ZERO,
             deadline: None,
@@ -972,7 +975,7 @@ impl Worker {
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
-        if self.calls_begun && self.replays.is_none() && reqs.iter().any(|r| logged(r.op)) {
+        if self.calls_begun && !self.replays_started && reqs.iter().any(|r| logged(r.op)) {
             self.start_replays();
             handed = true;
         }
@@ -1779,6 +1782,10 @@ impl Worker {
         if !self.order_check {
             return;
         }
+        if self.replays_started {
+            return;
+        }
+        self.replays_started = true;
         let Some(replays) = &self.replays else {
             return;
         };
