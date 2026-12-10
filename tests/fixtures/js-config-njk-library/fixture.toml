@@ -1,0 +1,5 @@
+# setLibrary("njk", new nunjucks.Environment(new FileSystemLoader([...]), { trimBlocks, lstripBlocks })):
+# the site's own Nunjucks environment renders the templates, in Node (#548): includes and extends
+# resolve through its loader, its global and the config's filter are on it.
+node = true
+input = "src"
