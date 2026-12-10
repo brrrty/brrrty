@@ -365,6 +365,7 @@ impl Langs<'_> {
                         );
                     }
                 }
+                // value-wildcard-ok: any other reply is not text, whatever it is
                 other => {
                     return Err(error(
                         format!(
@@ -408,10 +409,12 @@ impl Langs<'_> {
         };
         let args: Vec<Value> = match need.get("args") {
             Value::Array(a) => a.to_vec(),
+            // value-wildcard-ok: no list of arguments is no arguments
             _ => Vec::new(),
         };
         let safe: Vec<bool> = match need.get("safe") {
             Value::Array(a) => a.iter().map(|b| matches!(b, Value::Bool(true))).collect(),
+            // value-wildcard-ok: no list of flags is no safe arguments
             _ => Vec::new(),
         };
         let mut env = FilterEnv::new(self.nunjucks.timezone());
