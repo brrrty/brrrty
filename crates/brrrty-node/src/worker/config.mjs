@@ -313,8 +313,41 @@ function markdownRunner(library, amendments, findHighlighter) {
 // `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
 // resolve through the environment's own loader. Shortcodes and async filters would need the
 // same wiring: they are refused rather than left out.
+//
+// The filters Brrrty has natively (11ty's own `url` and `slugify`, a filter from
+// brrrty.config.rhai, the RSS plugin's) live in Brrrty, not in Node. A filter the environment
+// lacks is answered by Brrrty instead: the call is noted, the render goes on with an empty
+// string, and the runner returns the noted calls (`{ brrrtyNeeds }`) instead of html. Brrrty runs
+// them and calls again with the results (`known`, by call key), until the render needs nothing
+// more. So no filter Brrrty knows can be left out of the environment.
+//
+// A render that throws in the site's own code (a filter, a global, the loader, a template error)
+// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
+// and Brrrty says it is its own gap.
 function njkRunner(env, functions, values) {
   let ready = false;
+  let round = null;
+  const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
+  const hostFilter = (name) =>
+    function (...args) {
+      const safe = args.map(isSafe);
+      const plain = args.map((a, i) => (safe[i] ? String(a) : a));
+      if (plain.some((a) => typeof a === "function")) throw refuse(`passes a function to the filter \`${name}\`, which Brrrty runs for the Nunjucks environment from setLibrary("njk", ...)`);
+      const key = JSON.stringify([name, plain, safe]);
+      const known = round.known && Object.prototype.hasOwnProperty.call(round.known, key) ? round.known[key] : null;
+      if (known === null) {
+        if (!round.seen.has(key)) {
+          round.seen.add(key);
+          round.needs.push({ key, name, args: plain, safe });
+        }
+        return "";
+      }
+      if (known.err !== undefined) {
+        if (known.refused) throw refuse(known.err);
+        throw new Error(known.err);
+      }
+      return known.safe ? env.getFilter("safe")(known.v) : known.v;
+    };
   const prepare = () => {
     ready = true;
     for (const f of functions) {
@@ -328,11 +361,41 @@ function njkRunner(env, functions, values) {
       env.addFilter(f.name, f.fn);
     }
     for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, value);
+    const getFilter = env.getFilter.bind(env);
+    env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
   };
-  return (source, data, name, file) => {
+  return (source, data, name, file, known) => {
     if (!ready) prepare();
-    const opts = file ? { path: file } : {};
-    return env.renderString(source, data, opts);
+    // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
+    // context nunjucks copies, and is a global that refuses when the template reads it.
+    const ctx = {};
+    const withheld = [];
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) withheld.push([key, d]);
+      else ctx[key] = data[key];
+    }
+    const saved = withheld.map(([key]) => [key, Object.getOwnPropertyDescriptor(env.globals, key)]);
+    for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
+    round = { known: known || null, seen: new Set(), needs: [] };
+    let html;
+    let threw;
+    try {
+      html = env.renderString(source, ctx, file ? { path: file } : {});
+    } catch (e) {
+      if (e && e.brrrtyRefusal) throw e;
+      threw = e;
+    } finally {
+      for (const [key, d] of saved) {
+        if (d) Object.defineProperty(env.globals, key, d);
+        else delete env.globals[key];
+      }
+    }
+    const needs = round.needs;
+    round = null;
+    if (needs.length > 0) return { brrrtyNeeds: needs };
+    if (threw !== undefined) return { brrrtyThrew: String((threw && threw.message) || threw) };
+    return html;
   };
 }
 

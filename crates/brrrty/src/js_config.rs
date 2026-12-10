@@ -1351,7 +1351,7 @@ fn njk_run(
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
     std::sync::Arc::new(
-        move |source: &str, data: &Value, name: &str, file: Option<&str>| {
+        move |source: &str, data: &Value, name: &str, file: Option<&str>, known: &Value| {
             let fail = |why: String| {
                 format!(
                     "{}{why} (Nunjucks environment from {shown})",
@@ -1366,18 +1366,12 @@ fn njk_run(
                 data.clone(),
                 Value::String(name.into()),
                 file.map_or(Value::Undefined, |f| Value::String(f.into())),
+                known.clone(),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            match called {
-                Ok(Value::String(s)) => Ok(s.to_string()),
-                Ok(other) => Err(fail(format!(
-                    "renderString() gave {}, not text",
-                    other.to_js_string()
-                ))),
-                Err(why) => Err(why),
-            }
+            called
         },
     )
 }
