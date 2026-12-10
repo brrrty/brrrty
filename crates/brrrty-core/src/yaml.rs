@@ -42,10 +42,45 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
                     None => return Err(e),
                 }
             }
+            // js-yaml skips a tab that follows the indentation spaces, so a block
+            // sequence indented with a tab is read at the spaces' indent; saphyr refuses.
+            // Once a tab-indented entry is fixed, the scalar before it reports a tab
+            // on its next line instead.
+            Err(e)
+                if e.message.contains("tabs disallowed within this context")
+                    || e.message.contains("found a tab") =>
+            {
+                match drop_indent_tab(&text, e.line).or_else(|| drop_indent_tab(&text, e.line + 1))
+                {
+                    Some(fixed) => text = std::borrow::Cow::Owned(fixed),
+                    None => return Err(e),
+                }
+            }
             other => return other,
         }
     }
     load_once(&text)
+}
+
+/// Removes the tabs that follow the leading spaces of 1-based `line`, but only
+/// when the line is a block sequence entry (`- item`), the one place js-yaml
+/// takes such a tab as plain separation.
+fn drop_indent_tab(text: &str, line: usize) -> Option<String> {
+    let mut offset = 0;
+    for _ in 1..line {
+        offset += text[offset..].find('\n')? + 1;
+    }
+    let rest = &text[offset..];
+    let spaces = rest.bytes().take_while(|b| *b == b' ').count();
+    let tabs = rest[spaces..].bytes().take_while(|b| *b == b'\t').count();
+    let after = &rest[spaces + tabs..];
+    if tabs == 0 || !(after.starts_with("- ") || after.starts_with("-\n") || after == "-") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..offset + spaces]);
+    out.push_str(after);
+    Some(out)
 }
 
 /// Indents every continuation line of the quoted scalar that starts at 1-based
