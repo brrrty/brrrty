@@ -173,20 +173,6 @@ impl Engine {
         self.globals.insert(name.to_string(), value);
     }
 
-    /// The zone dates print in.
-    pub fn timezone(&self) -> Tz {
-        self.options.timezone
-    }
-
-    /// The filter `name` registered with [`Engine::register_filter`] (not one of Nunjucks's own,
-    /// and not a shortcode), to run for a Nunjucks environment that lives elsewhere.
-    pub fn registered_filter(&self, name: &str) -> Option<FilterFn> {
-        if name.starts_with(crate::parser::SHORTCODE_PREFIX) {
-            return None;
-        }
-        self.filters.get(name).cloned()
-    }
-
     /// Whether a template can use the filter `name`: one added with
     /// [`Engine::register_filter`] or one of Nunjucks's own.
     pub fn has_filter(&self, name: &str) -> bool {

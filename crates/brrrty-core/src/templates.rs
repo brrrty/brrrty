@@ -314,9 +314,8 @@ impl Langs<'_> {
         }
     }
 
-    /// The site's own Nunjucks environment renders `w`. A filter the environment lacks but
-    /// Brrrty has (11ty's own, the config's) is run here: the environment says which calls it
-    /// needs, and is asked again with their results until it needs no more.
+    /// The site's own Nunjucks environment renders `w`, once: a filter it lacks but Brrrty has
+    /// (11ty's own, the config's) is answered by Brrrty during that render.
     fn run_js_njk(
         &self,
         js: &crate::options::JsNjk,
@@ -324,8 +323,6 @@ impl Langs<'_> {
         file: Option<&str>,
         data: &Value,
     ) -> Result<String, NunjucksError> {
-        /// A round whose filters were run needs at most as many more rounds as calls nest.
-        const ROUNDS: usize = 64;
         let error = |message: String, help: &str| NunjucksError {
             kind: brrrty_nunjucks::ErrorKind::Render,
             message,
@@ -335,111 +332,28 @@ impl Langs<'_> {
             help: Some(help.to_string()),
             undefined: None,
         };
-        let mut known: indexmap::IndexMap<String, Value> = indexmap::IndexMap::new();
-        for _ in 0..ROUNDS {
-            let known_value = Value::Object(Arc::new(known.clone()));
-            let out = (js.run)(&w.source, data, &w.name, file, &known_value).map_err(|why| {
-                error(
-                    why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                        .unwrap_or(&why)
-                        .to_string(),
-                    JS_NJK_GAP_HELP,
-                )
-            })?;
-            match out {
-                Value::String(html) => return Ok(html.to_string()),
-                Value::Object(o) if o.contains_key("brrrtyThrew") => {
-                    return Err(error(
-                        o["brrrtyThrew"].to_js_string(),
-                        "11ty stops the build when the site's Nunjucks environment, a filter or a global from the config throws",
-                    ));
-                }
-                Value::Object(o) if o.contains_key("brrrtyNeeds") => {
-                    let Value::Array(needs) = &o["brrrtyNeeds"] else {
-                        break;
-                    };
-                    for need in needs.iter() {
-                        known.insert(
-                            need.get("key").to_js_string(),
-                            self.run_host_filter(need, data),
-                        );
-                    }
-                }
-                // value-wildcard-ok: any other reply is not text, whatever it is
-                other => {
-                    return Err(error(
-                        format!(
-                            "the site's Nunjucks environment gave {}, not text",
-                            other.to_js_string()
-                        ),
-                        JS_NJK_GAP_HELP,
-                    ));
-                }
-            }
-        }
-        Err(error(
-            "a filter Brrrty runs for the site's Nunjucks environment keeps asking for more filters".to_string(),
-            JS_NJK_GAP_HELP,
-        ))
-    }
-
-    /// One call of a filter the site's environment lacks, as `{ v, safe }`, or
-    /// `{ err, refused }` when it throws or Brrrty has no such filter.
-    fn run_host_filter(&self, need: &Value, data: &Value) -> Value {
-        use brrrty_js::FilterEnv;
-        let object = |pairs: Vec<(&str, Value)>| {
-            Value::Object(Arc::new(
-                pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-            ))
-        };
-        let failed = |why: String, refused: bool| {
-            object(vec![
-                ("err", Value::String(why.into())),
-                ("refused", Value::Bool(refused)),
-            ])
-        };
-        let name = need.get("name").to_js_string();
-        let Some(f) = self.nunjucks.registered_filter(&name) else {
-            return failed(
+        let out = (js.run)(&w.source, data, &w.name, file).map_err(|why| {
+            error(
+                why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                    .unwrap_or(&why)
+                    .to_string(),
+                JS_NJK_GAP_HELP,
+            )
+        })?;
+        match out {
+            Value::String(html) => Ok(html.to_string()),
+            Value::Object(o) if o.contains_key("brrrtyThrew") => Err(error(
+                o["brrrtyThrew"].to_js_string(),
+                "11ty stops the build when the site's Nunjucks environment, a filter or a global from the config throws",
+            )),
+            // value-wildcard-ok: any other reply is not text, whatever it is
+            other => Err(error(
                 format!(
-                    "the filter `{name}` is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)"
+                    "the site's Nunjucks environment gave {}, not text",
+                    other.to_js_string()
                 ),
-                true,
-            );
-        };
-        let args: Vec<Value> = match need.get("args") {
-            Value::Array(a) => a.to_vec(),
-            // value-wildcard-ok: no list of arguments is no arguments
-            _ => Vec::new(),
-        };
-        let safe: Vec<bool> = match need.get("safe") {
-            Value::Array(a) => a.iter().map(|b| matches!(b, Value::Bool(true))).collect(),
-            // value-wildcard-ok: no list of flags is no safe arguments
-            _ => Vec::new(),
-        };
-        let mut env = FilterEnv::new(self.nunjucks.timezone());
-        env.page = Some(data.get("page")).filter(|p| !matches!(p, Value::Undefined));
-        env.eleventy = Some(data.get("eleventy")).filter(|p| !matches!(p, Value::Undefined));
-        env.input_safe = safe.first().copied().unwrap_or(false);
-        env.args_safe = safe.get(1..).unwrap_or(&[]).to_vec();
-        if let Some(Value::Object(o)) = args.last()
-            && args.len() > 1
-            && o.contains_key("__keywords")
-        {
-            env.kwargs = o
-                .iter()
-                .filter(|(k, _)| k.as_str() != "__keywords")
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-        }
-        let input = args.first().cloned().unwrap_or(Value::Undefined);
-        let rest = args.get(1..).unwrap_or(&[]);
-        match f(&input, rest, &env) {
-            Ok(v) => object(vec![("v", v), ("safe", Value::Bool(env.did_return_safe()))]),
-            Err(m) => match m.strip_prefix(brrrty_js::REFUSAL_PREFIX) {
-                Some(rest) => failed(rest.to_string(), true),
-                None => failed(format!("Error in Nunjucks Filter `{name}`: {m}"), false),
-            },
+                JS_NJK_GAP_HELP,
+            )),
         }
     }
 

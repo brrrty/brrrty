@@ -796,17 +796,10 @@ pub struct JsNjk {
     pub run: NjkFn,
 }
 
-/// `(template source, its data, the name for errors, its file, the results of the filters Brrrty
-/// ran for earlier rounds) -> what the environment gave`: the html as a string, `{ brrrtyNeeds }`
-/// (filter calls to run, then call again) or `{ brrrtyThrew }` (the site's own code threw).
+/// `(template source, its data, the name for errors, its file) -> what the environment gave`: the
+/// html as a string, or `{ brrrtyThrew }` (the site's own code threw).
 pub type NjkFn = std::sync::Arc<
-    dyn Fn(
-            &str,
-            &brrrty_js::Value,
-            &str,
-            Option<&str>,
-            &brrrty_js::Value,
-        ) -> Result<brrrty_js::Value, String>
+    dyn Fn(&str, &brrrty_js::Value, &str, Option<&str>) -> Result<brrrty_js::Value, String>
         + Send
         + Sync,
 >;

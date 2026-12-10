@@ -314,40 +314,38 @@ function markdownRunner(library, amendments, findHighlighter) {
 // resolve through the environment's own loader. Shortcodes and async filters would need the
 // same wiring: they are refused rather than left out.
 //
-// The filters Brrrty has natively (11ty's own `url` and `slugify`, a filter from
-// brrrty.config.rhai, the RSS plugin's) live in Brrrty, not in Node. A filter the environment
-// lacks is answered by Brrrty instead: the call is noted, the render goes on with an empty
-// string, and the runner returns the noted calls (`{ brrrtyNeeds }`) instead of html. Brrrty runs
-// them and calls again with the results (`known`, by call key), until the render needs nothing
-// more. So no filter Brrrty knows can be left out of the environment.
+// The filters Brrrty has natively (11ty's own `url` and `slugify`, the collection item filters, a
+// filter from brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
+// call goes to Brrrty and back during the one render, so each template renders once and the site's
+// own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
+//
+// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
+// `eleventy` of the template being rendered.
 //
 // A render that throws in the site's own code (a filter, a global, the loader, a template error)
 // gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
 // and Brrrty says it is its own gap.
 function njkRunner(env, functions, values) {
   let ready = false;
-  let round = null;
+  let host = null;
   const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
-  const hostFilter = (name) =>
+  const augment = (fn) =>
     function (...args) {
-      const safe = args.map(isSafe);
-      const plain = args.map((a, i) => (safe[i] ? String(a) : a));
-      if (plain.some((a) => typeof a === "function")) throw refuse(`passes a function to the filter \`${name}\`, which Brrrty runs for the Nunjucks environment from setLibrary("njk", ...)`);
-      const key = JSON.stringify([name, plain, safe]);
-      const known = round.known && Object.prototype.hasOwnProperty.call(round.known, key) ? round.known[key] : null;
-      if (known === null) {
-        if (!round.seen.has(key)) {
-          round.seen.add(key);
-          round.needs.push({ key, name, args: plain, safe });
-        }
-        return "";
-      }
-      if (known.err !== undefined) {
-        if (known.refused) throw refuse(known.err);
-        throw new Error(known.err);
-      }
-      return known.safe ? env.getFilter("safe")(known.v) : known.v;
+      const ctx = this && this.ctx;
+      return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
     };
+  const hostFilter = (name) => {
+    if (host === null) host = filterFunctions();
+    const f = host[name];
+    if (typeof f !== "function") {
+      throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
+    }
+    return function (...args) {
+      const ctx = this && this.ctx;
+      return f.apply({ ctx, page: ctx && ctx.page, eleventy: ctx && ctx.eleventy }, args.map((a) => (isSafe(a) ? String(a) : a)));
+    };
+  };
   const prepare = () => {
     ready = true;
     for (const f of functions) {
@@ -358,13 +356,13 @@ function njkRunner(env, functions, values) {
       }
       if (f.kind !== "filter") continue;
       if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
-      env.addFilter(f.name, f.fn);
+      env.addFilter(f.name, augment(f.fn));
     }
-    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, value);
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value) : value);
     const getFilter = env.getFilter.bind(env);
     env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
   };
-  return (source, data, name, file, known) => {
+  return (source, data, name, file) => {
     if (!ready) prepare();
     // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
     // context nunjucks copies, and is a global that refuses when the template reads it.
@@ -377,24 +375,18 @@ function njkRunner(env, functions, values) {
     }
     const saved = withheld.map(([key]) => [key, Object.getOwnPropertyDescriptor(env.globals, key)]);
     for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
-    round = { known: known || null, seen: new Set(), needs: [] };
     let html;
-    let threw;
     try {
       html = env.renderString(source, ctx, file ? { path: file } : {});
     } catch (e) {
       if (e && e.brrrtyRefusal) throw e;
-      threw = e;
+      return { brrrtyThrew: String((e && e.message) || e) };
     } finally {
       for (const [key, d] of saved) {
         if (d) Object.defineProperty(env.globals, key, d);
         else delete env.globals[key];
       }
     }
-    const needs = round.needs;
-    round = null;
-    if (needs.length > 0) return { brrrtyNeeds: needs };
-    if (threw !== undefined) return { brrrtyThrew: String((threw && threw.message) || threw) };
     return html;
   };
 }
