@@ -638,10 +638,39 @@ function configRecorder() {
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
     const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
+      // A callback may write onto the `data` of the items it is given (the prev/next idiom:
+      // `post[i].data.prevPost = post[i - 1]`). Brrrty can't give those writes to the pages
+      // themselves, so each item the callback sees is a copy whose `data` is its own copy: the
+      // writes land there and the result carries them. A write deeper in (a list the page
+      // shares) is still noted, and still refused.
+      const copies = new Map();
+      const own = (i) => {
+        let c = copies.get(i);
+        if (!c) {
+          const raw = unwrapProxy(items[i]);
+          c = Object.create(Object.getPrototypeOf(raw), Object.getOwnPropertyDescriptors(raw));
+          // `template` is a guard the callback may use (`template.read()`); it crosses back as
+          // the same unsupported marker the original has, so it is a trap that still answers.
+          const t = Object.getOwnPropertyDescriptor(raw, "template");
+          if (t && "value" in t && t.value !== null && typeof t.value === "object") {
+            const get = () => t.value;
+            trapGetters.add(get);
+            Object.defineProperty(c, "template", { get, set: undefined, enumerable: t.enumerable, configurable: true });
+          }
+          const d = Object.getOwnPropertyDescriptor(raw, "data");
+          if (d && "value" in d && d.value !== null && typeof d.value === "object" && !Array.isArray(d.value)) {
+            const data = unwrapProxy(d.value);
+            const view = ownedView(Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(data)));
+            Object.defineProperty(c, "data", { ...d, value: view });
+          }
+          copies.set(i, c);
+        }
+        return c;
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
-        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
+        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map(own);
       };
       const api = {
         getAll: () => pick(false, () => true),
@@ -660,7 +689,7 @@ function configRecorder() {
         },
         getSortedByDate: () => {
           if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
-          return byDate.map((i) => items[i]);
+          return byDate.map(own);
         },
       };
       return fn(api);
