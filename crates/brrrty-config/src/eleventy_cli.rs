@@ -3208,4 +3208,21 @@ mod tests {
         let c = find(&pkg, t.path());
         assert!(c.as_ref().is_none_or(|c| c.todos.is_empty()), "{c:?}");
     }
+
+    #[test]
+    fn a_heredoc_body_in_a_ci_step_is_not_a_command() {
+        let t = site();
+        write(
+            &t,
+            ".github/workflows/ci.yml",
+            "jobs:\n  t:\n    steps:\n      - run: |\n          node <<'NODE'\n          const pkg = JSON.parse(require(\"node:fs\").readFileSync(\"package.json\", \"utf8\"));\n          if (!pkg.dependencies[\"@11ty/eleventy\"]) { throw new Error(\"missing\"); }\n          NODE\n",
+        );
+        let pkg = json!({
+            "scripts": { "build": "eleventy" },
+            "dependencies": { "@11ty/eleventy": "3.1.8" }
+        });
+        write(&t, "package.json", &pkg.to_string());
+        let c = find(&pkg, t.path()).unwrap();
+        assert!(c.todos.is_empty(), "{:?}", c.todos);
+    }
 }
