@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, shim_path,
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, brrrty_timed_build_in, shim_path,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.

@@ -64,6 +64,10 @@ pub fn brrrty_doctor_in(brrrty: &Path, offline: bool) -> std::process::Command {
     brrrty_in(brrrty, offline)
 }
 
+pub fn brrrty_timed_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
+    brrrty_build_in(brrrty, Path::new("/repo"), offline)
+}
+
 fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {
     let mut c = if offline {
         let mut c = std::process::Command::new("unshare");
@@ -110,6 +114,14 @@ mod tests {
         let envs: Vec<_> = cmd.get_envs().collect();
         let opts = node_options(root);
         assert!(envs.contains(&("NODE_OPTIONS".as_ref(), Some(opts.as_ref()))));
+        assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
+    }
+
+    #[test]
+    fn timed_brrrty_builds_run_without_a_preload_as_a_user_runs() {
+        let cmd = brrrty_timed_build_in(Path::new("brrrty"), false);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(!envs.iter().any(|(k, _)| *k == "NODE_OPTIONS"));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
     }
 
