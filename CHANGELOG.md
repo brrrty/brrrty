@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.66 - 2026-12-10
+
+- Front matter with a block sequence indented by a tab under a key (`tags:` then a tab-indented `- item`) now builds, reading the entries as an unindented list. 11ty 2 (js-yaml 3) builds this for a single entry. 11ty 3 (js-yaml 4) refuses any tab in indentation. Before, Brrrty refused it with `tabs disallowed within this context`. A tab before a nested mapping key is still refused (#568, #569).
+
 ## 0.2.65 - 2026-12-10
 
 - `brrrty init` no longer writes a `TODO(brrrty)` for a CI workflow step that runs an inline heredoc script (`node <<'X' ... X`) which only mentions `@11ty/eleventy`. The heredoc body is data for its command, not shell steps; a shell's own heredoc (`sh`, `bash`, `eval`) is still read (#563, #566).
