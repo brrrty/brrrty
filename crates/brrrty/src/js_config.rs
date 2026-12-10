@@ -1163,15 +1163,14 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
 
 /// Whether two results of a collection callback are the same list of the same pages.
 fn same_result(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .zip(y.iter())
-                    .all(|(p, q)| p.strict_equals(q) || p == q)
-        }
-        _ => a == b,
+    if let (Value::Array(x), Value::Array(y)) = (a, b) {
+        return x.len() == y.len()
+            && x.iter()
+                .zip(y.iter())
+                .all(|(p, q)| p.strict_equals(q) || p == q);
     }
+
+    a == b
 }
 
 /// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
