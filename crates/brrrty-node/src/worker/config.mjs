@@ -602,9 +602,9 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates) {
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
       const pick = (isSorted, keep, keepItem = () => true) => {
-        if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };

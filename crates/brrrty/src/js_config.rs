@@ -1048,7 +1048,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run_once = move |input: &brrrty_core::CollectionInput| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1112,6 +1112,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     unordered,
                     by_date,
                     Value::Bool(input.tied_dates),
+                    Value::Bool(trial),
                 ],
                 Settle::Await,
             )
@@ -1131,30 +1132,37 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // first, and keep the refusal for a result that differs (ties, no sort).
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
-        // `by_date` keeps tied pages in the order they were added, which reversing the
-        // pages can't redo without their dates: with a tie, `getSortedByDate` stays refused.
-        if input.unordered.is_some() && input.undated.is_empty() && !input.tied_dates {
-            let known = brrrty_core::CollectionInput {
-                unordered: None,
-                ..input.clone()
-            };
-            if let (Ok(a), Ok(b)) = (run_once(&known), run_once(&reversed(&known)))
-                && same_result(&a, &b)
-            {
-                return Ok(a);
-            }
+        // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
+        // dates (the worker does that), so only the callback's own result decides.
+        if input.unordered.is_some()
+            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
+            && same_result(&a, &b)
+        {
+            return Ok(a);
         }
-        run_once(input)
+        run_once(input, false)
     };
     std::sync::Arc::new(run)
 }
 
-/// `input` with its pages added in the opposite order.
+/// `input` with its templates added in the opposite order. The pages of one template are
+/// always added together and in order (11ty), so they keep their order.
 fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
-    let n = input.pages.len();
-    let map = |v: &[usize]| v.iter().map(|&i| n - 1 - i).collect::<Vec<_>>();
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, p) in input.pages.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g) if input.pages[g.start].input_path == p.input_path => g.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    let order: Vec<usize> = groups.iter().rev().flat_map(|g| g.clone()).collect();
+    let mut new_pos = vec![0; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_pos[old] = new;
+    }
+    let map = |v: &[usize]| v.iter().map(|&i| new_pos[i]).collect::<Vec<_>>();
     brrrty_core::CollectionInput {
-        pages: input.pages.iter().rev().cloned().collect(),
+        pages: order.iter().map(|&i| input.pages[i].clone()).collect(),
         sorted: map(&input.sorted),
         by_date: map(&input.by_date),
         ..input.clone()
