@@ -5566,3 +5566,33 @@ fn js_get_filtered_by_glob_braces() {
     assert!(stub.contains("stub /content/uk/blog/a/"), "{stub}");
     assert!(!dir.join("en/content/uk/other/b/index.html").exists());
 }
+
+// 11ty merges the config's collections over the built-in ones, so
+// `addCollection("all", ...)` replaces `collections.all`.
+#[test]
+fn add_collection_all_replaces_the_built_in_all() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = c => { c.addCollection(\"all\", col => col.getFilteredByGlob(\"src/posts/*.md\").reverse()); return { dir: { input: \"src\" } }; };\n",
+            ),
+            ("src/posts/p.md", "---\ntitle: P\n---\n"),
+            (
+                "src/index.njk",
+                "---\ntitle: Index\n---\n{% for s in collections.all %}{{ s.data.title }}|{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html"))
+            .unwrap()
+            .trim(),
+        "P|"
+    );
+}
