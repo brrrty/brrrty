@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.58 - 2026-12-09
+
+- A `{% highlight markdown %}` tag or ```` ```markdown ```` fence whose code starts with front matter now builds when the same page loaded YAML earlier in 11ty's render order (a `{% highlight yaml %}` tag before it, or any `{% highlight yaml %}` tag before a fence, since Liquid renders before Markdown), and highlights the front matter as YAML, as 11ty does. Before, Brrrty refused it unless an earlier page loaded YAML. A Markdown block before the page's own YAML block on a page with no earlier YAML is still refused (#532).
+- When a highlight tag's language comes from an include named by a variable that a pagination `alias`, a macro parameter, a `tablerow` loop or an `import` sets, the refusal again names the file the language comes from, instead of a vaguer message (#529).
+
 ## 0.2.57 - 2026-12-09
 
 - A `{% highlight markdown %}` (or `md`) tag whose code starts with front matter now builds when a page 11ty renders earlier loaded YAML, and highlights the front matter as YAML, just as a ```` ```markdown ```` fence with the same code does. Before, Brrrty refused the tag even then. When no earlier page loads YAML, the tag is still refused, and the message now names the tag (#528).
