@@ -5608,11 +5608,11 @@ fn paginating_a_config_all_collection() {
     let (t, o) = build_with(
         &[
             ("eleventy.config.js", ALL_CONFIG),
-            ("src/posts/a.md", "---\ndate: 2020-01-01\n---\nA"),
-            ("src/posts/b.md", "---\ndate: 2020-01-02\n---\nB"),
+            ("src/posts/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\n"),
+            ("src/posts/b.md", "---\ndate: 2020-01-02\ntitle: B\n---\n"),
             (
                 "src/list.njk",
-                "---\npagination:\n  data: collections.all\n  size: 1\npermalink: \"list/{{ pagination.pageNumber }}/\"\n---\n{% for p in pagination.items %}{{ p.templateContent | trim }}{% endfor %}",
+                "---\npagination:\n  data: collections.all\n  size: 1\npermalink: \"list/{{ pagination.pageNumber }}/\"\n---\n{% for p in pagination.items %}{{ p.data.title }}{% endfor %}",
             ),
         ],
         &[],
