@@ -5444,3 +5444,89 @@ fn sort_by_an_items_template_parsed_name() {
         text(&o)
     );
 }
+
+/// An item's `template.parsed` reads the same in every engine and path, not
+/// only in a Nunjucks `sort` attribute: member access in Nunjucks and a
+/// `sort:` path in Liquid. Any other `template` member still refuses, and
+/// the refusal says what is supported.
+#[test]
+fn an_items_template_parsed_reads_in_every_engine() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("projs", (api) => api.getFilteredByGlob("src/p/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let run_with = |name: &str, body: &str| {
+        let owned = [
+            ("eleventy.config.js", config),
+            ("src/p/a.tar.md", "---\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ntitle: B\n---\nb\n"),
+            (name, body),
+        ];
+        build_with(&owned, &[])
+    };
+    let (t, o) = run_with(
+        "src/index.njk",
+        "{% for p in collections.projs %}[{{ p.template.parsed.name }}]{% endfor %}",
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(html.trim(), "[a.tar][b]");
+    let (t, o) = run_with(
+        "src/index.liquid",
+        "{% assign s = collections.projs | sort: \"template.parsed.name\" %}{% for p in s %}[{{ p.url }}]{% endfor %}",
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(html.trim(), "[/p/a.tar/][/p/b/]");
+    let (_t, o) = run_with(
+        "src/index.njk",
+        "{% for p in collections.projs %}{{ p.template.inputContent }}{% endfor %}",
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("`template` of a collection item"), "{out}");
+    assert!(out.contains("`template.parsed`"), "{out}");
+}
+
+#[test]
+fn liquid_property_filters_read_an_items_template_parsed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("projs", (api) => api.getFilteredByGlob("src/p/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let run = |body: &str| {
+        let owned = [
+            ("eleventy.config.js", config),
+            ("src/p/a.tar.md", "---\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ntitle: B\n---\nb\n"),
+            ("src/index.liquid", body),
+        ];
+        let (t, o) = build_with(&owned, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+    };
+    for (body, want) in [
+        (
+            "{% assign s = collections.projs | where: \"template.parsed.name\", \"b\" %}{% for p in s %}[{{ p.url }}]{% endfor %}",
+            "[/p/b/]",
+        ),
+        (
+            "{% assign s = collections.projs | find: \"template.parsed.name\", \"b\" %}[{{ s.url }}]",
+            "[/p/b/]",
+        ),
+        (
+            "{% assign g = collections.projs | group_by: \"template.parsed.ext\" %}{% for x in g %}[{{ x.name }}:{{ x.items.size }}]{% endfor %}",
+            "[.md:2]",
+        ),
+    ] {
+        assert_eq!(run(body).trim(), want, "{body}");
+    }
+}

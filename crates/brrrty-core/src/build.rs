@@ -2327,7 +2327,7 @@ fn collections_problem(
                 codes::DATA_UNSUPPORTED,
                 "this page reads `template` of a collection item, 11ty's internal template object",
             )
-            .with_help("Brrrty has no equivalent; read the item's `data`, `url` or `inputPath`."),
+            .with_help("Brrrty supports `template.parsed` only; read the item's `data`, `url` or `inputPath` instead."),
         );
     }
     if item("rawInput") {
