@@ -194,6 +194,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
         order_check: args.no_order_check.then_some(false),
         serve: false,
     };
+    brrrty_core::trace::phase("start");
     let opts = match build_options(&root, &flags) {
         Ok(opts) => opts,
         Err(problems) => {
@@ -201,6 +202,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    brrrty_core::trace::phase("config loaded");
     let report = build(&opts, &MarkdownIt::new());
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     report::print_build(&report, &root, args.quiet, color);

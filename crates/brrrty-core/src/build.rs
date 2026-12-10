@@ -2628,6 +2628,7 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
 
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
+    crate::trace::phase("build done");
     sort_problems(&mut report, strict);
     report.elapsed = start.elapsed();
     report
@@ -3650,7 +3651,9 @@ fn build_once(
         date_parsing: opts.config.js_date_parsing.as_ref(),
     };
 
+    crate::trace::phase("data and setup done");
     let loaded: Vec<Loaded> = loadable.par_iter().map(|rel| load(&shared, rel)).collect();
+    crate::trace::phase("templates loaded");
     let stop = js_stop(js_calls.as_ref());
     if !stop.is_empty() {
         report.problems.extend(stop);
@@ -4218,6 +4221,7 @@ fn build_once(
         return finish(report, strict, start);
     }
 
+    crate::trace::phase("collections and data ready");
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).
@@ -4581,6 +4585,7 @@ fn build_once(
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })
         .collect();
+    crate::trace::phase("pages rendered");
     if let Some(plugin) = &highlight {
         let unforeseen = plugin.unforeseen();
         if !unforeseen.is_empty() {
