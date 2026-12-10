@@ -5389,3 +5389,48 @@ fn js_config_undefined_collection_with_generate_page_on_empty_data() {
         "n=0\n"
     );
 }
+
+/// A Nunjucks `sort` attribute path may go through an item's
+/// `template.parsed` (`path.parse(inputPath)`): the pages come out in the
+/// order of the files' base names. Any other `template` member refuses.
+#[test]
+fn sort_by_an_items_template_parsed_name() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("projs", (api) => api.getFilteredByGlob("src/p/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let files = |attr: &str| {
+        vec![
+            ("eleventy.config.js".to_string(), config.to_string()),
+            ("src/p/b.md".to_string(), "---\ntitle: B\n---\nb\n".to_string()),
+            ("src/p/a.md".to_string(), "---\ntitle: A\n---\na\n".to_string()),
+            (
+                "src/index.njk".to_string(),
+                format!(
+                    "{{% for p in collections.projs | sort(false, true, \"{attr}\") %}}[{{{{ p.url }}}}]{{% endfor %}}"
+                ),
+            ),
+        ]
+    };
+    let run_with = |attr: &str| {
+        let owned = files(attr);
+        let borrowed: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        build_with(&borrowed, &[])
+    };
+    let (t, o) = run_with("template.parsed.name");
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(html.trim(), "[/p/a/][/p/b/]");
+    let (_t, o) = run_with("template.parsed.base");
+    assert!(o.status.success(), "{}", text(&o));
+    let (_t, o) = run_with("template.inputContent");
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`template` of a collection item"), "{}", text(&o));
+}
