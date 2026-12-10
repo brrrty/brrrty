@@ -120,13 +120,48 @@ function holdsFunction(v, seen = new Set()) {
 // read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
+  const expanded = expandBraces(glob);
+  if (expanded.length > 1 || expanded[0] !== glob) {
+    const alts = expanded.map((g) => compileGlob1(glob, g));
+    return (inputPath) => alts.some((m) => m(inputPath));
+  }
+  return compileGlob1(glob, glob);
+}
+
+// `{a,b}` alternatives (not nested, no ranges, no `/` inside) as one plain glob each; mirrors
+// `expand_braces` in `brrrty-config/src/glob.rs`.
+function expandBraces(glob) {
+  const refuse = (why) => {
+    throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
+  };
+  let out = [""];
+  let rest = glob;
+  for (let open; (open = rest.indexOf("{")) >= 0; ) {
+    const before = rest.slice(0, open);
+    const after = rest.slice(open + 1);
+    const close = after.indexOf("}");
+    if (close < 0) refuse("has a `{` with no closing `}`");
+    const body = after.slice(0, close);
+    if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
+    const parts = body.split(",");
+    if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
+    if (parts.some((p) => p === "" || p.includes("/") || p.includes(".."))) refuse("has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support");
+    if (out.length * parts.length > 256) refuse("has too many brace alternatives");
+    out = out.flatMap((o) => parts.map((p) => o + before + p));
+    rest = after.slice(close + 1);
+  }
+  return out.map((o) => o + rest);
+}
+
+// One brace-free glob (`expanded`), named `glob` in messages.
+function compileGlob1(glob, expanded) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\` and literal ASCII text in globs, read from the project root. It doesn't support anything else yet`);
   };
-  if (glob === "." || glob === "..") refuse("names a folder, which matches no page");
-  if (glob.startsWith("/")) refuse("is absolute, which matches no page");
-  if (glob.startsWith("../")) refuse("starts with `../`, which matches no page");
-  const rest = glob.startsWith("./") ? glob.slice(2) : glob;
+  if (expanded === "." || expanded === "..") refuse("names a folder, which matches no page");
+  if (expanded.startsWith("/")) refuse("is absolute, which matches no page");
+  if (expanded.startsWith("../")) refuse("starts with `../`, which matches no page");
+  const rest = expanded.startsWith("./") ? expanded.slice(2) : expanded;
   if (rest === "") refuse("matches no page");
   let segments = [];
   for (const part of rest.split("/")) {

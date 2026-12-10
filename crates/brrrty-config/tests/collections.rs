@@ -502,7 +502,7 @@ fn bad_definitions_are_config_problems() {
 #[test]
 fn unsupported_globs_are_refused() {
     for glob in [
-        "./src/{a,b}.md",
+        "./src/{a}.md",
         "./src/[ab].md",
         "./src/!(a).md",
         "!./src/a.md",

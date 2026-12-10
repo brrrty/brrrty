@@ -540,7 +540,11 @@ fn js_glob_matcher_agrees_with_the_picomatch_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = fs::read_to_string(root.join("src/worker/config.mjs")).unwrap();
     let start = src.find("function compileGlob(").expect("compileGlob");
-    let end = start + src[start..].find("\n}\n").expect("end of compileGlob") + 3;
+    let last = start
+        + src[start..]
+            .find("function compileGlob1(")
+            .expect("compileGlob1");
+    let end = last + src[last..].find("\n}\n").expect("end of compileGlob1") + 3;
     let rows = fs::read_to_string(root.join("../brrrty-config/src/glob_rows.tsv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let script = format!(

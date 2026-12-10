@@ -12,7 +12,8 @@
 //! (any run of characters within a folder name, dot files included), `?`
 //! (one UTF-16 unit, as picomatch's regular expression has it) and `**` as
 //! a whole folder name (any number of folders). Letters match in any case.
-//! Everything else (braces, classes, extglobs, negation, escapes, absolute
+//! `{a,b}` alternatives (not nested, no ranges, no `/` inside) are
+//! expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
 //! or `..` paths, empty or `.` folder names, non-ASCII letters) is refused
 //! with an error rather than guessed. Each rule was checked against
 //! picomatch itself; see the tests.
@@ -40,7 +41,56 @@ enum Segment {
 /// A compiled glob.
 #[derive(Debug, Clone)]
 pub struct Glob {
-    segments: Vec<Segment>,
+    /// One list of segments per brace alternative (just one without braces).
+    alternatives: Vec<Vec<Segment>>,
+}
+
+/// Most globs braces may expand to.
+const MAX_EXPANSIONS: usize = 256;
+
+/// Expand `{a,b}` alternatives (not nested, no ranges, no `/` inside) into
+/// the plain globs picomatch's brace expansion would stand for.
+fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
+    let refuse = |why: &str| {
+        Err(format!(
+            "the glob `{glob}` {why}; Brrrty supports `*`, `?`, `**`, literal ASCII text and `{{a,b}}` alternatives in globs, read from the project root"
+        ))
+    };
+    let mut out = vec![String::new()];
+    let mut rest = glob;
+    while let Some(open) = rest.find('{') {
+        let (before, after) = (&rest[..open], &rest[open + 1..]);
+        let Some(close) = after.find('}') else {
+            return refuse("has a `{` with no closing `}`");
+        };
+        let body = &after[..close];
+        if body.contains('{') {
+            return refuse("has braces inside braces, which Brrrty doesn't support");
+        }
+        let parts: Vec<&str> = body.split(',').collect();
+        if parts.len() < 2 {
+            return refuse(
+                "has braces without a comma (a range or a single name), which Brrrty doesn't support",
+            );
+        }
+        if parts
+            .iter()
+            .any(|p| p.is_empty() || p.contains('/') || p.contains(".."))
+        {
+            return refuse(
+                "has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support",
+            );
+        }
+        if out.len() * parts.len() > MAX_EXPANSIONS {
+            return refuse("has too many brace alternatives");
+        }
+        out = out
+            .iter()
+            .flat_map(|o| parts.iter().map(move |p| format!("{o}{before}{p}")))
+            .collect();
+        rest = &after[close + 1..];
+    }
+    Ok(out.into_iter().map(|o| o + rest).collect())
 }
 
 /// ASCII bytes that picomatch reads as themselves (probed one by one).
@@ -51,13 +101,22 @@ fn literal(c: char) -> bool {
 impl Glob {
     /// Compile `glob` as 11ty would use it, or say why Brrrty can't.
     pub fn new(glob: &str) -> Result<Glob, String> {
+        let alternatives = expand_braces(glob)?
+            .iter()
+            .map(|g| Self::segments(glob, g))
+            .collect::<Result<_, _>>()?;
+        Ok(Glob { alternatives })
+    }
+
+    /// One brace-free glob; `glob` is the whole glob, for messages.
+    fn segments(glob: &str, expanded: &str) -> Result<Vec<Segment>, String> {
         let refuse = |why: &str| {
             Err(format!(
                 "the glob `{glob}` {why}; Brrrty supports `*`, `?`, `**` and literal ASCII text in globs, read from the project root"
             ))
         };
         // `addLeadingDotSlash`, then picomatch drops the `./`.
-        let rest = match glob {
+        let rest = match expanded {
             "." | ".." => return refuse("names a folder, which matches no page"),
             g if g.starts_with('/') => return refuse("is absolute, which matches no page"),
             g if g.starts_with("../") => {
@@ -110,7 +169,7 @@ impl Glob {
             segments.truncate(before);
             segments.push(Segment::GlobstarPlus);
         }
-        Ok(Glob { segments })
+        Ok(segments)
     }
 
     /// Whether the glob matches `input_path` (`./src/page.md`).
@@ -120,7 +179,7 @@ impl Glob {
             .split('/')
             .map(|p| p.encode_utf16().collect())
             .collect();
-        match_segments(&self.segments, &parts)
+        self.alternatives.iter().any(|a| match_segments(a, &parts))
     }
 }
 
@@ -186,10 +245,27 @@ mod tests {
         }
     }
 
+    /// Braces are alternatives, as in picomatch: `{a,b}` is `a` or `b`.
+    #[test]
+    fn braces_are_alternatives() {
+        assert!(m("./content/uk/blog/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(m("./content/uk/docs/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(!m("./content/uk/other/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(m("./a1.md", "{a,b}{1,2}.md"));
+        assert!(m("./B2.MD", "{a,b}{1,2}.md"));
+        assert!(!m("./a3.md", "{a,b}{1,2}.md"));
+        assert!(m("./xay.md", "x{a*,b}y.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
-            "./src/posts/{a,b}.md",
+            "./src/posts/{a}.md",
+            "./src/posts/{a,}.md",
+            "./src/posts/{a,b/c}.md",
+            "./src/posts/{a,{b,c}}.md",
+            "./src/posts/{1..3}.md",
+            "./src/posts/{a,b.md",
             "./src/posts/[ab].md",
             "./src/posts/!(a).md",
             "!src/a.md",

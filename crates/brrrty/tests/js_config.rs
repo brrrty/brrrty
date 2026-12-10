@@ -3311,7 +3311,7 @@ fn js_add_collection_failures_are_named() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("boom", (api) => { throw new Error("no luck"); });
-  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/{a,b}.md"));
+  eleventyConfig.addCollection("globbed", (api) => api.getFilteredByGlob("src/[ab].md"));
   return { dir: { input: "src" } };
 };
 "#;
@@ -3332,7 +3332,7 @@ fn js_add_collection_failures_are_named() {
         "{out}"
     );
     assert!(
-        out.contains("the glob `src/{a,b}.md`") && out.contains("doesn't support"),
+        out.contains("the glob `src/[ab].md`") && out.contains("doesn't support"),
         "{out}"
     );
 }
@@ -5529,4 +5529,40 @@ fn liquid_property_filters_read_an_items_template_parsed() {
     ] {
         assert_eq!(run(body).trim(), want, "{body}");
     }
+}
+
+/// `getFilteredByGlob` with brace alternatives (`{blog,docs}`) matches each
+/// alternative, and a collection built from it can be paginated.
+#[test]
+fn js_get_filtered_by_glob_braces() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("m", (api) => api.getFilteredByGlob("content/uk/{blog,docs}/*.md").map((i) => ({ data: i.data, url: i.url, stubUrl: "/en" + i.url })));
+  return { dir: { input: "." , output: "dist" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("content/uk/blog/a.md", "---\ndate: 2022-01-01\n---\na\n"),
+            ("content/uk/other/b.md", "---\ndate: 2022-01-01\n---\nb\n"),
+            (
+                "src/stubs.njk",
+                "---\npagination:\n  data: collections.m\n  size: 1\n  alias: item\npermalink: \"{{ item.stubUrl }}\"\n---\nstub {{ item.url }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let dir = ["dist", "_site"]
+        .iter()
+        .map(|d| t.path().join(d))
+        .find(|d| d.exists())
+        .unwrap();
+    let stub = fs::read_to_string(dir.join("en/content/uk/blog/a/index.html")).unwrap();
+    assert!(stub.contains("stub /content/uk/blog/a/"), "{stub}");
+    assert!(!dir.join("en/content/uk/other/b/index.html").exists());
 }
