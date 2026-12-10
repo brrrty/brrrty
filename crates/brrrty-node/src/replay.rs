@@ -883,7 +883,9 @@ fn same_body(a: &str, b: &str) -> bool {
     };
     match (key(&x), key(&y)) {
         (Some(p), Some(q)) => p == q,
-        _ => false,
+        // A refusal is not order-dependent state: both runs refused, and the text names the
+        // function by the file each worker loaded it from, which differs per worker.
+        _ => x.get("refused").is_some() && y.get("refused").is_some(),
     }
 }
 
