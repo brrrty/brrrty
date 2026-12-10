@@ -190,3 +190,25 @@ fn powershell_django_ignore_and_scss_match_prism() {
         assert_eq!(page.markdown(code, lang).as_deref(), Ok(*html), "{lang}");
     }
 }
+
+/// Output of Prism 1.30.0 through the plugin, for brrrty#554.
+#[test]
+fn java_and_properties_match_prism() {
+    let p = plugin();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "java",
+            "public class A {\n  @Override\n  private static final int X = 1; // c\n  String s = \"hi\";\n}\n",
+            "<pre class=\"language-java\"><code class=\"language-java\"><span class=\"token keyword\">public</span> <span class=\"token keyword\">class</span> <span class=\"token class-name\">A</span> <span class=\"token punctuation\">{</span>\n  <span class=\"token annotation punctuation\">@Override</span>\n  <span class=\"token keyword\">private</span> <span class=\"token keyword\">static</span> <span class=\"token keyword\">final</span> <span class=\"token keyword\">int</span> <span class=\"token class-name\">X</span> <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span> <span class=\"token comment\">// c</span>\n  <span class=\"token class-name\">String</span> s <span class=\"token operator\">=</span> <span class=\"token string\">\"hi\"</span><span class=\"token punctuation\">;</span>\n<span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "properties",
+            "# c\na.b=c\nkey : value\n",
+            "<pre class=\"language-properties\"><code class=\"language-properties\"><span class=\"token comment\"># c</span>\n<span class=\"token key attr-name\">a.b</span><span class=\"token punctuation\">=</span><span class=\"token value attr-value\">c</span>\n<span class=\"token key attr-name\">key</span> <span class=\"token punctuation\">:</span> <span class=\"token value attr-value\">value</span></code></pre>",
+        ),
+    ];
+    for (lang, code, html) in cases {
+        let mut page = p.page();
+        assert_eq!(page.markdown(code, lang).as_deref(), Ok(*html), "{lang}");
+    }
+}

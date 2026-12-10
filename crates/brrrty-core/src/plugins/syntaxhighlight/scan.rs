@@ -1355,7 +1355,7 @@ mod tests {
         assert!(changes("diff-regex/1").is_some());
         assert_eq!(changes("css-extras"), changes("css-extras/2"));
         assert!(changes("js").is_none());
-        assert!(changes("java").is_some());
+        assert!(changes("graphql").is_some());
         assert!(changes("kotlin").is_none());
         assert!(changes("REGEX").is_none());
         let any = changes("{{ lang }}").unwrap();
