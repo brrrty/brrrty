@@ -827,3 +827,26 @@ fn replay_nodes_start_with_the_worker() {
     }
     assert_eq!(in_root(), 3, "the worker's Node and the two replay Nodes");
 }
+
+#[cfg(unix)]
+#[test]
+fn node_is_asked_what_it_is_once_per_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let fake = t.path().join("node");
+    let count = t.path().join("count");
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho x >> '{}'\nprintf '[\"v22.20.0\",\"2025b\",\"77.1\",\"function\",\"node\"]'\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let a = find_node(Some(fake.as_os_str())).expect("first");
+    let b = find_node(Some(fake.as_os_str())).expect("second");
+    assert_eq!(a, b);
+    let asked = fs::read_to_string(&count).unwrap().lines().count();
+    assert_eq!(asked, 1, "the probe ran {asked} times");
+}
