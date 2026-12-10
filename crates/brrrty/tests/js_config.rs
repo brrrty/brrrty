@@ -5566,3 +5566,50 @@ fn js_get_filtered_by_glob_braces() {
     assert!(stub.contains("stub /content/uk/blog/a/"), "{stub}");
     assert!(!dir.join("en/content/uk/other/b/index.html").exists());
 }
+
+/// The prev/next idiom: a collection callback links neighbours by writing onto the items
+/// it was given, then returns them reversed. Expected from 11ty's semantics: the links are
+/// set in date order, then the list is reversed.
+#[test]
+fn a_collection_may_write_prev_and_next_onto_its_items() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*.md");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/snippets/one.md",
+                "---\ntitle: One\ndate: 2024-01-01\n---\none\n",
+            ),
+            (
+                "src/snippets/two.md",
+                "---\ntitle: Two\ndate: 2024-01-02\n---\ntwo\n",
+            ),
+            (
+                "src/index.njk",
+                "{% for s in collections.snips %}{{ s.data.title }}:{{ s.data.prevPost.data.title }}|{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "Two:One|One:|",
+        "{out}"
+    );
+}
