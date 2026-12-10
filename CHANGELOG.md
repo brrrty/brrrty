@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.61 - 2026-12-10
+
+- A Nunjucks `sort` or `groupby` attribute path through a collection item's `template.parsed` (for example `sort(false, true, "template.parsed.name")`) now builds, giving Node's `path.parse` of the item's `inputPath` (`root`, `dir`, `base`, `ext`, `name`) as 11ty does. Before, Brrrty refused any read of an item's `template`. Other `template` members are still refused (#553).
+
 ## 0.2.60 - 2026-12-10
 
 - After `pagination.items.reverse()`, a page, include or layout can now read `pagination.pageNumber`, `pagination.pages.length`, `pagination.href`, `pagination.hrefs` and the page-link keys, since none of them can see the reversed items. Before, any later read of `pagination` made Brrrty refuse the page. Reads that could see the reversed items (`pagination.items`, `pagination.pages[n]`, looping over `pagination.pages`, the alias) are still refused (#550).
