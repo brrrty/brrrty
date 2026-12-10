@@ -465,12 +465,9 @@ fn reverse_allows_reads_of_pagination_that_cannot_see_the_items() {
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(
         read(t.path(), "p0/index.html").trim(),
-        "c,d,\npage 1 of 2 /p1/index.html"
+        "c,d,\npage 1 of 2 /p1/"
     );
-    assert_eq!(
-        read(t.path(), "p1/index.html").trim(),
-        "a,b,\npage 2 of 2"
-    );
+    assert_eq!(read(t.path(), "p1/index.html").trim(), "a,b,\npage 2 of 2");
 }
 
 #[test]
