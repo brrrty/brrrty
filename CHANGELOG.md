@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.64 - 2026-12-10
+
+- With a JS config loaded, `getFilteredByGlob` (and Rhai collection globs) now accept `{a,b}` alternatives, such as `content/{blog,docs}/*.md`, and match each alternative as picomatch does. Before, Brrrty refused any glob with `{`. Nested braces, ranges (`{1..3}`), single names (`{a}`) and alternatives that are empty or contain `/` are still refused (#562).
+
 ## 0.2.63 - 2026-12-10
 
 - A collection item's `template.parsed` (Node's `path.parse` of its `inputPath`) now reads the same everywhere 11ty gives it: Nunjucks and Liquid member access (`{{ p.template.parsed.name }}`), Liquid `sort`/`where`/`find`/`group_by`/`reject` paths, and Nunjucks attribute paths. Before, only Nunjucks `sort`/`groupby` paths built; the rest were refused. Other members of `template`, and listing or dumping it, are still refused, and the help now says only `template.parsed` is supported (#556).
