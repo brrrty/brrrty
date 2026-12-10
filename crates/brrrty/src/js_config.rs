@@ -1048,7 +1048,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run = move |input: &brrrty_core::CollectionInput| {
+    let run_once = move |input: &brrrty_core::CollectionInput| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1126,7 +1126,52 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 failed(why)
             })
     };
+    // When the order 11ty added the pages in is unknown, a callback whose result is the
+    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
+    // first, and keep the refusal for a result that differs (ties, no sort).
+    #[allow(clippy::result_large_err)]
+    let run = move |input: &brrrty_core::CollectionInput| {
+        // `by_date` keeps tied pages in the order they were added, which reversing the
+        // pages can't redo without their dates: with a tie, `getSortedByDate` stays refused.
+        if input.unordered.is_some() && input.undated.is_empty() && !input.tied_dates {
+            let known = brrrty_core::CollectionInput {
+                unordered: None,
+                ..input.clone()
+            };
+            if let (Ok(a), Ok(b)) = (run_once(&known), run_once(&reversed(&known)))
+                && same_result(&a, &b)
+            {
+                return Ok(a);
+            }
+        }
+        run_once(input)
+    };
     std::sync::Arc::new(run)
+}
+
+/// `input` with its pages added in the opposite order.
+fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
+    let n = input.pages.len();
+    let map = |v: &[usize]| v.iter().map(|&i| n - 1 - i).collect::<Vec<_>>();
+    brrrty_core::CollectionInput {
+        pages: input.pages.iter().rev().cloned().collect(),
+        sorted: map(&input.sorted),
+        by_date: map(&input.by_date),
+        ..input.clone()
+    }
+}
+
+/// Whether two results of a collection callback are the same list of the same pages.
+fn same_result(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(p, q)| p.strict_equals(q) || p == q)
+        }
+        _ => a == b,
+    }
 }
 
 /// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
