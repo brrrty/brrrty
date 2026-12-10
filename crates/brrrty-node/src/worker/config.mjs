@@ -308,6 +308,34 @@ function markdownRunner(library, amendments, findHighlighter) {
   };
 }
 
+// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
+// 11ty adds its filters and globals to that environment, then renders each template as
+// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
+// resolve through the environment's own loader. Shortcodes and async filters would need the
+// same wiring: they are refused rather than left out.
+function njkRunner(env, functions, values) {
+  let ready = false;
+  const prepare = () => {
+    ready = true;
+    for (const f of functions) {
+      const forNunjucks = f.engine === "all" || f.engine === "nunjucks";
+      if (!forNunjucks) continue;
+      if (f.kind === "shortcode" || f.kind === "pairedShortcode") {
+        throw new Error(`the ${f.kind === "shortcode" ? "shortcode" : "paired shortcode"} \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      }
+      if (f.kind !== "filter") continue;
+      if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      env.addFilter(f.name, f.fn);
+    }
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, value);
+  };
+  return (source, data, name, file) => {
+    if (!ready) prepare();
+    const opts = file ? { path: file } : {};
+    return env.renderString(source, data, opts);
+  };
+}
+
 // 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
@@ -528,7 +556,15 @@ function configRecorder() {
     highlighterSource(stub);
     return found;
   };
+  // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
+  // in Node (see `njkRunner`).
+  let njkEnvironment;
   methods.setLibrary = (name, lib) => {
+    if (String(name).toLowerCase() === "njk") {
+      if (!lib || typeof lib.renderString !== "function") throw new Error('setLibrary("njk", env): the library needs a `renderString(source, data)` method (a `nunjucks.Environment`)');
+      njkEnvironment = lib;
+      return;
+    }
     if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
     if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
     markdownLibrary = lib;
@@ -1020,6 +1056,9 @@ function configRecorder() {
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+      }
+      if (njkEnvironment !== undefined) {
+        functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

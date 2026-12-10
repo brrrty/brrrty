@@ -3250,6 +3250,7 @@ fn build_once(
         nunjucks_highlight: highlight
             .as_ref()
             .is_some_and(|p| p.options.has_format("njk")),
+        js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
     let mut layouts = Layouts::new(

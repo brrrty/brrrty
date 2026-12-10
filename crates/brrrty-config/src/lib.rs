@@ -292,6 +292,7 @@ impl SiteConfig {
             js_transforms: Vec::new(),
             js_posthtml: None,
             js_markdown: None,
+            js_njk: None,
             js_preprocessors: None,
             js_date_parsing: None,
             js_events: None,

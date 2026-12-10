@@ -30,6 +30,9 @@ pub(crate) struct Langs<'a> {
     /// The config added 11ty's syntax highlighting plugin for Nunjucks,
     /// whose paired `{% highlight %}` shortcode is refused.
     pub nunjucks_highlight: bool,
+    /// The site's own Nunjucks environment, in Node, which renders every Nunjucks template
+    /// instead of `nunjucks`.
+    pub js_njk: Option<&'a crate::options::JsNjk>,
     /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
     pub webc: &'a brrrty_webc::Webc,
 }
@@ -73,6 +76,8 @@ pub(crate) enum Compiled {
     Liquid(brrrty_liquid::Template),
     Nunjucks(brrrty_nunjucks::Compiled),
     Webc(Arc<WebcSource>),
+    /// A Nunjucks template the site's own environment renders, in Node.
+    JsNunjucks(Arc<WebcSource>),
 }
 
 /// A WebC template: it is parsed with its components when it renders.
@@ -89,6 +94,7 @@ impl std::fmt::Debug for Compiled {
             Compiled::Liquid(t) => f.debug_tuple("Liquid").field(t).finish(),
             Compiled::Nunjucks(c) => f.debug_tuple("Nunjucks").field(&c.name()).finish(),
             Compiled::Webc(w) => f.debug_tuple("Webc").field(&w.name).finish(),
+            Compiled::JsNunjucks(w) => f.debug_tuple("JsNunjucks").field(&w.name).finish(),
         }
     }
 }
@@ -178,6 +184,13 @@ impl Langs<'_> {
                 .parse(name, source)
                 .map(Compiled::Liquid)
                 .map_err(TplError::Liquid),
+            Lang::Nunjucks if self.js_njk.is_some() => {
+                Ok(Compiled::JsNunjucks(Arc::new(WebcSource {
+                    name: name.to_string(),
+                    path: path.map(Path::to_path_buf),
+                    source: source.to_string(),
+                })))
+            }
             Lang::Nunjucks => {
                 let compiled = crate::contain::catch(|| match path {
                     Some(p) => self
@@ -234,6 +247,32 @@ impl Langs<'_> {
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
+                }
+            }
+            Compiled::JsNunjucks(w) => {
+                let js = self.js_njk.expect("compiled for the site's environment");
+                let file = w.path.as_ref().map(|p| p.display().to_string());
+                let r =
+                    crate::contain::catch(|| (js.run)(&w.source, data, &w.name, file.as_deref()));
+                match r {
+                    Ok(Ok(output)) => Ok(Rendered {
+                        output,
+                        undefined: Vec::new(),
+                        reversed: false,
+                    }),
+                    Ok(Err(why)) => Err(TplError::Nunjucks(NunjucksError {
+                        kind: brrrty_nunjucks::ErrorKind::Render,
+                        message: why
+                            .strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                            .unwrap_or(&why)
+                            .to_string(),
+                        template: w.name.clone(),
+                        line: None,
+                        column: None,
+                        help: Some("11ty stops the build when the Nunjucks environment from `setLibrary(\"njk\", ...)` throws".to_string()),
+                        undefined: None,
+                    })),
+                    Err(why) => Err(TplError::Nunjucks(crashed(&w.name, why))),
                 }
             }
             Compiled::Webc(w) => {
