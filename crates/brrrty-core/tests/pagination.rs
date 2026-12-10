@@ -457,10 +457,26 @@ fn reverse_of_a_pages_own_items_reverses_that_page() {
 }
 
 #[test]
+fn reverse_allows_reads_of_pagination_that_cannot_see_the_items() {
+    let (t, r) = reversing(
+        "{% set l = pagination.items.reverse() %}{% for i in l %}{{ i }},{% endfor %}\n{% set n = pagination.pageNumber + 1 %}{% set t = pagination.pages.length %}page {{ n }} of {{ t }} {{ pagination.href.next }}",
+        &[],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "p0/index.html").trim(),
+        "c,d,\npage 1 of 2 /p1/"
+    );
+    assert_eq!(read(t.path(), "p1/index.html").trim(), "a,b,\npage 2 of 2");
+}
+
+#[test]
 fn reverse_is_refused_when_the_page_also_reads_pages_or_the_alias() {
     for body in [
-        "{{ pagination.pages.length }}{% set l = pagination.items.reverse() %}",
-        "{% set l = pagination.items.reverse() %}{{ pagination.pages.length }}",
+        "{{ pagination.pages[0] }}{% set l = pagination.items.reverse() %}",
+        "{% set l = pagination.items.reverse() %}{{ pagination.pages[0] }}",
+        "{% set l = pagination.items.reverse() %}{% for p in pagination.pages %}{{ p }}{% endfor %}",
+        "{% set l = pagination.items.reverse() %}{{ pagination.pages|length }}",
         "{% set p = pagination %}{% set l = pagination.items.reverse() %}",
         "{% set l = pagination.items.reverse() %}{{ pagination.items.length }}",
         "{% set a = pagination.items %}{% set l = pagination.items.reverse() %}",
