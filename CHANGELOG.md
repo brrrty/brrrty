@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.63 - 2026-12-10
+
+- A collection item's `template.parsed` (Node's `path.parse` of its `inputPath`) now reads the same everywhere 11ty gives it: Nunjucks and Liquid member access (`{{ p.template.parsed.name }}`), Liquid `sort`/`where`/`find`/`group_by`/`reject` paths, and Nunjucks attribute paths. Before, only Nunjucks `sort`/`groupby` paths built; the rest were refused. Other members of `template`, and listing or dumping it, are still refused, and the help now says only `template.parsed` is supported (#556).
+
 ## 0.2.62 - 2026-12-10
 
 - Fenced code and highlight tags in `java` and `properties` now highlight as 11ty's syntax highlight plugin does (Prism 1.30.0). Before, Brrrty refused pages with them (#554).
