@@ -803,3 +803,27 @@ fn eleventy_version_env_is_the_raw_installed_version() {
     let e = ok(w.load(&t.path().join("e.js"), true));
     assert_eq!(get(&e.value, "v"), &Value::String("3.0.0-alpha.6".into()));
 }
+
+/// The replay check's two Node processes start with the worker's, not after
+/// it has loaded the data: the check then doesn't add their startup to the
+/// build (about a fifth of a second for a small site).
+#[cfg(target_os = "linux")]
+#[test]
+fn replay_nodes_start_with_the_worker() {
+    let Some(node) = node() else { return };
+    let t = site(&[("a.txt", "x")]);
+    let root = fs::canonicalize(t.path()).unwrap();
+    let _worker = Worker::start(&node, &root, RunMode::Build).unwrap();
+    let in_root = || {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| fs::read_link(e.path().join("cwd")).is_ok_and(|c| c == root))
+            .count()
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while in_root() < 3 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(in_root(), 3, "the worker's Node and the two replay Nodes");
+}
