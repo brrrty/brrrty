@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.65 - 2026-12-10
+
+- `brrrty init` no longer writes a `TODO(brrrty)` for a CI workflow step that runs an inline heredoc script (`node <<'X' ... X`) which only mentions `@11ty/eleventy`. The heredoc body is data for its command, not shell steps; a shell's own heredoc (`sh`, `bash`, `eval`) is still read (#563, #566).
+
 ## 0.2.64 - 2026-12-10
 
 - With a JS config loaded, `getFilteredByGlob` (and Rhai collection globs) now accept `{a,b}` alternatives, such as `content/{blog,docs}/*.md`, and match each alternative as picomatch does. Before, Brrrty refused any glob with `{`. Nested braces, ranges (`{1..3}`), single names (`{a}`) and alternatives that are empty or contain `/` are still refused (#562).
