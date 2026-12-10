@@ -186,10 +186,27 @@ mod tests {
         }
     }
 
+    /// Braces are alternatives, as in picomatch: `{a,b}` is `a` or `b`.
+    #[test]
+    fn braces_are_alternatives() {
+        assert!(m("./content/uk/blog/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(m("./content/uk/docs/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(!m("./content/uk/other/a.md", "content/uk/{blog,docs}/*.md"));
+        assert!(m("./a1.md", "{a,b}{1,2}.md"));
+        assert!(m("./B2.MD", "{a,b}{1,2}.md"));
+        assert!(!m("./a3.md", "{a,b}{1,2}.md"));
+        assert!(m("./xay.md", "x{a*,b}y.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
-            "./src/posts/{a,b}.md",
+            "./src/posts/{a}.md",
+            "./src/posts/{a,}.md",
+            "./src/posts/{a,b/c}.md",
+            "./src/posts/{a,{b,c}}.md",
+            "./src/posts/{1..3}.md",
+            "./src/posts/{a,b.md",
             "./src/posts/[ab].md",
             "./src/posts/!(a).md",
             "!src/a.md",
