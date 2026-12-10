@@ -1596,3 +1596,41 @@ fn get_all_is_still_refused_when_the_sort_has_tied_dates() {
         "{out}"
     );
 }
+
+#[test]
+fn get_all_is_allowed_when_a_page_the_callback_drops_ties_a_date() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    fs::create_dir_all(t.path().join("src/c")).unwrap();
+    fs::write(
+        t.path().join("src/c/other.md"),
+        "---\ndate: 2024-01-01\n---\nother\n",
+    )
+    .unwrap();
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nB1\nA1\n", "{out}");
+}
+
+#[test]
+fn get_all_is_allowed_when_one_paginated_template_has_pages_with_the_same_date() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    fs::create_dir_all(t.path().join("src/c")).unwrap();
+    fs::write(
+        t.path().join("src/c/pages.njk"),
+        "---\npagination:\n  data: list\n  size: 1\n  alias: item\n  addAllPagesToCollections: true\npermalink: \"c/{{ item }}/\"\neleventyComputed:\n  title: \"P{{ item }}\"\ndate: 2024-02-15\nlist: [p1, p2]\n---\n{{ item }}\n",
+    )
+    .unwrap();
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nPp1\nPp2\nB1\nA1\n", "{out}");
+}
