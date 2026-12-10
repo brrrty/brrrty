@@ -49,6 +49,10 @@ pub const UNPREPROCESSED: &str = "$unpreprocessed";
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 
+/// The key a collection item's `template` object holds to say it carries
+/// only `parsed`: any other member read or listed from it is a trap.
+const TEMPLATE_GUARD: &str = "$template";
+
 /// Prefix of a trap recorded for a marker property (`item.templateContent`).
 pub const ITEM_PREFIX: &str = "item.";
 /// Prefix of a trap recorded for a missing property of an open object.
@@ -394,8 +398,19 @@ pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Opt
                 found
             }
         },
+        Some(Value::Undefined) if key == "template" => match template_object(o) {
+            Some(t) => Some(t),
+            None => {
+                hit(format!("{ITEM_PREFIX}{key}"));
+                found
+            }
+        },
         Some(Value::Undefined) if TRAP_KEYS.contains(&key) => {
             hit(format!("{ITEM_PREFIX}{key}"));
+            found
+        }
+        None if o.contains_key(TEMPLATE_GUARD) => {
+            hit(format!("{ITEM_PREFIX}template"));
             found
         }
         None if withholds(o, key) => {
@@ -414,6 +429,47 @@ pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Opt
         }
         _ => found,
     }
+}
+
+/// What an item's `template` gives when read: an object with `parsed`
+/// (Node's `path.parse` of the item's `inputPath`), which traps any other
+/// member. `None` when `item` has no `inputPath`.
+fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
+    let Some(Value::String(input)) = item.get("inputPath") else {
+        return None;
+    };
+    let input: &str = input;
+    let root = if input.starts_with('/') { "/" } else { "" };
+    let trimmed = input.trim_end_matches('/');
+    let (dir, base) = match trimmed.rfind('/') {
+        Some(0) => ("/", &trimmed[1..]),
+        Some(n) => (&trimmed[..n], &trimmed[n + 1..]),
+        None => ("", trimmed),
+    };
+    let dir = if dir.is_empty() && !root.is_empty() {
+        root
+    } else {
+        dir
+    };
+    let ext = match base.rfind('.') {
+        Some(n) if n > 0 && base != ".." => &base[n..],
+        _ => "",
+    };
+    let name = &base[..base.len() - ext.len()];
+    let mut parsed = IndexMap::new();
+    for (k, v) in [
+        ("root", root),
+        ("dir", dir),
+        ("base", base),
+        ("ext", ext),
+        ("name", name),
+    ] {
+        parsed.insert(k.to_string(), Value::String(v.into()));
+    }
+    let mut t = IndexMap::new();
+    t.insert("parsed".to_string(), Value::Object(Arc::new(parsed)));
+    t.insert(TEMPLATE_GUARD.to_string(), Value::Bool(true));
+    Some(Value::Object(Arc::new(t)))
 }
 
 /// A top-level read of `key` from `data`, the data of a sub-evaluation
@@ -444,6 +500,10 @@ pub fn read_item(item: &Value, key: &str) {
 /// may have more, is a trap. True when it recorded one.
 pub fn keys(o: &IndexMap<String, Value>) -> bool {
     touch(o);
+    if o.contains_key(TEMPLATE_GUARD) {
+        hit(format!("{ITEM_PREFIX}template"));
+        return true;
+    }
     if list_withheld(o) {
         return true;
     }
@@ -464,7 +524,9 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
     if o.contains_key(key) {
         return true;
     }
-    if withholds(o, key) {
+    if o.contains_key(TEMPLATE_GUARD) {
+        hit(format!("{ITEM_PREFIX}template"));
+    } else if withholds(o, key) {
         hit(format!("{WITHHELD_PREFIX}{key}"));
     } else if let Some(why) = partial_reason(o) {
         hit(format!("{ORDER_PREFIX}{why}"));
@@ -479,6 +541,10 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
 pub fn entries(o: &IndexMap<String, Value>) -> bool {
     touch(o);
     let mut trapped = false;
+    if o.contains_key(TEMPLATE_GUARD) {
+        hit(format!("{ITEM_PREFIX}template"));
+        trapped = true;
+    }
     let mut item_known = None;
     for key in TRAP_KEYS {
         if matches!(o.get(key), Some(Value::Undefined)) {

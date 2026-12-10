@@ -252,21 +252,7 @@ impl AttrGetter {
 
     pub fn get(&self, item: &Val, ops: Ops) -> R<Val> {
         let mut cur = item.clone();
-        let mut skip = 0;
-        for (i, part) in self.0.iter().enumerate() {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            // A collection item's `template.parsed` is `path.parse(inputPath)`.
-            if part.as_str() == Some("template")
-                && self.0.get(i + 1).and_then(Val::as_str) == Some("parsed")
-                && let Some(parsed) = template_parsed(&cur)
-            {
-                cur = parsed;
-                skip = 1;
-                continue;
-            }
+        for part in &self.0 {
             if cur.is_nullish() {
                 return Err(jsops::type_error(
                     "Cannot convert undefined or null to object",
@@ -281,49 +267,6 @@ impl AttrGetter {
         }
         Ok(cur)
     }
-}
-
-/// `item.template.parsed` of a collection item: Node's `path.parse` of its
-/// `inputPath`. `None` when `item` isn't one.
-fn template_parsed(item: &Val) -> Option<Val> {
-    let Val::V(Value::Object(o)) = item else {
-        return None;
-    };
-    if !matches!(o.get("template"), Some(Value::Undefined)) {
-        return None;
-    }
-    let Some(Value::String(input)) = o.get("inputPath") else {
-        return None;
-    };
-    let input: &str = input;
-    let root = if input.starts_with('/') { "/" } else { "" };
-    let trimmed = input.trim_end_matches('/');
-    let (dir, base) = match trimmed.rfind('/') {
-        Some(0) => ("/", &trimmed[1..]),
-        Some(n) => (&trimmed[..n], &trimmed[n + 1..]),
-        None => ("", trimmed),
-    };
-    let dir = if dir.is_empty() && !root.is_empty() {
-        root
-    } else {
-        dir
-    };
-    let ext = match base.rfind('.') {
-        Some(n) if n > 0 && base != ".." => &base[n..],
-        _ => "",
-    };
-    let name = &base[..base.len() - ext.len()];
-    let mut m = indexmap::IndexMap::new();
-    for (k, v) in [
-        ("root", root),
-        ("dir", dir),
-        ("base", base),
-        ("ext", ext),
-        ("name", name),
-    ] {
-        m.insert(k.to_string(), Value::String(v.into()));
-    }
-    Some(Val::V(Value::Object(std::sync::Arc::new(m))))
 }
 
 /// `makeMacro(argNames, [], func)`'s argument shuffling for a filter whose
