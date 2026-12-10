@@ -398,7 +398,7 @@ pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Opt
                 found
             }
         },
-        Some(Value::Undefined) if key == "template" => match template_object(o) {
+        Some(Value::Undefined) if key == "template" => match item_member(o, key) {
             Some(t) => Some(t),
             None => {
                 hit(format!("{ITEM_PREFIX}{key}"));
@@ -428,6 +428,23 @@ pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Opt
             found
         }
         _ => found,
+    }
+}
+
+/// An item's computed members that a top-level lookup (a sub-evaluation
+/// over the item) and a property read both give, in one place: its content
+/// under a content key, its `template` object. `None` when there is none to
+/// give (no source, content not ready, no `inputPath`).
+fn item_member(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
+    if CONTENT_KEYS.contains(&key) {
+        match item_content(o) {
+            Some(Content::Ready(v)) => Some(v),
+            _ => None,
+        }
+    } else if key == "template" {
+        template_object(o)
+    } else {
+        None
     }
 }
 
@@ -477,12 +494,7 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
 /// content when `key` holds it, else `found`.
 pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> {
     match (data, &found) {
-        (Value::Object(o), Some(Value::Undefined)) if CONTENT_KEYS.contains(&key) => {
-            match item_content(o) {
-                Some(Content::Ready(v)) => Some(v),
-                _ => found,
-            }
-        }
+        (Value::Object(o), Some(Value::Undefined)) => item_member(o, key).or(found),
         _ => found,
     }
 }
