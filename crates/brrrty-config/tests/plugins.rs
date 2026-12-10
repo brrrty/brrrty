@@ -1200,6 +1200,38 @@ fn a_highlight_tag_with_front_matter_follows_render_order() {
     assert_eq!(out(&t, "a/index.html"), None);
 }
 
+/// A page that loads YAML itself, earlier in 11ty's order (Liquid tags in
+/// order, then Markdown fences), highlights its own Markdown front matter as
+/// YAML (brrrty#532).
+#[test]
+fn markdown_front_matter_after_yaml_on_the_same_page_builds() {
+    let yaml = "{% highlight yaml %}\na: 1\n{% endhighlight %}\n\n";
+    let md = "---\ntitle: x\n---\n# hi\n";
+    let head = "---\ntitle: a\n---\n";
+    let tag = format!("{head}{yaml}{{% highlight markdown %}}\n{md}{{% endhighlight %}}\n");
+    let fence = format!("{head}{yaml}```markdown\n{md}```\n");
+    // A fence precedes the YAML tag in the file, but Liquid renders first.
+    let fence_first = format!("{head}```markdown\n{md}```\n\n{yaml}");
+    for (name, page) in [
+        ("tag", &tag),
+        ("fence", &fence),
+        ("fence first", &fence_first),
+    ] {
+        let (t, r) = site(MARKER, &[("a.md", page)]);
+        assert!(errors(&r).is_empty(), "{name}: {:#?}", r.problems);
+        let html = out(&t, "a/index.html").unwrap();
+        assert!(
+            html.contains("token front-matter yaml language-yaml"),
+            "{name}: {html}"
+        );
+    }
+    // The Markdown tag before the YAML tag: still refused.
+    let rev = format!("{head}{{% highlight markdown %}}\n{md}{{% endhighlight %}}\n\n{yaml}");
+    let (t, r) = site(MARKER, &[("a.md", &rev)]);
+    assert_eq!(errors(&r).len(), 1, "{:#?}", r.problems);
+    assert_eq!(out(&t, "a/index.html"), None);
+}
+
 /// Ways a template or page can set an include's variable that the scan must
 /// treat as unresolved, so the refusal still names the file the language
 /// comes from (brrrty#529).
