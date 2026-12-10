@@ -492,7 +492,7 @@ fn bad_definitions_are_config_problems() {
     assert_eq!(p.code, codes::CONFIG_INVALID);
     assert!(p.message.contains("already exists"), "{p:#?}");
     assert_eq!(p.line, Some(2));
-    for name in ["all", "", "[keys]"] {
+    for name in ["", "[keys]"] {
         let p = load_err(&format!("config.add_collection(\"{name}\", |api| []);"));
         assert_eq!(p.code, codes::CONFIG_INVALID, "{name}: {p:#?}");
     }

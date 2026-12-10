@@ -5566,3 +5566,88 @@ fn js_get_filtered_by_glob_braces() {
     assert!(stub.contains("stub /content/uk/blog/a/"), "{stub}");
     assert!(!dir.join("en/content/uk/other/b/index.html").exists());
 }
+
+// 11ty merges the config's collections over the built-in ones, so
+// `addCollection("all", ...)` replaces `collections.all`.
+#[test]
+fn add_collection_all_replaces_the_built_in_all() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = c => { c.addCollection(\"all\", col => col.getFilteredByGlob(\"src/posts/*.md\").reverse()); return { dir: { input: \"src\" } }; };\n",
+            ),
+            ("src/posts/p.md", "---\ntitle: P\n---\n"),
+            (
+                "src/index.njk",
+                "---\ntitle: Index\n---\n{% for s in collections.all %}{{ s.data.title }}|{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html"))
+            .unwrap()
+            .trim(),
+        "P|"
+    );
+}
+
+const ALL_CONFIG: &str = "module.exports = c => { c.addCollection(\"all\", col => col.getFilteredByGlob(\"src/posts/*.md\").reverse()); return { dir: { input: \"src\" } }; };\n";
+
+// Paginating `collections.all` reads the config's `all`, after the posts.
+#[test]
+fn paginating_a_config_all_collection() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", ALL_CONFIG),
+            ("src/posts/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\n"),
+            ("src/posts/b.md", "---\ndate: 2020-01-02\ntitle: B\n---\n"),
+            (
+                "src/list.njk",
+                "---\npagination:\n  data: collections.all\n  size: 1\npermalink: \"list/{{ pagination.pageNumber }}/\"\n---\n{% for p in pagination.items %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| {
+        fs::read_to_string(t.path().join(f))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_eq!(read("_site/list/0/index.html"), "B");
+    assert_eq!(read("_site/list/1/index.html"), "A");
+}
+
+// Paginating `collections` itself lists the config's `all` too.
+#[test]
+fn paginating_collections_sees_the_config_all() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", ALL_CONFIG),
+            ("src/posts/a.md", "---\ntags: t\n---\nA"),
+            (
+                "src/k.njk",
+                "---\npagination:\n  data: collections\n  size: 1\npermalink: \"k/{{ pagination.pageNumber }}/\"\n---\n{{ pagination.items[0] }}:{{ collections.all.length }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let all: String = (0..3)
+        .filter_map(|i| fs::read_to_string(t.path().join(format!("_site/k/{i}/index.html"))).ok())
+        .collect();
+    assert!(all.contains("all:1"), "{all}");
+}

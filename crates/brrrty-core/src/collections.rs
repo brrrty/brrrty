@@ -191,7 +191,12 @@ impl Graph {
             index: HashMap::new(),
             out: Vec::new(),
             incoming: Vec::new(),
-            config: js_key_order(config),
+            // 11ty's `addConfigCollectionName` skips `all`: it is the
+            // built-in stage, even when the config replaces its value.
+            config: js_key_order(config)
+                .into_iter()
+                .filter(|c| c != "all")
+                .collect(),
         };
         // all uses [keys] uses [userconfig] uses [basic]
         let mut previous: Option<String> = None;
@@ -728,17 +733,11 @@ pub(crate) fn build(
         ))
     };
 
-    let keys = format!("{PREFIX}[keys]");
-    for node in graph.order() {
-        if node == keys {
-            let v = snapshot(&added, &mut sorted, &mut dirty, "all");
-            set(&mut data, &mut poisoned, &poison_in, "all", v);
-        } else if let Some(name) = node
-            .strip_prefix(PREFIX)
-            .and_then(|n| config.iter().find(|c| c.name == n))
-        {
-            // `setCollectionByTagName`: the config's function, given the
-            // pages added so far.
+    // `setCollectionByTagName` for a config collection: its function, given
+    // the pages added so far.
+    macro_rules! run_config {
+        ($name:expr) => {{
+            let name: &ConfigCollection = $name;
             let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
@@ -757,6 +756,25 @@ pub(crate) fn build(
                     broken.insert(key, problem);
                 }
             }
+        }};
+    }
+
+    let keys = format!("{PREFIX}[keys]");
+    for node in graph.order() {
+        if node == keys {
+            // `setCollectionByTagName("all")`: the config's `all` when it
+            // has one, the same path as every named collection.
+            if let Some(c) = config.iter().find(|c| c.name == "all") {
+                run_config!(c);
+            } else {
+                let v = snapshot(&added, &mut sorted, &mut dirty, "all");
+                set(&mut data, &mut poisoned, &poison_in, "all", v);
+            }
+        } else if let Some(name) = node
+            .strip_prefix(PREFIX)
+            .and_then(|n| config.iter().find(|c| c.name == n))
+        {
+            run_config!(name);
         } else if let Some(tag) = node.strip_prefix(PREFIX) {
             let v = snapshot(&added, &mut sorted, &mut dirty, tag);
             set(&mut data, &mut poisoned, &poison_in, tag, v);

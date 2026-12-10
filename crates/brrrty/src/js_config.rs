@@ -766,15 +766,12 @@ fn add_filters(
             Some("collection") => {
                 if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn"))
                 {
-                    if name.is_empty()
-                        || name == "all"
-                        || (name.starts_with('[') && name.ends_with(']'))
-                    {
+                    if name.is_empty() || (name.starts_with('[') && name.ends_with(']')) {
                         config.problems.push(
                             Problem::error(
                                 codes::CONFIG_INVALID,
                                 format!(
-                                    "addCollection(\"{name}\", ...): 11ty uses this name itself, or never reads it as a collection; pick another name"
+                                    "addCollection(\"{name}\", ...): 11ty never reads this name as a collection; pick another name"
                                 ),
                             )
                             .with_path(shown.to_path_buf()),
