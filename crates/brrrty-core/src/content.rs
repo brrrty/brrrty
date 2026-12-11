@@ -180,8 +180,11 @@ impl Run<'_, '_> {
         let mut drawn = draws.finish();
         // A feed reads the collections; so may a JavaScript template, in Node.
         let job = &self.pages[i].job;
-        drawn.touched |=
-            job.feed.is_some() || matches!(job.engines, Engines::Js(_) | Engines::MarkdownJs(_));
+        drawn.touched |= job.feed.is_some()
+            || matches!(
+                job.engines,
+                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+            );
         drop(unit);
 
         let mut ready = Vec::new();

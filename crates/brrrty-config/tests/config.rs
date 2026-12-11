@@ -87,8 +87,8 @@ fn template_engines_are_read_from_the_returned_object() {
     assert_eq!(
         c.template_engines,
         TemplateEngines {
-            markdown: brrrty_core::MarkdownEngine::Lang(brrrty_core::TemplateLanguage::Nunjucks),
-            html: None,
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Nunjucks),
+            html: brrrty_core::FormatEngine::Off,
         }
     );
     assert_eq!(c.build_options().template_engines, c.template_engines);

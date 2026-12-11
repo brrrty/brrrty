@@ -14,7 +14,7 @@ use brrrty_markdown::MarkdownRenderer;
 use indexmap::IndexMap;
 
 use crate::layout::{Kind, LayoutFile};
-use crate::options::{MarkdownEngine, TemplateEngines};
+use crate::options::{FormatEngine, TemplateEngines};
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, codes};
 use crate::templates::{Compiled, Lang, Langs, TplError, has_tags};
@@ -37,6 +37,9 @@ pub(crate) enum Engines {
     /// format): the page's source is loaded in Node, whose `compile` result is rendered with
     /// the page's data and its text goes to Markdown.
     MarkdownJs(brrrty_js::runtime::TemplateId),
+    /// The same for `.html` (`htmlTemplateEngine`): the `compile` result is the page's text,
+    /// with no Markdown after it.
+    HtmlJs(brrrty_js::runtime::TemplateId),
 }
 
 /// Template languages 11ty knows by default that Brrrty doesn't render.
@@ -54,18 +57,26 @@ fn override_error(message: String) -> Problem {
 fn default_engines(ext: &str, config: TemplateEngines) -> Result<(Engines, String), Problem> {
     Ok(match ext {
         "md" => match config.markdown {
-            MarkdownEngine::Lang(l) => (
+            FormatEngine::Lang(l) => (
                 Engines::Markdown { pre: Some(l) },
                 format!("{},md", l.name()),
             ),
-            MarkdownEngine::Off => (Engines::Markdown { pre: None }, "md".to_string()),
+            FormatEngine::Off => (Engines::Markdown { pre: None }, "md".to_string()),
             // The pages loaded in Node get `Engines::MarkdownJs`; one that reaches here
             // wasn't loaded there.
-            MarkdownEngine::Custom(_) => return Err(custom_markdown_refusal("this Markdown page")),
+            FormatEngine::Custom(_) => {
+                return Err(custom_refusal(
+                    "markdownTemplateEngine",
+                    "this Markdown page",
+                ));
+            }
         },
         "html" => match config.html {
-            Some(l) => (Engines::Template(l), l.name().to_string()),
-            None => (Engines::Raw, "html".to_string()),
+            FormatEngine::Lang(l) => (Engines::Template(l), l.name().to_string()),
+            FormatEngine::Off => (Engines::Raw, "html".to_string()),
+            FormatEngine::Custom(_) => {
+                return Err(custom_refusal("htmlTemplateEngine", "this HTML page"));
+            }
         },
         "njk" => (Engines::Template(Lang::Nunjucks), "njk".to_string()),
         "webc" => (Engines::Template(Lang::Webc), "webc".to_string()),
@@ -75,12 +86,16 @@ fn default_engines(ext: &str, config: TemplateEngines) -> Result<(Engines, Strin
 
 /// The refusal for a place that would need `markdownTemplateEngine`'s custom engine
 /// (`addExtension`) but can't run it: `what` names the place.
-pub(crate) fn custom_markdown_refusal(what: &str) -> Problem {
+pub(crate) fn custom_refusal(key: &str, what: &str) -> Problem {
     Problem::error(
         codes::COMPUTED_UNSUPPORTED,
-        format!("{what} would run through the custom `markdownTemplateEngine`, which Brrrty only runs on Markdown pages' own text"),
+        format!(
+            "{what} would run through the custom `{key}`, which Brrrty only runs on pages' own text"
+        ),
     )
-    .with_help("Use a `.liquid`, `.njk` or `.html` file here, or write the value without template syntax.")
+    .with_help(
+        "Use a `.liquid`, `.njk` or `.html` file here, or write the value without template syntax.",
+    )
 }
 
 /// A `templateEngineOverride` taken apart as 11ty's `parseEngineOverrides`
@@ -213,7 +228,7 @@ pub(crate) struct DataEngine {
     pub lang: Option<Lang>,
     /// The page's strings would go through the custom `markdownTemplateEngine`, which Brrrty
     /// doesn't run on them: one with template syntax is refused.
-    custom: bool,
+    custom: Option<&'static str>,
     /// The language whose delimiters 11ty looks for first, by the page's
     /// extension: `.liquid` and `.njk` check their own, `.md` and `.html`
     /// always compile.
@@ -231,7 +246,7 @@ impl DataEngine {
     pub fn raw() -> DataEngine {
         DataEngine {
             lang: None,
-            custom: false,
+            custom: None,
             check: None,
             symbols: None,
         }
@@ -248,13 +263,10 @@ impl DataEngine {
         over: Option<&Json>,
         config: TemplateEngines,
     ) -> Result<DataEngine, Problem> {
-        let md = match config.markdown {
-            MarkdownEngine::Lang(l) => Some(l),
-            MarkdownEngine::Off | MarkdownEngine::Custom(_) => None,
-        };
+        let md = config.markdown.lang();
         let by_ext = |ext: &str| match ext {
             "md" => md,
-            "html" => config.html,
+            "html" => config.html.lang(),
             "njk" => Some(Lang::Nunjucks),
             "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
@@ -273,11 +285,23 @@ impl DataEngine {
             "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
         };
-        let custom = matches!(config.markdown, MarkdownEngine::Custom(_))
-            && match over {
-                None => ext == "md",
-                Some(over) => parse_override(over)?.0,
-            };
+        // The custom engine whose key names the refusal, when the page's strings would use it.
+        let custom = match over {
+            None => match ext {
+                "md" => Some(config.markdown),
+                "html" => Some(config.html),
+                _ => None,
+            },
+            Some(over) => parse_override(over)?.0.then_some(config.markdown),
+        }
+        .filter(|e| matches!(e, FormatEngine::Custom(_)))
+        .map(|_| {
+            if ext == "html" && over.is_none() {
+                "htmlTemplateEngine"
+            } else {
+                "markdownTemplateEngine"
+            }
+        });
         Ok(DataEngine {
             lang,
             custom,
@@ -296,10 +320,11 @@ impl DataEngine {
     /// which way it goes depends on the order 11ty renders them, so it is
     /// refused.
     pub fn compiles(&self, s: &str, repeated: bool) -> Result<bool, Problem> {
-        if self.custom {
+        if let Some(key) = self.custom {
             // 11ty runs the engine's `compile` on every string, plain or not.
-            return Err(custom_markdown_refusal(
-                "a permalink or computed value on a Markdown page",
+            return Err(custom_refusal(
+                key,
+                "a permalink or computed value on this page",
             ));
         }
         let Some(lang) = self.lang else {
@@ -528,20 +553,29 @@ impl Pipeline<'_> {
                     }),
                 };
             }
-            Engines::MarkdownJs(id) => {
+            Engines::MarkdownJs(id) | Engines::HtmlJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
                 let made = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
                 let Value::String(s) = &made else {
                     return Err(Problem::error(
                         codes::JS_TEMPLATE_INVALID,
                         format!(
-                            "the `markdownTemplateEngine` extension's render function returned {}, not text",
+                            "the `{}` extension's render function returned {}, not text",
+                            if matches!(job.engines, Engines::HtmlJs(_)) {
+                                "htmlTemplateEngine"
+                            } else {
+                                "markdownTemplateEngine"
+                            },
                             crate::data::json_text(&made)
                         ),
                     )
                     .with_path(job.shown));
                 };
-                self.render_markdown(s, job.shown, None, Some(job.data))?
+                if matches!(job.engines, Engines::HtmlJs(_)) {
+                    s.to_string()
+                } else {
+                    self.render_markdown(s, job.shown, None, Some(job.data))?
+                }
             }
             Engines::Raw => job.body.to_string(),
             Engines::Template(lang) => page(lang, undefined)?,
@@ -890,12 +924,12 @@ mod tests {
         use Engines::*;
         let ok = |e, s: &str| Ok((e, s.to_string()));
         let njk = TemplateEngines {
-            markdown: MarkdownEngine::Lang(NJK),
-            html: Some(NJK),
+            markdown: FormatEngine::Lang(NJK),
+            html: FormatEngine::Lang(NJK),
         };
         let off = TemplateEngines {
-            markdown: MarkdownEngine::Off,
-            html: None,
+            markdown: FormatEngine::Off,
+            html: FormatEngine::Off,
         };
         assert_eq!(
             engines_with("md", None, njk),
@@ -923,8 +957,8 @@ mod tests {
     #[test]
     fn permalinks_compile_like_11ty() {
         let njk = TemplateEngines {
-            markdown: MarkdownEngine::Lang(NJK),
-            html: Some(NJK),
+            markdown: FormatEngine::Lang(NJK),
+            html: FormatEngine::Lang(NJK),
         };
         // An override with `md` runs the config's Markdown language.
         let d = data("md", Some(json!("liquid,md")), njk);

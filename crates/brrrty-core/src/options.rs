@@ -328,8 +328,8 @@ impl ConfigOptions {
         self.template_formats
             .as_ref()
             .is_some_and(|f| f.iter().any(|x| x == "webc"))
-            || self.template_engines.html == Some(TemplateLanguage::Webc)
-            || self.template_engines.markdown == MarkdownEngine::Lang(TemplateLanguage::Webc)
+            || self.template_engines.html == FormatEngine::Lang(TemplateLanguage::Webc)
+            || self.template_engines.markdown == FormatEngine::Lang(TemplateLanguage::Webc)
     }
 
     /// The WebC plugin's components folder, which discovery and the build both
@@ -474,16 +474,32 @@ impl TemplateLanguage {
     }
 }
 
-/// What `markdownTemplateEngine` runs on a `.md` file before Markdown. Every reader matches
+/// What `markdownTemplateEngine` runs on a `.md` file before Markdown, or `htmlTemplateEngine`
+/// on a `.html` file. Every reader matches
 /// all three arms: `Custom` (an engine the config added with `addExtension`, the index into
 /// `ConfigOptions::custom_extensions`) runs in Node on the pages Brrrty loads, so a reader
 /// that can't run it there must refuse, not treat it as `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MarkdownEngine {
+pub enum FormatEngine {
     /// `false`: nothing runs.
     Off,
     Lang(TemplateLanguage),
     Custom(usize),
+}
+
+impl FormatEngine {
+    /// A built-in language, or `Off` for `false`.
+    pub fn from_lang(l: Option<TemplateLanguage>) -> FormatEngine {
+        l.map_or(FormatEngine::Off, FormatEngine::Lang)
+    }
+
+    /// The built-in language, when it is one (`Off` and `Custom` have none).
+    pub fn lang(self) -> Option<TemplateLanguage> {
+        match self {
+            FormatEngine::Lang(l) => Some(l),
+            FormatEngine::Off | FormatEngine::Custom(_) => None,
+        }
+    }
 }
 
 /// What runs on `.md` and `.html` files before Markdown (11ty's
@@ -491,15 +507,15 @@ pub enum MarkdownEngine {
 /// nothing does. Both are Liquid by default, as in 11ty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateEngines {
-    pub markdown: MarkdownEngine,
-    pub html: Option<TemplateLanguage>,
+    pub markdown: FormatEngine,
+    pub html: FormatEngine,
 }
 
 impl Default for TemplateEngines {
     fn default() -> Self {
         TemplateEngines {
-            markdown: MarkdownEngine::Lang(TemplateLanguage::Liquid),
-            html: Some(TemplateLanguage::Liquid),
+            markdown: FormatEngine::Lang(TemplateLanguage::Liquid),
+            html: FormatEngine::Lang(TemplateLanguage::Liquid),
         }
     }
 }
