@@ -3244,3 +3244,32 @@ fn a_class_instance_compared_with_itself_is_equal_in_liquid() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "index.html").as_deref(), Some("yes"));
 }
+
+/// 11ty passes a class instance as it is, never copying it, so every path to
+/// one instance is the same object.
+#[test]
+fn a_class_instance_reached_by_two_paths_is_one_object() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { constructor(t) { this.t = t; } toString() { return this.t; } }\n\
+             const a = new R(\"A\");\nmodule.exports = { a, list: [a, new R(\"A\")] };",
+        ),
+        (
+            "src/l.liquid",
+            "{% if d.list[0] == d.a %}yes{% else %}no{% endif %}|{% if d.list[1] == d.a %}yes{% else %}no{% endif %}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.list[0] === d.a %}yes{% else %}no{% endif %}|{% if d.list[1] === d.a %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "l/index.html").as_deref(), Some("yes|no"));
+    assert_eq!(written(&t, "n/index.html").as_deref(), Some("yes|no"));
+}
