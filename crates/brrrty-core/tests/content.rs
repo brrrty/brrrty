@@ -503,3 +503,38 @@ fn the_order_11ty_renders_in_groups_by_extension() {
     assert_eq!(read(t.path(), "chain/b_p/index.html"), "P(<p>Q</p>\n)");
     assert_eq!(read(t.path(), "chain/a_q/index.html"), "<p>Q</p>\n");
 }
+
+/// A computed value that reads collections runs after they exist, but it
+/// gets the same refusals as any other render: an item's `templateContent`
+/// isn't there yet ("Tried to use templateContent too early" in 11ty).
+#[test]
+fn a_late_computed_value_reading_item_content_is_refused() {
+    let t = site(&[
+        ("a.md", "---\ntags: post\n---\nhi"),
+        (
+            "i.njk",
+            "---\neleventyComputed:\n  x: \"{{ collections.post[0].templateContent }}\"\n---\n[{{ x }}]",
+        ),
+    ]);
+    let r = run(t.path());
+    let p = error_for(&r, "src/i.njk");
+    assert_eq!(p.code, codes::CONTENT_UNAVAILABLE, "{:#?}", r.problems);
+    assert!(!exists(t.path(), "i/index.html"));
+}
+
+/// The same goes for a collection Brrrty left out because it can't date a
+/// page in it: the late render is refused, not given an empty list.
+#[test]
+fn a_late_computed_value_reading_a_poisoned_collection_is_refused() {
+    let t = site(&[
+        ("a.md", "---\ntags: post\ndate: not a date\n---\nhi"),
+        (
+            "i.njk",
+            "---\neleventyComputed:\n  x: \"{{ collections.post | length }}\"\n---\n[{{ x }}]",
+        ),
+    ]);
+    let r = run(t.path());
+    let p = error_for(&r, "src/i.njk");
+    assert_eq!(p.code, codes::DATA_UNSUPPORTED, "{:#?}", r.problems);
+    assert!(!exists(t.path(), "i/index.html"));
+}

@@ -115,16 +115,18 @@ impl AfterCollections {
 }
 
 /// Run the entries a page's computed data deferred, in order, on its data
-/// with the collections in it, and set each result.
+/// with the collections in it, and set each result. Gives back what the
+/// renders read as undefined, for the caller's `missing_data_problem` check.
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
     traps: &[(String, String)],
     langs: &Langs<'_>,
     shown: &Path,
-) -> Result<(), Problem> {
+) -> Result<BTreeSet<String>, Problem> {
+    let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
-        return Ok(());
+        return Ok(undefined);
     }
     let calls = if deferred.iter().any(|d| matches!(d.what, Late::Function(_))) {
         Some(super::js_calls().ok_or_else(|| {
@@ -154,7 +156,6 @@ pub(crate) fn run_deferred(
             })
         };
         if let Late::Template(plan, value) = &d.what {
-            let mut undefined = BTreeSet::new();
             let out = plan.render(value, &d.key, langs, shown, data, &mut undefined, traps)?;
             set(data, d, out.clone())?;
             if let Some(p) = page.as_mut() {
@@ -198,10 +199,10 @@ pub(crate) fn run_deferred(
             set(data, d, value)?;
         }
     }
-    match page {
-        Some(p) => p.finish(),
-        None => Ok(()),
+    if let Some(p) = page {
+        p.finish()?;
     }
+    Ok(undefined)
 }
 
 /// Roots that decide where a page goes or which collections it is in: a
