@@ -418,15 +418,20 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             }
         }
     }
-    // Doctor leaves the project as it found it, wherever a plugin writes: `.cache` (eleventy-fetch),
-    // the output folder or a folder named in its options (`outputDir: "public/img"`). The build
-    // that follows must find the project as it was, or eleventy-img answers from the files
-    // doctor wrote. Only a folder the caller named with `--output` is kept.
+    // Doctor removes what a plugin wrote that can only be doctor's: a whole new folder anywhere
+    // (`outputDir: "public/img"`), and new files directly in `.cache` or the output folder. It
+    // never removes a file in a folder that already existed (a person may have saved it), nor
+    // anything in a folder it could not list. The build that follows must not find eleventy-img's
+    // files. Only a folder the caller named with `--output` is kept.
     let keep = args
         .output
         .as_ref()
         .map(|o| std::path::absolute(o).unwrap_or_else(|_| o.clone()));
-    let _project = brrrty::cleanup::NewFilesGuard::new(root.clone(), keep);
+    let mut project = brrrty::cleanup::NewFilesGuard::new(
+        root.clone(),
+        keep,
+        vec![root.join(".cache"), root.join("_site")],
+    );
     let flags = Flags {
         input: args.input,
         output: match (&temp, &scratch) {
@@ -461,6 +466,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         }
     };
     stop_point!();
+    project.also_files_in(root.join(&opts.output));
     // Doctor runs the site's JavaScript data when it is on: say so first.
     if opts.js.mode == brrrty_core::JsData::Node
         && let Some(Ok(n)) = &opts.js.node
