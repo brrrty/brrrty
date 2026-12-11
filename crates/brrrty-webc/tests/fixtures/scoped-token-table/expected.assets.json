@@ -1,1 +1,9 @@
-{}
+{
+  "css": [
+    ".wt9ryzsp7 a{b:1px solid}.wt9ryzsp7 a{b:1px solid}.wt9ryzsp7 a{b:1px solid}.wt9ryzsp7 a{b:1px solid}.wt9ryzsp7 a{b:1px solid}.wt9ryzsp7 a{b:x y}.wt9ryzsp7 a{b:x y}.wt9ryzsp7 a{b:1 2}.wt9ryzsp7 a{b:1 2}.wt9ryzsp7 a{b:0-1px}.wt9ryzsp7 a{b:0-1px}.wt9ryzsp7 a{b:1-1}.wt9ryzsp7 a{b:x -1px}.wt9ryzsp7 a{b:1px -1px}.wt9ryzsp7 a{b:x --y}.wt9ryzsp7 a{b:-1-1}.wt9ryzsp7 a{b:1 e3}.wt9ryzsp7 a{b:1 .5}.wt9ryzsp7 a{b:1px,2px}.wt9ryzsp7 a{b:1px,2px}.wt9ryzsp7 a{b:1px,2px}.wt9ryzsp7 a{b:c}.wt9ryzsp7 a{b:c}.wt9ryzsp7 a b{c:d}.wt9ryzsp7 a b{c:d}.wt9ryzsp7 a>b{c:d}.wt9ryzsp7 a,.wt9ryzsp7 b{c:d}.wt9ryzsp7 a{b:c!important}.wt9ryzsp7 a{b:c!important}.wt9ryzsp7 a{b:x y}.wt9ryzsp7 a{b:1-1}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
