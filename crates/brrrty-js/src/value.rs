@@ -60,6 +60,11 @@ impl Value {
             (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
             (Value::Date(a), Value::Date(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => a == b,
+            // One JavaScript object: the same allocation. Two instances with equal text are two
+            // objects.
+            (Value::Url(a), Value::Url(b)) | (Value::Printable(a), Value::Printable(b)) => {
+                Arc::ptr_eq(a, b)
+            }
             (
                 Value::Undefined
                 | Value::Null
