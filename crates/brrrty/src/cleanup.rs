@@ -155,8 +155,8 @@ impl NewFilesGuard {
 
 impl Drop for NewFilesGuard {
     fn drop(&mut self) {
+        // A root that could not be listed at the start is unknown, not new: remove nothing.
         let Some(before) = &self.before else {
-            let _ = std::fs::remove_dir_all(&self.dir);
             return;
         };
         fn sweep(g: &NewFilesGuard, before: &Listed, at: &Path) {

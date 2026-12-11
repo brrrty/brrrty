@@ -427,18 +427,13 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         .output
         .as_ref()
         .map(|o| std::path::absolute(o).unwrap_or_else(|_| o.clone()));
-    let mut project = brrrty::cleanup::NewFilesGuard::new(
-        root.clone(),
-        keep,
-        vec![root.join(".cache"), root.join("_site")],
-    );
+    let mut project =
+        brrrty::cleanup::NewFilesGuard::new(root.clone(), keep, vec![root.join(".cache")]);
     let flags = Flags {
         input: args.input,
-        output: match (&temp, &scratch) {
-            (Some(t), _) => Some(t.path().join("brrrty")),
-            (None, Some(s)) => Some(s.path().join("out")),
-            (None, None) => args.output,
-        },
+        // The site's own output folder, so the config and the cleanup both see where a build
+        // would write. Doctor's scratch folder is `write_to`, set below.
+        output: args.output.clone(),
         passthrough: args.passthrough,
         strict: false,
         js_data: js_data_flag(args.js_data.as_deref()),
@@ -447,7 +442,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         order_check: Some(true),
         serve: false,
     };
-    let opts = match build_options(&root, &flags) {
+    let mut opts = match build_options(&root, &flags) {
         Ok(opts) => opts,
         Err(problems) => {
             report::print_problems(&problems, &root, color);
@@ -466,7 +461,13 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         }
     };
     stop_point!();
+    // The site's output folder, from its config or `--output`, before doctor redirects its writes.
     project.also_files_in(root.join(&opts.output));
+    opts.write_to = match (&temp, &scratch) {
+        (Some(t), _) => Some(t.path().join("brrrty")),
+        (None, Some(s)) => Some(s.path().join("out")),
+        (None, None) => None,
+    };
     // Doctor runs the site's JavaScript data when it is on: say so first.
     if opts.js.mode == brrrty_core::JsData::Node
         && let Some(Ok(n)) = &opts.js.node
