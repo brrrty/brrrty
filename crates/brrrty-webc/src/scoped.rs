@@ -39,7 +39,7 @@ fn digest(hasher: &mut Sha256) -> String {
 pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
     let css = mark_comments(css);
     let mut out = String::new();
-    let between_rules = |c: char| c == COMMENT || c.is_whitespace();
+    let between_rules = |c: char| c == COMMENT || is_css_whitespace(c);
     let mut rest = css.trim_matches(between_rules);
     while !rest.is_empty() {
         if rest.starts_with('@') {
@@ -63,7 +63,8 @@ pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
 
 /// Marks where a comment was. A comment ends a token (css-syntax-3), so it
 /// can't just vanish: in a value it's a word break, and anywhere else the
-/// marker is a character no selector or property accepts, so it's refused.
+/// marker is a character no selector accepts, so it's refused there. In a
+/// declaration it becomes a space before the property is checked.
 const COMMENT: char = '\u{1}';
 
 fn mark_comments(css: &str) -> String {
@@ -81,6 +82,13 @@ fn mark_comments(css: &str) -> String {
     out
 }
 
+/// css-syntax-3 whitespace: space, tab, LF, CR and FF. Not Rust's Unicode
+/// set: NBSP and U+3000 are name code points and VT is a delim to the CSS
+/// tokenizer, so they never separate tokens (they are refused).
+fn is_css_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
@@ -88,7 +96,10 @@ fn is_ident_char(c: char) -> bool {
 fn prefix_selectors(list: &str, prefix: &str) -> Result<String, String> {
     let mut selectors = Vec::new();
     for selector in list.split(',') {
-        selectors.push(prefix_selector(selector.trim(), prefix)?);
+        selectors.push(prefix_selector(
+            selector.trim_matches(is_css_whitespace),
+            prefix,
+        )?);
     }
     Ok(selectors.join(","))
 }
@@ -115,7 +126,7 @@ fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
                 flush(&mut compound, &mut compounds, &mut combinator);
                 combinator = c.to_string();
             }
-            c if c.is_whitespace() => {
+            c if is_css_whitespace(c) => {
                 flush(&mut compound, &mut compounds, &mut combinator);
                 if combinator.is_empty() && !compounds.is_empty() {
                     combinator = " ".to_string();
@@ -164,7 +175,7 @@ fn join_value(value: &str) -> Option<String> {
             out.push(',');
         }
         let mut prev: Option<(&str, Token)> = None;
-        for word in part.split_whitespace() {
+        for word in part.split(is_css_whitespace).filter(|w| !w.is_empty()) {
             let kind = classify(word)?;
             if let Some((_, prev_kind)) = prev {
                 let signed = word.starts_with('-');
@@ -259,23 +270,26 @@ fn declarations(body: &str) -> Result<String, String> {
     let mut out = Vec::new();
     let body = body.replace(COMMENT, " ");
     for declaration in body.split(';') {
-        let declaration = declaration.trim();
+        let declaration = declaration.trim_matches(is_css_whitespace);
         if declaration.is_empty() {
             continue;
         }
         let unsupported = || format!("the declaration `{declaration}` in `<style webc:scoped>`");
         let (property, value) = declaration.split_once(':').ok_or_else(unsupported)?;
-        let property = property.trim();
+        let property = property.trim_matches(is_css_whitespace);
         if property.is_empty() || property.starts_with("--") || !property.chars().all(is_ident_char)
         {
             return Err(unsupported());
         }
-        let (value, important) = match value.trim().strip_suffix("!important") {
-            Some(v) => (v.trim_end(), "!important"),
-            None => (value.trim(), ""),
+        let (value, important) = match value
+            .trim_matches(is_css_whitespace)
+            .strip_suffix("!important")
+        {
+            Some(v) => (v.trim_end_matches(is_css_whitespace), "!important"),
+            None => (value.trim_matches(is_css_whitespace), ""),
         };
         let allowed = |c: char| {
-            is_ident_char(c) || matches!(c, '.' | '%' | '#' | ',' | ' ') || c.is_whitespace()
+            is_ident_char(c) || matches!(c, '.' | '%' | '#' | ',') || is_css_whitespace(c)
         };
         if value.is_empty() || !value.chars().all(allowed) {
             return Err(unsupported());
