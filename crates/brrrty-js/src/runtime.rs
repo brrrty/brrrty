@@ -216,6 +216,7 @@ pub enum Op<'a> {
         content: &'a str,
         data: &'a Value,
         traps: &'a [(String, String)],
+        permalink: bool,
     },
 }
 
@@ -436,7 +437,8 @@ pub trait JsRuntime: Send {
                 content,
                 data,
                 traps,
-            } => vec![self.render_string(ext, file, content, data, traps, filters)],
+                permalink,
+            } => vec![self.render_string(ext, file, content, data, traps, permalink, filters)],
         };
         Begun::Done(Finished::Results {
             results,
@@ -585,7 +587,10 @@ pub trait JsRuntime: Send {
     /// Render `content` with the `compile` of the custom extension `ext` (`addExtension`), as
     /// 11ty does an `eleventyComputed` string of a page of that extension: `compile(content,
     /// file)` makes the render function (once per extension, file and content), which `data`
-    /// goes to.
+    /// goes to. With `permalink`, `content` is a permalink: the extension's
+    /// `compileOptions.permalink(content, file)` decides how it renders (a function it returns is
+    /// called with `data`; a string goes through `compile`).
+    #[allow(clippy::too_many_arguments)]
     fn render_string(
         &mut self,
         ext: &str,
@@ -593,6 +598,7 @@ pub trait JsRuntime: Send {
         content: &str,
         data: &Value,
         traps: &[(String, String)],
+        permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
     /// Check that no call's result depended on the calls made before it:

@@ -2983,6 +2983,23 @@ function customInstance(ext, inputPath, content, layout = false) {
   };
 }
 
+// A permalink of a custom extension's page whose `compileOptions.permalink` is a function, as
+// 11ty's `renderPermalink` runs it: the function gets the permalink and the input path; a
+// function it returns is called with the page's data, anything else is rendered by the
+// extension's `compile`.
+function customPermalinkInstance(ext, inputPath, permalink) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  return {
+    async render(data) {
+      await runCustomInit(entry);
+      const self = { config: customThisConfig() };
+      const made = await entry.compileOptions.permalink.call(self, permalink, inputPath);
+      if (typeof made === "function") return made(data);
+      return customInstance(ext, inputPath, String(made)).render(data);
+    },
+  };
+}
+
 // Templates and data files the replay check imported ahead of their
 // loads, in another order than the build's (`preload`), by path.
 const preloaded = new Map();
@@ -4202,10 +4219,11 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content]);
+      const key = JSON.stringify([req.ext, req.path, req.content, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        t = { inst: customInstance(req.ext, req.path, req.content), layout: false, pageSet: false };
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.content) : customInstance(req.ext, req.path, req.content);
+        t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }
       const data = fromWire(req.data);

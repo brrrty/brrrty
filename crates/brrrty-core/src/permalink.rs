@@ -291,6 +291,9 @@ pub(crate) struct Locator<'a> {
     pub output_ext: Option<&'a str>,
     /// The name of the page's custom extension (`addExtension`), if it has one.
     pub custom: Option<&'a str>,
+    /// The page's source file, when its extension's `compileOptions.permalink` is a function:
+    /// the permalink renders the way that function says.
+    pub hook: Option<PathBuf>,
 }
 
 impl Locator<'_> {
@@ -357,6 +360,13 @@ impl Locator<'_> {
             self.data_engine.compiles(s, self.computed)
         };
         let rendered = match value {
+            Some(Value::String(s)) if render && self.hook.is_some() => {
+                let out = self.render_hook(s, data)?;
+                if out.is_empty() {
+                    return Err(empty_permalink("`permalink`", self.rel));
+                }
+                Some(Value::String(out.into()))
+            }
             Some(Value::String(s)) if compiles(s)? => {
                 let out = self.render(s, data, undefined)?;
                 if out.is_empty() {
@@ -463,6 +473,28 @@ impl Locator<'_> {
             )),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other => Err(returned(kind(&other))),
+        }
+    }
+
+    /// Render a permalink with the page's extension, as its `compileOptions.permalink` says.
+    fn render_hook(&self, template: &str, data: &Data) -> Result<String, Problem> {
+        let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
+            unreachable!("a hook has an extension");
+        };
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink is rendered by its extension's `compileOptions.permalink`, and JavaScript data isn't running",
+            )
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        match calls.render_permalink(ext, file, template, &scope, self.traps, self.shown)? {
+            Value::String(s) => Ok(s.to_string()),
+            other => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!("the extension's permalink rendered {}", kind(&other)),
+            )
+            .with_help("11ty needs a string here.")),
         }
     }
 

@@ -895,6 +895,34 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, content, data, traps, false, shown)
+    }
+
+    /// [`Self::render_string`] for a permalink: the extension's `compileOptions.permalink`
+    /// function decides how it renders.
+    pub fn render_permalink(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, content, data, traps, true, shown)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_extension_string(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        permalink: bool,
+        shown: &Path,
+    ) -> Result<Value, Problem> {
         self.finish_render(
             Op::RenderString {
                 ext,
@@ -902,6 +930,7 @@ impl JsCalls {
                 content,
                 data,
                 traps,
+                permalink,
             },
             shown,
         )

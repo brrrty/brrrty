@@ -1215,6 +1215,18 @@ fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
         .map_or("html", |c| c.output.as_str())
 }
 
+/// The file of the template at `rel` when its custom extension's `compileOptions.permalink` is a
+/// function: its permalinks render in Node.
+fn permalink_hook(shared: &Shared<'_>, rel: &Path) -> Option<PathBuf> {
+    shared
+        .custom_extensions
+        .iter()
+        .find(|c| rel_has_extension(rel, &c.name))
+        .filter(|c| c.permalink_fn)?;
+    let full = shared.input.join(rel);
+    Some(full.canonicalize().unwrap_or(full))
+}
+
 /// The name of the custom extension (`addExtension`) of the template at `rel`, if it has one.
 fn custom_ext_name<'a>(shared: &'a Shared<'_>, rel: &Path) -> Option<&'a str> {
     shared
@@ -1750,6 +1762,7 @@ fn load_page_inner(
         traps: &traps,
         output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
         custom: custom_ext_name(shared, rel),
+        hook: permalink_hook(shared, rel),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
@@ -2253,6 +2266,7 @@ impl Deferred {
             traps: &self.source.traps,
             output_ext: self.output_ext.as_deref(),
             custom: self.custom.as_deref(),
+            hook: permalink_hook(shared, &self.rel),
         };
         let place = Place {
             shared,

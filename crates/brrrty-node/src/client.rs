@@ -1500,6 +1500,7 @@ impl Worker {
                 content,
                 data,
                 traps,
+                permalink,
             } => {
                 let mut added = Added::default();
                 let mut text = String::with_capacity(1024);
@@ -1513,6 +1514,9 @@ impl Worker {
                 self.table.page_data(data, true, &mut text, &mut added)?;
                 text.push_str(",\"traps\":");
                 pairs(&mut text, traps);
+                if permalink {
+                    text.push_str(",\"permalink\":true");
+                }
                 text.push('}');
                 let req = Request {
                     added,
@@ -2522,6 +2526,7 @@ impl JsRuntime for Worker {
         content: &str,
         data: &Value,
         traps: &[(String, String)],
+        permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded> {
         let op = Op::RenderString {
@@ -2530,6 +2535,7 @@ impl JsRuntime for Worker {
             content,
             data,
             traps,
+            permalink,
         };
         self.one(op, filters)
     }
