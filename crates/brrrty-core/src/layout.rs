@@ -25,7 +25,7 @@ use brrrty_js::Value;
 
 use crate::data::{json_text, key_line};
 use crate::frontmatter::{Data, split_front_matter_js};
-use crate::options::TemplateEngines;
+use crate::options::{MarkdownEngine, TemplateEngines};
 use crate::problem::{Problem, codes};
 use crate::render::body_line;
 use crate::templates::{Compiled, Lang, Langs};
@@ -450,7 +450,17 @@ impl<'a> Layouts<'a> {
         } else if lower.ends_with(".html") {
             Language::Template(self.config.html)
         } else if lower.ends_with(".md") {
-            Language::Markdown(self.config.markdown)
+            match self.config.markdown {
+                MarkdownEngine::Lang(l) => Language::Markdown(Some(l)),
+                MarkdownEngine::Off => Language::Markdown(None),
+                MarkdownEngine::Custom => {
+                    return Err(file(
+                        codes::LAYOUT_UNSUPPORTED,
+                        "a Markdown layout runs through the custom `markdownTemplateEngine`, which Brrrty only runs on Markdown pages' own text".to_string(),
+                        "Write the layout as .liquid, .njk or .html.",
+                    ));
+                }
+            }
         } else if [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
             .iter()
             .any(|x| lower.ends_with(x))

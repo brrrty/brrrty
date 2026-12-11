@@ -1077,7 +1077,10 @@ mod tests {
         }
         let cx = Context {
             engines: TemplateEngines {
-                markdown,
+                markdown: markdown.map_or(
+                    crate::options::MarkdownEngine::Off,
+                    crate::options::MarkdownEngine::Lang,
+                ),
                 html: Some(Lang::Liquid),
             },
             liquid_tag: formats.0,

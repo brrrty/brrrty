@@ -53,8 +53,8 @@ pub use options::{
     EventsFn, FileReads, FilterEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
-    JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownFn,
-    MarkdownRules, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
+    JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownEngine,
+    MarkdownFn, MarkdownRules, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
     SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};

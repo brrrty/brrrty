@@ -740,7 +740,10 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
                 continue;
             }
             "markdownTemplateEngine" => {
-                engines.markdown = template_engine(&key, value)?;
+                engines.markdown = match template_engine(&key, value)? {
+                    Some(l) => brrrty_core::MarkdownEngine::Lang(l),
+                    None => brrrty_core::MarkdownEngine::Off,
+                };
                 continue;
             }
             "htmlTemplateEngine" => {

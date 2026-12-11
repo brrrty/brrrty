@@ -495,7 +495,11 @@ pub fn apply(
                 }
             };
             if slot == 0 {
-                config.template_engines.markdown = lang;
+                config.template_engines.markdown = match (lang, &config.markdown_extension) {
+                    (Some(l), _) => brrrty_core::MarkdownEngine::Lang(l),
+                    (None, Some(_)) => brrrty_core::MarkdownEngine::Custom,
+                    (None, None) => brrrty_core::MarkdownEngine::Off,
+                };
             } else {
                 config.template_engines.html = lang;
             }
