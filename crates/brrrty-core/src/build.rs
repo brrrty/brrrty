@@ -348,9 +348,17 @@ type JsTemplates = HashMap<PathBuf, Result<JsTemplate, Problem>>;
 struct JsTemplate {
     id: brrrty_js::runtime::TemplateId,
     data: Data,
-    /// A Markdown page loaded under the `markdownTemplateEngine` extension, not a template of
-    /// its own: its text and front matter are read as usual.
-    pre: bool,
+    /// A Markdown or HTML page loaded under the `markdownTemplateEngine` or
+    /// `htmlTemplateEngine` extension, not a template of its own: its text and front matter are
+    /// read as usual.
+    pre: Option<Pre>,
+}
+
+/// Which page format a custom engine runs on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pre {
+    Markdown,
+    Html,
 }
 
 /// The names 11ty puts on a JavaScript template's `this` as functions
@@ -530,7 +538,7 @@ fn load_js_templates(
         let shown = input_rel.join(rel);
         // A Markdown page under a custom `markdownTemplateEngine`: its body is the
         // extension's source.
-        if let Some(ext) = pre_extension(config, rel) {
+        if let Some((ext, kind)) = pre_extension(config, rel) {
             let r = match load_custom_page(
                 js,
                 layouts.front_js(),
@@ -542,7 +550,7 @@ fn load_js_templates(
                 Ok(Some((JsTemplateLoad::Loaded(t), _))) => Ok(JsTemplate {
                     id: t.id,
                     data: Data::new(),
-                    pre: true,
+                    pre: Some(kind),
                 }),
                 Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
                 Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
@@ -583,13 +591,13 @@ fn load_js_templates(
                     JsTemplate {
                         id: t.id,
                         data,
-                        pre: false,
+                        pre: None,
                     }
                 }),
                 None => js_template_data(&t.data, &shown).map(|data| JsTemplate {
                     id: t.id,
                     data,
-                    pre: false,
+                    pre: None,
                 }),
             },
             Ok((JsTemplateLoad::Failed(p), _)) => Err(p),
@@ -700,15 +708,22 @@ fn custom_dir_data_problems(
     out
 }
 
-/// The custom extension that renders the Markdown page at `rel` first, when
-/// `markdownTemplateEngine` names one.
-fn pre_extension<'a>(config: &'a crate::options::ConfigOptions, rel: &Path) -> Option<&'a str> {
-    let crate::options::MarkdownEngine::Custom(i) = config.template_engines.markdown else {
+/// The custom extension that renders the Markdown or HTML page at `rel` first, when
+/// `markdownTemplateEngine` or `htmlTemplateEngine` names one.
+fn pre_extension<'a>(
+    config: &'a crate::options::ConfigOptions,
+    rel: &Path,
+) -> Option<(&'a str, Pre)> {
+    use crate::options::FormatEngine::Custom;
+    let ext = rel.extension()?.to_str()?.to_ascii_lowercase();
+    let (Custom(i), kind) = (match ext.as_str() {
+        "md" => (config.template_engines.markdown, Pre::Markdown),
+        "html" => (config.template_engines.html, Pre::Html),
+        _ => return None,
+    }) else {
         return None;
     };
-    rel.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        .then(|| config.custom_extensions[i].name.as_str())
+    Some((config.custom_extensions[i].name.as_str(), kind))
 }
 
 /// Read a file of a custom extension (`addExtension`), split its front matter off and load it
@@ -1251,8 +1266,8 @@ fn load_page_inner(
     // A JavaScript template has no text: its data is its front matter.
     let mut pre = None;
     let js = match shared.js_templates.get(rel) {
-        Some(Ok(t)) if t.pre => {
-            pre = Some(t.id);
+        Some(Ok(t)) if t.pre.is_some() => {
+            pre = t.pre.map(|k| (t.id, k));
             None
         }
         Some(Ok(t)) => Some(t),
@@ -1459,7 +1474,10 @@ fn load_page_inner(
         Some(t) => (Engines::Js(t.id), "11ty.js".to_string()),
         // `templateEngineOverride` picks 11ty's own engines, not the custom one.
         None => match pre {
-            Some(id) if over.is_none() => (Engines::MarkdownJs(id), "md".to_string()),
+            Some((id, Pre::Markdown)) if over.is_none() => {
+                (Engines::MarkdownJs(id), "md".to_string())
+            }
+            Some((id, Pre::Html)) if over.is_none() => (Engines::HtmlJs(id), "html".to_string()),
             _ => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
         },
     };
@@ -1521,7 +1539,7 @@ fn load_page_inner(
         log.lang(
             &shown,
             match engines {
-                Engines::Raw | Engines::Js(_) | Engines::MarkdownJs(_) => None,
+                Engines::Raw | Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_) => None,
                 Engines::Template(l) => Some(l),
                 Engines::Markdown { pre } => pre,
             },
@@ -4099,10 +4117,13 @@ fn build_once(
             }
             // A JavaScript template or layout keeps the key, in its place,
             // as a marker it can't read (see `render::js_traps`).
-            None if matches!(p.source.engines, Engines::Js(_) | Engines::MarkdownJs(_))
-                || p.layouts()
-                    .iter()
-                    .any(|l| matches!(l.kind, crate::layout::Kind::Js(_))) =>
+            None if matches!(
+                p.source.engines,
+                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+            ) || p
+                .layouts()
+                .iter()
+                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_))) =>
             {
                 p.data.insert("collections".to_string(), Value::Undefined);
             }

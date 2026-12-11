@@ -4582,6 +4582,85 @@ fn custom_markdown_engine_refuses_a_plain_md_computed_string() {
     assert!(out.contains("markdownTemplateEngine"), "{out}");
 }
 
+const CUSTOM_HTML_CONFIG: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", { compile: (src) => async (data) => src.toUpperCase() });
+  return { htmlTemplateEngine: "vto" };
+}
+"#;
+
+fn custom_html_site(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", CUSTOM_HTML_CONFIG),
+    ];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// `htmlTemplateEngine` can name an engine `addExtension` registered: 11ty runs the `.html`
+/// source through that extension's `compile`, and no Markdown step follows.
+#[test]
+fn html_template_engine_can_be_a_custom_extension() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_html_site(&[("a.html", "<p>hi</p>\n")]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<P>HI</P>\n"
+    );
+}
+
+/// A `.html` layout would run through the custom engine, which Brrrty doesn't run there:
+/// refused, not read as plain text.
+#[test]
+fn custom_html_engine_refuses_a_html_layout() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_html_site(&[
+        ("a.md", "---\nlayout: l.html\n---\nbody\n"),
+        ("_includes/l.html", "wrap {{ content }}"),
+    ]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(out.contains("htmlTemplateEngine"), "{out}");
+}
+
+/// 11ty runs `compile` on every `.html` permalink, plain or not.
+#[test]
+fn custom_html_engine_refuses_a_plain_html_permalink() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_html_site(&[("a.html", "---\npermalink: /abc/\n---\nbody\n")]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/abc/index.html").exists(), "{out}");
+    assert!(out.contains("htmlTemplateEngine"), "{out}");
+}
+
+/// The same for a plain `eleventyComputed` string on a `.html` page.
+#[test]
+fn custom_html_engine_refuses_a_plain_html_computed_string() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_html_site(&[(
+        "a.html",
+        "---\neleventyComputed:\n  title: plain\n---\nbody\n",
+    )]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(out.contains("htmlTemplateEngine"), "{out}");
+}
+
 const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
   return { dir: { input: "src" } };

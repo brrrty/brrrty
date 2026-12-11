@@ -25,7 +25,7 @@ use brrrty_js::Value;
 
 use crate::data::{json_text, key_line};
 use crate::frontmatter::{Data, split_front_matter_js};
-use crate::options::{MarkdownEngine, TemplateEngines};
+use crate::options::{FormatEngine, TemplateEngines};
 use crate::problem::{Problem, codes};
 use crate::render::body_line;
 use crate::templates::{Compiled, Lang, Langs};
@@ -448,12 +448,22 @@ impl<'a> Layouts<'a> {
         } else if lower.ends_with(".webc") {
             Language::Template(Some(Lang::Webc))
         } else if lower.ends_with(".html") {
-            Language::Template(self.config.html)
+            match self.config.html {
+                FormatEngine::Lang(l) => Language::Template(Some(l)),
+                FormatEngine::Off => Language::Template(None),
+                FormatEngine::Custom(_) => {
+                    return Err(file(
+                        codes::LAYOUT_UNSUPPORTED,
+                        "an HTML layout runs through the custom `htmlTemplateEngine`, which Brrrty only runs on HTML pages' own text".to_string(),
+                        "Write the layout as .liquid, .njk or .md.",
+                    ));
+                }
+            }
         } else if lower.ends_with(".md") {
             match self.config.markdown {
-                MarkdownEngine::Lang(l) => Language::Markdown(Some(l)),
-                MarkdownEngine::Off => Language::Markdown(None),
-                MarkdownEngine::Custom(_) => {
+                FormatEngine::Lang(l) => Language::Markdown(Some(l)),
+                FormatEngine::Off => Language::Markdown(None),
+                FormatEngine::Custom(_) => {
                     return Err(file(
                         codes::LAYOUT_UNSUPPORTED,
                         "a Markdown layout runs through the custom `markdownTemplateEngine`, which Brrrty only runs on Markdown pages' own text".to_string(),

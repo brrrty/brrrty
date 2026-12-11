@@ -739,14 +739,12 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
                 continue;
             }
             "markdownTemplateEngine" => {
-                engines.markdown = match template_engine(&key, value)? {
-                    Some(l) => brrrty_core::MarkdownEngine::Lang(l),
-                    None => brrrty_core::MarkdownEngine::Off,
-                };
+                engines.markdown =
+                    brrrty_core::FormatEngine::from_lang(template_engine(&key, value)?);
                 continue;
             }
             "htmlTemplateEngine" => {
-                engines.html = template_engine(&key, value)?;
+                engines.html = brrrty_core::FormatEngine::from_lang(template_engine(&key, value)?);
                 continue;
             }
             // 11ty 3 no longer reads it (probed: data files are not
