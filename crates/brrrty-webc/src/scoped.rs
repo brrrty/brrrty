@@ -384,4 +384,19 @@ mod tests {
             assert!(prefix_css(css, "w").is_err(), "{css}");
         }
     }
+
+    #[test]
+    fn only_css_whitespace_separates_tokens() {
+        for css in [
+            "a{b:x\u{a0}y}",
+            "a{b:1px\u{a0}solid}",
+            "a\u{a0}b{c:d}",
+            "a{b\u{a0}:c}",
+            "a{b:1px\u{3000}solid}",
+            "a{b:x\u{2028}y}",
+            "a{b:x\u{b}y}",
+        ] {
+            assert!(prefix_css(css, "w").is_err(), "{css:?}");
+        }
+    }
 }
