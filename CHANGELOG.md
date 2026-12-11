@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.73 - 2026-12-11
+
+- An `addExtension` engine whose `compileOptions.permalink` is a function (such as eleventy-plugin-vento's) now builds. Before, Brrrty refused the config. As in 11ty, every permalink on that engine's pages goes through the function: a front-matter string, each value of a `permalink` object, and a `permalink` function from JavaScript data. The function gets the permalink and the page's `./`-relative `inputPath`, with `this` set to the config's JavaScript functions. If it returns a function, that is called with the page's data. A string goes through the engine's `compile`. Any other result is an error, where it used to become the text `false` or `undefined` (#594, #595).
+
 ## 0.2.72 - 2026-12-11
 
 - `htmlTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each `.html` page's source runs through that engine's `compile` with the page's data, and the result is the page's content. Before, Brrrty refused the config. Under such an engine, an HTML layout and a `.html` page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#590, #592).
