@@ -300,6 +300,9 @@ pub struct CustomExtension {
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,
+    /// `compileOptions.permalink` is a function: 11ty calls it with each permalink, and Node
+    /// renders the permalink the way it says.
+    pub permalink_fn: bool,
 }
 
 impl ConfigOptions {

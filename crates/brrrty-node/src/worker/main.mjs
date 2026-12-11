@@ -2983,6 +2983,30 @@ function customInstance(ext, inputPath, content, layout = false) {
   };
 }
 
+// A permalink of a custom extension's page whose `compileOptions.permalink` is a function, as
+// 11ty's `renderPermalink` runs it: the function gets the permalink and the input path; a
+// function it returns is called with the page's data, anything else is rendered by the
+// extension's `compile`.
+// `value` is a permalink string, or the function a page's data has for it. The hook gets 11ty's
+// `inputPath` (`./a.vto`, relative to the project), and it and the function it returns run with
+// `this` = the config's JavaScript functions; a Buffer result is a string.
+async function renderPermalinkValue(ext, file, value, data) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  await runCustomInit(entry);
+  const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
+  const inputPath = `./${path.relative(root, String(file)).split(path.sep).join("/")}`;
+  const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  if (typeof made === "function") return text(await made.call(filtersThis(false), data));
+  if (typeof made !== "string") {
+    throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
+  }
+  return customInstance(ext, inputPath, made).render(data);
+}
+
+function customPermalinkInstance(ext, file, permalink) {
+  return { render: (data) => renderPermalinkValue(ext, file, permalink, data) };
+}
+
 // Templates and data files the replay check imported ahead of their
 // loads, in another order than the build's (`preload`), by path.
 const preloaded = new Map();
@@ -4122,7 +4146,9 @@ async function handle(req) {
     }
     case "pageCall": {
       const p = getPage(req.page);
-      const fn = getHandle(req.handle);
+      const handle = getHandle(req.handle);
+      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
       // A computed value is set where it goes; a plain permalink isn't.
       const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
@@ -4202,10 +4228,11 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content]);
+      const key = JSON.stringify([req.ext, req.path, req.content, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        t = { inst: customInstance(req.ext, req.path, req.content), layout: false, pageSet: false };
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.content) : customInstance(req.ext, req.path, req.content);
+        t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }
       const data = fromWire(req.data);

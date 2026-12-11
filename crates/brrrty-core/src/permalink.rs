@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::runtime::Hook;
 
 use crate::frontmatter::Data;
 use crate::problem::{Problem, codes};
@@ -291,6 +292,9 @@ pub(crate) struct Locator<'a> {
     pub output_ext: Option<&'a str>,
     /// The name of the page's custom extension (`addExtension`), if it has one.
     pub custom: Option<&'a str>,
+    /// The page's source file, when its extension's `compileOptions.permalink` is a function:
+    /// the permalink renders the way that function says.
+    pub hook: Option<PathBuf>,
 }
 
 impl Locator<'_> {
@@ -350,32 +354,40 @@ impl Locator<'_> {
         };
         // `dynamicPermalink: false` writes the permalink as it is.
         let render = !matches!(data.get("dynamicPermalink"), Some(Value::Bool(false)));
-        let compiles = |s: &str| -> Result<bool, Problem> {
+        // 11ty's `renderPermalink`, for every permalink string (a front matter string, each
+        // value of an object): through the extension's `compileOptions.permalink` when it has
+        // one, else rendered when it has template syntax. `None`: used as written.
+        let text = |s: &str, undefined: &mut BTreeSet<String>| -> Result<Option<String>, Problem> {
             if !render {
-                return Ok(false);
+                return Ok(None);
             }
-            self.data_engine.compiles(s, self.computed)
+            if self.hook.is_some() {
+                return self.render_hook(s, data).map(Some);
+            }
+            if self.data_engine.compiles(s, self.computed)? {
+                return self.render(s, data, undefined).map(Some);
+            }
+            Ok(None)
         };
         let rendered = match value {
-            Some(Value::String(s)) if compiles(s)? => {
-                let out = self.render(s, data, undefined)?;
-                if out.is_empty() {
+            Some(Value::String(s)) => match text(s, undefined)? {
+                Some(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
                 }
-                Some(Value::String(out.into()))
-            }
+                Some(out) => Some(Value::String(out.into())),
+                None => value.cloned(),
+            },
             Some(Value::Object(o)) if !o.is_empty() => {
                 let mut out = Data::with_capacity(o.len());
                 for (key, v) in Value::js_entries(o) {
                     let Value::String(s) = v else {
                         return Err(map_unsupported(self.rel));
                     };
-                    let text = if compiles(s)? {
-                        self.render(s, data, undefined)?
-                    } else {
-                        s.to_string()
+                    let made = match text(s, undefined)? {
+                        Some(made) => made,
+                        None => s.to_string(),
                     };
-                    out.insert(key.clone(), Value::String(text.into()));
+                    out.insert(key.clone(), Value::String(made.into()));
                 }
                 Some(Value::Object(Arc::new(out)))
             }
@@ -430,9 +442,15 @@ impl Locator<'_> {
         data: &Data,
         page: Option<&mut crate::data::JsPage<'_>>,
     ) -> Result<Option<Value>, Problem> {
-        let result = match page {
-            Some(p) => p.call(f, None)?,
-            None => {
+        let hook = self
+            .hook
+            .as_deref()
+            .zip(self.custom)
+            .map(|(file, ext)| Hook { ext, file });
+        let result = match (page, hook) {
+            (Some(p), Some(h)) => p.call_permalink(f, h)?,
+            (Some(p), None) => p.call(f, None)?,
+            (None, hook) => {
                 let calls = crate::data::js_calls().ok_or_else(|| {
                     Problem::error(
                         codes::JS_DATA_FUNCTION,
@@ -443,6 +461,7 @@ impl Locator<'_> {
                     &Value::Object(Arc::new(data.clone())),
                     self.traps,
                     f,
+                    hook,
                     self.shown,
                 )?
             }
@@ -463,6 +482,37 @@ impl Locator<'_> {
             )),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other => Err(returned(kind(&other))),
+        }
+    }
+
+    /// Render a permalink with the page's extension, as its `compileOptions.permalink` says.
+    fn render_hook(&self, template: &str, data: &Data) -> Result<String, Problem> {
+        let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
+            unreachable!("a hook has an extension");
+        };
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink is rendered by its extension's `compileOptions.permalink`, and JavaScript data isn't running",
+            )
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        match calls.render_permalink(ext, file, template, &scope, self.traps, self.shown)? {
+            Value::String(s) => Ok(s.to_string()),
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_)
+            | Value::Undefined
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)) => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!("the extension's permalink rendered {}", kind(&other)),
+            )
+            .with_help("11ty needs a string here.")),
         }
     }
 

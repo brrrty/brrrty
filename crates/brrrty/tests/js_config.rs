@@ -5951,3 +5951,148 @@ fn get_filters_leave_out_engine_specific_registrations() {
         "{html}"
     );
 }
+
+/// An `addExtension` engine whose `compileOptions.permalink` is a function (eleventy-plugin-vento):
+/// 11ty calls it with the permalink and the input path; a function it returns is called with the
+/// page's data, and its value is the permalink.
+#[test]
+fn extension_compile_options_permalink_function_places_pages() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async (data) => src.replace("NAME", data.name),
+    compileOptions: {
+      permalink: async (p, inputPath) =>
+        typeof p === "string" && p.includes("NAME") ? async (data) => p.replace("NAME", data.name) : p,
+    },
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.vto", "---\nname: x\npermalink: /p/NAME/\n---\nhi NAME\n"),
+        ("b.vto", "---\npermalink: /plain/\n---\nb\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/x/index.html")).unwrap(),
+        "hi x\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "b\n"
+    );
+}
+
+const PERMALINK_HOOK_CONFIG: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => s.toUpperCase());
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async (data) => src.replace("NAME", data.name),
+    compileOptions: {
+      permalink: async (p, inputPath) => {
+        if (typeof p === "function") return async function (data) { return (await p.call(this, data)).replace("/fn/", "/hooked/"); };
+        if (!p.includes("NAME")) return p;
+        return async function (data) {
+          return p.replace("NAME", data.name + "-" + this.up("t") + inputPath.replace(/\W/g, "_"));
+        };
+      },
+    },
+  });
+}
+"#;
+
+fn permalink_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", PERMALINK_HOOK_CONFIG),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// 11ty runs every value it renders as a permalink through `compileOptions.permalink`, each
+/// value of a `permalink` object too. The hook gets the input path 11ty gives it (`./a.vto`)
+/// and the returned function runs with `this` = the config's JavaScript functions.
+#[test]
+fn extension_permalink_function_runs_for_object_values_with_11ty_arguments() {
+    if !has_node() {
+        return;
+    }
+    let t = permalink_hook_site(&[(
+        "a.vto",
+        "---\nname: x\npermalink:\n  build: /obj/NAME/\n---\nhi\n",
+    )]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/obj/x-T__a_vto/index.html")).unwrap(),
+        "hi\n",
+        "{}",
+        text(&o)
+    );
+}
+
+/// A `permalink` function from JS data goes to the hook first, and the function the hook
+/// returns (here one wrapping it) is called with the page's data.
+#[test]
+fn extension_permalink_function_gets_a_data_function_permalink() {
+    if !has_node() {
+        return;
+    }
+    let t = permalink_hook_site(&[
+        ("a.vto", "---\nname: x\n---\nhi\n"),
+        (
+            "a.11tydata.js",
+            "export default { permalink: (data) => `/fn/${data.name}/` };\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/hooked/x/index.html")).unwrap(),
+        "hi\n",
+        "{}",
+        text(&o)
+    );
+}
+
+/// A hook that returns neither a string nor a function is an error, not the text `false`.
+#[test]
+fn extension_permalink_function_refuses_a_result_that_is_not_a_string() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async () => src,
+    compileOptions: { permalink: async () => false },
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.vto", "---\npermalink: /p/\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("must return a string or a function"), "{out}");
+    assert!(!t.path().join("_site/false").exists(), "{out}");
+}
