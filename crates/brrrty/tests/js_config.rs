@@ -5991,3 +5991,79 @@ fn extension_compile_options_permalink_function_places_pages() {
         "b\n"
     );
 }
+
+const PERMALINK_HOOK_CONFIG: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => s.toUpperCase());
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async (data) => src.replace("NAME", data.name),
+    compileOptions: {
+      permalink: async (p, inputPath) => {
+        if (typeof p === "function") return async function (data) { return (await p.call(this, data)).replace("/fn/", "/hooked/"); };
+        if (!p.includes("NAME")) return p;
+        return async function (data) {
+          return p.replace("NAME", data.name + "-" + this.up("t") + inputPath.replace(/\W/g, "_"));
+        };
+      },
+    },
+  });
+}
+"#;
+
+fn permalink_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", PERMALINK_HOOK_CONFIG),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// 11ty runs every value it renders as a permalink through `compileOptions.permalink`, each
+/// value of a `permalink` object too. The hook gets the input path 11ty gives it (`./a.vto`)
+/// and the returned function runs with `this` = the config's JavaScript functions.
+#[test]
+fn extension_permalink_function_runs_for_object_values_with_11ty_arguments() {
+    if !has_node() {
+        return;
+    }
+    let t = permalink_hook_site(&[(
+        "a.vto",
+        "---\nname: x\npermalink:\n  build: /obj/NAME/\n---\nhi\n",
+    )]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/obj/x-T__a_vto/index.html")).unwrap(),
+        "hi\n",
+        "{}",
+        text(&o)
+    );
+}
+
+/// A `permalink` function from JS data goes to the hook first, and the function the hook
+/// returns (here one wrapping it) is called with the page's data.
+#[test]
+fn extension_permalink_function_gets_a_data_function_permalink() {
+    if !has_node() {
+        return;
+    }
+    let t = permalink_hook_site(&[
+        ("a.vto", "---\nname: x\n---\nhi\n"),
+        (
+            "a.11tydata.js",
+            "export default { permalink: (data) => `/fn/${data.name}/` };\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/hooked/x/index.html")).unwrap(),
+        "hi\n",
+        "{}",
+        text(&o)
+    );
+}
