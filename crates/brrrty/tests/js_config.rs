@@ -5627,3 +5627,48 @@ fn doctor_removes_new_files_directly_in_the_output_folder_and_cache() {
     assert!(!t.path().join("_site/made.txt").exists(), "{s}");
     assert!(!t.path().join(".cache/made.txt").exists(), "{s}");
 }
+
+/// Doctor removes new files directly in the site's own output folder when that folder is not
+/// `_site` and already existed (a `docs/CNAME`), so the build that follows doesn't find them.
+#[test]
+fn doctor_cleans_new_files_in_a_configured_output_folder_that_existed() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+import fs from "node:fs";
+const memo = new Map();
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    h: (data) => {
+      if (typeof data.cover !== "string") return null;
+      fs.writeFileSync("docs/made.txt", "x");
+      if (!memo.has("i")) memo.set("i", Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/",
+        outputDir: path.join(import.meta.dirname, "docs"),
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => s.jpeg[0].height));
+      return memo.get("i");
+    },
+  });
+  return { dir: { input: "src", output: "docs" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\nh={{ h }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page), ("docs/CNAME", "example.org\n")]) else {
+        return;
+    };
+    let before = files_under(t.path());
+    let d = run(t.path(), "doctor", &[]);
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor left files: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &["--output", "elsewhere"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
