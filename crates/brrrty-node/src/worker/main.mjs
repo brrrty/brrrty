@@ -3717,8 +3717,10 @@ function setupNames(tree) {
   return [...names];
 }
 
-// The names the script declares in its own scope, which hide the page's keys from the code that
-// reads them: a walk that stops at function and class bodies, so a local of a nested helper hides nothing.
+// The names that bind in the wrapper's function scope and so hide the page's keys from the code
+// that reads them: `var` declarators at any block depth and function declarations, plus the
+// top level's own `let`/`const`/`class`. A walk that stops at function and class bodies, and leaves
+// out a `let`/`const`/`class` inside a block, which is scoped to that block and hides nothing outside.
 function setupOwn(tree) {
   const own = new Set();
   const visit = (node) => {
@@ -3727,20 +3729,29 @@ function setupOwn(tree) {
       for (const n of node) visit(n);
       return;
     }
-    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+    if (node.type === "FunctionDeclaration") {
       if (node.id) own.add(node.id.name);
       return;
     }
-    if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ClassExpression") return;
-    if (node.type === "VariableDeclarator") {
+    if (node.type === "ClassDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ClassExpression") return;
+    if (node.type === "VariableDeclaration" && node.kind === "var") {
       const all = [];
-      declaredNames(node.id, all);
+      for (const d of node.declarations) declaredNames(d.id, all);
       for (const n of all) own.add(n);
     }
     for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
   };
-  // `tree` is the script inside the async wrapper: start at the wrapper's body.
-  visit(tree.body[0].expression.callee.body.body);
+  // `tree` is the script inside the async wrapper: start at the wrapper's body. Its own statements
+  // may also declare with `let`/`const`/`class`.
+  const body = tree.body[0].expression.callee.body.body;
+  for (const st of Array.isArray(body) ? body : [body]) {
+    if (st.type === "VariableDeclaration" && st.kind !== "var") {
+      const all = [];
+      for (const d of st.declarations) declaredNames(d.id, all);
+      for (const n of all) own.add(n);
+    } else if (st.type === "ClassDeclaration" && st.id) own.add(st.id.name);
+  }
+  visit(body);
   return own;
 }
 
