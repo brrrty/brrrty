@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.70 - 2026-12-11
+
+- The JS config now has `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`. As in 11ty, they return objects keyed by name that hold what `addFilter`, `addShortcode` and `addPairedShortcode` (and their async forms) registered. Engine-specific registrations are left out. Plugins that read them back, like eleventy-plugin-vento, used to stop the config with `Cannot convert undefined or null to object`, and now load. `getFilter(name)` now follows 11ty too: the universal filter first, then a JavaScript function. It no longer returns a Nunjucks- or Liquid-only filter (#585, #586).
+
 ## 0.2.69 - 2026-12-10
 
 - A YAML (or other data) `eleventyComputed` template string that reads `collections`, or reads another computed value that does, now renders after the collections are built, in dependency order, as 11ty does. Before, Brrrty refused it. Computed values that place the page or pick its collections (`permalink`, `layout`, `tags`, `date`, `eleventyExcludeFromCollections`) are still refused. A late render gets the same refusals as any other: reading a collection item's `templateContent`, or a collection Brrrty couldn't build, stops that page instead of writing empty output (#582, #583).
