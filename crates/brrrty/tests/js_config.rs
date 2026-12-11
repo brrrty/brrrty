@@ -4554,15 +4554,32 @@ fn custom_markdown_engine_refuses_a_md_permalink_with_syntax() {
     assert!(out.contains("markdownTemplateEngine"), "{out}");
 }
 
-/// A `.md` permalink with no template syntax is the same under any engine.
+/// 11ty runs the engine's `compile` on every `.md` permalink, plain or not (`/abc/` is
+/// `/ABC/` here), so Brrrty refuses it rather than keep the text as written.
 #[test]
-fn custom_markdown_engine_keeps_a_plain_md_permalink() {
+fn custom_markdown_engine_refuses_a_plain_md_permalink() {
     if !has_node() {
         return;
     }
     let (t, o) = custom_md_site(&[("a.md", "---\npermalink: /abc/\n---\nbody\n")]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert!(t.path().join("_site/abc/index.html").exists());
+    let out = text(&o);
+    assert!(!t.path().join("_site/abc/index.html").exists(), "{out}");
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
+}
+
+/// The same for a plain `eleventyComputed` string on a `.md` page.
+#[test]
+fn custom_markdown_engine_refuses_a_plain_md_computed_string() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_md_site(&[(
+        "a.md",
+        "---\neleventyComputed:\n  title: plain\n---\nbody\n",
+    )]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
 }
 
 const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
