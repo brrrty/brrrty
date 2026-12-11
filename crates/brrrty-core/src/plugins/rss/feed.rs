@@ -412,10 +412,10 @@ pub(crate) fn newest_date(items: &[Value]) -> Result<f64, String> {
 
 /// Version 2's templates loop over the whole collection.
 fn all_items(collection: &Value, name: &str) -> Result<Vec<Value>, String> {
-    match collection {
-        Value::Array(a) => Ok(a.as_ref().clone()),
-        _ => has_url(collection, name),
+    if let Value::Array(a) = collection {
+        return Ok(a.as_ref().clone());
     }
+    has_url(collection, name)
 }
 
 /// `eleventyFeedHasUrl`: the items with a truthy `url`.
