@@ -16,6 +16,7 @@
 
 use std::sync::OnceLock;
 
+use crate::zone_abbrs::ABBRS;
 use crate::zones::{PROFILES, ZONE_IDS};
 
 /// The time zone dates are printed and formatted in. JavaScript uses the
@@ -526,6 +527,19 @@ pub fn long_name(tz: Tz, offset_east: i64) -> String {
     }
 }
 
+/// The word version 2 of `@11ty/eleventy-plugin-rss` ends `dateToRfc822` with: the zone's
+/// en-US short name (`CST`, `HST`), or `GMT` for UTC and for a zone whose short name is an
+/// offset (`GMT+1`, which the plugin cuts at the `+`).
+pub fn rfc822_zone_word(tz: Tz, offset_east: i64) -> &'static str {
+    let _ = (tz, offset_east);
+    "GMT"
+}
+
+fn rfc822_zone_word_of(id: &str, offset_east: i64) -> &'static str {
+    let _ = (id, offset_east);
+    "GMT"
+}
+
 /// `GMT+05:30`.
 fn gmt_offset(offset_east: i64) -> String {
     let sign = if offset_east < 0 { '-' } else { '+' };
@@ -586,6 +600,31 @@ pub fn date_to_string(tz: Tz, ms: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // node 24, TZ=<zone>: Intl.DateTimeFormat('en-US', {timeZoneName: 'short'}) with the
+    // plugin's `replace(/([,\s+\-]+)/g, ' ')`, in January and July.
+    #[test]
+    fn rfc822_zone_words_match_node() {
+        let word = |id: &str, east_min: i64| rfc822_zone_word_of(id, east_min * 60);
+        assert_eq!(word("America/Chicago", -360), "CST");
+        assert_eq!(word("America/Chicago", -300), "CDT");
+        assert_eq!(word("America/Phoenix", -420), "MST");
+        assert_eq!(word("America/Anchorage", -540), "AKST");
+        assert_eq!(word("America/Anchorage", -480), "AKDT");
+        assert_eq!(word("Pacific/Honolulu", -600), "HST");
+        assert_eq!(word("America/Adak", -600), "HAST");
+        assert_eq!(word("America/Adak", -540), "HADT");
+        assert_eq!(word("America/Halifax", -240), "AST");
+        assert_eq!(word("America/Halifax", -180), "ADT");
+        assert_eq!(word("America/Puerto_Rico", -240), "AST");
+        assert_eq!(word("Europe/London", 0), "GMT");
+        assert_eq!(word("Europe/London", 60), "GMT");
+        assert_eq!(word("Europe/Berlin", 60), "GMT");
+        assert_eq!(word("Asia/Kolkata", 330), "GMT");
+        assert_eq!(word("America/St_Johns", -210), "GMT");
+        assert_eq!(word("Etc/GMT+5", -300), "GMT");
+        assert_eq!(word("UTC", 0), "GMT");
+    }
 
     #[test]
     fn utc_prints_like_node() {

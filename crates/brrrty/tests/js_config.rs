@@ -1922,16 +1922,63 @@ fn add_plugin_of_rss_2_atom_feed_has_no_summary_or_script_line() {
     );
 }
 
+// Version 2.0.4 writes the zone's local wall time and its en-US short name (or `GMT` when
+// that name is `GMT+1` and the like), the same on every machine. 1704153600000 is
+// 2024-01-02T00:00:00Z.
 #[test]
-fn add_plugin_of_rss_2_refuses_a_zone_other_than_utc() {
+fn add_plugin_of_rss_2_writes_every_zone() {
     if !has_node() {
         return;
     }
-    let files = rss2_files("x");
-    let (_t, o) = build_in_zone(&files, "America/Chicago");
+    let files = rss2_files("{{ 1704153600000 | dateToRfc822 }}|{{ 1719921600000 | dateToRfc822 }}");
+    for (zone, want) in [
+        (
+            "America/Chicago",
+            "Mon, 01 Jan 2024 18:00:00 CST|Tue, 02 Jul 2024 07:00:00 CDT",
+        ),
+        (
+            "America/Phoenix",
+            "Mon, 01 Jan 2024 17:00:00 MST|Tue, 02 Jul 2024 05:00:00 MST",
+        ),
+        (
+            "Pacific/Honolulu",
+            "Mon, 01 Jan 2024 14:00:00 HST|Tue, 02 Jul 2024 02:00:00 HST",
+        ),
+        (
+            "Europe/Berlin",
+            "Tue, 02 Jan 2024 01:00:00 GMT|Tue, 02 Jul 2024 14:00:00 GMT",
+        ),
+    ] {
+        let (t, o) = build_in_zone(&files, zone);
+        let s = text(&o);
+        assert!(o.status.success(), "{zone}: {s}");
+        let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+        assert_eq!(page, want, "{zone}");
+    }
+    let (t, o) = build_in_zone(&files, "America/Chicago");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&text(&o));
+    assert!(
+        feed.contains("<pubDate>Mon, 01 Jan 2024 18:00:00 CST</pubDate>"),
+        "{feed}"
+    );
+}
+
+// 2.0.4 never reads `collection.sort`, so a value 3.x would refuse builds.
+#[test]
+fn add_plugin_of_rss_2_ignores_collection_sort() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss2_files("x");
+    for (name, body) in files.iter_mut() {
+        if name == "eleventy.config.mjs" {
+            *body = body.replace("name: \"posts\"", "name: \"posts\", sort: \"date\"");
+        }
+    }
+    let (t, o) = build_in_zone(&files, "UTC");
     let s = text(&o);
-    assert!(!o.status.success(), "{s}");
-    assert!(s.contains("America/Chicago") && s.contains("2.0.4"), "{s}");
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/feed.xml").exists(), "{s}");
 }
 
 #[test]
