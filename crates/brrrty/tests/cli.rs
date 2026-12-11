@@ -1191,8 +1191,11 @@ fn rhai_template_formats_accept_webc() {
 #[test]
 fn webc_expressions_run_with_js_data_on_and_no_js_files() {
     let d = site(&[
-        ("brrrty.config.rhai", "config.add_template_formats(\"webc\");\n"),
-        ("_components/x-h.webc", "<h1 @text=\"title\"></h1>"),
+        (
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        ),
+        ("_components/x-h.webc", "<h1 @text=\"$data.title\"></h1>"),
         ("index.webc", "---\ntitle: Hi\n---\n<x-h></x-h>"),
     ]);
     let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
@@ -1204,7 +1207,10 @@ fn webc_expressions_run_with_js_data_on_and_no_js_files() {
     let o = run_in(d.path(), &["build", "--quiet", "--js-data", "off"]);
     assert!(!o.status.success());
     let text = format!("{}{}", stdout(&o), stderr(&o));
-    assert!(text.contains("x-h.webc") && text.contains("--js-data node"), "{text}");
+    assert!(
+        text.contains("x-h.webc") && text.contains("--js-data node"),
+        "{text}"
+    );
 }
 
 // 11ty's own `renderTransforms` filter (defaultConfig.js) is there for every template, not only

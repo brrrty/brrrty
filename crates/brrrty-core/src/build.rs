@@ -3688,7 +3688,13 @@ fn build_once(
     }
     // The pages call the functions in the data through the runtime, from
     // every render thread.
-    if opts.config.js_started.is_some() {
+    // WebC expressions run there too, in a site with no JS file to start it.
+    let webc_pages = webc.has_components()
+        || discovery
+            .templates
+            .iter()
+            .any(|t| t.extension().is_some_and(|e| e == "webc"));
+    if opts.config.js_started.is_some() || (js_wanted && webc_pages) {
         js.start();
     }
     let js_calls = js.take_calls();

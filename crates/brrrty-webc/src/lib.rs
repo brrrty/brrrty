@@ -75,7 +75,7 @@ pub struct PageScope<'a> {
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
     #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty runs a component's expressions only when the build has a JavaScript runtime (a JS config or JS data), and has no `webc:type` or scoped CSS"
+        "WebC {construct} is not supported yet{location}: Brrrty runs a component's expressions only when the build has a JavaScript runtime (`--js-data node`, or `config.set_js_data(\"node\")` in brrrty.config.rhai, or a JS config), and has no `webc:type` or scoped CSS"
     )]
     Unsupported {
         /// The construct, e.g. "`@text`" or "`<style>` bundling".
@@ -102,6 +102,10 @@ pub struct Components {
 impl Components {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
     }
 
     /// Register every `*.webc` under `dir` (recursively), named by file
