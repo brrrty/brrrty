@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, JsError, JsResult, JsRuntime,
+    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult, JsRuntime,
     LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure, Settle,
     TemplateId, This, Waited,
 };
@@ -1416,10 +1416,11 @@ impl Worker {
                 traps,
                 defaults,
                 f,
+                hook,
             } => {
                 let (page, open) = self.open_request(data, traps, defaults, false)?;
                 (
-                    vec![open, call_request(page, f, None), close_request(page)],
+                    vec![open, call_request(page, f, None, hook), close_request(page)],
                     Shape::Once,
                     None,
                     "a permalink function",
@@ -1448,7 +1449,10 @@ impl Worker {
                 let mut reqs = Vec::with_capacity(steps.len());
                 for step in steps {
                     match step {
-                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set)),
+                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set, None)),
+                        PageStep::Permalink(f, hook) => {
+                            reqs.push(call_request(page, *f, None, Some(*hook)));
+                        }
                         PageStep::Set(key, value) => {
                             let mut added = Added::default();
                             let mut text = String::with_capacity(128);
@@ -1931,12 +1935,24 @@ fn close_request(page: PageId) -> Request<'static> {
     }
 }
 
-fn call_request(page: PageId, f: FnHandle, set: Option<&str>) -> Request<'static> {
+fn call_request(
+    page: PageId,
+    f: FnHandle,
+    set: Option<&str>,
+    hook: Option<Hook<'_>>,
+) -> Request<'static> {
     let text = op_text("pageCall", |t| {
         let _ = write!(t, ",\"page\":{},\"handle\":{},\"set\":", page.0, f.0);
         match set {
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
+        }
+        if let Some(h) = hook {
+            t.push_str(",\"hook\":{\"ext\":");
+            crate::wire::string(t, h.ext);
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &h.file.to_string_lossy());
+            t.push('}');
         }
     });
     Request {
@@ -2294,7 +2310,7 @@ impl JsRuntime for Worker {
     }
 
     fn page_call(&mut self, page: PageId, f: FnHandle, set: Option<&str>) -> JsResult<Decoded> {
-        self.request(call_request(page, f, set), "a computed data function")
+        self.request(call_request(page, f, set, None), "a computed data function")
     }
 
     fn page_set(&mut self, page: PageId, key: &str, value: &Value) -> JsResult<()> {
@@ -2337,6 +2353,7 @@ impl JsRuntime for Worker {
             traps,
             defaults,
             f,
+            hook: None,
         };
         self.one(op, &mut no_filters())
     }

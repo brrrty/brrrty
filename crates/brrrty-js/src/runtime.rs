@@ -187,6 +187,7 @@ pub enum Op<'a> {
         traps: &'a [(String, String)],
         defaults: &'a [String],
         f: FnHandle,
+        hook: Option<Hook<'a>>,
     },
     /// [`JsRuntime::page_open_with_vars`]: the results are the open's and
     /// each function's list, or the one that failed.
@@ -251,9 +252,20 @@ pub enum Finished {
     Again,
 }
 
+/// The custom extension (`addExtension`) whose `compileOptions.permalink` function a permalink
+/// goes through, and the template file it is for.
+#[derive(Debug, Clone, Copy)]
+pub struct Hook<'a> {
+    pub ext: &'a str,
+    pub file: &'a std::path::Path,
+}
+
 /// One step of a page's computed data, for [`JsRuntime::page_run`].
 #[derive(Debug, Clone, Copy)]
 pub enum PageStep<'a> {
+    /// Call the permalink function with the page's data, as 11ty's `renderPermalink` does: the
+    /// extension's hook gets the function first.
+    Permalink(FnHandle, Hook<'a>),
     /// Call the function with the page's data, and set its result at the
     /// dotted key.
     Call(FnHandle, Option<&'a str>),
@@ -381,6 +393,7 @@ pub trait JsRuntime: Send {
                 traps,
                 defaults,
                 f,
+                hook: _,
             } => vec![self.page_once(data, traps, defaults, f)],
             Op::PageOpenWithVars {
                 data,
@@ -520,6 +533,7 @@ pub trait JsRuntime: Send {
         for step in steps {
             let r = match step {
                 PageStep::Call(f, set) => self.page_call(page, *f, *set),
+                PageStep::Permalink(f, _) => self.page_call(page, *f, None),
                 PageStep::Set(key, value) => match self.page_set(page, key, value) {
                     JsResult::Ok(()) => JsResult::Ok(Decoded {
                         value: Value::Undefined,

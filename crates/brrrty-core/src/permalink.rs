@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::runtime::Hook;
 
 use crate::frontmatter::Data;
 use crate::problem::{Problem, codes};
@@ -353,39 +354,40 @@ impl Locator<'_> {
         };
         // `dynamicPermalink: false` writes the permalink as it is.
         let render = !matches!(data.get("dynamicPermalink"), Some(Value::Bool(false)));
-        let compiles = |s: &str| -> Result<bool, Problem> {
+        // 11ty's `renderPermalink`, for every permalink string (a front matter string, each
+        // value of an object): through the extension's `compileOptions.permalink` when it has
+        // one, else rendered when it has template syntax. `None`: used as written.
+        let text = |s: &str, undefined: &mut BTreeSet<String>| -> Result<Option<String>, Problem> {
             if !render {
-                return Ok(false);
+                return Ok(None);
             }
-            self.data_engine.compiles(s, self.computed)
+            if self.hook.is_some() {
+                return self.render_hook(s, data).map(Some);
+            }
+            if self.data_engine.compiles(s, self.computed)? {
+                return self.render(s, data, undefined).map(Some);
+            }
+            Ok(None)
         };
         let rendered = match value {
-            Some(Value::String(s)) if render && self.hook.is_some() => {
-                let out = self.render_hook(s, data)?;
-                if out.is_empty() {
+            Some(Value::String(s)) => match text(s, undefined)? {
+                Some(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
                 }
-                Some(Value::String(out.into()))
-            }
-            Some(Value::String(s)) if compiles(s)? => {
-                let out = self.render(s, data, undefined)?;
-                if out.is_empty() {
-                    return Err(empty_permalink("`permalink`", self.rel));
-                }
-                Some(Value::String(out.into()))
-            }
+                Some(out) => Some(Value::String(out.into())),
+                None => value.cloned(),
+            },
             Some(Value::Object(o)) if !o.is_empty() => {
                 let mut out = Data::with_capacity(o.len());
                 for (key, v) in Value::js_entries(o) {
                     let Value::String(s) = v else {
                         return Err(map_unsupported(self.rel));
                     };
-                    let text = if compiles(s)? {
-                        self.render(s, data, undefined)?
-                    } else {
-                        s.to_string()
+                    let made = match text(s, undefined)? {
+                        Some(made) => made,
+                        None => s.to_string(),
                     };
-                    out.insert(key.clone(), Value::String(text.into()));
+                    out.insert(key.clone(), Value::String(made.into()));
                 }
                 Some(Value::Object(Arc::new(out)))
             }
@@ -440,9 +442,15 @@ impl Locator<'_> {
         data: &Data,
         page: Option<&mut crate::data::JsPage<'_>>,
     ) -> Result<Option<Value>, Problem> {
-        let result = match page {
-            Some(p) => p.call(f, None)?,
-            None => {
+        let hook = self
+            .hook
+            .as_deref()
+            .zip(self.custom)
+            .map(|(file, ext)| Hook { ext, file });
+        let result = match (page, hook) {
+            (Some(p), Some(h)) => p.call_permalink(f, h)?,
+            (Some(p), None) => p.call(f, None)?,
+            (None, hook) => {
                 let calls = crate::data::js_calls().ok_or_else(|| {
                     Problem::error(
                         codes::JS_DATA_FUNCTION,
@@ -453,6 +461,7 @@ impl Locator<'_> {
                     &Value::Object(Arc::new(data.clone())),
                     self.traps,
                     f,
+                    hook,
                     self.shown,
                 )?
             }

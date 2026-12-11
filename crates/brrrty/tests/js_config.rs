@@ -6067,3 +6067,32 @@ fn extension_permalink_function_gets_a_data_function_permalink() {
         text(&o)
     );
 }
+
+/// A hook that returns neither a string nor a function is an error, not the text `false`.
+#[test]
+fn extension_permalink_function_refuses_a_result_that_is_not_a_string() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async () => src,
+    compileOptions: { permalink: async () => false },
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.vto", "---\npermalink: /p/\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("must return a string or a function"), "{out}");
+    assert!(!t.path().join("_site/false").exists(), "{out}");
+}
