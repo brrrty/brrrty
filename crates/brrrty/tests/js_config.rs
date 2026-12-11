@@ -1922,6 +1922,21 @@ fn add_plugin_of_rss_2_atom_feed_has_no_summary_or_script_line() {
     );
 }
 
+// ICU's US zone names start in 1970; before that Node prints `GMT-6`, written `GMT`.
+// -315576000000 is 1960-01-01T12:00:00Z.
+#[test]
+fn add_plugin_of_rss_2_zone_word_follows_the_instant() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("{{ -315576000000 | dateToRfc822 }}");
+    let (t, o) = build_in_zone(&files, "America/Chicago");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+    assert_eq!(page, "Fri, 01 Jan 1960 06:00:00 GMT");
+}
+
 // Version 2.0.4 writes the zone's local wall time and its en-US short name (or `GMT` when
 // that name is `GMT+1` and the like), the same on every machine. 1704153600000 is
 // 2024-01-02T00:00:00Z.

@@ -537,14 +537,18 @@ pub fn rfc822_zone_word(tz: Tz, offset_east: i64, ms: f64) -> &'static str {
     }
 }
 
-/// [`rfc822_zone_word`] for the zone id `id`. A zone or offset that is not in the table
+/// [`rfc822_zone_word`] for the zone id `id` at the instant `ms` (ICU picks the name by
+/// instant). A zone or offset that is not in the table
 /// (a custom `TZ` like `CET-1CEST`) gets ICU's `GMT+1` form, which is `GMT` once cut.
-fn rfc822_zone_word_of(id: &str, offset_east: i64, _ms: f64) -> &'static str {
+fn rfc822_zone_word_of(id: &str, offset_east: i64, ms: f64) -> &'static str {
     let offset_min = (offset_east / 60) as i16;
-    ABBRS
-        .binary_search_by_key(&id, |(p, _)| *p)
-        .ok()
-        .and_then(|i| ABBRS[i].1.iter().find(|(o, _)| *o == offset_min))
+    let Ok(i) = ABBRS.binary_search_by_key(&id, |(p, _)| *p) else {
+        return "GMT";
+    };
+    let eras = ABBRS[i].1;
+    let era = eras.partition_point(|(start, _)| (*start as f64) <= ms);
+    eras.get(era.saturating_sub(1))
+        .and_then(|(_, words)| words.iter().find(|(o, _)| *o == offset_min))
         .map_or("GMT", |(_, word)| *word)
 }
 
@@ -645,13 +649,28 @@ mod tests {
         // 2000-01-15T12:00Z
         assert_eq!(word("America/Indiana/Knox", -300, 947_937_600_000.0), "EST");
         // 2010-07-15T12:00Z
-        assert_eq!(word("America/Indiana/Knox", -300, 1_279_195_200_000.0), "CDT");
+        assert_eq!(
+            word("America/Indiana/Knox", -300, 1_279_195_200_000.0),
+            "CDT"
+        );
         // 1995-07-15T12:00Z and 2010-07-15T12:00Z
-        assert_eq!(word("America/Kentucky/Monticello", -300, 805_809_600_000.0), "CDT");
-        assert_eq!(word("America/Kentucky/Monticello", -300, 1_279_195_200_000.0), "EST");
+        assert_eq!(
+            word("America/Kentucky/Monticello", -300, 805_809_600_000.0),
+            "CDT"
+        );
+        assert_eq!(
+            word("America/Kentucky/Monticello", -300, 1_279_195_200_000.0),
+            "EST"
+        );
         // 1990-07-15T12:00Z
-        assert_eq!(word("America/North_Dakota/Center", -360, 648_648_000_000.0), "MDT");
-        assert_eq!(word("America/North_Dakota/Center", -360, 1_279_195_200_000.0), "CST");
+        assert_eq!(
+            word("America/North_Dakota/Center", -360, 648_648_000_000.0),
+            "MDT"
+        );
+        assert_eq!(
+            word("America/North_Dakota/Center", -360, 1_279_195_200_000.0),
+            "CST"
+        );
     }
 
     #[test]
