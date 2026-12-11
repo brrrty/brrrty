@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.77 - 2026-12-11
+
+- WebC expressions (`@text`, `@html`, `:attr`, `webc:if`, `webc:for`, `webc:setup` and the rest) now run whenever JavaScript data is on (`--js-data node`, `config.set_js_data("node")`, or a JS config), even in a site with no JS config or data file. This covers pages, components and layouts, including a `.webc` layout under a Markdown page. Before, Brrrty refused them unless a JavaScript file had started Node. When an expression can't run, the error now says why: JavaScript data is off (and how to turn it on), or Node can't be found. Other WebC refusals, such as `webc:scoped`, no longer tell you to turn on JavaScript data (#311, #601).
+
 ## 0.2.76 - 2026-12-11
 
 - A class instance from a JavaScript data file whose class has its own `toString()` (a PostCSS `Result`, a luxon `DateTime`) now prints as that text, as in 11ty. Before, Brrrty refused the page. It prints in both engines, escaped or with `safe`, and inside `join`. Every other use is refused, naming the value as an object from JavaScript data that has a `toString()`: property reads, loops, `tablerow`, other filters and comparisons with other values. An instance is also refused when `String(value)` and `toString()` give different text, or when `toString()` changes between calls, because the two engines print it differently. As in JavaScript, an instance equals itself under `==` and `===`, and so does a URL a filter returned. Two paths to one instance give the same object (#513, #514).
