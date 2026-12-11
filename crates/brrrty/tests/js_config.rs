@@ -5684,3 +5684,76 @@ fn paginating_collections_sees_the_config_all() {
         .collect();
     assert!(all.contains("all:1"), "{all}");
 }
+
+#[test]
+fn get_filters_shortcodes_and_paired_shortcodes_return_what_is_registered() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.mjs",
+                r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("shout", (s) => String(s).toUpperCase());
+  eleventyConfig.addShortcode("hi", () => "hello");
+  eleventyConfig.addPairedShortcode("wrap", (c) => `<b>${c}</b>`);
+  const f = eleventyConfig.getFilters();
+  const s = eleventyConfig.getShortcodes();
+  const p = eleventyConfig.getPairedShortcodes();
+  eleventyConfig.addGlobalData("seen", Object.keys(f).concat(Object.keys(s), Object.keys(p)).join(","));
+}
+"#,
+            ),
+            ("i.njk", r#"{{ "a" | shout }} {% hi %} seen={{ seen }}"#),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).unwrap();
+    for name in ["shout", "hi", "wrap"] {
+        assert!(html.contains(name), "{html}");
+    }
+}
+
+/// 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()` hold only what the
+/// universal methods registered; engine-specific registrations stay out. `getFilter(name)` is
+/// the universal filter, else a JavaScript function, and never an engine-only filter.
+#[test]
+fn get_filters_leave_out_engine_specific_registrations() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.mjs",
+                r#"export default function (eleventyConfig) {
+  eleventyConfig.addNunjucksFilter("njkOnly", (s) => s);
+  eleventyConfig.addJavaScriptFunction("jsOnly", (s) => s);
+  eleventyConfig.addLiquidShortcode("liqOnly", () => "x");
+  eleventyConfig.addPairedNunjucksShortcode("pairedNjkOnly", (c) => c);
+  eleventyConfig.addFilter("uni", (s) => s);
+  const keys = (o) => Object.keys(o).filter((k) => ["njkOnly", "jsOnly", "liqOnly", "pairedNjkOnly", "uni"].includes(k)).join("+");
+  eleventyConfig.addGlobalData("f", keys(eleventyConfig.getFilters()));
+  eleventyConfig.addGlobalData("s", keys(eleventyConfig.getShortcodes()));
+  eleventyConfig.addGlobalData("p", keys(eleventyConfig.getPairedShortcodes()));
+  eleventyConfig.addGlobalData("g", ["njkOnly", "jsOnly", "uni"].map((n) => n + ":" + typeof eleventyConfig.getFilter(n)).join(","));
+}
+"#,
+            ),
+            (
+                "i.njk",
+                r#"f=[{{ f }}] s=[{{ s }}] p=[{{ p }}] g=[{{ g }}]"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).unwrap();
+    assert!(html.contains("f=[uni] s=[] p=[]"), "{html}");
+    assert!(
+        html.contains("g=[njkOnly:undefined,jsOnly:function,uni:function]"),
+        "{html}"
+    );
+}

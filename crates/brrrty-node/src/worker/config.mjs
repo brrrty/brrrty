@@ -516,10 +516,22 @@ function configRecorder() {
   // 11ty's own `slugify` (`@sindresorhus/slugify` with `decamelize: false`, as `@11ty/eleventy`
   // resolves it); undefined for any other name, as 11ty returns for an unknown filter.
   let builtInSlugify;
+  // What 11ty keeps in `universal.<map>`: only the engine-less methods (`addFilter`,
+  // `addShortcode`, `addPairedShortcode` and their async forms), the last of a name winning.
+  // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
+  const universal = (kind) => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === kind && f.engine === "all") out[f.name] = f.fn;
+    return out;
+  };
+  const javascriptFunctions = () => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
+    return out;
+  };
   methods.getFilter = (name) => {
-    for (let i = functions.length - 1; i >= 0; i--) {
-      if (functions[i].kind === "filter" && functions[i].name === String(name)) return functions[i].fn;
-    }
+    const found = universal("filter")[name] || javascriptFunctions()[name];
+    if (found) return found;
     if (name !== "slugify") return;
     if (builtInSlugify === undefined) {
       let sluggish;
@@ -826,6 +838,11 @@ function configRecorder() {
     for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
     return out;
   };
+  // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
+  // name of the universal ones registered so far (a later registration of a name replaces an earlier one).
+  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+    methods[method] = () => ({ ...universal(kind) });
+  }
   methods.versionCheck = () => {};
   // `on(event, handler)` and `once`: the handlers of the two events a build emits around
   // writing (Eleventy.js `executeBuild`: `beforeBuild` and `eleventy.before` before, `afterBuild`
