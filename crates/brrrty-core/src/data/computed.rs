@@ -378,6 +378,7 @@ impl Plan {
             }
             let what = match &leaf.value {
                 Value::Function(f) => Late::Function(*f),
+                // value-wildcard-ok: a function runs in JS; every other value is a template tree rendered as is
                 other => Late::Template(Arc::new(self.clone()), other.clone()),
             };
             out.push(AfterCollections {
