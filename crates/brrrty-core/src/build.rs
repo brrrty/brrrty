@@ -3337,7 +3337,15 @@ fn build_once(
         );
     }
     let webc = brrrty_webc::Webc::new(root.clone(), webc_components);
+    let webc_runtime_help = match (&opts.js.mode, &opts.js.node) {
+        (crate::options::JsData::Node, Some(Err(m))) => format!(
+            "JavaScript data is on, but it can't run: {}. Install Node 18 or later, or set BRRRTY_NODE to its path.",
+            m.message
+        ),
+        _ => "Turn on JavaScript data with `--js-data node`, or `config.set_js_data(\"node\")` in brrrty.config.rhai, or add a JS config.".to_string(),
+    };
     let langs = Langs {
+        webc_runtime_help,
         webc: &webc,
         liquid: &engine,
         liquid_loader: &loader,
@@ -3689,12 +3697,8 @@ fn build_once(
     // The pages call the functions in the data through the runtime, from
     // every render thread.
     // WebC expressions run there too, in a site with no JS file to start it.
-    let webc_pages = webc.has_components()
-        || discovery
-            .templates
-            .iter()
-            .any(|t| t.extension().is_some_and(|e| e == "webc"));
-    if opts.config.js_started.is_some() || (js_wanted && webc_pages) {
+    // Any build with WebC on may have expressions in a page, component or layout.
+    if opts.config.js_started.is_some() || (js_wanted && opts.config.webc_enabled()) {
         js.start();
     }
     let js_calls = js.take_calls();

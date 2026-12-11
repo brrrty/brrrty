@@ -32,6 +32,9 @@ pub(crate) struct Langs<'a> {
     pub nunjucks_highlight: bool,
     /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
     pub webc: &'a brrrty_webc::Webc,
+    /// What to tell a page whose WebC expressions can't run: how to get a
+    /// JavaScript runtime (data is off), or why there is none (no Node).
+    pub webc_runtime_help: String,
 }
 
 /// Runs a WebC component's expressions in the build's JavaScript runtime.
@@ -347,14 +350,21 @@ impl Langs<'_> {
         let p = match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
-            TplError::Webc { error, .. } => webc_problem(error, path, page),
+            TplError::Webc { error, .. } => {
+                webc_problem(error, path, page, &self.webc_runtime_help)
+            }
         };
         highlight_tag_problem(p, self.nunjucks_highlight)
     }
 }
 
 /// A WebC error as a problem in `path`. WebC errors have no line.
-fn webc_problem(e: &brrrty_webc::WebcError, path: PathBuf, page: Option<&Path>) -> Problem {
+fn webc_problem(
+    e: &brrrty_webc::WebcError,
+    path: PathBuf,
+    page: Option<&Path>,
+    runtime_help: &str,
+) -> Problem {
     let code = match e {
         brrrty_webc::WebcError::Unsupported { .. } => codes::WEBC_UNSUPPORTED,
         _ => codes::WEBC_RENDER,
@@ -363,7 +373,15 @@ fn webc_problem(e: &brrrty_webc::WebcError, path: PathBuf, page: Option<&Path>) 
         Some(page) if page != path => format!("{e} while rendering {}", page.display()),
         _ => e.to_string(),
     };
-    Problem::error(code, message).with_path(path)
+    let p = Problem::error(code, message).with_path(path);
+    match e {
+        brrrty_webc::WebcError::Unsupported { construct, .. }
+            if !runtime_help.is_empty() && !construct.contains("bundling") =>
+        {
+            p.with_help(runtime_help.to_string())
+        }
+        _ => p,
+    }
 }
 
 /// A Nunjucks error as a problem in `path`, whose text starts after

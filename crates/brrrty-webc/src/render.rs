@@ -61,11 +61,6 @@ pub struct Webc {
 }
 
 impl Webc {
-    /// Whether any component is registered.
-    pub fn has_components(&self) -> bool {
-        !self.components.is_empty()
-    }
-
     /// `root` is the project folder: `webc:import` may not leave it.
     pub fn new(root: impl Into<PathBuf>, components: Components) -> Self {
         Webc {
