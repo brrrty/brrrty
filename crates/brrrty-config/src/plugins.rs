@@ -190,6 +190,8 @@ fn build_feed(raw: Value, call: &str, version: RssVersion) -> Result<FeedOptions
         ));
     };
     let sort = match get(&collection, "sort") {
+        // 2.0.4 never reads `collection.sort`.
+        _ if version == RssVersion::V2 => FeedSort::Auto,
         Value::String(x) if &*x == "auto" => FeedSort::Auto,
         Value::String(x) if &*x == "ascending" => FeedSort::Ascending,
         Value::String(x) if &*x == "descending" => FeedSort::Descending,

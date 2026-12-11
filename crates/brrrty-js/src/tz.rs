@@ -531,13 +531,21 @@ pub fn long_name(tz: Tz, offset_east: i64) -> String {
 /// en-US short name (`CST`, `HST`), or `GMT` for UTC and for a zone whose short name is an
 /// offset (`GMT+1`, which the plugin cuts at the `+`).
 pub fn rfc822_zone_word(tz: Tz, offset_east: i64) -> &'static str {
-    let _ = (tz, offset_east);
-    "GMT"
+    match tz {
+        Tz::Utc => "GMT",
+        Tz::Local => zone_id(tz).map_or("GMT", |id| rfc822_zone_word_of(id, offset_east)),
+    }
 }
 
+/// [`rfc822_zone_word`] for the zone id `id`. A zone or offset that is not in the table
+/// (a custom `TZ` like `CET-1CEST`) gets ICU's `GMT+1` form, which is `GMT` once cut.
 fn rfc822_zone_word_of(id: &str, offset_east: i64) -> &'static str {
-    let _ = (id, offset_east);
-    "GMT"
+    let offset_min = (offset_east / 60) as i16;
+    ABBRS
+        .binary_search_by_key(&id, |(p, _)| *p)
+        .ok()
+        .and_then(|i| ABBRS[i].1.iter().find(|(o, _)| *o == offset_min))
+        .map_or("GMT", |(_, word)| *word)
 }
 
 /// `GMT+05:30`.

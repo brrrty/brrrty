@@ -17,7 +17,6 @@
 
 pub mod base;
 pub(crate) mod feed;
-pub use feed::check_zone_is_utc;
 pub(crate) mod nunjucks;
 pub mod posthtml;
 pub mod urls;

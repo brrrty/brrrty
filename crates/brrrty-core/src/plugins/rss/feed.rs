@@ -342,12 +342,11 @@ pub(crate) fn date_to_rfc822_in(tz: Tz, ms: f64) -> Result<String, String> {
     ))
 }
 
-/// Version 2's `dateToRfc822`: `hour12: false` and `timeZoneName: 'short'`, with `UTC` turned
-/// into `GMT`, like `Tue, 02 Jan 2024 00:00:00 GMT`. Only a UTC zone is written: another
-/// zone's short name (`EST`, `GMT+1`) depends on the machine, and Brrrty refuses the build
-/// before it gets here (see `check_zone`).
+/// Version 2's `dateToRfc822`: `hour12: false` and `timeZoneName: 'short'`, like
+/// `Mon, 01 Jan 2024 18:00:00 CST`. The plugin cuts an offset name (`GMT+1`) at the `+` and
+/// turns `UTC` into `GMT`, so the zone ends in its US abbreviation or in `GMT`, on every
+/// machine.
 pub(crate) fn date_to_rfc822_v2_in(tz: Tz, ms: f64) -> Result<String, String> {
-    check_zone_is_utc(tz)?;
     let Some(f) = brrrty_js::tz::fields(tz, ms) else {
         return Err("RangeError: Invalid time value".into());
     };
@@ -357,30 +356,19 @@ pub(crate) fn date_to_rfc822_v2_in(tz: Tz, ms: f64) -> Result<String, String> {
             f.year
         ));
     }
+    let east = (-f.offset_west * 60.0).round() as i64;
     Ok(format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+        "{}, {:02} {} {} {:02}:{:02}:{:02} {}",
         DAYS[f.weekday as usize],
         f.day,
         MONTHS[f.month0 as usize],
         f.year,
         f.hour,
         f.minute,
-        f.second
+        f.second,
+        brrrty_js::tz::rfc822_zone_word(tz, east)
     ))
 }
-
-/// Version 2 writes a zone's short name, which Brrrty only knows for UTC.
-pub fn check_zone_is_utc(tz: Tz) -> Result<(), String> {
-    if tz == Tz::Utc || brrrty_js::tz::zone_id(tz) == Some("UTC") {
-        return Ok(());
-    }
-    let zone = brrrty_js::tz::local_zone_name().unwrap_or("an unknown zone");
-    Err(format!(
-        "{REFUSE_V2}the time zone is {zone}, and version 2 of @11ty/eleventy-plugin-rss writes a zone's short name in `dateToRfc822` (`EST`, `GMT+1`), which Brrrty only writes for UTC; build with TZ=UTC, or update the plugin to version 3"
-    ))
-}
-
-const REFUSE_V2: &str = brrrty_js::REFUSAL_PREFIX;
 
 /// `new Date()`, frozen by `SOURCE_DATE_EPOCH`.
 pub(crate) fn now_ms() -> f64 {

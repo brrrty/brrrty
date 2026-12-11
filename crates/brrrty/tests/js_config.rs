@@ -1956,7 +1956,8 @@ fn add_plugin_of_rss_2_writes_every_zone() {
         assert_eq!(page, want, "{zone}");
     }
     let (t, o) = build_in_zone(&files, "America/Chicago");
-    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&text(&o));
+    let s = text(&o);
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
     assert!(
         feed.contains("<pubDate>Mon, 01 Jan 2024 18:00:00 CST</pubDate>"),
         "{feed}"
