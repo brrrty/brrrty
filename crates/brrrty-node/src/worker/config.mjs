@@ -120,13 +120,48 @@ function holdsFunction(v, seen = new Set()) {
 // read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
+  const expanded = expandBraces(glob);
+  if (expanded.length > 1 || expanded[0] !== glob) {
+    const alts = expanded.map((g) => compileGlob1(glob, g));
+    return (inputPath) => alts.some((m) => m(inputPath));
+  }
+  return compileGlob1(glob, glob);
+}
+
+// `{a,b}` alternatives (not nested, no ranges, no `/` inside) as one plain glob each; mirrors
+// `expand_braces` in `brrrty-config/src/glob.rs`.
+function expandBraces(glob) {
+  const refuse = (why) => {
+    throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
+  };
+  let out = [""];
+  let rest = glob;
+  for (let open; (open = rest.indexOf("{")) >= 0; ) {
+    const before = rest.slice(0, open);
+    const after = rest.slice(open + 1);
+    const close = after.indexOf("}");
+    if (close < 0) refuse("has a `{` with no closing `}`");
+    const body = after.slice(0, close);
+    if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
+    const parts = body.split(",");
+    if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
+    if (parts.some((p) => p === "" || p.includes("/") || p.includes(".."))) refuse("has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support");
+    if (out.length * parts.length > 256) refuse("has too many brace alternatives");
+    out = out.flatMap((o) => parts.map((p) => o + before + p));
+    rest = after.slice(close + 1);
+  }
+  return out.map((o) => o + rest);
+}
+
+// One brace-free glob (`expanded`), named `glob` in messages.
+function compileGlob1(glob, expanded) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\` and literal ASCII text in globs, read from the project root. It doesn't support anything else yet`);
   };
-  if (glob === "." || glob === "..") refuse("names a folder, which matches no page");
-  if (glob.startsWith("/")) refuse("is absolute, which matches no page");
-  if (glob.startsWith("../")) refuse("starts with `../`, which matches no page");
-  const rest = glob.startsWith("./") ? glob.slice(2) : glob;
+  if (expanded === "." || expanded === "..") refuse("names a folder, which matches no page");
+  if (expanded.startsWith("/")) refuse("is absolute, which matches no page");
+  if (expanded.startsWith("../")) refuse("starts with `../`, which matches no page");
+  const rest = expanded.startsWith("./") ? expanded.slice(2) : expanded;
   if (rest === "") refuse("matches no page");
   let segments = [];
   for (const part of rest.split("/")) {
@@ -481,10 +516,22 @@ function configRecorder() {
   // 11ty's own `slugify` (`@sindresorhus/slugify` with `decamelize: false`, as `@11ty/eleventy`
   // resolves it); undefined for any other name, as 11ty returns for an unknown filter.
   let builtInSlugify;
+  // What 11ty keeps in `universal.<map>`: only the engine-less methods (`addFilter`,
+  // `addShortcode`, `addPairedShortcode` and their async forms), the last of a name winning.
+  // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
+  const universal = (kind) => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === kind && f.engine === "all") out[f.name] = f.fn;
+    return out;
+  };
+  const javascriptFunctions = () => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
+    return out;
+  };
   methods.getFilter = (name) => {
-    for (let i = functions.length - 1; i >= 0; i--) {
-      if (functions[i].kind === "filter" && functions[i].name === String(name)) return functions[i].fn;
-    }
+    const found = universal("filter")[name] || javascriptFunctions()[name];
+    if (found) return found;
     if (name !== "slugify") return;
     if (builtInSlugify === undefined) {
       let sluggish;
@@ -602,9 +649,9 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates) {
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
       const pick = (isSorted, keep, keepItem = () => true) => {
-        if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };
@@ -651,9 +698,9 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function" });
         const permalink = entry.compileOptions?.permalink;
-        for (const [key, why] of [["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
+        for (const [key, why] of [["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }
       }
@@ -773,7 +820,7 @@ function configRecorder() {
     values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {
-    (values.templateFormatsAdded ||= []).push(formats);
+    (values.templateFormatsAdded ||= []).push(...[].concat(formats));
   };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
@@ -791,6 +838,11 @@ function configRecorder() {
     for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
     return out;
   };
+  // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
+  // name of the universal ones registered so far (a later registration of a name replaces an earlier one).
+  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+    methods[method] = () => ({ ...universal(kind) });
+  }
   methods.versionCheck = () => {};
   // `on(event, handler)` and `once`: the handlers of the two events a build emits around
   // writing (Eleventy.js `executeBuild`: `beforeBuild` and `eleventy.before` before, `afterBuild`
@@ -948,6 +1000,8 @@ function configRecorder() {
       // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
       if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
+      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;

@@ -49,8 +49,10 @@ pub(crate) fn lang_of_ext(ext: &str, engines: TemplateEngines) -> Option<Lang> {
     match ext {
         "liquid" => Some(Lang::Liquid),
         "njk" => Some(Lang::Nunjucks),
-        "md" => engines.markdown,
-        "html" => engines.html,
+        // Only reads which language an include is written in, to find what it
+        // includes; a custom engine's source has none.
+        "md" => engines.markdown.lang(),
+        "html" => engines.html.lang(),
         _ => None,
     }
 }

@@ -22,6 +22,7 @@ fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
             write_to: None,
+            configured_output: None,
             run_mode: Default::default(),
             root: root.to_path_buf(),
             input: PathBuf::from("src"),
@@ -184,7 +185,7 @@ fn item_content_reads_like_11ty() {
 fn reading_the_template_object_or_item_collections_is_refused() {
     for (body, needle) in [
         (
-            "{% for p in collections.all %}{{ p.template }}{% endfor %}",
+            "{% for p in collections.all %}{{ p.template | json }}{% endfor %}",
             "`template` of a collection item",
         ),
         (
@@ -625,7 +626,10 @@ fn filters_reading_item_fields() {
         (format!("group_by_exp: \"i\", \"i.{t}\""), "2"),
         ("where: \"content\"".to_string(), "2"),
     ];
-    let refused = ["where: \"data.collections\"", "map: \"template\""];
+    let refused = [
+        "where: \"data.collections\"",
+        "map: \"template.inputContent\"",
+    ];
     for config in [false, true] {
         let with_config = |t: &tempfile::TempDir| {
             if config {

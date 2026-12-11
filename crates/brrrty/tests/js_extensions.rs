@@ -681,3 +681,30 @@ fn aliased_files_that_need_a_loader_the_config_registers_pass_the_replay_check()
         "<p>L:<p>a</p></p>"
     );
 }
+
+// brrrty#543: a template language a plugin supplies (Pug and the like) that reverses a shared
+// collection in place got the generic js-data-impure text, not the "sort a copy" one.
+#[test]
+fn an_extension_render_that_reverses_a_collection_in_place_names_the_cause() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: () => async (d) => d.collections.posts.reverse().map((p) => p.data.title).join(",") });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/posts/a.md", "---\ntags: posts\ntitle: A\n---\na"),
+        ("src/posts/b.md", "---\ntags: posts\ntitle: B\n---\nb"),
+        ("src/one.yml2", "x"),
+        ("src/two.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+    assert!(out.contains("[...list].sort()"), "{out}");
+}

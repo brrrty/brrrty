@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use brrrty_js::functions::{Caller, Settle, This};
 use brrrty_js::runtime::{
-    Begun, Decoded, Finished, JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep,
-    PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
+    Begun, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId,
+    PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
 };
 use brrrty_js::{FnHandle, Value};
 
@@ -727,6 +727,7 @@ impl JsCalls {
         data: &Value,
         traps: &[(String, String)],
         f: FnHandle,
+        hook: Option<Hook<'_>>,
         shown: &Path,
     ) -> Result<Value, Problem> {
         let (mut results, _) = self.run(Op::PageOnce {
@@ -734,6 +735,7 @@ impl JsCalls {
             traps,
             defaults: &[],
             f,
+            hook,
         });
         let r = results
             .pop()
@@ -757,6 +759,7 @@ impl JsCalls {
             traps,
             defaults: &[],
             f,
+            hook: None,
         });
         let r = results
             .pop()
@@ -895,6 +898,34 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, content, data, traps, false, shown)
+    }
+
+    /// [`Self::render_string`] for a permalink: the extension's `compileOptions.permalink`
+    /// function decides how it renders.
+    pub fn render_permalink(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, content, data, traps, true, shown)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_extension_string(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        traps: &[(String, String)],
+        permalink: bool,
+        shown: &Path,
+    ) -> Result<Value, Problem> {
         self.finish_render(
             Op::RenderString {
                 ext,
@@ -902,6 +933,7 @@ impl JsCalls {
                 content,
                 data,
                 traps,
+                permalink,
             },
             shown,
         )
@@ -991,6 +1023,24 @@ impl JsCalls {
         }
     }
 
+    /// Run a component's `webc:setup` script for page `id` (see [`JsCalls::open_page`]); what
+    /// it declares is read by that component's expressions (`setup` of
+    /// [`JsCalls::eval_expression`]). `Err` is why it can't.
+    pub fn eval_setup(&self, id: u64, key: &str, file: &str, code: &str) -> Result<(), String> {
+        match self.with(|rt| rt.eval_setup(id, key, file, code)) {
+            JsResult::Ok(d) => match returned_problem(&d) {
+                Some(why) => Err(why),
+                None => Ok(()),
+            },
+            JsResult::Thrown(e) => Err(format!("it threw: {}", e.message)),
+            JsResult::Refused(r) => {
+                self.note_refusal(&r);
+                Err(r.why)
+            }
+            JsResult::Failed(f) => Err(worker_failed_with(&f).message),
+        }
+    }
+
     /// Evaluate the JavaScript expression `code` for page `id` (see
     /// [`JsCalls::open_page`]) with `local`'s keys as its variables, over the
     /// page's data (a WebC component's `@text`, `:attr`, `webc:if`...). `Err`
@@ -1002,8 +1052,10 @@ impl JsCalls {
         page_data: bool,
         code: &str,
         local: &Value,
+        under: &Value,
+        setup: Option<&str>,
     ) -> Result<Value, String> {
-        match self.with(|rt| rt.eval_expression(id, page_data, code, local)) {
+        match self.with(|rt| rt.eval_expression(id, page_data, code, local, under, setup)) {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
                 None => Ok(d.value),
@@ -1145,7 +1197,16 @@ pub(crate) struct JsPage<'a> {
 impl JsPage<'_> {
     /// Call `f` with the page's data, storing the result at `set`.
     pub fn call(&mut self, f: FnHandle, set: Option<&str>) -> Result<Value, Problem> {
-        self.run(&[(f, set)])
+        self.run_steps(&[PageStep::Call(f, set)])
+            .map_err(|(_, problem)| problem)?
+            .pop()
+            .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
+    }
+
+    /// Call the permalink function `f` with the page's data, as 11ty's `renderPermalink` does:
+    /// the extension's `compileOptions.permalink` gets the function first.
+    pub fn call_permalink(&mut self, f: FnHandle, hook: Hook<'_>) -> Result<Value, Problem> {
+        self.run_steps(&[PageStep::Permalink(f, hook)])
             .map_err(|(_, problem)| problem)?
             .pop()
             .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
@@ -1160,13 +1221,24 @@ impl JsPage<'_> {
         &mut self,
         calls: &[(FnHandle, Option<&str>)],
     ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
+        let steps: Vec<PageStep<'_>> = calls
+            .iter()
+            .map(|(f, set)| PageStep::Call(*f, *set))
+            .collect();
+        self.run_steps(&steps)
+    }
+
+    fn run_steps(
+        &mut self,
+        calls: &[PageStep<'_>],
+    ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
         let id = self.id;
         let pending = std::mem::take(&mut self.pending);
         let mut steps: Vec<PageStep<'_>> = pending
             .iter()
             .map(|(key, value)| PageStep::Set(key, value))
             .collect();
-        steps.extend(calls.iter().map(|(f, set)| PageStep::Call(*f, *set)));
+        steps.extend(calls.iter().copied());
         if steps.is_empty() {
             return Ok(Vec::new());
         }

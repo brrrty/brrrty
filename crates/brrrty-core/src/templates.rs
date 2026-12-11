@@ -56,8 +56,19 @@ struct CallsSession<'a> {
 }
 
 impl brrrty_webc::Session for CallsSession<'_> {
-    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
-        self.calls.eval_expression(self.id, page_data, code, local)
+    fn eval(&self, code: &str, scope: &brrrty_webc::ExprScope<'_>) -> Result<Value, String> {
+        self.calls.eval_expression(
+            self.id,
+            scope.page_data,
+            code,
+            scope.local,
+            scope.under,
+            scope.setup,
+        )
+    }
+
+    fn setup(&self, key: &str, file: &str, code: &str) -> Result<(), String> {
+        self.calls.eval_setup(self.id, key, file, code)
     }
 }
 

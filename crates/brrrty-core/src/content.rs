@@ -180,7 +180,11 @@ impl Run<'_, '_> {
         let mut drawn = draws.finish();
         // A feed reads the collections; so may a JavaScript template, in Node.
         let job = &self.pages[i].job;
-        drawn.touched |= job.feed.is_some() || matches!(job.engines, Engines::Js(_));
+        drawn.touched |= job.feed.is_some()
+            || matches!(
+                job.engines,
+                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+            );
         drop(unit);
 
         let mut ready = Vec::new();
@@ -389,9 +393,14 @@ impl Contents {
             {
                 let p = Problem::error(
                     codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-                    format!(
-                        "the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
-                    ),
+                    match language {
+                        Some(language) => format!(
+                            "the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
+                        ),
+                        None => format!(
+                            "this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
+                        ),
+                    },
                 )
                 .with_help(HIGHLIGHT_HELP);
                 let p = match at {

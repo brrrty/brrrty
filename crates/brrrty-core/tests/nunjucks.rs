@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 fn opts(root: &Path, config: ConfigOptions) -> BuildOptions {
     BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("src"),
@@ -43,8 +44,8 @@ fn run(root: &Path) -> BuildReport {
 fn run_njk(root: &Path) -> BuildReport {
     let config = ConfigOptions {
         template_engines: TemplateEngines {
-            markdown: Some(TemplateLanguage::Nunjucks),
-            html: Some(TemplateLanguage::Nunjucks),
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Nunjucks),
+            html: brrrty_core::FormatEngine::Lang(TemplateLanguage::Nunjucks),
         },
         ..Default::default()
     };

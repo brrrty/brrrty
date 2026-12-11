@@ -42,18 +42,27 @@ use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_
 use crate::find::NodeInfo;
 use crate::wire::DynamicDef;
 
-/// How the first run loaded the data.
-pub(crate) struct Loads {
+/// What a replay's worker needs to start Node, known before the first run
+/// has loaded anything: its Node starts then, while the first run loads.
+pub(crate) struct Boot {
     pub node: NodeInfo,
     pub root: PathBuf,
     pub run_mode: RunMode,
+    /// Why the build's own worker walks, when Brrrty asked it to: the
+    /// replays' workers do the same.
+    pub walk: Option<String>,
+    /// When the build's own worker started, in milliseconds since the Unix epoch: a file
+    /// under the project newer than this was written by the build, so a replay can't see it.
+    pub began_ms: u128,
+}
+
+/// How the first run loaded the data.
+pub(crate) struct Loads {
+    pub root: PathBuf,
     pub loads: Vec<LoadRecord>,
     /// How many of `loads` loaded global data.
     pub global_end: usize,
     pub load_handles: u64,
-    /// Why the build's own worker walks, when Brrrty asked it to: the
-    /// replays' workers do the same.
-    pub walk: Option<String>,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
 }
@@ -92,6 +101,8 @@ fn heard(frame: Frame) -> Result<Frame, Failure> {
 }
 
 enum Msg {
+    /// How the first run loaded the data: always the first message.
+    Loads(Arc<Loads>),
     /// A value the first run defined.
     Line(Arc<str>),
     /// The first run is over: replay its calls.
@@ -122,7 +133,7 @@ impl Handle {
     /// Start a worker that loads the data again with the template and
     /// directory data modules in the reverse of the build's order
     /// (`reverse`) or rotated by one, then waits for the calls.
-    pub fn start(loads: Arc<Loads>, reverse: bool) -> Handle {
+    pub fn start(boot: Boot, reverse: bool) -> Handle {
         let (tx, rx) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
@@ -136,7 +147,7 @@ impl Handle {
                 let done = done.clone();
                 let (live, cancelled) = (live.clone(), cancelled.clone());
                 move || {
-                    let _ = done.send(work(&loads, reverse, rx, &live, &cancelled));
+                    let _ = done.send(work(&boot, reverse, rx, &live, &cancelled));
                 }
             });
         if let Err(e) = spawned {
@@ -150,6 +161,10 @@ impl Handle {
             live,
             cancelled,
         }
+    }
+
+    pub fn loads(&self, loads: Arc<Loads>) {
+        let _ = self.tx.send(Msg::Loads(loads));
     }
 
     pub fn line(&self, line: Arc<str>) {
@@ -223,7 +238,7 @@ fn floor() -> Duration {
 }
 
 fn work(
-    loads: &Loads,
+    boot: &Boot,
     reverse: bool,
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
@@ -232,10 +247,15 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let mut w = Worker::start_as(&loads.node, &loads.root, loads.run_mode, Some(loads))
+    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
-    let out = work_with(&mut w, loads, reverse, rx, cancelled);
+    // Node is starting; the first run's loads arrive when it has made them.
+    let out = match rx.recv() {
+        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
+        // The build ended without the check.
+        _ => Ok(()),
+    };
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Nothing of it is needed any more: no waiting for Node to wind down.
@@ -282,6 +302,7 @@ fn work_with(
                     early = Err(Failure::Runtime(f));
                 }
             }
+            Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
                 early?;
                 return replay(w, &calls, reverse);
@@ -865,7 +886,9 @@ fn same_body(a: &str, b: &str) -> bool {
     };
     match (key(&x), key(&y)) {
         (Some(p), Some(q)) => p == q,
-        _ => false,
+        // A refusal is not order-dependent state: both runs refused, and the text names the
+        // function by the file each worker loaded it from, which differs per worker.
+        _ => x.get("refused").is_some() && y.get("refused").is_some(),
     }
 }
 

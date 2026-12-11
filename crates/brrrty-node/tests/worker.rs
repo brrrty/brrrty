@@ -803,3 +803,50 @@ fn eleventy_version_env_is_the_raw_installed_version() {
     let e = ok(w.load(&t.path().join("e.js"), true));
     assert_eq!(get(&e.value, "v"), &Value::String("3.0.0-alpha.6".into()));
 }
+
+/// The replay check's two Node processes start with the worker's, not after
+/// it has loaded the data: the check then doesn't add their startup to the
+/// build (about a fifth of a second for a small site).
+#[cfg(target_os = "linux")]
+#[test]
+fn replay_nodes_start_with_the_worker() {
+    let Some(node) = node() else { return };
+    let t = site(&[("a.txt", "x")]);
+    let root = fs::canonicalize(t.path()).unwrap();
+    let _worker = Worker::start(&node, &root, RunMode::Build).unwrap();
+    let in_root = || {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| fs::read_link(e.path().join("cwd")).is_ok_and(|c| c == root))
+            .count()
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while in_root() < 3 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(in_root(), 3, "the worker's Node and the two replay Nodes");
+}
+
+#[cfg(unix)]
+#[test]
+fn node_is_asked_what_it_is_once_per_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let fake = t.path().join("node");
+    let count = t.path().join("count");
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho x >> '{}'\nprintf '[\"v22.20.0\",\"2025b\",\"77.1\",\"function\",\"node\"]'\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let a = find_node(Some(fake.as_os_str())).expect("first");
+    let b = find_node(Some(fake.as_os_str())).expect("second");
+    assert_eq!(a, b);
+    let asked = fs::read_to_string(&count).unwrap().lines().count();
+    assert_eq!(asked, 1, "the probe ran {asked} times");
+}

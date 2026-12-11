@@ -1,5 +1,101 @@
 # Changelog
 
+## 0.2.75 - 2026-12-11
+
+- A page that reads `@11ty/eleventy-img` stats with a `transform` (from `eleventyComputed`, for example) now gets the transformed image size, as on 11ty's first build into an empty output folder. Before, the replay check's extra runs found the image files the build had just written, and eleventy-img answered from those files with the untransformed size. That either refused the page with `js-data-impure` or wrote the wrong size with no warning. A replay now can't see files under the project that the build wrote. `brrrty doctor` also cleans up after itself: it removes folders that weren't there before it ran and new files directly in `.cache` and the site's output folder, and never touches a file in a folder that already existed. Plugins still see doctor's scratch folder as the output folder (#511, #512).
+
+## 0.2.74 - 2026-12-11
+
+- A WebC component's `<script webc:setup>` now runs. Before, Brrrty refused it. As in @11ty/webc, the names the script declares are the component's data: under its props, and over a `webc:for` item and the page's data. The script runs once per component per build. If it reads the page's data and a second page uses the component, Brrrty refuses that page, because 11ty would give it the first page's values. A script that throws is refused, naming the script and the component (#311, #499).
+
+## 0.2.73 - 2026-12-11
+
+- An `addExtension` engine whose `compileOptions.permalink` is a function (such as eleventy-plugin-vento's) now builds. Before, Brrrty refused the config. As in 11ty, every permalink on that engine's pages goes through the function: a front-matter string, each value of a `permalink` object, and a `permalink` function from JavaScript data. The function gets the permalink and the page's `./`-relative `inputPath`, with `this` set to the config's JavaScript functions. If it returns a function, that is called with the page's data. A string goes through the engine's `compile`. Any other result is an error, where it used to become the text `false` or `undefined` (#594, #595).
+
+## 0.2.72 - 2026-12-11
+
+- `htmlTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each `.html` page's source runs through that engine's `compile` with the page's data, and the result is the page's content. Before, Brrrty refused the config. Under such an engine, an HTML layout and a `.html` page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#590, #592).
+
+## 0.2.71 - 2026-12-11
+
+- `markdownTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each Markdown page's source runs through that engine's `compile` with the page's data, and the result then goes to Markdown. Before, Brrrty refused the config. Under such an engine, a Markdown layout and a Markdown page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#587, #589).
+
+## 0.2.70 - 2026-12-11
+
+- The JS config now has `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`. As in 11ty, they return objects keyed by name that hold what `addFilter`, `addShortcode` and `addPairedShortcode` (and their async forms) registered. Engine-specific registrations are left out. Plugins that read them back, like eleventy-plugin-vento, used to stop the config with `Cannot convert undefined or null to object`, and now load. `getFilter(name)` now follows 11ty too: the universal filter first, then a JavaScript function. It no longer returns a Nunjucks- or Liquid-only filter (#585, #586).
+
+## 0.2.69 - 2026-12-10
+
+- A YAML (or other data) `eleventyComputed` template string that reads `collections`, or reads another computed value that does, now renders after the collections are built, in dependency order, as 11ty does. Before, Brrrty refused it. Computed values that place the page or pick its collections (`permalink`, `layout`, `tags`, `date`, `eleventyExcludeFromCollections`) are still refused. A late render gets the same refusals as any other: reading a collection item's `templateContent`, or a collection Brrrty couldn't build, stops that page instead of writing empty output (#582, #583).
+
+## 0.2.68 - 2026-12-10
+
+- With 11ty 2.x installed, templates that paginate `collections` or `collections.all` now run after every other template, as 11ty 2's `TemplateMap` does: the `collections` paginators first, then the `collections.all` ones, with `collections.all` set again after each group. Their `tags` are ignored. Before, a `collections.all` paginator whose tags fed back into `collections.all` could stop the build with `pagination data collections.all was not found`. 11ty 3.x ordering is unchanged (#575, #577).
+
+## 0.2.67 - 2026-12-10
+
+- With a JS config loaded, `addCollection("all", fn)` (and Rhai `add_collection("all", ...)`) now replaces `collections.all`, as 11ty does. Pages that read `collections.all`, paginate it, or paginate `collections` get the config's value. Before, Brrrty refused the name. An empty or bracketed name is still refused (#572, #574).
+
+## 0.2.66 - 2026-12-10
+
+- Front matter with a block sequence indented by a tab under a key (`tags:` then a tab-indented `- item`) now builds, reading the entries as an unindented list. 11ty 2 (js-yaml 3) builds this for a single entry. 11ty 3 (js-yaml 4) refuses any tab in indentation. Before, Brrrty refused it with `tabs disallowed within this context`. A tab before a nested mapping key is still refused (#568, #569).
+
+## 0.2.65 - 2026-12-10
+
+- `brrrty init` no longer writes a `TODO(brrrty)` for a CI workflow step that runs an inline heredoc script (`node <<'X' ... X`) which only mentions `@11ty/eleventy`. The heredoc body is data for its command, not shell steps; a shell's own heredoc (`sh`, `bash`, `eval`) is still read (#563, #566).
+
+## 0.2.64 - 2026-12-10
+
+- With a JS config loaded, `getFilteredByGlob` (and Rhai collection globs) now accept `{a,b}` alternatives, such as `content/{blog,docs}/*.md`, and match each alternative as picomatch does. Before, Brrrty refused any glob with `{`. Nested braces, ranges (`{1..3}`), single names (`{a}`) and alternatives that are empty or contain `/` are still refused (#562).
+
+## 0.2.63 - 2026-12-10
+
+- A collection item's `template.parsed` (Node's `path.parse` of its `inputPath`) now reads the same everywhere 11ty gives it: Nunjucks and Liquid member access (`{{ p.template.parsed.name }}`), Liquid `sort`/`where`/`find`/`group_by`/`reject` paths, and Nunjucks attribute paths. Before, only Nunjucks `sort`/`groupby` paths built; the rest were refused. Other members of `template`, and listing or dumping it, are still refused, and the help now says only `template.parsed` is supported (#556).
+
+## 0.2.62 - 2026-12-10
+
+- Fenced code and highlight tags in `java` and `properties` now highlight as 11ty's syntax highlight plugin does (Prism 1.30.0). Before, Brrrty refused pages with them (#554).
+
+## 0.2.61 - 2026-12-10
+
+- A Nunjucks `sort` or `groupby` attribute path through a collection item's `template.parsed` (for example `sort(false, true, "template.parsed.name")`) now builds, giving Node's `path.parse` of the item's `inputPath` (`root`, `dir`, `base`, `ext`, `name`) as 11ty does. Before, Brrrty refused any read of an item's `template`. Other `template` members are still refused (#553).
+
+## 0.2.60 - 2026-12-10
+
+- After `pagination.items.reverse()`, a page, include or layout can now read `pagination.pageNumber`, `pagination.pages.length`, `pagination.href`, `pagination.hrefs` and the page-link keys, since none of them can see the reversed items. Before, any later read of `pagination` made Brrrty refuse the page. Reads that could see the reversed items (`pagination.items`, `pagination.pages[n]`, looping over `pagination.pages`, the alias) are still refused (#550).
+
+## 0.2.59 - 2026-12-10
+
+- With a JS config loaded, a collection callback that calls `getAll()` now builds when 11ty's add order is unknown (two JavaScript data files that cover different templates), provided the callback's result is the same in any order, for example `getAll().filter(...).sort(by date)` with no tied dates among the pages it keeps. Before, Brrrty refused `getAll()` outright on such sites. A result that does depend on the order, like a tie in the callback's own sort or an unsorted list, is still refused (#545).
+- When a Pug template changes shared data, the refusal now names that data instead of giving the generic `js-data-impure` message (#544).
+- Builds with JavaScript data start the replay check's Node processes alongside the worker's and ask Node for its version once per process, which makes them faster (#538, #539, #541).
+
+## 0.2.58 - 2026-12-09
+
+- A `{% highlight markdown %}` tag or ```` ```markdown ```` fence whose code starts with front matter now builds when the same page loaded YAML earlier in 11ty's render order (a `{% highlight yaml %}` tag before it, or any `{% highlight yaml %}` tag before a fence, since Liquid renders before Markdown), and highlights the front matter as YAML, as 11ty does. Before, Brrrty refused it unless an earlier page loaded YAML. A Markdown block before the page's own YAML block on a page with no earlier YAML is still refused (#532).
+- When a highlight tag's language comes from an include named by a variable that a pagination `alias`, a macro parameter, a `tablerow` loop or an `import` sets, the refusal again names the file the language comes from, instead of a vaguer message (#529).
+
+## 0.2.57 - 2026-12-09
+
+- A `{% highlight markdown %}` (or `md`) tag whose code starts with front matter now builds when a page 11ty renders earlier loaded YAML, and highlights the front matter as YAML, just as a ```` ```markdown ```` fence with the same code does. Before, Brrrty refused the tag even then. When no earlier page loads YAML, the tag is still refused, and the message now names the tag (#528).
+
+## 0.2.56 - 2026-12-09
+
+- A plain `{% highlight yaml %}` (or any other plain language) is no longer refused as "a variable that could name any language" in two cases. The first is a layout or include that names its file with a variable, `{% include cardname %}`, when the project's front matter and JSON give that name only plain strings. The second is an `{% include %}` tag inside a `{% highlight %}` body that only Liquid reads, where it is text. Before, either one made Brrrty treat every file as possibly read by Nunjucks, and refuse every page with a highlight tag (#522).
+
+## 0.2.55 - 2026-12-09
+
+- With a JS config loaded (`set_js_config("node")`), a page that paginates `collections.<name>`, where no page has that tag and the config adds no such collection, now paginates an empty collection, as 11ty does: it writes no pages, or one page with `generatePageOnEmptyData`. Pages that read `collections` build too. Before, Brrrty refused that page and every page that read `collections`, saying the config may add the collection (#521).
+
+## 0.2.54 - 2026-12-09
+
+- A list, Map or frozen object that JavaScript data reaches by two paths is now one value in templates, where 11ty passes it as it is: Liquid `==`, Nunjucks `===` and `uniq` see it as the same object. A plain object that 11ty copies at a path is still a separate copy there, as in 11ty. Before, Brrrty decoded each path as its own copy, so these pages could differ from 11ty with no error (#516).
+
+## 0.2.53 - 2026-12-09
+
+- `renderData` front matter is now rendered as 11ty before 1.0 renders it, when the project's installed `@11ty/eleventy` is 0.x. 0.5 to 0.10 render it only on pagination pages, and 0.11 and 0.12 on every page. Each string under it, in arrays and nested objects too, is rendered with the page's engine, skipping the Markdown pass. 1.0 and later still treat it as plain data. Before, Brrrty always wrote the raw strings, so pages differed from 11ty 0.x with no error (#515).
+- When `brrrty doctor` compares its output with 11ty's, it now shows a text diff for differing `.atom`, `.rss`, `.xsl`, `.ics`, `.vtt`, `.csv`, `.tsv` and YAML files, instead of "binary files differ" (#506).
+
 ## 0.2.52 - 2026-12-08
 
 - Front matter dates with hour 24 now work, as luxon's `fromISO` reads them in 11ty: `1978-11-20T24`, `T24:00` and `T24:00:00` (with or without a zone) are midnight at the start of the next day. As in luxon, every smaller unit must be zero after the fraction is cut to whole milliseconds, so `T24:00:00.0001` also works and `T24:01` or `T24:00:00.001` are still refused. Before, Brrrty refused the page with `date-invalid` (#503).

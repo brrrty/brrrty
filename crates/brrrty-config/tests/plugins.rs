@@ -1037,3 +1037,254 @@ fn render_options_brrrty_does_not_have_are_refused() {
     assert!(p.message.contains("render"), "{}", p.message);
     assert!(p.message.contains("tagName"), "{}", p.message);
 }
+
+/// A plain `{% highlight yaml %}` in a page that a data file could give
+/// another template language is refused (Nunjucks would read `yaml` as a
+/// variable), but the message says so instead of calling `{{ yaml }}` the
+/// language the page names.
+#[test]
+fn a_plain_highlight_tag_refused_as_a_variable_says_why() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "articles/a.md",
+                "x\n{% highlight yaml %}\na: 1\n{% endhighlight %}\n",
+            ),
+            ("articles/articles.11tydata.js", "module.exports = {};"),
+            ("b.md", "```css\na{}\n```\n"),
+        ],
+    );
+    assert!(out(&t, "b/index.html").is_none());
+    let errs = errors(&r);
+    let msg = &errs[0].message;
+    assert!(
+        msg.contains("src/articles/a.md:2 has `{% highlight yaml %}`")
+            && msg.contains("Nunjucks reads `yaml` as a variable")
+            && !msg.contains("names the language `{{ yaml }}`"),
+        "{msg}"
+    );
+}
+
+/// A layout's `{% include name %}`, where every page that sets `name`
+/// gives a literal file, can include only those files: it must not make
+/// every page possibly Nunjucks, which turns a plain `{% highlight yaml %}`
+/// into a variable language (brrrty#522).
+#[test]
+fn a_variable_include_naming_literal_files_does_not_refuse_plain_highlight_tags() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "_includes/category.njk",
+                "{% include cardname %}{{ content | safe }}",
+            ),
+            ("_includes/card.njk", "<p>card</p>"),
+            (
+                "a.md",
+                "---\nlayout: category.njk\ncardname: card.njk\n---\nhi\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", errors(&r));
+    assert!(out(&t, "b/index.html").is_some());
+}
+
+/// A variable include whose name the scan can't resolve to literal files
+/// still counts every file as read by either language.
+#[test]
+fn a_variable_include_with_an_unresolvable_name_still_refuses() {
+    for (layout, a) in [
+        // No page sets it.
+        ("{% include cardname %}", "---\nlayout: category.njk\n---\n"),
+        // A page sets it with a template.
+        (
+            "{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: \"{{ x }}.njk\"\n---\n",
+        ),
+        // The layout computes it.
+        (
+            "{% set cardname = x %}{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: card.njk\n---\n",
+        ),
+        // A dotted name.
+        (
+            "{% include page.card %}",
+            "---\nlayout: category.njk\ncard: card.njk\n---\n",
+        ),
+        // A non-string value.
+        (
+            "{% include cardname %}",
+            "---\nlayout: category.njk\ncardname: [card.njk]\n---\n",
+        ),
+    ] {
+        let (t, r) = site(
+            MARKER,
+            &[
+                ("_includes/category.njk", layout),
+                ("_includes/card.njk", "<p>card</p>"),
+                ("a.md", a),
+                ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+            ],
+        );
+        assert!(
+            out(&t, "b/index.html").is_none() && !errors(&r).is_empty(),
+            "{layout:?} {a:?}"
+        );
+    }
+}
+
+/// Liquid reads a `{% highlight %}` body as text, so an include tag inside
+/// one (a page about Jekyll) names no file and must not make every page
+/// possibly Nunjucks (brrrty#522).
+#[test]
+fn an_include_tag_inside_a_liquid_highlight_body_is_not_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.md",
+                "{% highlight html %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", errors(&r));
+    assert!(out(&t, "b/index.html").is_some());
+}
+
+/// Nunjucks parses the body of a `{% highlight %}` as a template, so an
+/// include tag inside one still counts.
+#[test]
+fn an_include_tag_inside_a_nunjucks_highlight_body_is_still_an_include() {
+    let (t, r) = site(
+        MARKER,
+        &[
+            (
+                "a.njk",
+                "{% highlight \"html\" %}\n<style>{% include filename.css %}</style>\n{% endhighlight %}\n",
+            ),
+            ("b.md", "{% highlight yaml %}\na: 1\n{% endhighlight %}\n"),
+        ],
+    );
+    assert!(out(&t, "b/index.html").is_none(), "{:#?}", errors(&r));
+}
+
+/// Markdown's front matter is highlighted as YAML only once a page 11ty
+/// rendered earlier loaded YAML; a `{% highlight %}` tag settles that the
+/// same way a fence does.
+#[test]
+fn a_highlight_tag_with_front_matter_follows_render_order() {
+    let tag = "---\ntitle: a\n---\n{% highlight markdown %}\n---\ntitle: x\n---\n# hi\n{% endhighlight %}\n";
+    let fence = "---\ntitle: a\n---\n```markdown\n---\ntitle: x\n---\n# hi\n```\n";
+    let yaml = "{% highlight yaml %}\na: 1\n{% endhighlight %}\n";
+    // An earlier page loaded YAML: both build, and alike.
+    let (t, r) = site(MARKER, &[("0.md", yaml), ("a.md", tag)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let tagged = out(&t, "a/index.html").unwrap();
+    let (t, r) = site(MARKER, &[("0.md", yaml), ("a.md", fence)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(tagged, out(&t, "a/index.html").unwrap());
+    // No page loads YAML first: still refused.
+    let (t, r) = site(MARKER, &[("a.md", tag)]);
+    let errs = errors(&r);
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert_eq!(errs[0].code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
+    assert!(
+        errs[0].message.contains("`{% highlight %}`"),
+        "{:?}",
+        errs[0]
+    );
+    assert!(errs[0].message.contains("loaded YAML"), "{:?}", errs[0]);
+    assert_eq!(out(&t, "a/index.html"), None);
+}
+
+/// A page that loads YAML itself, earlier in 11ty's order (Liquid tags in
+/// order, then Markdown fences), highlights its own Markdown front matter as
+/// YAML (brrrty#532).
+#[test]
+fn markdown_front_matter_after_yaml_on_the_same_page_builds() {
+    let yaml = "{% highlight yaml %}\na: 1\n{% endhighlight %}\n\n";
+    let md = "---\ntitle: x\n---\n# hi\n";
+    let head = "---\ntitle: a\n---\n";
+    let tag = format!("{head}{yaml}{{% highlight markdown %}}\n{md}{{% endhighlight %}}\n");
+    let fence = format!("{head}{yaml}```markdown\n{md}```\n");
+    // A fence precedes the YAML tag in the file, but Liquid renders first.
+    let fence_first = format!("{head}```markdown\n{md}```\n\n{yaml}");
+    for (name, page) in [
+        ("tag", &tag),
+        ("fence", &fence),
+        ("fence first", &fence_first),
+    ] {
+        let (t, r) = site(MARKER, &[("a.md", page)]);
+        assert!(errors(&r).is_empty(), "{name}: {:#?}", r.problems);
+        let html = out(&t, "a/index.html").unwrap();
+        assert!(
+            html.contains("token front-matter yaml language-yaml"),
+            "{name}: {html}"
+        );
+    }
+    // The Markdown tag before the YAML tag: still refused.
+    let rev = format!("{head}{{% highlight markdown %}}\n{md}{{% endhighlight %}}\n\n{yaml}");
+    let (t, r) = site(MARKER, &[("a.md", &rev)]);
+    assert_eq!(errors(&r).len(), 1, "{:#?}", r.problems);
+    assert_eq!(out(&t, "a/index.html"), None);
+}
+
+/// Ways a template or page can set an include's variable that the scan must
+/// treat as unresolved, so the refusal still names the file the language
+/// comes from (brrrty#529).
+#[test]
+fn a_variable_include_set_by_an_alias_or_macro_parameter_is_unresolved() {
+    let layout = "{% include cardname %}{{ content }}";
+    let snippet = "{% highlight regex %}\na+\n{% endhighlight %}\n";
+    let z = "{% highlight js %}\nlet a = /x/;\n{% endhighlight %}\n";
+    for (name, setter) in [
+        (
+            "alias",
+            (
+                "p.md",
+                "---\nlayout: category.liquid\ncards: [snippet.txt]\npagination: {data: cards, size: 1, alias: cardname}\npermalink: \"p{{ pagination.pageNumber }}/\"\n---\n",
+            ),
+        ),
+        (
+            "macro",
+            (
+                "_includes/m.njk",
+                "{% macro card(cardname) %}x{% endmacro %}",
+            ),
+        ),
+        (
+            "tablerow",
+            (
+                "_includes/m.liquid",
+                "{% tablerow cardname in rows %}x{% endtablerow %}",
+            ),
+        ),
+        (
+            "import",
+            ("_includes/m.njk", "{% from \"x.njk\" import cardname %}"),
+        ),
+    ] {
+        let (_t, r) = site(
+            MARKER,
+            &[
+                ("_includes/category.liquid", layout),
+                ("_includes/card.liquid", "<p>card</p>"),
+                ("snippet.txt", snippet),
+                ("z.md", z),
+                (
+                    "a.md",
+                    "---\nlayout: category.liquid\ncardname: card.liquid\n---\n",
+                ),
+                setter,
+            ],
+        );
+        let msgs: Vec<&str> = errors(&r).iter().map(|e| e.message.as_str()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("src/snippet.txt:1")),
+            "{name}: {msgs:#?}"
+        );
+    }
+}

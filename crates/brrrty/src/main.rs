@@ -194,6 +194,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
         order_check: args.no_order_check.then_some(false),
         serve: false,
     };
+    brrrty_core::trace::phase("start");
     let opts = match build_options(&root, &flags) {
         Ok(opts) => opts,
         Err(problems) => {
@@ -201,6 +202,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    brrrty_core::trace::phase("config loaded");
     let report = build(&opts, &MarkdownIt::new());
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     report::print_build(&report, &root, args.quiet, color);
@@ -418,15 +420,26 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             }
         }
     }
-    // A plugin that caches under `.cache` (eleventy-fetch does, in the folder Node runs in)
-    // leaves nothing there either.
-    let _cache = brrrty::cleanup::NewFilesGuard::new(root.join(".cache"));
+    // Doctor removes what a plugin wrote that can only be doctor's: a whole new folder anywhere
+    // (`outputDir: "public/img"`), and new files directly in `.cache` or the output folder. It
+    // never removes a file in a folder that already existed (a person may have saved it), nor
+    // anything in a folder it could not list. The build that follows must not find eleventy-img's
+    // files. Only a folder the caller named with `--output` is kept.
+    let keep = args
+        .output
+        .as_ref()
+        .map(|o| std::path::absolute(o).unwrap_or_else(|_| o.clone()));
+    let mut project =
+        brrrty::cleanup::NewFilesGuard::new(root.clone(), keep, vec![root.join(".cache")]);
     let flags = Flags {
         input: args.input,
+        // The config and its plugins see doctor's scratch folder as the output folder, so
+        // nothing they write under it reaches the site. The folder the cleanup sweeps is the
+        // site's own, kept apart below (`configured_output`).
         output: match (&temp, &scratch) {
             (Some(t), _) => Some(t.path().join("brrrty")),
             (None, Some(s)) => Some(s.path().join("out")),
-            (None, None) => args.output,
+            (None, None) => args.output.clone(),
         },
         passthrough: args.passthrough,
         strict: false,
@@ -455,6 +468,13 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         }
     };
     stop_point!();
+    // The site's output folder: `--output`, else the config's `dir.output`, else `_site`.
+    let site_output = args
+        .output
+        .clone()
+        .or_else(|| opts.configured_output.clone())
+        .unwrap_or_else(|| std::path::PathBuf::from("_site"));
+    project.also_files_in(root.join(site_output));
     // Doctor runs the site's JavaScript data when it is on: say so first.
     if opts.js.mode == brrrty_core::JsData::Node
         && let Some(Ok(n)) = &opts.js.node

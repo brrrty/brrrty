@@ -648,6 +648,23 @@ mod tests {
         assert_eq!(body, "plain");
     }
 
+    /// js-yaml skips a tab after the indentation spaces, so a tab-indented block
+    /// sequence under a key is the same list as an unindented one.
+    #[test]
+    fn tab_indented_block_sequence_under_a_key() {
+        let (m, body) =
+            split_front_matter("---\ntitle: \"x\"\ntags: \n\t- website\n\t- two\n---\nhello")
+                .unwrap();
+        assert_eq!(m["title"], s("x"));
+        assert_eq!(
+            m["tags"],
+            Value::Array(Arc::new(vec![s("website"), s("two")]))
+        );
+        assert_eq!(body, "hello");
+        // Still refused where js-yaml refuses: a tab can't start a nested mapping key.
+        assert!(split_front_matter("---\na:\n\tb: 1\n---\n").is_err());
+    }
+
     #[test]
     fn closing_delimiter_without_body_newline() {
         let (m, body) = split_front_matter("---\na: 1\n---").unwrap();
