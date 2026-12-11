@@ -466,6 +466,16 @@ pub fn apply(
                 Value::Bool(false) => None,
                 Value::String(n) => match brrrty_core::TemplateLanguage::from_name(n) {
                     Some(l) => Some(l),
+                    // An engine the config added with `addExtension` runs Markdown's source.
+                    None if slot == 0
+                        && config
+                            .custom_extensions
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(n)) =>
+                    {
+                        config.markdown_extension = Some(n.to_lowercase());
+                        None
+                    }
                     None => {
                         return Err(vec![problem(
                             format!(

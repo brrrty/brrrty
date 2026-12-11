@@ -274,6 +274,7 @@ impl SiteConfig {
             template_engines: self.template_engines,
             template_formats: self.template_formats.clone(),
             custom_extensions: Vec::new(),
+            markdown_extension: None,
             data_extensions: Vec::new(),
             front_matter_yaml_js: false,
             nunjucks_lex: Default::default(),

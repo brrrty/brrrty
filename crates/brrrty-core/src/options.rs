@@ -219,6 +219,9 @@ pub struct ConfigOptions {
     pub template_formats: Option<Vec<String>>,
     /// Template formats the JS config added with `addExtension`.
     pub custom_extensions: Vec<CustomExtension>,
+    /// `markdownTemplateEngine` names one of `custom_extensions`: its `compile` runs on each
+    /// Markdown page's source before Markdown does (`template_engines.markdown` is then `None`).
+    pub markdown_extension: Option<String>,
     /// Data file extensions the JS config added with `addDataExtension` (no dot, case kept):
     /// the config's parser reads a global data file with one, in Node.
     pub data_extensions: Vec<String>,

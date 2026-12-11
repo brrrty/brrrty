@@ -114,7 +114,9 @@ impl Nested<'_> {
             Engines::Template(lang) => template(lang, source),
             Engines::Markdown { pre: Some(lang) } => markdown(&template(lang, source)?),
             Engines::Markdown { pre: None } => markdown(source),
-            Engines::Js(_) => Err("11ty.js is not supported here".to_string()),
+            Engines::Js(_) | Engines::MarkdownJs(_) => {
+                Err("a JavaScript template engine is not supported here".to_string())
+            }
         }
     }
 }

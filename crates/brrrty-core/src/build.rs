@@ -348,6 +348,9 @@ type JsTemplates = HashMap<PathBuf, Result<JsTemplate, Problem>>;
 struct JsTemplate {
     id: brrrty_js::runtime::TemplateId,
     data: Data,
+    /// A Markdown page loaded under the `markdownTemplateEngine` extension, not a template of
+    /// its own: its text and front matter are read as usual.
+    pre: bool,
 }
 
 /// The names 11ty puts on a JavaScript template's `this` as functions
@@ -525,6 +528,28 @@ fn load_js_templates(
     let mut names = names;
     for rel in templates {
         let shown = input_rel.join(rel);
+        // A Markdown page under a custom `markdownTemplateEngine`: its body is the
+        // extension's source.
+        if let Some(ext) = pre_extension(config, rel) {
+            let r = match load_custom_page(
+                js,
+                layouts.front_js(),
+                &input.join(rel),
+                &shown,
+                ext,
+                false,
+            ) {
+                Ok(Some((JsTemplateLoad::Loaded(t), _))) => Ok(JsTemplate {
+                    id: t.id,
+                    data: Data::new(),
+                    pre: true,
+                }),
+                Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
+                Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
+            };
+            pages.insert(rel.clone(), r);
+            continue;
+        }
         let loaded = match config.custom_extension(rel) {
             Some(c) => {
                 match load_custom_page(
@@ -555,9 +580,17 @@ fn load_js_templates(
                 Some((front, own)) => own.map(|own| {
                     let mut data = front;
                     data.extend(own);
-                    JsTemplate { id: t.id, data }
+                    JsTemplate {
+                        id: t.id,
+                        data,
+                        pre: false,
+                    }
                 }),
-                None => js_template_data(&t.data, &shown).map(|data| JsTemplate { id: t.id, data }),
+                None => js_template_data(&t.data, &shown).map(|data| JsTemplate {
+                    id: t.id,
+                    data,
+                    pre: false,
+                }),
             },
             Ok((JsTemplateLoad::Failed(p), _)) => Err(p),
             Ok((JsTemplateLoad::Unavailable, _)) => return None,
@@ -665,6 +698,15 @@ fn custom_dir_data_problems(
         }
     }
     out
+}
+
+/// The custom extension that renders the Markdown page at `rel` first, when
+/// `markdownTemplateEngine` names one.
+fn pre_extension<'a>(config: &'a crate::options::ConfigOptions, rel: &Path) -> Option<&'a str> {
+    let ext = config.markdown_extension.as_deref()?;
+    rel.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        .then_some(ext)
 }
 
 /// Read a file of a custom extension (`addExtension`), split its front matter off and load it
@@ -1205,7 +1247,12 @@ fn load_page_inner(
     let full = shared.input.join(rel);
     let feed = shared.virtuals.get(rel);
     // A JavaScript template has no text: its data is its front matter.
+    let mut pre = None;
     let js = match shared.js_templates.get(rel) {
+        Some(Ok(t)) if t.pre => {
+            pre = Some(t.id);
+            None
+        }
         Some(Ok(t)) => Some(t),
         Some(Err(p)) => return Err(p.clone()),
         None if is_js_template(rel) => return Err(unsupported_template(&shown)),
@@ -1408,7 +1455,11 @@ fn load_page_inner(
             ));
         }
         Some(t) => (Engines::Js(t.id), "11ty.js".to_string()),
-        None => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
+        // `templateEngineOverride` picks 11ty's own engines, not the custom one.
+        None => match pre {
+            Some(id) if over.is_none() => (Engines::MarkdownJs(id), "md".to_string()),
+            _ => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
+        },
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
     // the order, and only the collections it is in are refused.
@@ -1468,7 +1519,7 @@ fn load_page_inner(
         log.lang(
             &shown,
             match engines {
-                Engines::Raw | Engines::Js(_) => None,
+                Engines::Raw | Engines::Js(_) | Engines::MarkdownJs(_) => None,
                 Engines::Template(l) => Some(l),
                 Engines::Markdown { pre } => pre,
             },
@@ -3545,12 +3596,25 @@ fn build_once(
                 names.extend(front.or(fallback));
             }
         }
+        // The Markdown pages a custom `markdownTemplateEngine` runs load in Node too.
+        let to_load: Vec<PathBuf> = discovery
+            .unsupported
+            .iter()
+            .cloned()
+            .chain(
+                discovery
+                    .templates
+                    .iter()
+                    .filter(|t| pre_extension(&opts.config, t).is_some())
+                    .cloned(),
+            )
+            .collect();
         load_js_templates(
             &mut js,
             &input,
             &input_rel,
             &root,
-            &discovery.unsupported,
+            &to_load,
             &opts.config,
             &layouts,
             names,
@@ -4033,7 +4097,7 @@ fn build_once(
             }
             // A JavaScript template or layout keeps the key, in its place,
             // as a marker it can't read (see `render::js_traps`).
-            None if matches!(p.source.engines, Engines::Js(_))
+            None if matches!(p.source.engines, Engines::Js(_) | Engines::MarkdownJs(_))
                 || p.layouts()
                     .iter()
                     .any(|l| matches!(l.kind, crate::layout::Kind::Js(_))) =>
