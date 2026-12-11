@@ -826,6 +826,15 @@ function configRecorder() {
     for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
     return out;
   };
+  // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
+  // name of what was registered so far (a later registration of a name replaces an earlier one).
+  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+    methods[method] = () => {
+      const out = {};
+      for (const f of functions) if (f.kind === kind) out[f.name] = f.fn;
+      return out;
+    };
+  }
   methods.versionCheck = () => {};
   // `on(event, handler)` and `once`: the handlers of the two events a build emits around
   // writing (Eleventy.js `executeBuild`: `beforeBuild` and `eleventy.before` before, `afterBuild`
