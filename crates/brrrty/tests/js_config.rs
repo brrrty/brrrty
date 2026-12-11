@@ -5951,3 +5951,43 @@ fn get_filters_leave_out_engine_specific_registrations() {
         "{html}"
     );
 }
+
+/// An `addExtension` engine whose `compileOptions.permalink` is a function (eleventy-plugin-vento):
+/// 11ty calls it with the permalink and the input path; a function it returns is called with the
+/// page's data, and its value is the permalink.
+#[test]
+fn extension_compile_options_permalink_function_places_pages() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async (data) => src.replace("NAME", data.name),
+    compileOptions: {
+      permalink: async (p, inputPath) =>
+        typeof p === "string" && p.includes("NAME") ? async (data) => p.replace("NAME", data.name) : p,
+    },
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.vto", "---\nname: x\npermalink: /p/NAME/\n---\nhi NAME\n"),
+        ("b.vto", "---\npermalink: /plain/\n---\nb\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/p/x/index.html")).unwrap(),
+        "hi x\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "b\n"
+    );
+}
