@@ -4057,7 +4057,13 @@ fn build_once(
             }
             let result = if collections_value.is_some() {
                 let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
-                run_deferred(&mut p.data, &p.deferred, &p.source.traps, &p.source.shown)
+                run_deferred(
+                    &mut p.data,
+                    &p.deferred,
+                    &p.source.traps,
+                    shared.langs,
+                    &p.source.shown,
+                )
             } else {
                 let why = gap
                     .as_ref()
