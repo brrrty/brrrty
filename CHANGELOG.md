@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.76 - 2026-12-11
+
+- A class instance from a JavaScript data file whose class has its own `toString()` (a PostCSS `Result`, a luxon `DateTime`) now prints as that text, as in 11ty. Before, Brrrty refused the page. It prints in both engines, escaped or with `safe`, and inside `join`. Every other use is refused, naming the value as an object from JavaScript data that has a `toString()`: property reads, loops, `tablerow`, other filters and comparisons with other values. An instance is also refused when `String(value)` and `toString()` give different text, or when `toString()` changes between calls, because the two engines print it differently. As in JavaScript, an instance equals itself under `==` and `===`, and so does a URL a filter returned. Two paths to one instance give the same object (#513, #514).
+
 ## 0.2.75 - 2026-12-11
 
 - A page that reads `@11ty/eleventy-img` stats with a `transform` (from `eleventyComputed`, for example) now gets the transformed image size, as on 11ty's first build into an empty output folder. Before, the replay check's extra runs found the image files the build had just written, and eleventy-img answered from those files with the untransformed size. That either refused the page with `js-data-impure` or wrote the wrong size with no warning. A replay now can't see files under the project that the build wrote. `brrrty doctor` also cleans up after itself: it removes folders that weren't there before it ran and new files directly in `.cache` and the site's output folder, and never touches a file in a folder that already existed. Plugins still see doctor's scratch folder as the output folder (#511, #512).
