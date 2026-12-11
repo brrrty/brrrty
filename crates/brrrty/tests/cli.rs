@@ -1185,6 +1185,28 @@ fn rhai_template_formats_accept_webc() {
     }
 }
 
+/// WebC expressions run in the build's Node even when the site has no JS config or data file:
+/// `--js-data node` alone is enough (#311). With JS data off they are refused, naming the
+/// expression kind and the component.
+#[test]
+fn webc_expressions_run_with_js_data_on_and_no_js_files() {
+    let d = site(&[
+        ("brrrty.config.rhai", "config.add_template_formats(\"webc\");\n"),
+        ("_components/x-h.webc", "<h1 @text=\"title\"></h1>"),
+        ("index.webc", "---\ntitle: Hi\n---\n<x-h></x-h>"),
+    ]);
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("_site/index.html")).unwrap(),
+        "<h1>Hi</h1>"
+    );
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "off"]);
+    assert!(!o.status.success());
+    let text = format!("{}{}", stdout(&o), stderr(&o));
+    assert!(text.contains("x-h.webc") && text.contains("--js-data node"), "{text}");
+}
+
 // 11ty's own `renderTransforms` filter (defaultConfig.js) is there for every template, not only
 // inside the RSS plugin's feeds: a site's own feed template calls it on each entry (#330).
 #[test]
