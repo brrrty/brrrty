@@ -334,7 +334,10 @@ impl<'a> Renderer<'a> {
         scope: &Scope,
     ) -> Result<Value, WebcError> {
         let Some(page) = self.page else {
-            return Err(self.unsupported(what, &opts.closest_parent));
+            return Err(WebcError::NoRuntime {
+                construct: what.to_string(),
+                location: self.location(&opts.closest_parent),
+            });
         };
         let at = || self.location(&opts.closest_parent);
         // The page's data goes over once, on the first expression.
@@ -1820,7 +1823,7 @@ mod tests {
                     page_data: true
                 }
             ),
-            Err(WebcError::Unsupported { .. })
+            Err(WebcError::NoRuntime { .. })
         ));
     }
 }
