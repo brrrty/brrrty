@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.75 - 2026-12-11
+
+- A page that reads `@11ty/eleventy-img` stats with a `transform` (from `eleventyComputed`, for example) now gets the transformed image size, as on 11ty's first build into an empty output folder. Before, the replay check's extra runs found the image files the build had just written, and eleventy-img answered from those files with the untransformed size. That either refused the page with `js-data-impure` or wrote the wrong size with no warning. A replay now can't see files under the project that the build wrote. `brrrty doctor` also cleans up after itself: it removes folders that weren't there before it ran and new files directly in `.cache` and the site's output folder, and never touches a file in a folder that already existed. Plugins still see doctor's scratch folder as the output folder (#511, #512).
+
 ## 0.2.74 - 2026-12-11
 
 - A WebC component's `<script webc:setup>` now runs. Before, Brrrty refused it. As in @11ty/webc, the names the script declares are the component's data: under its props, and over a `webc:for` item and the page's data. The script runs once per component per build. If it reads the page's data and a second page uses the component, Brrrty refuses that page, because 11ty would give it the first page's values. A script that throws is refused, naming the script and the component (#311, #499).
