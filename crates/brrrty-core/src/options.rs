@@ -219,9 +219,6 @@ pub struct ConfigOptions {
     pub template_formats: Option<Vec<String>>,
     /// Template formats the JS config added with `addExtension`.
     pub custom_extensions: Vec<CustomExtension>,
-    /// `markdownTemplateEngine` names one of `custom_extensions`: its `compile` runs on each
-    /// Markdown page's source before Markdown does (`template_engines.markdown` is then `Custom`).
-    pub markdown_extension: Option<String>,
     /// Data file extensions the JS config added with `addDataExtension` (no dot, case kept):
     /// the config's parser reads a global data file with one, in Node.
     pub data_extensions: Vec<String>,
@@ -478,15 +475,15 @@ impl TemplateLanguage {
 }
 
 /// What `markdownTemplateEngine` runs on a `.md` file before Markdown. Every reader matches
-/// all three arms: `Custom` (an engine the config added with `addExtension`, named by
-/// `ConfigOptions::markdown_extension`) runs in Node on the pages Brrrty loads, so a reader
+/// all three arms: `Custom` (an engine the config added with `addExtension`, the index into
+/// `ConfigOptions::custom_extensions`) runs in Node on the pages Brrrty loads, so a reader
 /// that can't run it there must refuse, not treat it as `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkdownEngine {
     /// `false`: nothing runs.
     Off,
     Lang(TemplateLanguage),
-    Custom,
+    Custom(usize),
 }
 
 /// What runs on `.md` and `.html` files before Markdown (11ty's

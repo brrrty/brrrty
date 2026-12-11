@@ -703,10 +703,12 @@ fn custom_dir_data_problems(
 /// The custom extension that renders the Markdown page at `rel` first, when
 /// `markdownTemplateEngine` names one.
 fn pre_extension<'a>(config: &'a crate::options::ConfigOptions, rel: &Path) -> Option<&'a str> {
-    let ext = config.markdown_extension.as_deref()?;
+    let crate::options::MarkdownEngine::Custom(i) = config.template_engines.markdown else {
+        return None;
+    };
     rel.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        .then_some(ext)
+        .then(|| config.custom_extensions[i].name.as_str())
 }
 
 /// Read a file of a custom extension (`addExtension`), split its front matter off and load it

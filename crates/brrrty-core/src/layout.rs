@@ -453,7 +453,7 @@ impl<'a> Layouts<'a> {
             match self.config.markdown {
                 MarkdownEngine::Lang(l) => Language::Markdown(Some(l)),
                 MarkdownEngine::Off => Language::Markdown(None),
-                MarkdownEngine::Custom => {
+                MarkdownEngine::Custom(_) => {
                     return Err(file(
                         codes::LAYOUT_UNSUPPORTED,
                         "a Markdown layout runs through the custom `markdownTemplateEngine`, which Brrrty only runs on Markdown pages' own text".to_string(),

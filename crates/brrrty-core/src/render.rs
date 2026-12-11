@@ -61,7 +61,7 @@ fn default_engines(ext: &str, config: TemplateEngines) -> Result<(Engines, Strin
             MarkdownEngine::Off => (Engines::Markdown { pre: None }, "md".to_string()),
             // The pages loaded in Node get `Engines::MarkdownJs`; one that reaches here
             // wasn't loaded there.
-            MarkdownEngine::Custom => return Err(custom_markdown_refusal("this Markdown page")),
+            MarkdownEngine::Custom(_) => return Err(custom_markdown_refusal("this Markdown page")),
         },
         "html" => match config.html {
             Some(l) => (Engines::Template(l), l.name().to_string()),
@@ -250,7 +250,7 @@ impl DataEngine {
     ) -> Result<DataEngine, Problem> {
         let md = match config.markdown {
             MarkdownEngine::Lang(l) => Some(l),
-            MarkdownEngine::Off | MarkdownEngine::Custom => None,
+            MarkdownEngine::Off | MarkdownEngine::Custom(_) => None,
         };
         let by_ext = |ext: &str| match ext {
             "md" => md,
@@ -273,7 +273,7 @@ impl DataEngine {
             "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
         };
-        let custom = config.markdown == MarkdownEngine::Custom
+        let custom = matches!(config.markdown, MarkdownEngine::Custom(_))
             && match over {
                 None => ext == "md",
                 Some(over) => parse_override(over)?.0,
@@ -296,9 +296,10 @@ impl DataEngine {
     /// which way it goes depends on the order 11ty renders them, so it is
     /// refused.
     pub fn compiles(&self, s: &str, repeated: bool) -> Result<bool, Problem> {
-        if self.custom && (s.contains("{{") || s.contains("{%")) {
+        if self.custom {
+            // 11ty runs the engine's `compile` on every string, plain or not.
             return Err(custom_markdown_refusal(
-                "a permalink or computed value with `{{ }}` or `{% %}` on a Markdown page",
+                "a permalink or computed value on a Markdown page",
             ));
         }
         let Some(lang) = self.lang else {

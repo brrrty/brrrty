@@ -53,7 +53,7 @@ pub(crate) fn lang_of_ext(ext: &str, engines: TemplateEngines) -> Option<Lang> {
             MarkdownEngine::Lang(l) => Some(l),
             // Only reads which language an include is written in, to find what it
             // includes; a custom engine's source has none.
-            MarkdownEngine::Off | MarkdownEngine::Custom => None,
+            MarkdownEngine::Off | MarkdownEngine::Custom(_) => None,
         },
         "html" => engines.html,
         _ => None,
