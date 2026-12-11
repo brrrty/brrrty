@@ -490,7 +490,16 @@ impl Locator<'_> {
         let scope = Value::Object(Arc::new(data.clone()));
         match calls.render_permalink(ext, file, template, &scope, self.traps, self.shown)? {
             Value::String(s) => Ok(s.to_string()),
-            other => Err(Problem::error(
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_)
+            | Value::Undefined
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink rendered {}", kind(&other)),
             )
