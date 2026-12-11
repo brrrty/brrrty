@@ -4467,6 +4467,121 @@ fn template_formats_added_reads_as_an_array() {
     assert!(t.path().join("_site/index.html").exists());
 }
 
+/// `markdownTemplateEngine` can name an engine `addExtension` registered: 11ty runs the
+/// Markdown source through that extension's `compile` (with the page's data), then markdown-it.
+#[test]
+fn markdown_template_engine_can_be_a_custom_extension() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", { compile: (src) => async (data) => src.toUpperCase() + "[" + data.who + "]" });
+  return { markdownTemplateEngine: "vto" };
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.md", "---\nwho: me\n---\n# hi\n"),
+        ("b.vto", "hello"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<h1>HI</h1>\n<p>[me]</p>\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/b/index.html")).unwrap(),
+        "HELLO[undefined]"
+    );
+}
+
+const CUSTOM_MD_CONFIG: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", { compile: (src) => async (data) => src.toUpperCase() });
+  return { markdownTemplateEngine: "vto" };
+}
+"#;
+
+fn custom_md_site(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", CUSTOM_MD_CONFIG),
+    ];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// Every other place a `.md` file meets `markdownTemplateEngine` either runs the custom
+/// engine or is refused: a `.md` layout is refused, not read as plain Markdown.
+#[test]
+fn custom_markdown_engine_refuses_a_md_layout() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_md_site(&[
+        ("a.md", "---\nlayout: l.md\n---\nbody\n"),
+        ("_includes/l.md", "wrap {{ content }}"),
+    ]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
+}
+
+/// A `.md` permalink with template syntax is refused too, not written as a literal.
+#[test]
+fn custom_markdown_engine_refuses_a_md_permalink_with_syntax() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_md_site(&[("a.md", "---\npermalink: /{{ page.fileSlug }}/\n---\nbody\n")]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(
+        !t.path().join("_site/{{ page.fileSlug }}").exists(),
+        "{out}"
+    );
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
+}
+
+/// 11ty runs the engine's `compile` on every `.md` permalink, plain or not (`/abc/` is
+/// `/ABC/` here), so Brrrty refuses it rather than keep the text as written.
+#[test]
+fn custom_markdown_engine_refuses_a_plain_md_permalink() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_md_site(&[("a.md", "---\npermalink: /abc/\n---\nbody\n")]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/abc/index.html").exists(), "{out}");
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
+}
+
+/// The same for a plain `eleventyComputed` string on a `.md` page.
+#[test]
+fn custom_markdown_engine_refuses_a_plain_md_computed_string() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = custom_md_site(&[(
+        "a.md",
+        "---\neleventyComputed:\n  title: plain\n---\nbody\n",
+    )]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(out.contains("markdownTemplateEngine"), "{out}");
+}
+
 const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
   return { dir: { input: "src" } };

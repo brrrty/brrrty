@@ -329,7 +329,7 @@ impl ConfigOptions {
             .as_ref()
             .is_some_and(|f| f.iter().any(|x| x == "webc"))
             || self.template_engines.html == Some(TemplateLanguage::Webc)
-            || self.template_engines.markdown == Some(TemplateLanguage::Webc)
+            || self.template_engines.markdown == MarkdownEngine::Lang(TemplateLanguage::Webc)
     }
 
     /// The WebC plugin's components folder, which discovery and the build both
@@ -474,19 +474,31 @@ impl TemplateLanguage {
     }
 }
 
+/// What `markdownTemplateEngine` runs on a `.md` file before Markdown. Every reader matches
+/// all three arms: `Custom` (an engine the config added with `addExtension`, the index into
+/// `ConfigOptions::custom_extensions`) runs in Node on the pages Brrrty loads, so a reader
+/// that can't run it there must refuse, not treat it as `Off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkdownEngine {
+    /// `false`: nothing runs.
+    Off,
+    Lang(TemplateLanguage),
+    Custom(usize),
+}
+
 /// What runs on `.md` and `.html` files before Markdown (11ty's
 /// `markdownTemplateEngine` and `htmlTemplateEngine`). `None` is `false`:
 /// nothing does. Both are Liquid by default, as in 11ty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateEngines {
-    pub markdown: Option<TemplateLanguage>,
+    pub markdown: MarkdownEngine,
     pub html: Option<TemplateLanguage>,
 }
 
 impl Default for TemplateEngines {
     fn default() -> Self {
         TemplateEngines {
-            markdown: Some(TemplateLanguage::Liquid),
+            markdown: MarkdownEngine::Lang(TemplateLanguage::Liquid),
             html: Some(TemplateLanguage::Liquid),
         }
     }

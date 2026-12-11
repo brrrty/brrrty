@@ -462,10 +462,21 @@ pub fn apply(
             let Some(e) = js_returned.and_then(|r| get(r, key)) else {
                 continue;
             };
+            let mut custom: Option<usize> = None;
             let lang = match e {
                 Value::Bool(false) => None,
                 Value::String(n) => match brrrty_core::TemplateLanguage::from_name(n) {
                     Some(l) => Some(l),
+                    // An engine the config added with `addExtension` runs Markdown's source.
+                    None if slot == 0
+                        && let Some(i) = config
+                            .custom_extensions
+                            .iter()
+                            .position(|c| c.name.eq_ignore_ascii_case(n)) =>
+                    {
+                        custom = Some(i);
+                        None
+                    }
                     None => {
                         return Err(vec![problem(
                             format!(
@@ -485,7 +496,11 @@ pub fn apply(
                 }
             };
             if slot == 0 {
-                config.template_engines.markdown = lang;
+                config.template_engines.markdown = match (lang, custom) {
+                    (Some(l), _) => brrrty_core::MarkdownEngine::Lang(l),
+                    (None, Some(i)) => brrrty_core::MarkdownEngine::Custom(i),
+                    (None, None) => brrrty_core::MarkdownEngine::Off,
+                };
             } else {
                 config.template_engines.html = lang;
             }

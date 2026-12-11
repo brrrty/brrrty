@@ -17,7 +17,7 @@ use brrrty_js::Loader;
 
 use crate::data::js_help;
 use crate::frontmatter::split_front_matter_body as split_front_matter;
-use crate::options::TemplateEngines;
+use crate::options::{MarkdownEngine, TemplateEngines};
 use crate::problem::{Problem, codes};
 use crate::render::body_line;
 use crate::survey::TemplateSurvey;
@@ -49,7 +49,12 @@ pub(crate) fn lang_of_ext(ext: &str, engines: TemplateEngines) -> Option<Lang> {
     match ext {
         "liquid" => Some(Lang::Liquid),
         "njk" => Some(Lang::Nunjucks),
-        "md" => engines.markdown,
+        "md" => match engines.markdown {
+            MarkdownEngine::Lang(l) => Some(l),
+            // Only reads which language an include is written in, to find what it
+            // includes; a custom engine's source has none.
+            MarkdownEngine::Off | MarkdownEngine::Custom(_) => None,
+        },
         "html" => engines.html,
         _ => None,
     }
