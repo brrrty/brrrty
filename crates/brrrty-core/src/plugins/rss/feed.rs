@@ -366,7 +366,7 @@ pub(crate) fn date_to_rfc822_v2_in(tz: Tz, ms: f64) -> Result<String, String> {
         f.hour,
         f.minute,
         f.second,
-        brrrty_js::tz::rfc822_zone_word(tz, east)
+        brrrty_js::tz::rfc822_zone_word(tz, east, ms)
     ))
 }
 

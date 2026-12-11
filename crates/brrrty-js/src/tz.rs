@@ -530,16 +530,16 @@ pub fn long_name(tz: Tz, offset_east: i64) -> String {
 /// The word version 2 of `@11ty/eleventy-plugin-rss` ends `dateToRfc822` with: the zone's
 /// en-US short name (`CST`, `HST`), or `GMT` for UTC and for a zone whose short name is an
 /// offset (`GMT+1`, which the plugin cuts at the `+`).
-pub fn rfc822_zone_word(tz: Tz, offset_east: i64) -> &'static str {
+pub fn rfc822_zone_word(tz: Tz, offset_east: i64, ms: f64) -> &'static str {
     match tz {
         Tz::Utc => "GMT",
-        Tz::Local => zone_id(tz).map_or("GMT", |id| rfc822_zone_word_of(id, offset_east)),
+        Tz::Local => zone_id(tz).map_or("GMT", |id| rfc822_zone_word_of(id, offset_east, ms)),
     }
 }
 
 /// [`rfc822_zone_word`] for the zone id `id`. A zone or offset that is not in the table
 /// (a custom `TZ` like `CET-1CEST`) gets ICU's `GMT+1` form, which is `GMT` once cut.
-fn rfc822_zone_word_of(id: &str, offset_east: i64) -> &'static str {
+fn rfc822_zone_word_of(id: &str, offset_east: i64, _ms: f64) -> &'static str {
     let offset_min = (offset_east / 60) as i16;
     ABBRS
         .binary_search_by_key(&id, |(p, _)| *p)
@@ -613,7 +613,7 @@ mod tests {
     // plugin's `replace(/([,\s+\-]+)/g, ' ')`, in January and July.
     #[test]
     fn rfc822_zone_words_match_node() {
-        let word = |id: &str, east_min: i64| rfc822_zone_word_of(id, east_min * 60);
+        let word = |id: &str, east_min: i64| rfc822_zone_word_of(id, east_min * 60, JAN_2024);
         assert_eq!(word("America/Chicago", -360), "CST");
         assert_eq!(word("America/Chicago", -300), "CDT");
         assert_eq!(word("America/Phoenix", -420), "MST");
@@ -632,6 +632,26 @@ mod tests {
         assert_eq!(word("America/St_Johns", -210), "GMT");
         assert_eq!(word("Etc/GMT+5", -300), "GMT");
         assert_eq!(word("UTC", 0), "GMT");
+    }
+    const JAN_2024: f64 = 1_704_196_800_000.0;
+
+    // node 24, same setup, at the instant `ms`: ICU's US names start in 1970, and a few
+    // zones used one offset under different names at different times.
+    #[test]
+    fn rfc822_zone_words_follow_the_instant() {
+        let word = |id: &str, east_min: i64, ms: f64| rfc822_zone_word_of(id, east_min * 60, ms);
+        // 1960-01-01T12:00Z: `GMT-6`, written `GMT`
+        assert_eq!(word("America/Chicago", -360, -315_576_000_000.0), "GMT");
+        // 2000-01-15T12:00Z
+        assert_eq!(word("America/Indiana/Knox", -300, 947_937_600_000.0), "EST");
+        // 2010-07-15T12:00Z
+        assert_eq!(word("America/Indiana/Knox", -300, 1_279_195_200_000.0), "CDT");
+        // 1995-07-15T12:00Z and 2010-07-15T12:00Z
+        assert_eq!(word("America/Kentucky/Monticello", -300, 805_809_600_000.0), "CDT");
+        assert_eq!(word("America/Kentucky/Monticello", -300, 1_279_195_200_000.0), "EST");
+        // 1990-07-15T12:00Z
+        assert_eq!(word("America/North_Dakota/Center", -360, 648_648_000_000.0), "MDT");
+        assert_eq!(word("America/North_Dakota/Center", -360, 1_279_195_200_000.0), "CST");
     }
 
     #[test]
