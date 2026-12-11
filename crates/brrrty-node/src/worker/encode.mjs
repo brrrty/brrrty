@@ -11,7 +11,7 @@
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
 //   class instance {"$printable": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use refused)
-//   seen again     {"$i": <n>}  (the n-th list, object or Map finished so far, counting from 0:
+//   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -185,7 +185,7 @@ function encodeValue(value, register) {
   const stack = [];
   const stackPaths = [];
   const path = [];
-  // Each list, object and Map finished so far gets an index (what Brrrty's
+  // Each list, object, Map and class instance finished so far gets an index (what Brrrty's
   // decoder counts). One that 11ty passes by reference is also kept in
   // `seen`, so a second by-reference path to it gets `{ $i }`: Brrrty decodes
   // one value, not two copies (`===` and `uniq` see identity).
@@ -350,7 +350,8 @@ function encodeValue(value, register) {
       return done(v, { $o: entries }, byReference);
     }
     const text = classInstanceText(v);
-    if (text !== undefined) return { $printable: text };
+    // 11ty passes an instance as it is, so a second path to it is the same object.
+    if (text !== undefined) return done(v, { $printable: text }, true);
     return { $x: describeObject(v) };
   }
 
