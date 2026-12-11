@@ -366,7 +366,9 @@ fn webc_problem(
     runtime_help: &str,
 ) -> Problem {
     let code = match e {
-        brrrty_webc::WebcError::Unsupported { .. } => codes::WEBC_UNSUPPORTED,
+        brrrty_webc::WebcError::Unsupported { .. } | brrrty_webc::WebcError::NoRuntime { .. } => {
+            codes::WEBC_UNSUPPORTED
+        }
         _ => codes::WEBC_RENDER,
     };
     let message = match page {
@@ -375,11 +377,7 @@ fn webc_problem(
     };
     let p = Problem::error(code, message).with_path(path);
     match e {
-        brrrty_webc::WebcError::Unsupported { construct, .. }
-            if !runtime_help.is_empty() && !construct.contains("bundling") =>
-        {
-            p.with_help(runtime_help.to_string())
-        }
+        brrrty_webc::WebcError::NoRuntime { .. } => p.with_help(runtime_help.to_string()),
         _ => p,
     }
 }

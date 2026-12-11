@@ -172,7 +172,8 @@ fn unsupported_constructs_name_themselves() {
     ];
     for (source, construct) in cases {
         match render_str(source) {
-            Err(WebcError::Unsupported { construct: got, .. }) => {
+            Err(WebcError::Unsupported { construct: got, .. })
+            | Err(WebcError::NoRuntime { construct: got, .. }) => {
                 assert!(got.contains(construct), "{source}: named {got:?}");
             }
             other => panic!("{source}: expected a refusal, got {other:?}"),

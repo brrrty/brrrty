@@ -74,11 +74,18 @@ pub struct PageScope<'a> {
 #[derive(Debug, thiserror::Error)]
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
-    #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty runs a component's expressions only when the build has a JavaScript runtime, and has no `webc:type` or scoped CSS"
-    )]
+    #[error("WebC {construct} is not supported yet{location}")]
     Unsupported {
-        /// The construct, e.g. "`@text`" or "`<style>` bundling".
+        /// The construct, e.g. "`webc:scoped`" or "`<style>` bundling".
+        construct: String,
+        /// ` in <file>`, or empty when the source has no file.
+        location: String,
+    },
+    /// An expression, with no JavaScript runtime to run it in. The caller
+    /// says how to get one (see `Webc::render`'s `page`).
+    #[error("WebC {construct} needs a JavaScript runtime{location}")]
+    NoRuntime {
+        /// The construct, e.g. "`@text`".
         construct: String,
         /// ` in <file>`, or empty when the source has no file.
         location: String,

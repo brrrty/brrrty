@@ -3697,8 +3697,9 @@ fn build_once(
     // The pages call the functions in the data through the runtime, from
     // every render thread.
     // WebC expressions run there too, in a site with no JS file to start it.
-    // Any build with WebC on may have expressions in a page, component or layout.
-    if opts.config.js_started.is_some() || (js_wanted && opts.config.webc_enabled()) {
+    // JS data on means the runtime is wanted, whatever renders (a page, a
+    // component or a layout may hold expressions), so there is no second list.
+    if js_wanted {
         js.start();
     }
     let js_calls = js.take_calls();
