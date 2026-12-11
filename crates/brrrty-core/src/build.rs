@@ -4057,7 +4057,29 @@ fn build_once(
             }
             let result = if collections_value.is_some() {
                 let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
-                run_deferred(&mut p.data, &p.deferred, &p.source.traps, &p.source.shown)
+                run_deferred(
+                    &mut p.data,
+                    &p.deferred,
+                    &p.source.traps,
+                    shared.langs,
+                    &p.source.shown,
+                )
+                .and_then(|undefined| {
+                    // The same check every other render gets.
+                    let items_withheld = lock(&shared.items_withheld).reasons.clone();
+                    let state = CollectionsState {
+                        gap: gap.as_ref(),
+                        has_config,
+                        rhai_config: opts.config.file.is_some(),
+                        poisoned: Some(&poisoned),
+                        broken: Some(&broken),
+                        items_withheld: Some(&items_withheld),
+                    };
+                    match missing_data_problem(&undefined, &p.source.withheld, &data_dir, state) {
+                        Some(problem) => Err(problem.with_path(&p.source.shown)),
+                        None => Ok(()),
+                    }
+                })
             } else {
                 let why = gap
                     .as_ref()
