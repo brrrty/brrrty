@@ -3,7 +3,7 @@
 
 /// `(id, [(era start in ms since the epoch, [(offset in minutes east of UTC, word)])])`.
 /// Sorted by id; an era runs to the next one's start. Not listed means `GMT`.
-type Era = (i64, &[(i16, &str)]);
+type Era = (i64, &'static [(i16, &'static str)]);
 pub(crate) static ABBRS: &[(&str, &[Era])] = &[
     (
         "America/Adak",

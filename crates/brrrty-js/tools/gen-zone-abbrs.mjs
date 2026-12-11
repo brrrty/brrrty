@@ -91,7 +91,7 @@ console.log(`// Names are those of Node ${process.version} (ICU ${process.versio
 console.log('');
 console.log('/// `(id, [(era start in ms since the epoch, [(offset in minutes east of UTC, word)])])`.');
 console.log('/// Sorted by id; an era runs to the next one\'s start. Not listed means `GMT`.');
-console.log('type Era = (i64, &[(i16, &str)]);');
+console.log("type Era = (i64, &'static [(i16, &'static str)]);");
 console.log('pub(crate) static ABBRS: &[(&str, &[Era])] = &[');
 for (const id of [...profiles.keys()].sort()) {
   const eras = profiles.get(id)
