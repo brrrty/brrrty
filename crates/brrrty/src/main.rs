@@ -431,9 +431,14 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         brrrty::cleanup::NewFilesGuard::new(root.clone(), keep, vec![root.join(".cache")]);
     let flags = Flags {
         input: args.input,
-        // The site's own output folder, so the config and the cleanup both see where a build
-        // would write. Doctor's scratch folder is `write_to`, set below.
-        output: args.output.clone(),
+        // The config and its plugins see doctor's scratch folder as the output folder, so
+        // nothing they write under it reaches the site. The folder the cleanup sweeps is the
+        // site's own, kept apart below (`configured_output`).
+        output: match (&temp, &scratch) {
+            (Some(t), _) => Some(t.path().join("brrrty")),
+            (None, Some(s)) => Some(s.path().join("out")),
+            (None, None) => args.output.clone(),
+        },
         passthrough: args.passthrough,
         strict: false,
         js_data: js_data_flag(args.js_data.as_deref()),
@@ -442,7 +447,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         order_check: Some(true),
         serve: false,
     };
-    let mut opts = match build_options(&root, &flags) {
+    let opts = match build_options(&root, &flags) {
         Ok(opts) => opts,
         Err(problems) => {
             report::print_problems(&problems, &root, color);
@@ -461,13 +466,13 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         }
     };
     stop_point!();
-    // The site's output folder, from its config or `--output`, before doctor redirects its writes.
-    project.also_files_in(root.join(&opts.output));
-    opts.write_to = match (&temp, &scratch) {
-        (Some(t), _) => Some(t.path().join("brrrty")),
-        (None, Some(s)) => Some(s.path().join("out")),
-        (None, None) => None,
-    };
+    // The site's output folder: `--output`, else the config's `dir.output`, else `_site`.
+    let site_output = args
+        .output
+        .clone()
+        .or_else(|| opts.configured_output.clone())
+        .unwrap_or_else(|| std::path::PathBuf::from("_site"));
+    project.also_files_in(root.join(site_output));
     // Doctor runs the site's JavaScript data when it is on: say so first.
     if opts.js.mode == brrrty_core::JsData::Node
         && let Some(Ok(n)) = &opts.js.node

@@ -25,6 +25,7 @@ fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
             write_to: None,
+            configured_output: None,
             run_mode: Default::default(),
             root: root.to_path_buf(),
             input: PathBuf::from("src"),

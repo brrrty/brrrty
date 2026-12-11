@@ -14,6 +14,7 @@ fn write(root: &Path, rel: &str, body: &str) {
 fn run(root: &Path, config: ConfigOptions) -> brrrty_core::BuildReport {
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("src"),
@@ -147,6 +148,7 @@ fn the_components_folder_is_registered_not_written() {
     write(root, "index.webc", "<my-card>hi</my-card>\n");
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("."),
@@ -166,6 +168,7 @@ fn the_components_folder_is_registered_not_written() {
 fn run_in_root(root: &Path, config: ConfigOptions) -> brrrty_core::BuildReport {
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("."),
