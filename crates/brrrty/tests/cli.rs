@@ -1259,6 +1259,62 @@ fn webc_expressions_without_node_say_node_is_missing() {
     assert!(!text.contains("or `config.set_js_data"), "{text}");
 }
 
+/// A `.webc` layout renders with no `webc` in the template formats, and its expressions run
+/// with `--js-data node`: the runtime does not depend on a list of what renders WebC (#311).
+#[test]
+fn webc_layout_expressions_run_without_webc_in_the_formats() {
+    let d = site(&[
+        (
+            "_includes/base.webc",
+            "<html><title @text=\"title\"></title><body @html=\"content\"></body></html>",
+        ),
+        ("index.md", "---\nlayout: base.webc\ntitle: Hi\n---\nbody"),
+    ]);
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let html = std::fs::read_to_string(d.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("<title>Hi</title>"), "{html}");
+}
+
+/// Refusals that aren't about a missing runtime don't tell you to turn JS data on, which it is.
+#[test]
+fn webc_other_refusals_do_not_ask_for_js_data() {
+    for (name, files) in [
+        (
+            "scoped",
+            [
+                (
+                    "_components/x-s.webc",
+                    "<p>x</p><style webc:scoped>p{}</style>",
+                ),
+                ("index.webc", "<x-s></x-s>"),
+            ],
+        ),
+        (
+            "bundled text",
+            [
+                ("_components/x-s.webc", "<p>x</p>"),
+                (
+                    "index.webc",
+                    "---\ntitle: Hi\n---\n<style @text=\"title\"></style>",
+                ),
+            ],
+        ),
+    ] {
+        let mut all = vec![(
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        )];
+        all.extend(files);
+        let d = site(&all);
+        let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+        assert!(!o.status.success(), "{name}");
+        let text = format!("{}{}", stdout(&o), stderr(&o));
+        assert!(text.contains("not supported yet"), "{name}: {text}");
+        assert!(!text.contains("--js-data"), "{name}: {text}");
+    }
+}
+
 // 11ty's own `renderTransforms` filter (defaultConfig.js) is there for every template, not only
 // inside the RSS plugin's feeds: a site's own feed template calls it on each entry (#330).
 #[test]
