@@ -3027,3 +3027,17 @@ fn an_object_reached_by_two_paths_keeps_its_identity_only_where_11ty_shares_it()
     assert_eq!(read("_site/n/index.html"), "no|2");
     assert_eq!(read("_site/c/index.html"), "yes|no|no|yes");
 }
+
+#[test]
+fn a_yaml_computed_template_string_reads_the_collections_after_they_are_built() {
+    let t = site(&[
+        ("src/a.md", "---\ntags: post\n---\nhi"),
+        (
+            "src/i.njk",
+            "---\neleventyComputed:\n  title: \"{{ collections.post[collections.post.length - 1].url }}\"\n  shout: \"{{ title }}!\"\n---\n{{ title }}|{{ shout }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "i/index.html").as_deref(), Some("/a/|/a/!"));
+}
