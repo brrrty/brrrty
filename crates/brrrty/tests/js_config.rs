@@ -4434,6 +4434,39 @@ fn template_formats_copy_non_template_extensions() {
     }
 }
 
+/// `templateFormatsAdded` reads as a flat array of every format added (11ty's `concat`).
+#[test]
+fn template_formats_added_reads_as_an_array() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  if (eleventyConfig.templateFormatsAdded?.includes("scss")) throw new Error("already added");
+  for (const ext of ["scss"]) {
+    if (!eleventyConfig.templateFormatsAdded?.includes(ext)) eleventyConfig.addTemplateFormats([ext]);
+  }
+  if (!eleventyConfig.templateFormatsAdded.includes("scss")) throw new Error("not added");
+  eleventyConfig.addExtension("scss", { outputFileExtension: "css", compile(c) { return () => c.toUpperCase(); } });
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("src/s.scss", "a{b:c}"),
+        ("src/index.md", "hi"),
+    ]);
+    let o = run(t.path(), "build", &["--input", "src"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/s.css")).unwrap(),
+        "A{B:C}"
+    );
+    assert!(t.path().join("_site/index.html").exists());
+}
+
 const THROWING_EVENT: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.on("eleventy.after", () => { throw new Error("boom"); });
   return { dir: { input: "src" } };
