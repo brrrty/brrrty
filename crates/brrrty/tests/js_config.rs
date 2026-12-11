@@ -5672,3 +5672,45 @@ export default function (eleventyConfig) {
     let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
     assert_eq!(html.trim(), "h=40", "{s}");
 }
+
+/// A plugin that writes under `directories.output` (eleventy-img's transform plugin does) writes
+/// into doctor's scratch folder, not into an existing `_site/img/` of the site.
+#[test]
+fn doctor_gives_plugins_its_scratch_folder_as_the_output_folder() {
+    let cfg = r##"import path from "node:path";
+import fs from "node:fs";
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    out: () => {
+      const f = path.join(eleventyConfig.directories.output, "img", "made.txt");
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, "x");
+      return "ok";
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let t = tempfile::tempdir().expect("tempdir");
+    let w = |p: &str, c: &str| {
+        let f = t.path().join(p);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, c).unwrap();
+    };
+    w("eleventy.config.js", cfg);
+    w("package.json", "{\"type\":\"module\"}");
+    w("src/index.njk", "out={{ out }}\n");
+    w("_site/img/old.txt", "old");
+    let before = files_under(t.path());
+    let d = run(
+        t.path(),
+        "doctor",
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor wrote into the site: {}",
+        text(&d)
+    );
+}
