@@ -497,21 +497,18 @@ impl Pipeline<'_> {
             }
             Engines::MarkdownJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                match js_render(id, &data, job.first, &js_traps(job), job.shown)? {
-                    Value::String(s) => {
-                        self.render_markdown(&s, job.shown, None, Some(job.data))?
-                    }
-                    other => {
-                        return Err(Problem::error(
-                            codes::JS_TEMPLATE_INVALID,
-                            format!(
-                                "the `markdownTemplateEngine` extension's render function returned {}, not text",
-                                crate::data::json_text(&other)
-                            ),
-                        )
-                        .with_path(job.shown));
-                    }
-                }
+                let made = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let Value::String(s) = &made else {
+                    return Err(Problem::error(
+                        codes::JS_TEMPLATE_INVALID,
+                        format!(
+                            "the `markdownTemplateEngine` extension's render function returned {}, not text",
+                            crate::data::json_text(&made)
+                        ),
+                    )
+                    .with_path(job.shown));
+                };
+                self.render_markdown(s, job.shown, None, Some(job.data))?
             }
             Engines::Raw => job.body.to_string(),
             Engines::Template(lang) => page(lang, undefined)?,
