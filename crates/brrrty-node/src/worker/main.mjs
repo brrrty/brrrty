@@ -2705,6 +2705,8 @@ try {
 const requestPromiseCache = new Map();
 // The JSON text last sent for each load, by call mode and path.
 const scopeData = new Map(); // page id -> the data of a page being rendered (WebC expressions)
+const scopeSetup = new Map(); // page id -> component key -> the build's run of its `webc:setup`
+const setupRuns = new Map(); // component key -> its `webc:setup` run (once per build, as in @11ty/webc)
 const lastSent = new Map();
 let argument;
 
@@ -3049,6 +3051,30 @@ function customInstance(ext, inputPath, content, layout = false) {
       return fn === undefined ? fn : fn(data);
     },
   };
+}
+
+// A permalink of a custom extension's page whose `compileOptions.permalink` is a function, as
+// 11ty's `renderPermalink` runs it: the function gets the permalink and the input path; a
+// function it returns is called with the page's data, anything else is rendered by the
+// extension's `compile`.
+// `value` is a permalink string, or the function a page's data has for it. The hook gets 11ty's
+// `inputPath` (`./a.vto`, relative to the project), and it and the function it returns run with
+// `this` = the config's JavaScript functions; a Buffer result is a string.
+async function renderPermalinkValue(ext, file, value, data) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  await runCustomInit(entry);
+  const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
+  const inputPath = `./${path.relative(root, String(file)).split(path.sep).join("/")}`;
+  const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  if (typeof made === "function") return text(await made.call(filtersThis(false), data));
+  if (typeof made !== "string") {
+    throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
+  }
+  return customInstance(ext, inputPath, made).render(data);
+}
+
+function customPermalinkInstance(ext, file, permalink) {
+  return { render: (data) => renderPermalinkValue(ext, file, permalink, data) };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3751,6 +3777,80 @@ function filtersThis(computed) {
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+// The names @11ty/webc exposes from a `webc:setup` script, as node-retrieve-globals picks them: every
+// function declaration at any depth, and every declarator whose id is a plain name, an array
+// pattern's plain names, or an object pattern's `key: name` and shorthand properties. (Nothing
+// else: not a nested pattern, a default, a rest or a class.) The script keeps a name only if it is
+// defined where the script ends.
+function setupNames(tree) {
+  const names = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration") {
+      names.add(node.id.name);
+    }
+    if (node.type === "VariableDeclarator") {
+      const id = node.id;
+      if (id.type === "ArrayPattern") {
+        for (const e of id.elements) if (e && e.type === "Identifier") names.add(e.name);
+      } else if (id.type === "ObjectPattern") {
+        for (const p of id.properties) if (p.type === "Property" && typeof p.value.name === "string") names.add(p.value.name);
+      } else if (id.name) {
+        names.add(id.name);
+      }
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  visit(tree);
+  return [...names];
+}
+
+// The names that bind in the wrapper's function scope and so hide the page's keys from the code
+// that reads them: `var` declarators at any block depth and function declarations, plus the
+// top level's own `let`/`const`/`class`. A walk that stops at function and class bodies, and leaves
+// out a `let`/`const`/`class` inside a block, which is scoped to that block and hides nothing outside.
+function setupOwn(tree) {
+  const own = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration") {
+      if (node.id) own.add(node.id.name);
+      return;
+    }
+    if (node.type === "ClassDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ClassExpression") return;
+    if (node.type === "VariableDeclaration" && node.kind === "var") {
+      const all = [];
+      for (const d of node.declarations) declaredNames(d.id, all);
+      for (const n of all) own.add(n);
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  // `tree` is the script inside the async wrapper: start at the wrapper's body. Its own statements
+  // may also declare with `let`/`const`/`class`.
+  const body = tree.body[0].expression.callee.body.body;
+  for (const st of Array.isArray(body) ? body : [body]) {
+    if (st.type === "VariableDeclaration" && st.kind !== "var") {
+      const all = [];
+      for (const d of st.declarations) declaredNames(d.id, all);
+      for (const n of all) own.add(n);
+    } else if (st.type === "ClassDeclaration" && st.id) own.add(st.id.name);
+  }
+  visit(body);
+  return own;
+}
+
+function setupSharedWhy(file, run) {
+  return `the \`webc:setup\` script of ${file} reads the page's data (${[...run.reads].map((k) => `\`${k}\``).join(", ")}), and 11ty runs it once per build with the first page's data, so every later page would get that page's values; Brrrty won't guess which page 11ty renders first`;
+}
+
 function declaredNames(node, out) {
   switch (node.type) {
     case "Identifier":
@@ -3943,6 +4043,63 @@ async function handle(req) {
     }
     case "scopeClose": {
       scopeData.delete(req.sid);
+      scopeSetup.delete(req.sid);
+      return { okText: "null" };
+    }
+    case "evalSetup": {
+      // A component's `<script webc:setup>`, run the way @11ty/webc does: once per build (its
+      // ComponentManager caches by file path), over the data of the first page that uses the
+      // component, and exposing the names node-retrieve-globals finds (see setupNames).
+      cantVouch("a webc:setup script ran as JavaScript");
+      if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
+      const key = String(req.key);
+      const code = String(req.code);
+      const earlier = setupRuns.get(key);
+      if (earlier !== undefined && earlier.code === code) {
+        // A later page: 11ty gives it the first page's setup, whatever its own data says.
+        if (earlier.sid !== req.sid && earlier.reads.size > 0) return { refused: setupSharedWhy(req.file, earlier) };
+        scopeSetup.set(req.sid, (scopeSetup.get(req.sid) ?? new Map()).set(key, earlier));
+        return { okText: "null" };
+      }
+      const page = scopeData.get(req.sid);
+      const acorn = acornParser();
+      if (acorn === null) return { refused: "Brrrty cannot read the declarations of a `webc:setup` script (no parser in this Node)" };
+      let names;
+      let own;
+      try {
+        const tree = acorn.parse(`(async function() {\n${code}\n})();`, { ecmaVersion: "latest", sourceType: "script" });
+        names = setupNames(tree);
+        own = setupOwn(tree);
+      } catch (e) {
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
+      }
+      const run = { code, file: String(req.file), sid: req.sid, page, reads: new Set(), declared: {} };
+      const has = (k) => page !== null && typeof page === "object" && Object.hasOwn(page, k);
+      const scope = new Proxy({}, {
+        // A `var` the script declares hoists out of this `with`: leave those names to it.
+        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
+        get: (t, k) => {
+          if (k === Symbol.unscopables) return undefined;
+          if (k === "webc") return { helpers: {}, attributes: undefined };
+          // Whatever the script reads that isn't its own, even if this page has no such key.
+          run.reads.add(String(k));
+          if (k === "$data") return page;
+          return has(k) ? page[k] : undefined;
+        },
+      });
+      const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
+      try {
+        // A top-level `return` ends the script with no data, as in webc.
+        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope)) ?? {};
+      } catch (e) {
+        if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
+        const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${msg}` };
+      }
+      setupRuns.set(key, run);
+      if (!scopeSetup.has(req.sid)) scopeSetup.set(req.sid, new Map());
+      scopeSetup.get(req.sid).set(key, run);
+      encodedLive = false;
       return { okText: "null" };
     }
     case "evalExpr": {
@@ -3953,14 +4110,22 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
+      // The component's `webc:setup` data sits between its props (in `local`) and what was
+      // injected (the `webc:for` item, in `under`).
+      const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
+      const setup = setupRun === undefined ? {} : setupRun.declared;
+      const readsBefore = setupRun === undefined ? 0 : setupRun.reads.size;
+      const under = req.under === undefined || req.under === null ? {} : fromWire(req.under);
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k === "$data" || fromPage(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
+          if (k in setup) return setup[k];
+          if (k in under) return under[k];
           if (k === "$data") return page;
           return fromPage(k) ? page[k] : undefined;
         },
@@ -3972,6 +4137,9 @@ async function handle(req) {
         if (e && e.brrrtyRefusal) return { refused: `the expression \`${code}\` reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
         return { refused: `the expression \`${code}\` failed: ${msg}` };
+      }
+      if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.reads.size > readsBefore) {
+        return { refused: setupSharedWhy(setupRun.file, setupRun) };
       }
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -4039,6 +4207,7 @@ async function handle(req) {
       return { okText: r.okText };
     }
     case "callsBegin": {
+      setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
       if (Number.isFinite(hideFiles.began)) hideFiles.root = root;
       clockPhase = "calls";
@@ -4191,7 +4360,9 @@ async function handle(req) {
     }
     case "pageCall": {
       const p = getPage(req.page);
-      const fn = getHandle(req.handle);
+      const handle = getHandle(req.handle);
+      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
       // A computed value is set where it goes; a plain permalink isn't.
       const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
@@ -4271,10 +4442,11 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content]);
+      const key = JSON.stringify([req.ext, req.path, req.content, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        t = { inst: customInstance(req.ext, req.path, req.content), layout: false, pageSet: false };
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.content) : customInstance(req.ext, req.path, req.content);
+        t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }
       const data = fromWire(req.data);

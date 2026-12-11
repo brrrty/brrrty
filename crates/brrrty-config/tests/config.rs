@@ -81,14 +81,14 @@ fn the_last_expression_is_the_returned_object() {
 /// (probed: a data file's `{{ }}` is printed as written).
 #[test]
 fn template_engines_are_read_from_the_returned_object() {
-    use brrrty_core::{TemplateEngines, TemplateLanguage};
+    use brrrty_core::TemplateEngines;
     assert_eq!(ok("").template_engines, TemplateEngines::default());
     let c = ok(r#"#{ markdownTemplateEngine: "njk", htmlTemplateEngine: false }"#);
     assert_eq!(
         c.template_engines,
         TemplateEngines {
-            markdown: Some(TemplateLanguage::Nunjucks),
-            html: None,
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Nunjucks),
+            html: brrrty_core::FormatEngine::Off,
         }
     );
     assert_eq!(c.build_options().template_engines, c.template_engines);

@@ -2985,3 +2985,59 @@ fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
 }
+
+/// 11ty copies a plain object each time its data merge meets one, and passes
+/// lists, Maps and frozen objects as they are: `===` and `uniq` see that.
+#[test]
+fn an_object_reached_by_two_paths_keeps_its_identity_only_where_11ty_shares_it() {
+    if !has_node() {
+        return;
+    }
+    let cmp = |a: &str, b: &str| format!("{{% if d.{a} == d.{b} %}}yes{{% else %}}no{{% endif %}}");
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const o = { t: \"b\" };\nconst p = { t: \"p\" };\nconst f = Object.freeze({ t: \"f\" });\n\
+             module.exports = { r: o, same: [o, o], a: p, b: p, fa: f, fb: f };",
+        ),
+        (
+            "src/o.liquid",
+            "{% if d.same[0] == d.r %}yes{% else %}no{% endif %}|{{ d.same | uniq | size }}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.same[0] === d.r %}yes{% else %}no{% endif %}|{{ d.same | length }}",
+        ),
+        (
+            "src/c.liquid",
+            &[
+                cmp("same[0]", "same[1]"),
+                cmp("same[0]", "r"),
+                cmp("a", "b"),
+                cmp("fa", "fb"),
+            ]
+            .join("|"),
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join(f)).unwrap();
+    assert_eq!(read("_site/o/index.html"), "no|1");
+    assert_eq!(read("_site/n/index.html"), "no|2");
+    assert_eq!(read("_site/c/index.html"), "yes|no|no|yes");
+}
+
+#[test]
+fn a_yaml_computed_template_string_reads_the_collections_after_they_are_built() {
+    let t = site(&[
+        ("src/a.md", "---\ntags: post\n---\nhi"),
+        (
+            "src/i.njk",
+            "---\neleventyComputed:\n  title: \"{{ collections.post[collections.post.length - 1].url }}\"\n  shout: \"{{ title }}!\"\n---\n{{ title }}|{{ shout }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "i/index.html").as_deref(), Some("/a/|/a/!"));
+}

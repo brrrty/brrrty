@@ -34,6 +34,7 @@ mod scan;
 pub mod serve_lock;
 mod survey;
 mod templates;
+pub mod trace;
 mod yaml;
 
 pub use brrrty_nunjucks::LexOptions;
@@ -49,7 +50,7 @@ pub use js::js_truthy;
 pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionPage, ConfigCollection,
     ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest, DataRunner, DateParsingFn,
-    EventsFn, FileReads, FilterEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter,
+    EventsFn, FileReads, FilterEngine, FormatEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
     JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownFn,

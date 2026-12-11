@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-node"
-version = "0.2.52"
+version = "0.2.74"
 description = "Runs an Eleventy site's JavaScript data files in the site's own Node, for Brrrty, an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "web-programming"]
 readme = false
 
 [dependencies]
-brrrty-js = { path = "../brrrty-js", version = "0.2.52" }
+brrrty-js = { path = "../brrrty-js", version = "0.2.74" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "alloc"] }
 indexmap = "2"
 tempfile = "3.27.0"
@@ -25,3 +25,6 @@ libc = "0.2.191"
 [[bench]]
 name = "hundred"
 harness = false
+
+[dev-dependencies]
+brrrty-webc = { path = "../brrrty-webc", version = "0.2.49" }

@@ -44,8 +44,8 @@ fn run(root: &Path) -> BuildReport {
 fn run_njk(root: &Path) -> BuildReport {
     let config = ConfigOptions {
         template_engines: TemplateEngines {
-            markdown: Some(TemplateLanguage::Nunjucks),
-            html: Some(TemplateLanguage::Nunjucks),
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Nunjucks),
+            html: brrrty_core::FormatEngine::Lang(TemplateLanguage::Nunjucks),
         },
         ..Default::default()
     };

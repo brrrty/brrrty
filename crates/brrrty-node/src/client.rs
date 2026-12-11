@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, JsError, JsResult, JsRuntime,
+    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult, JsRuntime,
     LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure, Settle,
     TemplateId, This, Waited,
 };
@@ -530,9 +530,6 @@ pub struct Worker {
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
     guards: Vec<(Vec<(String, String)>, Value)>,
-    /// What the worker was started with, for the replay check.
-    node: NodeInfo,
-    run_mode: RunMode,
     /// Decode each reply's value. The replay check's workers don't: they
     /// compare replies as text.
     pub(crate) decode: Arc<AtomicBool>,
@@ -552,9 +549,11 @@ pub struct Worker {
     load_handles: u64,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
-    /// The replay check's two workers, started as soon as there is
-    /// something for them to check.
+    /// The replay check's two workers: their Node starts with this
+    /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// The replays have been sent how this worker loaded the data.
+    replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
     /// The longest a request took.
@@ -569,8 +568,6 @@ pub struct Worker {
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
     frozen: bool,
-    /// Why this worker was started walking, when Brrrty asked it to.
-    walk: Option<String>,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
 }
@@ -640,7 +637,7 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true)
     }
@@ -667,13 +664,13 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&crate::replay::Boot>,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let walk = match replay {
-            Some(loads) => loads.walk.clone(),
+            Some(boot) => boot.walk.clone(),
             None => walk_roots().starting(root),
         };
         // Linux takes no single argument of 128 KiB or more, so Node reads
@@ -701,9 +698,17 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        if let Some(loads) = replay {
+        // When the build began: a replay hides files under the project newer than this.
+        let began_ms = match replay {
+            Some(boot) => boot.began_ms,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default(),
+        };
+        if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
-            cmd.env("BRRRTY_BUILD_BEGAN_MS", loads.began_ms.to_string());
+            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -739,6 +744,20 @@ impl Worker {
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
+        // The replay check's Node starts now, while this one loads.
+        let replays = (replay.is_none() && order_check).then(|| {
+            let boot = || crate::replay::Boot {
+                node: node.clone(),
+                root: root.to_path_buf(),
+                run_mode,
+                walk: walk.clone(),
+                began_ms,
+            };
+            [
+                crate::replay::Handle::start(boot(), true),
+                crate::replay::Handle::start(boot(), false),
+            ]
+        });
         Ok(Worker {
             _source_dir: source_dir,
             mux,
@@ -760,8 +779,6 @@ impl Worker {
             last_seq: 0,
             table: Table::with_refs(refs),
             guards: Vec::new(),
-            node: node.clone(),
-            run_mode,
             decode,
             load_log: Vec::new(),
             global_end: 0,
@@ -770,7 +787,8 @@ impl Worker {
             calls_begun: false,
             load_handles: 0,
             cli_dirs: (None, None),
-            replays: None,
+            replays,
+            replays_started: false,
             order_check,
             slowest: Duration::ZERO,
             deadline: None,
@@ -781,7 +799,6 @@ impl Worker {
                 ..Stats::default()
             },
             frozen: false,
-            walk,
             walks: None,
         })
     }
@@ -968,7 +985,7 @@ impl Worker {
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
-        if self.calls_begun && self.replays.is_none() && reqs.iter().any(|r| logged(r.op)) {
+        if self.calls_begun && !self.replays_started && reqs.iter().any(|r| logged(r.op)) {
             self.start_replays();
             handed = true;
         }
@@ -1409,10 +1426,11 @@ impl Worker {
                 traps,
                 defaults,
                 f,
+                hook,
             } => {
                 let (page, open) = self.open_request(data, traps, defaults, false)?;
                 (
-                    vec![open, call_request(page, f, None), close_request(page)],
+                    vec![open, call_request(page, f, None, hook), close_request(page)],
                     Shape::Once,
                     None,
                     "a permalink function",
@@ -1441,7 +1459,10 @@ impl Worker {
                 let mut reqs = Vec::with_capacity(steps.len());
                 for step in steps {
                     match step {
-                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set)),
+                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set, None)),
+                        PageStep::Permalink(f, hook) => {
+                            reqs.push(call_request(page, *f, None, Some(*hook)));
+                        }
                         PageStep::Set(key, value) => {
                             let mut added = Added::default();
                             let mut text = String::with_capacity(128);
@@ -1493,6 +1514,7 @@ impl Worker {
                 content,
                 data,
                 traps,
+                permalink,
             } => {
                 let mut added = Added::default();
                 let mut text = String::with_capacity(1024);
@@ -1506,6 +1528,9 @@ impl Worker {
                 self.table.page_data(data, true, &mut text, &mut added)?;
                 text.push_str(",\"traps\":");
                 pairs(&mut text, traps);
+                if permalink {
+                    text.push_str(",\"permalink\":true");
+                }
                 text.push('}');
                 let req = Request {
                     added,
@@ -1775,40 +1800,32 @@ impl Worker {
         if !self.order_check {
             return;
         }
+        if self.replays_started {
+            return;
+        }
+        self.replays_started = true;
+        let Some(replays) = &self.replays else {
+            return;
+        };
         let loads = Arc::new(crate::replay::Loads {
-            node: self.node.clone(),
             root: self.root.clone(),
-            run_mode: self.run_mode,
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
-            walk: self.walk.clone(),
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
-            began_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default()
-                .saturating_sub(
-                    self.stats
-                        .started
-                        .map(|t| t.elapsed().as_millis())
-                        .unwrap_or_default(),
-                ),
         });
-        let replays = [
-            crate::replay::Handle::start(loads.clone(), true),
-            crate::replay::Handle::start(loads, false),
-        ];
+        for r in replays {
+            r.loads(loads.clone());
+        }
         for (line, dynamic) in &self.table.lines {
             if !dynamic {
-                for r in &replays {
+                for r in replays {
                     r.line(line.clone());
                 }
             }
         }
-        self.replays = Some(replays);
     }
 
     /// The worker can't go on: say why, with Node's exit status when it
@@ -1928,12 +1945,24 @@ fn close_request(page: PageId) -> Request<'static> {
     }
 }
 
-fn call_request(page: PageId, f: FnHandle, set: Option<&str>) -> Request<'static> {
+fn call_request(
+    page: PageId,
+    f: FnHandle,
+    set: Option<&str>,
+    hook: Option<Hook<'_>>,
+) -> Request<'static> {
     let text = op_text("pageCall", |t| {
         let _ = write!(t, ",\"page\":{},\"handle\":{},\"set\":", page.0, f.0);
         match set {
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
+        }
+        if let Some(h) = hook {
+            t.push_str(",\"hook\":{\"ext\":");
+            crate::wire::string(t, h.ext);
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &h.file.to_string_lossy());
+            t.push('}');
         }
     });
     Request {
@@ -2118,12 +2147,27 @@ impl JsRuntime for Worker {
         unit(self.request(Request::new("scopeClose", text), "a page's data"))
     }
 
+    fn eval_setup(&mut self, id: u64, key: &str, file: &str, code: &str) -> JsResult<Decoded> {
+        let mut text = String::with_capacity(256);
+        let _ = write!(text, "{{\"op\":\"evalSetup\",\"sid\":{id},\"key\":");
+        crate::wire::string(&mut text, key);
+        text.push_str(",\"file\":");
+        crate::wire::string(&mut text, file);
+        text.push_str(",\"code\":");
+        crate::wire::string(&mut text, code);
+        text.push('}');
+        self.earlier = None;
+        self.request(Request::new("evalSetup", text), "a webc:setup script")
+    }
+
     fn eval_expression(
         &mut self,
         id: u64,
         page_data: bool,
         code: &str,
         local: &Value,
+        under: &Value,
+        setup: Option<&str>,
     ) -> JsResult<Decoded> {
         let mut added = Added::default();
         let mut text = String::with_capacity(256);
@@ -2135,6 +2179,14 @@ impl JsRuntime for Worker {
         text.push_str(",\"scope\":");
         if let Err(why) = self.table.argument(local, false, &mut text, &mut added) {
             return JsResult::Refused(Refusal::new(why));
+        }
+        text.push_str(",\"under\":");
+        if let Err(why) = self.table.argument(under, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        if let Some(key) = setup {
+            text.push_str(",\"setup\":");
+            crate::wire::string(&mut text, key);
         }
         text.push('}');
         self.earlier = None;
@@ -2291,7 +2343,7 @@ impl JsRuntime for Worker {
     }
 
     fn page_call(&mut self, page: PageId, f: FnHandle, set: Option<&str>) -> JsResult<Decoded> {
-        self.request(call_request(page, f, set), "a computed data function")
+        self.request(call_request(page, f, set, None), "a computed data function")
     }
 
     fn page_set(&mut self, page: PageId, key: &str, value: &Value) -> JsResult<()> {
@@ -2334,6 +2386,7 @@ impl JsRuntime for Worker {
             traps,
             defaults,
             f,
+            hook: None,
         };
         self.one(op, &mut no_filters())
     }
@@ -2523,6 +2576,7 @@ impl JsRuntime for Worker {
         content: &str,
         data: &Value,
         traps: &[(String, String)],
+        permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded> {
         let op = Op::RenderString {
@@ -2531,6 +2585,7 @@ impl JsRuntime for Worker {
             content,
             data,
             traps,
+            permalink,
         };
         self.one(op, filters)
     }

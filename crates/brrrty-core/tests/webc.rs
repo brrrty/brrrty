@@ -98,8 +98,8 @@ fn html_template_engine_webc_runs_html_pages_and_layouts() {
     let mut config = webc_formats();
     config.template_formats = None;
     config.template_engines = TemplateEngines {
-        markdown: None,
-        html: Some(TemplateLanguage::Webc),
+        markdown: brrrty_core::FormatEngine::Off,
+        html: brrrty_core::FormatEngine::Lang(TemplateLanguage::Webc),
     };
     let r = run(root, config);
     assert!(!r.has_errors(), "{:?}", r.problems);
@@ -278,7 +278,7 @@ fn markdown_template_engine_webc_runs_components_before_markdown() {
     write(root, "src/b.md", "# Plain\n\ntext\n");
     let config = ConfigOptions {
         template_engines: brrrty_core::TemplateEngines {
-            markdown: Some(brrrty_core::TemplateLanguage::Webc),
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Webc),
             ..Default::default()
         },
         ..Default::default()
