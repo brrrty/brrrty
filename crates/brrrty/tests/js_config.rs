@@ -1835,6 +1835,79 @@ fn add_plugin_of_the_rss_package_builds_the_native_feed() {
     assert_eq!(js, native);
 }
 
+const RSS2_OPTIONS: &str = r#"{ type: "rss", outputPath: "/feed.xml", collection: { name: "posts", limit: 0 }, metadata: { title: "T", subtitle: "S", language: "en", base: "https://example.com/", author: { name: "A" } } }"#;
+
+fn rss2_files(tz_sensitive_page: &str) -> Vec<(String, String)> {
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("2.0.4", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {RSS2_OPTIONS}); }};\n"
+        ),
+    ));
+    files.push((
+        "p.md".into(),
+        "---\ntags: posts\ntitle: Hi\nsummary: Sum\ndate: 2024-01-02\n---\nbody".into(),
+    ));
+    files.push(("d.njk".into(), tz_sensitive_page.into()));
+    files
+}
+
+fn build_in_zone(files: &[(String, String)], zone: &str) -> (tempfile::TempDir, Output) {
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    all.extend(refs);
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("TZ", zone)
+        .output()
+        .expect("run brrrty");
+    (t, o)
+}
+
+// Version 2.0.4 of the plugin: its feed template has no `script`, `summary` or icon, and
+// `dateToRfc822` writes `GMT` for UTC.
+#[test]
+fn add_plugin_of_rss_2_writes_the_2x_feed_in_utc() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("{{ 1704153600000 | dateToRfc822 }}");
+    let (t, o) = build_in_zone(&files, "UTC");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert_eq!(
+        feed,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"https://example.com/\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>\n    <title>T</title>\n    <link>https://example.com/</link>\n    <atom:link href=\"https://example.com/feed.xml\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>S</description>\n    <language>en</language>\n    <item>\n      <title>Hi</title>\n      <link>https://example.com/p/</link>\n      <description>&lt;p&gt;body&lt;/p&gt;\n</description>\n      <pubDate>Tue, 02 Jan 2024 00:00:00 GMT</pubDate>\n      <dc:creator>A</dc:creator>\n      <guid>https://example.com/p/</guid>\n    </item>\n  </channel>\n</rss>"
+    );
+    // The filter in a page of the site is version 2's too.
+    let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+    assert_eq!(page, "Tue, 02 Jan 2024 00:00:00 GMT");
+}
+
+#[test]
+fn add_plugin_of_rss_2_refuses_a_zone_other_than_utc() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("x");
+    let (_t, o) = build_in_zone(&files, "America/Chicago");
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(
+        s.contains("America/Chicago") && s.contains("2.0.4"),
+        "{s}"
+    );
+}
+
 #[test]
 fn add_plugin_of_the_rss_default_export_adds_the_filters_natively() {
     if !has_node() {
