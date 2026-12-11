@@ -5742,12 +5742,18 @@ fn get_filters_leave_out_engine_specific_registrations() {
 }
 "#,
             ),
-            ("i.njk", r#"f=[{{ f }}] s=[{{ s }}] p=[{{ p }}] g=[{{ g }}]"#),
+            (
+                "i.njk",
+                r#"f=[{{ f }}] s=[{{ s }}] p=[{{ p }}] g=[{{ g }}]"#,
+            ),
         ],
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
     let html = fs::read_to_string(t.path().join("_site/i/index.html")).unwrap();
     assert!(html.contains("f=[uni] s=[] p=[]"), "{html}");
-    assert!(html.contains("g=[njkOnly:undefined,jsOnly:function,uni:function]"), "{html}");
+    assert!(
+        html.contains("g=[njkOnly:undefined,jsOnly:function,uni:function]"),
+        "{html}"
+    );
 }
