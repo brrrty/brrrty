@@ -5534,3 +5534,96 @@ export default function (eleventyConfig) {
     let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
     assert_eq!(html.trim(), "i=40 o=40", "{s}");
 }
+
+/// A site whose JS config takes about three seconds, so a test can act while doctor runs.
+fn slow_site(extra: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        (
+            "eleventy.config.js",
+            "export default function (c) {\n  c.addGlobalData(\"eleventyComputed\", { slow: async () => { await new Promise((r) => setTimeout(r, 3000)); return 1; } });\n  return { dir: { input: \"src\" } };\n}\n",
+        ),
+        ("src/index.njk", "{{ slow }}\n"),
+    ];
+    files.extend_from_slice(extra);
+    site(&files)
+}
+
+/// Doctor never removes a file inside a folder that already existed: a post saved in an
+/// editor while it runs stays.
+#[test]
+fn doctor_keeps_a_file_the_user_saves_while_it_runs() {
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[]);
+    let root = t.path().to_path_buf();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        fs::write(root.join("src/new-post.md"), "hello\n").unwrap();
+        fs::create_dir_all(root.join("src/drafts")).unwrap();
+    });
+    let d = run(t.path(), "doctor", &[]);
+    writer.join().unwrap();
+    assert!(
+        t.path().join("src/new-post.md").exists(),
+        "doctor deleted a file the user saved: {}",
+        text(&d)
+    );
+}
+
+/// A folder doctor could not list at the start is never swept: its files were there before.
+#[cfg(unix)]
+#[test]
+fn doctor_does_not_sweep_a_folder_it_could_not_list() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[("sub/old.txt", "old\n")]);
+    let sub = t.path().join("sub");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&sub).is_ok() {
+        // Running as root: permissions don't stop the listing.
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let again = sub.clone();
+    let restorer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        fs::set_permissions(&again, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    let d = run(t.path(), "doctor", &[]);
+    restorer.join().unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        sub.join("old.txt").exists(),
+        "doctor deleted a file from a folder it could not list: {}",
+        text(&d)
+    );
+}
+
+/// A new file directly in `.cache` or the output folder is doctor's, and goes.
+#[test]
+fn doctor_removes_new_files_directly_in_the_output_folder_and_cache() {
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[("_site/keep.txt", "x\n"), (".cache/old.txt", "x\n")]);
+    let cfg = t.path().join("eleventy.config.js");
+    let body = fs::read_to_string(&cfg).unwrap().replace(
+        "return 1;",
+        "(await import(\"node:fs\")).writeFileSync(\"_site/made.txt\", \"x\"); (await import(\"node:fs\")).writeFileSync(\".cache/made.txt\", \"x\"); return 1;",
+    );
+    fs::write(&cfg, body).unwrap();
+    let d = run(t.path(), "doctor", &[]);
+    let s = text(&d);
+    assert!(t.path().join("_site/keep.txt").exists(), "{s}");
+    assert!(t.path().join(".cache/old.txt").exists(), "{s}");
+    assert!(!t.path().join("_site/made.txt").exists(), "{s}");
+    assert!(!t.path().join(".cache/made.txt").exists(), "{s}");
+}
