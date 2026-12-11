@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.72 - 2026-12-11
+
+- `htmlTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each `.html` page's source runs through that engine's `compile` with the page's data, and the result is the page's content. Before, Brrrty refused the config. Under such an engine, an HTML layout and a `.html` page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#590, #592).
+
 ## 0.2.71 - 2026-12-11
 
 - `markdownTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each Markdown page's source runs through that engine's `compile` with the page's data, and the result then goes to Markdown. Before, Brrrty refused the config. Under such an engine, a Markdown layout and a Markdown page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#587, #589).
