@@ -2570,6 +2570,17 @@ fn missing_data_problem(
             ),
         );
     }
+    // An object with a `toString()` from JavaScript data used as more than printed text.
+    if let Some(why) = undefined
+        .iter()
+        .find_map(|n| n.strip_prefix(brrrty_js::functions::PRINTABLE_PREFIX))
+    {
+        return Some(
+            Problem::error(codes::JS_DATA_VALUE, why.to_string()).with_help(
+                "An object from JavaScript data with a `toString()` can only be printed here, as its text. Give the page a string from the data file (`String(object)`, or the part you need).",
+            ),
+        );
+    }
     if let Some(p) = collections_problem(undefined, state) {
         return Some(p);
     }
@@ -5216,6 +5227,7 @@ fn js_kind(v: &Value) -> String {
         Value::Map(_) => "a Map".to_string(),
         Value::Function(_) => "a function".to_string(),
         Value::Url(_) => "a URL".to_string(),
+        Value::Printable(_) => "an object with a `toString()`".to_string(),
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),
     }

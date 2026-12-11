@@ -113,6 +113,10 @@ impl Writer<'_> {
                 brrrty_js::functions::used_url("serializes");
                 return Ok(false);
             }
+            Value::Printable(_) => {
+                brrrty_js::functions::used_printable("serializes");
+                return Ok(false);
+            }
             Value::Null => self.out.push_str("null"),
             Value::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) if n.is_finite() => self.out.push_str(&js_number_to_string(*n)),

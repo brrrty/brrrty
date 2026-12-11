@@ -3041,3 +3041,235 @@ fn a_yaml_computed_template_string_reads_the_collections_after_they_are_built() 
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "i/index.html").as_deref(), Some("/a/|/a/!"));
 }
+
+#[test]
+fn a_class_instance_with_its_own_to_string_prints_as_that_text() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "<style>{{ styles | safe }}</style>"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{color:red}</style>"
+    );
+}
+
+#[test]
+fn a_class_instance_read_as_an_object_still_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "{{ styles.css }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("only print as its text"), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_with_a_symbol_to_primitive_is_refused_not_printed_by_to_string() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class P { [Symbol.toPrimitive]() { return \"prim\"; } toString() { return \"ts\"; } }\n\
+             module.exports = { p: new P() };",
+        ),
+        ("src/index.liquid", "{{ d.p }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_whose_to_string_changes_between_calls_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "let n = 0;\n\
+             class C { toString() { n += 1; return \"call\" + n; } }\n\
+             module.exports = { c: new C() };",
+        ),
+        ("src/index.njk", "{{ d.c }}{{ d.c }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { toString() { return \"r\"; } }\n\
+             module.exports = { r: new R() };",
+        ),
+        (
+            "src/index.11tydata.js",
+            "module.exports = { eleventyComputed: { t: (data) => String(data.d.r) } };",
+        ),
+        ("src/index.njk", "{{ t }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(
+        out.contains("an object from JavaScript data that has a `toString()`"),
+        "{out}"
+    );
+    assert!(!out.contains("Brrrty a URL"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+const R_CLASS: &str = "class R { constructor() { this.css = \"a\"; this.n = 2; } toString() { return \"TXT\"; } }\n\
+                       module.exports = { r: new R() };";
+
+fn class_instance_page_is_refused(page: &str, source: &str, says: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (page, source),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains(says), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_looped_over_with_two_names_in_nunjucks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% for k, v in d.r %}{{ k }}={{ v }};{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_looped_over_in_liquid_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% for x in d.r %}[{{ x }}]{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_in_a_tablerow_or_comparison_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% tablerow x in d.r %}{{ x }}{% endtablerow %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% if d.r == \"TXT\" %}yes{% endif %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.njk",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}{% if d.r === d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yesyes"));
+}
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.liquid",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yes"));
+}
+
+/// 11ty passes a class instance as it is, never copying it, so every path to
+/// one instance is the same object.
+#[test]
+fn a_class_instance_reached_by_two_paths_is_one_object() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { constructor(t) { this.t = t; } toString() { return this.t; } }\n\
+             const a = new R(\"A\");\nmodule.exports = { a, list: [a, new R(\"A\")] };",
+        ),
+        (
+            "src/l.liquid",
+            "{% if d.list[0] == d.a %}yes{% else %}no{% endif %}|{% if d.list[1] == d.a %}yes{% else %}no{% endif %}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.list[0] === d.a %}yes{% else %}no{% endif %}|{% if d.list[1] === d.a %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "l/index.html").as_deref(), Some("yes|no"));
+    assert_eq!(written(&t, "n/index.html").as_deref(), Some("yes|no"));
+}

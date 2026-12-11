@@ -10,7 +10,8 @@
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
-//   seen again     {"$i": <n>}  (the n-th list, object or Map finished so far, counting from 0:
+//   class instance {"$printable": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use refused)
+//   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -105,6 +106,35 @@ function unseen(v, isArray) {
   return [...hidden, ...known];
 }
 
+// The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
+// `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
+// can print it as 11ty does; every other use of it is refused, as its parts don't cross.
+function classInstanceText(v) {
+  try {
+    // Every class on the chain is JavaScript code: a subclass of a built-in (a `String`, an
+    // `Array`, an `Error`) keeps its parts and its writing rules (a SafeString stays unescaped),
+    // which don't cross.
+    let proto = Object.getPrototypeOf(v);
+    if (!proto || proto === Object.prototype) return undefined;
+    for (; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      const ctor = ownDescriptor(proto, "constructor");
+      if (!ctor || typeof ctor.value !== "function" || Function.prototype.toString.call(ctor.value).includes("[native code]")) return undefined;
+    }
+    if (proto !== Object.prototype) return undefined;
+    const fn = v.toString;
+    if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
+    if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
+    // Each engine prints it its own way (LiquidJS with `String(v)`, which runs `Symbol.toPrimitive`
+    // first; Nunjucks with `toString()` on every print): refuse unless all of them agree.
+    const text = fn.call(v);
+    if (typeof text !== "string" || !wellFormed(text)) return undefined;
+    if (String(v) !== text || v.toString() !== text) return undefined;
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
 function pathText(path) {
   return toWellFormed(pathTextRaw(path));
 }
@@ -155,7 +185,7 @@ function encodeValue(value, register) {
   const stack = [];
   const stackPaths = [];
   const path = [];
-  // Each list, object and Map finished so far gets an index (what Brrrty's
+  // Each list, object, Map and class instance finished so far gets an index (what Brrrty's
   // decoder counts). One that 11ty passes by reference is also kept in
   // `seen`, so a second by-reference path to it gets `{ $i }`: Brrrty decodes
   // one value, not two copies (`===` and `uniq` see identity).
@@ -319,6 +349,9 @@ function encodeValue(value, register) {
       stackPaths.pop();
       return done(v, { $o: entries }, byReference);
     }
+    const text = classInstanceText(v);
+    // 11ty passes an instance as it is, so a second path to it is the same object.
+    if (text !== undefined) return done(v, { $printable: text }, true);
     return { $x: describeObject(v) };
   }
 

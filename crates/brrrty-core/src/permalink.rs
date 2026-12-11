@@ -113,6 +113,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
         Value::Url(_) => "a URL",
+        Value::Printable(_) => "an object",
     }
 }
 
@@ -508,7 +509,8 @@ impl Locator<'_> {
             | Value::Date(_)
             | Value::Map(_)
             | Value::Function(_)
-            | Value::Url(_)) => Err(Problem::error(
+            | Value::Url(_)
+            | Value::Printable(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink rendered {}", kind(&other)),
             )
