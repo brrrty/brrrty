@@ -4332,6 +4332,66 @@ fn webc_expressions_read_the_pages_data() {
     );
 }
 
+/// A component's `<script webc:setup>` runs once per page: what it declares (`const`, `let`,
+/// `function`) is what the component's expressions read, under its props.
+#[test]
+fn webc_setup_declarations_are_the_components_data() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        (
+            "_components/my-card.webc",
+            "<script webc:setup>\nconst shout = (s) => s.toUpperCase() + '!';\nlet greeting = 'hello';\nfunction twice(s) { return s + s; }\n</script><i @text=\"shout(greeting)\"></i><i @text=\"twice(name)\"></i><i @text=\"greeting\"></i>",
+        ),
+        (
+            "index.webc",
+            "---\ntitle: Hi\n---\n<my-card name=\"ab\"></my-card><my-card name=\"c\" greeting=\"over\"></my-card>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<i>HELLO!</i><i>abab</i><i>hello</i><i>OVER!</i><i>cc</i><i>over</i>"
+    );
+}
+
+/// A `webc:setup` script that throws stops the build, naming the component.
+#[test]
+fn a_throwing_webc_setup_is_refused_naming_the_component() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); }"#,
+        ),
+        (
+            "_components/my-card.webc",
+            "<script webc:setup>const x = nope.deep;</script><i @text=\"x\"></i>",
+        ),
+        ("index.webc", "<my-card></my-card>"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(
+        out.contains("webc:setup")
+            && out.contains("my-card.webc")
+            && out.contains("failed")
+            && out.contains("reading 'deep'"),
+        "{out}"
+    );
+}
+
 /// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
 /// see the page's data.
 #[test]

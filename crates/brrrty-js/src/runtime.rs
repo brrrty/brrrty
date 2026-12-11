@@ -309,16 +309,28 @@ pub trait JsRuntime: Send {
         JsResult::Ok(())
     }
 
+    /// Run the `<script webc:setup>` `code` of the component `key` (read from `file`) for page
+    /// `id`, over the page's data. What it declares at the top level stays in the runtime, as
+    /// the data of that component's expressions (`setup` in [`JsRuntime::eval_expression`]).
+    fn eval_setup(&mut self, _id: u64, _key: &str, _file: &str, _code: &str) -> JsResult<Decoded> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't run a `webc:setup` script".to_string(),
+        ))
+    }
+
     /// Evaluate the JavaScript expression `code` for page `id`, with the keys of the object
-    /// `local` as its variables, over the page's data (its keys too when `page_data`; `$data` is
-    /// always the page's data) (WebC's `@text`, `:attr`, `webc:if` and `webc:for` read data this
-    /// way). A throw refuses, naming the expression.
+    /// `local` as its variables, over what the component `setup` declared (see
+    /// [`JsRuntime::eval_setup`]), the keys of `under`, and the page's data (its keys too when
+    /// `page_data`; `$data` is always the page's data) (WebC's `@text`, `:attr`, `webc:if` and
+    /// `webc:for` read data this way). A throw refuses, naming the expression.
     fn eval_expression(
         &mut self,
         _id: u64,
         _page_data: bool,
         _code: &str,
         _local: &Value,
+        _under: &Value,
+        _setup: Option<&str>,
     ) -> JsResult<Decoded> {
         JsResult::Refused(Refusal::new(
             "this runtime can't evaluate expressions".to_string(),
