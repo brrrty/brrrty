@@ -3152,3 +3152,39 @@ fn a_class_instance_in_a_tablerow_or_comparison_is_refused_in_words_that_fit_it(
         "an object from JavaScript data that has a `toString()`",
     );
 }
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.njk",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}{% if d.r === d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yesyes"));
+}
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.liquid",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yes"));
+}

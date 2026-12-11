@@ -334,6 +334,29 @@ mod tests {
     }
 
     #[test]
+    fn strict_equals_is_reflexive_for_every_variant() {
+        let all = [
+            Value::Undefined,
+            Value::Null,
+            Value::Bool(true),
+            Value::Number(1.0),
+            s("a"),
+            arr(vec![]),
+            obj(&[]),
+            date(),
+            Value::Map(Arc::new(vec![])),
+            Value::Function(FnHandle(1)),
+            Value::Url("https://x/".into()),
+            Value::Printable("t".into()),
+        ];
+        for v in &all {
+            assert!(v.strict_equals(&v.clone()), "{v:?} is not equal to itself");
+        }
+        // Two instances with the same text are still two objects.
+        assert!(!Value::Printable("t".into()).strict_equals(&Value::Printable("t".into())));
+    }
+
+    #[test]
     fn truthiness_tables() {
         let all = [
             (Value::Undefined, false, false),
