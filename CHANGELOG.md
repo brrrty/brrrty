@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.74 - 2026-12-11
+
+- A WebC component's `<script webc:setup>` now runs. Before, Brrrty refused it. As in @11ty/webc, the names the script declares are the component's data: under its props, and over a `webc:for` item and the page's data. The script runs once per component per build. If it reads the page's data and a second page uses the component, Brrrty refuses that page, because 11ty would give it the first page's values. A script that throws is refused, naming the script and the component (#311, #499).
+
 ## 0.2.73 - 2026-12-11
 
 - An `addExtension` engine whose `compileOptions.permalink` is a function (such as eleventy-plugin-vento's) now builds. Before, Brrrty refused the config. As in 11ty, every permalink on that engine's pages goes through the function: a front-matter string, each value of a `permalink` object, and a `permalink` function from JavaScript data. The function gets the permalink and the page's `./`-relative `inputPath`, with `this` set to the config's JavaScript functions. If it returns a function, that is called with the page's data. A string goes through the engine's `compile`. Any other result is an error, where it used to become the text `false` or `undefined` (#594, #595).
