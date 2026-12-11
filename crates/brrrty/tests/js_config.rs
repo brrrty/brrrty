@@ -5684,3 +5684,34 @@ fn paginating_collections_sees_the_config_all() {
         .collect();
     assert!(all.contains("all:1"), "{all}");
 }
+
+#[test]
+fn get_filters_shortcodes_and_paired_shortcodes_return_what_is_registered() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.mjs",
+                r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("shout", (s) => String(s).toUpperCase());
+  eleventyConfig.addShortcode("hi", () => "hello");
+  eleventyConfig.addPairedShortcode("wrap", (c) => `<b>${c}</b>`);
+  const f = eleventyConfig.getFilters();
+  const s = eleventyConfig.getShortcodes();
+  const p = eleventyConfig.getPairedShortcodes();
+  eleventyConfig.addGlobalData("seen", Object.keys(f).concat(Object.keys(s), Object.keys(p)).join(","));
+}
+"#,
+            ),
+            ("i.njk", r#"{{ "a" | shout }} {% hi %} seen={{ seen }}"#),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/i/index.html")).unwrap();
+    for name in ["shout", "hi", "wrap"] {
+        assert!(html.contains(name), "{html}");
+    }
+}
