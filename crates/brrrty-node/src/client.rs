@@ -637,7 +637,7 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&Option<String>>,
+        replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true)
     }
@@ -664,13 +664,13 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&Option<String>>,
+        replay: Option<&crate::replay::Boot>,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let walk = match replay {
-            Some(walk) => walk.clone(),
+            Some(boot) => boot.walk.clone(),
             None => walk_roots().starting(root),
         };
         // Linux takes no single argument of 128 KiB or more, so Node reads
@@ -698,8 +698,17 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
+        // When the build began: a replay hides files under the project newer than this.
+        let began_ms = match replay {
+            Some(boot) => boot.began_ms,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default(),
+        };
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
+            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -742,6 +751,7 @@ impl Worker {
                 root: root.to_path_buf(),
                 run_mode,
                 walk: walk.clone(),
+                began_ms,
             };
             [
                 crate::replay::Handle::start(boot(), true),

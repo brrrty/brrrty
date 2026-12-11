@@ -6156,3 +6156,413 @@ fn extension_permalink_function_refuses_a_result_that_is_not_a_string() {
     assert!(out.contains("must return a string or a function"), "{out}");
     assert!(!t.path().join("_site/false").exists(), "{out}");
 }
+
+/// eleventy-img answers from the files it finds on disk: a second `Image()` call for the same
+/// image, with the output already written, reports the untransformed size. The order check
+/// replays the build's calls in other workers, and those must not find the files the build
+/// wrote, or the page gets (or is refused for) a different height than 11ty's first build.
+#[test]
+fn the_replays_do_not_see_the_images_the_build_wrote() {
+    if !has_node() {
+        return;
+    }
+    let img = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img/site");
+    if !img.join("node_modules/@11ty/eleventy-img").exists() {
+        eprintln!("skipped: no eleventy-img fixture");
+        return;
+    }
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    social: (data) => {
+      if (typeof data.cover !== "string") return null;
+      return Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/img/", outputDir: "_site/img/",
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => ({ url: s.jpeg[0].url, width: s.jpeg[0].width, height: s.jpeg[0].height }));
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg),
+        (
+            "src/index.njk",
+            "---\ncover: img/gradient.png\n---\nh={{ social.height }}\n",
+        ),
+    ]);
+    fs::create_dir_all(t.path().join("src/img")).unwrap();
+    fs::copy(
+        img.join("src/img/gradient.png"),
+        t.path().join("src/img/gradient.png"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(img.join("node_modules"), t.path().join("node_modules")).unwrap();
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
+
+fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {
+    if !has_node() {
+        return None;
+    }
+    let img = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img/site");
+    if !img.join("node_modules/@11ty/eleventy-img").exists() {
+        eprintln!("skipped: no eleventy-img fixture");
+        return None;
+    }
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg),
+    ];
+    files.extend_from_slice(pages);
+    let t = site(&files);
+    fs::create_dir_all(t.path().join("src/img")).unwrap();
+    fs::copy(
+        img.join("src/img/gradient.png"),
+        t.path().join("src/img/gradient.png"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(img.join("node_modules"), t.path().join("node_modules")).unwrap();
+    Some(t)
+}
+
+/// `brrrty doctor` ran the config's JS before the build, and an image written under `_site/` by
+/// a plugin whose options name that folder was still there for the build, which then got
+/// eleventy-img's answer for an image it finds on disk (the size without the `transform`).
+/// A memoized `Image()` per image, as sites write it, and an empty `_site` before doctor.
+#[test]
+fn doctor_leaves_no_images_for_the_build_to_find() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+const memo = new Map();
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    social: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has(data.cover)) memo.set(data.cover, Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/img/", outputDir: "_site/img/",
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => ({ height: s.jpeg[0].height })));
+      return memo.get(data.cover);
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\nh={{ social.height }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page), ("src/b.njk", page)]) else {
+        return;
+    };
+    let d = run(t.path(), "doctor", &[]);
+    assert!(
+        !t.path().join("_site").exists(),
+        "doctor wrote into _site: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for f in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{f}/index.html"))).expect(&s);
+        assert_eq!(html.trim(), "h=40", "{s}");
+    }
+}
+
+/// The replays run in the folder the build ran in, so a computed value that comes from the
+/// working folder or an absolute path is the same in every pass, and the order check passes.
+#[test]
+fn the_replays_see_the_same_paths_as_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        (
+            "eleventy.config.js",
+            "import path from \"node:path\";\nexport default function (c) {\n  c.addGlobalData(\"eleventyComputed\", { abs: (data) => path.resolve(data.page.inputPath) + \"|\" + process.cwd() });\n  return { dir: { input: \"src\" } };\n}\n",
+        ),
+        ("src/index.njk", "{{ abs }}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    let root = fs::canonicalize(t.path()).unwrap();
+    assert_eq!(
+        html.trim(),
+        format!("{0}/src/index.njk|{0}", root.display()),
+        "{s}"
+    );
+}
+
+fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(at).unwrap().flatten() {
+            let p = e.path();
+            if e.file_name() == "node_modules" {
+                continue;
+            }
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Doctor leaves the project as it found it wherever a plugin writes: in a configured output
+/// folder that is not `_site`, or outside it (`public/img`). Then a build into another folder,
+/// as the corpus harness does after doctor, still gets the transformed image size.
+#[test]
+fn doctor_leaves_the_project_as_it_found_it_wherever_images_go() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+const memo = new Map();
+const opts = (dir) => ({
+  widths: [64], formats: ["jpeg"], urlPath: "/img/",
+  outputDir: path.join(import.meta.dirname, dir),
+  manualCacheKey: "k" + dir,
+  transform: (sharp) => sharp.flatten({ background: "#fff" })
+    .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+});
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    inside: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has("i")) memo.set("i", Image(path.join("src", data.cover), opts("docs/img")).then((s) => s.jpeg[0].height));
+      return memo.get("i");
+    },
+    outside: (data) => {
+      if (typeof data.cover !== "string") return null;
+      if (!memo.has("o")) memo.set("o", Image(path.join("src", data.cover), opts("public/img")).then((s) => s.jpeg[0].height));
+      return memo.get("o");
+    },
+  });
+  return { dir: { input: "src", output: "docs" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\ni={{ inside }} o={{ outside }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page)]) else {
+        return;
+    };
+    let before = files_under(t.path());
+    let d = run(t.path(), "doctor", &[]);
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor left files: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &["--output", "elsewhere"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
+    assert_eq!(html.trim(), "i=40 o=40", "{s}");
+}
+
+/// A site whose JS config takes about three seconds, so a test can act while doctor runs.
+fn slow_site(extra: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        (
+            "eleventy.config.js",
+            "export default function (c) {\n  c.addGlobalData(\"eleventyComputed\", { slow: async () => { await new Promise((r) => setTimeout(r, 3000)); return 1; } });\n  return { dir: { input: \"src\" } };\n}\n",
+        ),
+        ("src/index.njk", "{{ slow }}\n"),
+    ];
+    files.extend_from_slice(extra);
+    site(&files)
+}
+
+/// Doctor never removes a file inside a folder that already existed: a post saved in an
+/// editor while it runs stays.
+#[test]
+fn doctor_keeps_a_file_the_user_saves_while_it_runs() {
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[]);
+    let root = t.path().to_path_buf();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        fs::write(root.join("src/new-post.md"), "hello\n").unwrap();
+        fs::create_dir_all(root.join("src/drafts")).unwrap();
+    });
+    let d = run(t.path(), "doctor", &[]);
+    writer.join().unwrap();
+    assert!(
+        t.path().join("src/new-post.md").exists(),
+        "doctor deleted a file the user saved: {}",
+        text(&d)
+    );
+}
+
+/// A folder doctor could not list at the start is never swept: its files were there before.
+#[cfg(unix)]
+#[test]
+fn doctor_does_not_sweep_a_folder_it_could_not_list() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[("sub/old.txt", "old\n")]);
+    let sub = t.path().join("sub");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&sub).is_ok() {
+        // Running as root: permissions don't stop the listing.
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let again = sub.clone();
+    let restorer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        fs::set_permissions(&again, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    let d = run(t.path(), "doctor", &[]);
+    restorer.join().unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        sub.join("old.txt").exists(),
+        "doctor deleted a file from a folder it could not list: {}",
+        text(&d)
+    );
+}
+
+/// A new file directly in `.cache` or the output folder is doctor's, and goes.
+#[test]
+fn doctor_removes_new_files_directly_in_the_output_folder_and_cache() {
+    if !has_node() {
+        return;
+    }
+    let t = slow_site(&[("_site/keep.txt", "x\n"), (".cache/old.txt", "x\n")]);
+    let cfg = t.path().join("eleventy.config.js");
+    let body = fs::read_to_string(&cfg).unwrap().replace(
+        "return 1;",
+        "(await import(\"node:fs\")).writeFileSync(\"_site/made.txt\", \"x\"); (await import(\"node:fs\")).writeFileSync(\".cache/made.txt\", \"x\"); return 1;",
+    );
+    fs::write(&cfg, body).unwrap();
+    let d = run(t.path(), "doctor", &[]);
+    let s = text(&d);
+    assert!(t.path().join("_site/keep.txt").exists(), "{s}");
+    assert!(t.path().join(".cache/old.txt").exists(), "{s}");
+    assert!(!t.path().join("_site/made.txt").exists(), "{s}");
+    assert!(!t.path().join(".cache/made.txt").exists(), "{s}");
+}
+
+/// Doctor removes new files directly in the site's own output folder when that folder is not
+/// `_site` and already existed (a `docs/CNAME`), so the build that follows doesn't find them.
+#[test]
+fn doctor_cleans_new_files_in_a_configured_output_folder_that_existed() {
+    let cfg = r##"import Image from "@11ty/eleventy-img";
+import path from "node:path";
+import fs from "node:fs";
+const memo = new Map();
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    h: (data) => {
+      if (typeof data.cover !== "string") return null;
+      fs.writeFileSync("docs/made.txt", "x");
+      if (!memo.has("i")) memo.set("i", Image(path.join("src", data.cover), {
+        widths: [64], formats: ["jpeg"], urlPath: "/",
+        outputDir: path.join(import.meta.dirname, "docs"),
+        manualCacheKey: "k",
+        transform: (sharp) => sharp.flatten({ background: "#fff" })
+          .resize({ width: 64, height: 40, fit: "contain", background: "#fff" }),
+      }).then((s) => s.jpeg[0].height));
+      return memo.get("i");
+    },
+  });
+  return { dir: { input: "src", output: "docs" } };
+}
+"##;
+    let page = "---\ncover: img/gradient.png\n---\nh={{ h }}\n";
+    let Some(t) = img_site(cfg, &[("src/a.njk", page), ("docs/CNAME", "example.org\n")]) else {
+        return;
+    };
+    let before = files_under(t.path());
+    let d = run(t.path(), "doctor", &[]);
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor left files: {}",
+        text(&d)
+    );
+    let o = run(t.path(), "build", &["--output", "elsewhere"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("elsewhere/a/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
+
+/// A plugin that writes under `directories.output` (eleventy-img's transform plugin does) writes
+/// into doctor's scratch folder, not into an existing `_site/img/` of the site.
+#[test]
+fn doctor_gives_plugins_its_scratch_folder_as_the_output_folder() {
+    let cfg = r##"import path from "node:path";
+import fs from "node:fs";
+export default function (eleventyConfig) {
+  eleventyConfig.addGlobalData("eleventyComputed", {
+    out: () => {
+      const f = path.join(eleventyConfig.directories.output, "img", "made.txt");
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, "x");
+      return "ok";
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"##;
+    let t = tempfile::tempdir().expect("tempdir");
+    let w = |p: &str, c: &str| {
+        let f = t.path().join(p);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, c).unwrap();
+    };
+    w("eleventy.config.js", cfg);
+    w("package.json", "{\"type\":\"module\"}");
+    w("src/index.njk", "out={{ out }}\n");
+    w("_site/img/old.txt", "old");
+    let before = files_under(t.path());
+    let d = run(
+        t.path(),
+        "doctor",
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert_eq!(
+        files_under(t.path()),
+        before,
+        "doctor wrote into the site: {}",
+        text(&d)
+    );
+}

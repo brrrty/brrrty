@@ -20,6 +20,9 @@ pub struct BuildOptions {
     /// `eleventy.directories.output`) and is still left out of the input.
     /// `brrrty serve` builds into a fresh folder each time this way.
     pub write_to: Option<PathBuf>,
+    /// The output folder the project's own config names (`dir.output`), whatever a flag
+    /// overrode. `brrrty doctor` sweeps this folder, while the config sees its scratch one.
+    pub configured_output: Option<PathBuf>,
     /// How 11ty was started, as `eleventy.env.runMode` shows it.
     pub run_mode: RunMode,
     /// Whether JavaScript data files run, and in which Node.

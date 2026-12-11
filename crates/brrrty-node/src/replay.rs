@@ -51,6 +51,9 @@ pub(crate) struct Boot {
     /// Why the build's own worker walks, when Brrrty asked it to: the
     /// replays' workers do the same.
     pub walk: Option<String>,
+    /// When the build's own worker started, in milliseconds since the Unix epoch: a file
+    /// under the project newer than this was written by the build, so a replay can't see it.
+    pub began_ms: u128,
 }
 
 /// How the first run loaded the data.
@@ -244,7 +247,7 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(&boot.walk))
+    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
