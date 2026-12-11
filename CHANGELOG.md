@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.68 - 2026-12-10
+
+- With 11ty 2.x installed, templates that paginate `collections` or `collections.all` now run after every other template, as 11ty 2's `TemplateMap` does: the `collections` paginators first, then the `collections.all` ones, with `collections.all` set again after each group. Their `tags` are ignored. Before, a `collections.all` paginator whose tags fed back into `collections.all` could stop the build with `pagination data collections.all was not found`. 11ty 3.x ordering is unchanged (#575, #577).
+
 ## 0.2.67 - 2026-12-10
 
 - With a JS config loaded, `addCollection("all", fn)` (and Rhai `add_collection("all", ...)`) now replaces `collections.all`, as 11ty does. Pages that read `collections.all`, paginate it, or paginate `collections` get the config's value. Before, Brrrty refused the name. An empty or bracketed name is still refused (#572, #574).
