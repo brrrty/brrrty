@@ -808,7 +808,7 @@ function configRecorder() {
     values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {
-    (values.templateFormatsAdded ||= []).push(formats);
+    (values.templateFormatsAdded ||= []).push(...[].concat(formats));
   };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
@@ -983,6 +983,8 @@ function configRecorder() {
       // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
       if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
+      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;
