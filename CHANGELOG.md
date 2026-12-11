@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.71 - 2026-12-11
+
+- `markdownTemplateEngine` can now name an engine the JS config added with `addExtension` (such as Vento's `vto`). As in 11ty, each Markdown page's source runs through that engine's `compile` with the page's data, and the result then goes to Markdown. Before, Brrrty refused the config. Under such an engine, a Markdown layout and a Markdown page's `permalink` or `eleventyComputed` strings are refused with a clear error, because 11ty runs the engine on those too. A page with `templateEngineOverride` uses 11ty's own engines (#587, #589).
+
 ## 0.2.70 - 2026-12-11
 
 - The JS config now has `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`. As in 11ty, they return objects keyed by name that hold what `addFilter`, `addShortcode` and `addPairedShortcode` (and their async forms) registered. Engine-specific registrations are left out. Plugins that read them back, like eleventy-plugin-vento, used to stop the config with `Cannot convert undefined or null to object`, and now load. `getFilter(name)` now follows 11ty too: the universal filter first, then a JavaScript function. It no longer returns a Nunjucks- or Liquid-only filter (#585, #586).
