@@ -195,6 +195,8 @@ pub struct ConfigOptions {
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,
+    /// The major version of the RSS plugin the site installs (for its filters and feeds).
+    pub rss_version: crate::plugins::rss::RssVersion,
     /// The `pathPrefix` the JS config returned, when it isn't `/`: the `url` filter adds it.
     pub path_prefix: Option<String>,
     /// `addPlugin(EleventyHtmlBasePlugin)`: its filters (a feed or the RSS filters add them too).

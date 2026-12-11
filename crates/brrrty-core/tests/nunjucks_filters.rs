@@ -52,7 +52,14 @@ fn engine(config: &[ConfigFilter], rss: bool) -> Engine {
         autoescape: true,
         lex: Default::default(),
     });
-    register_nunjucks_filters(&mut e, &[], config, rss, false, None);
+    register_nunjucks_filters(
+        &mut e,
+        &[],
+        config,
+        rss.then_some(Default::default()),
+        false,
+        None,
+    );
     e
 }
 

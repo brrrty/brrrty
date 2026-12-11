@@ -3302,7 +3302,7 @@ fn build_once(
         &mut nunjucks,
         &opts.config.js_filters,
         &opts.config.filters,
-        rss,
+        rss.then_some(opts.config.rss_version),
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
     );

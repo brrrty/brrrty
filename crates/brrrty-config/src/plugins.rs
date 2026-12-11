@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use brrrty_core::frontmatter::Data;
-use brrrty_core::plugins::rss::{FeedKind, FeedOptions, FeedSort, FeedTemplate};
+use brrrty_core::plugins::rss::{FeedKind, FeedOptions, FeedSort, FeedTemplate, RssVersion};
 use brrrty_js::{Tz, Value};
 use indexmap::IndexMap;
 
@@ -143,12 +143,12 @@ pub fn feed(options: &Value) -> Result<FeedOptions, String> {
             }
         }
     }
-    build_feed(Value::Object(Arc::new(js)), call)
+    build_feed(Value::Object(Arc::new(js)), call, RssVersion::V3)
 }
 
 /// Read the options of an `addPlugin(feedPlugin, options)` call in the 11ty config, under
 /// 11ty's own names.
-pub fn feed_js(options: &Value) -> Result<FeedOptions, String> {
+pub fn feed_js(options: &Value, version: RssVersion) -> Result<FeedOptions, String> {
     let call = "addPlugin(feedPlugin, ...)";
     let Value::Object(given) = options else {
         return Err(format!("{call}: the options must be an object"));
@@ -162,10 +162,10 @@ pub fn feed_js(options: &Value) -> Result<FeedOptions, String> {
             ));
         }
     }
-    build_feed(options.clone(), call)
+    build_feed(options.clone(), call, version)
 }
 
-fn build_feed(raw: Value, call: &str) -> Result<FeedOptions, String> {
+fn build_feed(raw: Value, call: &str, version: RssVersion) -> Result<FeedOptions, String> {
     // `options.metadata.title` names the template, before the defaults.
     let title = get(&get(&raw, "metadata"), "title");
     let suffix = if title.js_truthy() {
@@ -316,6 +316,7 @@ fn build_feed(raw: Value, call: &str) -> Result<FeedOptions, String> {
             sort,
             stylesheet,
             script,
+            version,
         }),
     })
 }

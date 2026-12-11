@@ -287,8 +287,32 @@ pub fn apply(
             };
             let bad = |why: String| vec![problem(why, Some(&shown), None)];
             match (name.as_str(), text(get(p, "kind")).as_deref()) {
-                ("rss", Some("feed")) => {
-                    let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
+                ("rss", kind) => {
+                    use brrrty_core::plugins::rss::RssVersion;
+                    let version = text(get(p, "version"))
+                        .and_then(|v| RssVersion::from_version(&v))
+                        .unwrap_or_default();
+                    config.rss_version = version;
+                    if version == RssVersion::V2 {
+                        // Version 2 writes a zone's short name; Brrrty knows it for UTC only.
+                        brrrty_core::plugins::rss::check_zone_is_utc(brrrty_js::Tz::Local)
+                            .map_err(|why| {
+                                vec![problem(
+                                    format!(
+                                        "{}; the site installs {} of @11ty/eleventy-plugin-rss",
+                                        why.trim_start_matches(brrrty_js::REFUSAL_PREFIX),
+                                        text(get(p, "version")).unwrap_or_default()
+                                    ),
+                                    Some(&shown),
+                                    None,
+                                )]
+                            })?;
+                    }
+                    if kind != Some("feed") {
+                        config.rss_filters = true;
+                        continue;
+                    }
+                    let feed = brrrty_config::feed_js(&opts, version).map_err(bad)?;
                     match config
                         .feeds
                         .iter()
@@ -309,7 +333,6 @@ pub fn apply(
                     }
                     config.feeds.push(feed);
                 }
-                ("rss", _) => config.rss_filters = true,
                 ("syntaxhighlight", _) => {
                     if js_highlight {
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));

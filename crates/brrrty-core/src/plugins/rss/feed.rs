@@ -13,7 +13,7 @@ use brrrty_js::traps;
 use brrrty_js::{Tz, Value};
 use indexmap::IndexMap;
 
-use super::{FeedKind, FeedSort, FeedTemplate, base};
+use super::{FeedKind, FeedSort, FeedTemplate, RssVersion, base};
 
 const RSS: &str = r##"<?xml version="1.0" encoding="utf-8"?>
 {STYLESHEET}<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:base="{{ metadata.base | addPathPrefixToFullUrl }}" xmlns:atom="http://www.w3.org/2005/Atom">
@@ -107,14 +107,95 @@ const JSON: &str = r##"{
   ]
 }"##;
 
+// Version 2.0.4's templates: no script, icon, logo or summary, no `eleventyFeedHasUrl`, and
+// only `reverse`.
+const RSS_V2: &str = r##"<?xml version="1.0" encoding="utf-8"?>
+{STYLESHEET}<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:base="{{ metadata.base | addPathPrefixToFullUrl }}" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>{{ metadata.title }}</title>
+    <link>{{ metadata.base | addPathPrefixToFullUrl }}</link>
+    <atom:link href="{{ permalink | htmlBaseUrl(metadata.base) }}" rel="self" type="application/rss+xml" />
+    <description>{{ metadata.subtitle }}</description>
+    <language>{{ metadata.language or page.lang }}</language>
+    {%- for post in collections.{NAME} | reverse | eleventyFeedHead({LIMIT}) %}
+    {%- set absolutePostUrl = post.url | htmlBaseUrl(metadata.base) %}
+    <item>
+      <title>{{ post.data.title }}</title>
+      <link>{{ absolutePostUrl }}</link>
+      <description>{{ post.content | renderTransforms(post.data.page, metadata.base) }}</description>
+      <pubDate>{{ post.date | dateToRfc822 }}</pubDate>
+      <dc:creator>{{ metadata.author.name }}</dc:creator>
+      <guid>{{ absolutePostUrl }}</guid>
+    </item>
+    {%- endfor %}
+  </channel>
+</rss>"##;
+const ATOM_V2: &str = r##"<?xml version="1.0" encoding="utf-8"?>
+{STYLESHEET}<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="{{ metadata.language or page.lang }}">
+  <title>{{ metadata.title }}</title>
+  <subtitle>{{ metadata.subtitle }}</subtitle>
+  <link href="{{ permalink | htmlBaseUrl(metadata.base) }}" rel="self" />
+  <link href="{{ metadata.base | addPathPrefixToFullUrl }}" />
+  <updated>{{ collections['{NAME}'] | getNewestCollectionItemDate | dateToRfc3339 }}</updated>
+  <id>{{ metadata.base | addPathPrefixToFullUrl }}</id>
+  <author>
+    <name>{{ metadata.author.name }}</name>
+    {%- if metadata.author.email %}
+    <email>{{ metadata.author.email }}</email>
+    {%- endif %}
+  </author>
+  {%- for post in collections['{NAME}'] | reverse | eleventyFeedHead({LIMIT}) %}
+  {%- set absolutePostUrl %}{{ post.url | htmlBaseUrl(metadata.base) }}{% endset %}
+  <entry>
+    <title>{{ post.data.title }}</title>
+    <link href="{{ absolutePostUrl }}" />
+    <updated>{{ post.date | dateToRfc3339 }}</updated>
+    <id>{{ absolutePostUrl }}</id>
+    <content type="html">{{ post.content | renderTransforms(post.data.page, metadata.base) }}</content>
+  </entry>
+  {%- endfor %}
+</feed>"##;
+const JSON_V2: &str = r##"{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "{{ metadata.title }}",
+  "language": "{{ metadata.language or page.lang }}",
+  "home_page_url": "{{ metadata.base | addPathPrefixToFullUrl }}",
+  "feed_url": "{{ permalink | htmlBaseUrl(metadata.base) }}",
+  "description": "{{ metadata.description }}",
+  "authors": [
+    {
+      "name": "{{ metadata.author.name }}"{% if metadata.author.email %},
+      "url": "mailto:{{ metadata.author.email }}"
+      {%- endif %}
+    }
+  ],
+  "items": [
+    {%- for post in collections['{NAME}'] | reverse | eleventyFeedHead({LIMIT}) %}
+    {%- set absolutePostUrl %}{{ post.url | htmlBaseUrl(metadata.base) }}{% endset %}
+    {
+      "id": "{{ absolutePostUrl }}",
+      "url": "{{ absolutePostUrl }}",
+      "title": "{{ post.data.title }}",
+      "content_html": {% if post.content %}{{ post.content | renderTransforms(post.data.page, metadata.base) | dump | safe }}{% else %}""{% endif %},
+      "date_published": "{{ post.date | dateToRfc3339 }}"
+    }
+    {% if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
+}"##;
+
 /// The template text `getFeedContent` writes.
 pub(crate) fn source(t: &FeedTemplate) -> String {
-    let text = match t.kind {
-        FeedKind::Rss => RSS,
-        FeedKind::Atom => ATOM,
-        FeedKind::Json => JSON,
+    let v2 = t.version == RssVersion::V2;
+    let text = match (t.kind, v2) {
+        (FeedKind::Rss, false) => RSS,
+        (FeedKind::Atom, false) => ATOM,
+        (FeedKind::Json, false) => JSON,
+        (FeedKind::Rss, true) => RSS_V2,
+        (FeedKind::Atom, true) => ATOM_V2,
+        (FeedKind::Json, true) => JSON_V2,
     };
-    let sort = match t.sort {
+    let sort = match if v2 { FeedSort::Auto } else { t.sort } {
         FeedSort::Auto => " | reverse".to_string(),
         FeedSort::Ascending => " | eleventyFeedSortByDate(\"ascending\")".to_string(),
         FeedSort::Descending => " | eleventyFeedSortByDate(\"descending\")".to_string(),
@@ -127,6 +208,7 @@ pub(crate) fn source(t: &FeedTemplate) -> String {
     let script = t
         .script
         .as_ref()
+        .filter(|_| !v2)
         .map(|s| format!("<script src=\"{s}\" xmlns=\"http://www.w3.org/1999/xhtml\"></script>"))
         .unwrap_or_default();
     text.replace("{STYLESHEET}", &stylesheet)
@@ -260,6 +342,46 @@ pub(crate) fn date_to_rfc822_in(tz: Tz, ms: f64) -> Result<String, String> {
     ))
 }
 
+/// Version 2's `dateToRfc822`: `hour12: false` and `timeZoneName: 'short'`, with `UTC` turned
+/// into `GMT`, like `Tue, 02 Jan 2024 00:00:00 GMT`. Only a UTC zone is written: another
+/// zone's short name (`EST`, `GMT+1`) depends on the machine, and Brrrty refuses the build
+/// before it gets here (see `check_zone`).
+pub(crate) fn date_to_rfc822_v2_in(tz: Tz, ms: f64) -> Result<String, String> {
+    check_zone_is_utc(tz)?;
+    let Some(f) = brrrty_js::tz::fields(tz, ms) else {
+        return Err("RangeError: Invalid time value".into());
+    };
+    if !(1..=9999).contains(&f.year) {
+        return Err(format!(
+            "dateToRfc822 of a date in the year {}, which Brrrty doesn't print yet",
+            f.year
+        ));
+    }
+    Ok(format!(
+        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+        DAYS[f.weekday as usize],
+        f.day,
+        MONTHS[f.month0 as usize],
+        f.year,
+        f.hour,
+        f.minute,
+        f.second
+    ))
+}
+
+/// Version 2 writes a zone's short name, which Brrrty only knows for UTC.
+pub fn check_zone_is_utc(tz: Tz) -> Result<(), String> {
+    if tz == Tz::Utc || brrrty_js::tz::zone_id(tz) == Some("UTC") {
+        return Ok(());
+    }
+    let zone = brrrty_js::tz::local_zone_name().unwrap_or("an unknown zone");
+    Err(format!(
+        "{REFUSE_V2}the time zone is {zone}, and version 2 of @11ty/eleventy-plugin-rss writes a zone's short name in `dateToRfc822` (`EST`, `GMT+1`), which Brrrty only writes for UTC; build with TZ=UTC, or update the plugin to version 3"
+    ))
+}
+
+const REFUSE_V2: &str = brrrty_js::REFUSAL_PREFIX;
+
 /// `new Date()`, frozen by `SOURCE_DATE_EPOCH`.
 pub(crate) fn now_ms() -> f64 {
     match brrrty_js::clock::source_date_epoch() {
@@ -286,6 +408,14 @@ pub(crate) fn newest_date(items: &[Value]) -> Result<f64, String> {
         max = max.max(ms);
     }
     Ok(max)
+}
+
+/// Version 2's templates loop over the whole collection.
+fn all_items(collection: &Value, name: &str) -> Result<Vec<Value>, String> {
+    match collection {
+        Value::Array(a) => Ok(a.as_ref().clone()),
+        _ => has_url(collection, name),
+    }
 }
 
 /// `eleventyFeedHasUrl`: the items with a truthy `url`.
@@ -341,8 +471,13 @@ fn head(items: Vec<Value>, n: i64) -> Vec<Value> {
 
 /// The entries the `{% for %}` loops over.
 fn entries(t: &FeedTemplate, collection: &Value) -> Result<Vec<Value>, String> {
-    let mut items = has_url(collection, &t.collection)?;
-    match t.sort {
+    let v2 = t.version == RssVersion::V2;
+    let mut items = if v2 {
+        all_items(collection, &t.collection)?
+    } else {
+        has_url(collection, &t.collection)?
+    };
+    match if v2 { FeedSort::Auto } else { t.sort } {
         FeedSort::Auto => items.reverse(),
         FeedSort::Ascending => sort_by_date(&mut items, true)?,
         FeedSort::Descending => sort_by_date(&mut items, false)?,
@@ -519,22 +654,39 @@ fn render_inner(
         .as_ref()
         .map(|s| format!("<script src=\"{s}\" xmlns=\"http://www.w3.org/1999/xhtml\"></script>"))
         .unwrap_or_default();
+    let v2 = t.version == RssVersion::V2;
+    // Version 2's templates have no `script` line at all.
+    let script_atom = if v2 {
+        String::new()
+    } else {
+        format!("\n  {script}")
+    };
+    let script_rss = if v2 {
+        String::new()
+    } else {
+        format!("\n    {script}")
+    };
     let mut s = String::new();
     match t.kind {
         FeedKind::Atom => {
-            let updated = date_to_rfc3339(newest_date(&has_url(&collection, &t.collection)?)?)?;
+            let newest = if v2 {
+                all_items(&collection, &t.collection)?
+            } else {
+                has_url(&collection, &t.collection)?
+            };
+            let updated = date_to_rfc3339(newest_date(&newest)?)?;
             s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
             s.push_str(&stylesheet);
             s.push_str(&format!(
-                "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"{language}\">\n  {script}\n  <title>{}</title>\n  <subtitle>{}</subtitle>\n  <link href=\"{self_url}\" rel=\"self\" />\n  <link href=\"{home}\" />\n  <updated>{}</updated>\n  <id>{home}</id>",
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"{language}\">{script_atom}\n  <title>{}</title>\n  <subtitle>{}</subtitle>\n  <link href=\"{self_url}\" rel=\"self\" />\n  <link href=\"{home}\" />\n  <updated>{}</updated>\n  <id>{home}</id>",
                 out(&m("title")),
                 out(&m("subtitle")),
                 escape(&updated),
             ));
-            if m("icon").js_truthy() {
+            if !v2 && m("icon").js_truthy() {
                 s.push_str(&format!("\n  <icon>{}</icon>", out(&m("icon"))));
             }
-            if m("logo").js_truthy() {
+            if !v2 && m("logo").js_truthy() {
                 s.push_str(&format!("\n  <logo>{}</logo>", out(&m("logo"))));
             }
             s.push_str(&format!(
@@ -559,7 +711,7 @@ fn render_inner(
                     out(&member(&data, "title")),
                     escape(&date)
                 ));
-                if member(&data, "summary").js_truthy() {
+                if !v2 && member(&data, "summary").js_truthy() {
                     s.push_str(&format!(
                         "\n    <summary>{}</summary>",
                         out(&member(&data, "summary"))
@@ -576,11 +728,11 @@ fn render_inner(
             s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
             s.push_str(&stylesheet);
             s.push_str(&format!(
-                "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"{home}\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>\n    {script}\n    <title>{}</title>\n    <link>{home}</link>\n    <atom:link href=\"{self_url}\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>{}</description>\n    <language>{language}</language>",
+                "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"{home}\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>{script_rss}\n    <title>{}</title>\n    <link>{home}</link>\n    <atom:link href=\"{self_url}\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>{}</description>\n    <language>{language}</language>",
                 out(&m("title")),
                 out(&m("subtitle")),
             ));
-            if m("icon").js_truthy() {
+            if !v2 && m("icon").js_truthy() {
                 s.push_str(&format!("<image>{}</image>", out(&m("icon"))));
             }
             for post in &posts {
@@ -590,10 +742,16 @@ fn render_inner(
                     "\n    <item>\n      <title>{}</title>\n      <link>{link}</link>",
                     out(&member(&data, "title"))
                 ));
-                if member(&data, "summary").js_truthy() {
+                if !v2 && member(&data, "summary").js_truthy() {
                     s.push_str(&format!(
                         "<description>{}</description>\n      <content:encoded>{}</content:encoded>",
                         out(&member(&data, "summary")),
+                        escape(&content(post)?)
+                    ));
+                } else if v2 {
+                    // Version 2's template has no `{%- if -%}` to trim the lines around.
+                    s.push_str(&format!(
+                        "\n      <description>{}</description>\n      ",
                         escape(&content(post)?)
                     ));
                 } else {
@@ -602,7 +760,12 @@ fn render_inner(
                         escape(&content(post)?)
                     ));
                 }
-                let date = date_to_rfc822(date_ms(&member(post, "date"), "a post's `date`")?)?;
+                let ms = date_ms(&member(post, "date"), "a post's `date`")?;
+                let date = if v2 {
+                    date_to_rfc822_v2_in(Tz::Local, ms)?
+                } else {
+                    date_to_rfc822(ms)?
+                };
                 s.push_str(&format!(
                     "<pubDate>{}</pubDate>\n      <dc:creator>{}</dc:creator>\n      <guid>{link}</guid>\n    </item>",
                     escape(&date),
@@ -615,7 +778,11 @@ fn render_inner(
             s.push_str(&format!(
                 "{{\n  \"version\": \"https://jsonfeed.org/version/1.1\",\n  \"title\": \"{}\",\n  \"language\": \"{language}\",\n  \"home_page_url\": \"{home}\",\n  \"feed_url\": \"{self_url}\",\n  \"description\": \"{}\",\n  \"authors\": [\n    {{\n      \"name\": \"{}\"",
                 out(&m("title")),
-                out(&or(m("description"), m("subtitle"))),
+                if v2 {
+                    out(&m("description"))
+                } else {
+                    out(&or(m("description"), m("subtitle")))
+                },
                 out(&member(&author, "name")),
             ));
             if member(&author, "email").js_truthy() {

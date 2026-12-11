@@ -1894,6 +1894,35 @@ fn add_plugin_of_rss_2_writes_the_2x_feed_in_utc() {
 }
 
 #[test]
+fn add_plugin_of_rss_2_atom_feed_has_no_summary_or_script_line() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss2_files("x");
+    for (name, body) in files.iter_mut() {
+        if name == "eleventy.config.mjs" {
+            *body = body.replace("type: \"rss\"", "type: \"atom\", script: \"/s.js\"");
+        }
+    }
+    let (t, o) = build_in_zone(&files, "UTC");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("xml:lang=\"en\">\n  <title>T</title>"),
+        "{feed}"
+    );
+    assert!(
+        feed.contains("<id>https://example.com/p/</id>\n    <content type=\"html\">"),
+        "{feed}"
+    );
+    assert!(
+        !feed.contains("summary>") && !feed.contains("<script"),
+        "{feed}"
+    );
+}
+
+#[test]
 fn add_plugin_of_rss_2_refuses_a_zone_other_than_utc() {
     if !has_node() {
         return;
@@ -1902,10 +1931,7 @@ fn add_plugin_of_rss_2_refuses_a_zone_other_than_utc() {
     let (_t, o) = build_in_zone(&files, "America/Chicago");
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(
-        s.contains("America/Chicago") && s.contains("2.0.4"),
-        "{s}"
-    );
+    assert!(s.contains("America/Chicago") && s.contains("2.0.4"), "{s}");
 }
 
 #[test]
