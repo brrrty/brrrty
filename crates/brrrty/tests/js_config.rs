@@ -6916,3 +6916,48 @@ module.exports = function (c) {
         "{html}"
     );
 }
+
+/// 11ty keeps the functions on a JavaScript template's `this` in one map: the last registration
+/// of a name wins, whether it was a filter, a shortcode or one of the `addJavaScript*` methods.
+#[test]
+fn last_registration_wins_on_this_in_a_javascript_template() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) {
+  c.addShortcode("a", () => "SC");
+  c.addFilter("a", () => "FILTER");
+  c.addFilter("b", () => "FILTER");
+  c.addShortcode("b", () => "SC");
+  c.addJavaScriptShortcode("c", (s) => s.toUpperCase());
+  c.addJavaScriptFunction("d", (s) => s + "!");
+  c.addJavaScriptFilter("e", (s) => s + "?");
+  c.addPairedJavaScriptShortcode("f", (body, t) => t + body);
+  c.addJavaScriptFunction("g", () => "JS");
+  c.addShortcode("g", () => "SC");
+  c.addShortcode("h", () => "SC");
+  c.addJavaScriptFunction("h", () => "JS");
+  return { dir: { input: "site", output: "dist" } };
+};
+"#,
+            ),
+            (
+                "site/_includes/idx.11ty.js",
+                "module.exports = function (d) { return [this.a(), this.b(), this.c('x'), this.d('y'), this.e('z'), this.f('B', 'T'), this.g(), this.h()].join('|'); };\n",
+            ),
+            ("site/index.md", "---\nlayout: idx.11ty.js\n---\nhello\n"),
+        ],
+        &["--output", "out"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("out/index.html")).unwrap();
+    assert!(html.contains("FILTER|SC|X|y!|z?|TB|SC|JS"), "{html}");
+}

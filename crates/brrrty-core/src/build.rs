@@ -3408,17 +3408,9 @@ fn build_once(
             .collect();
         let config = opts
             .config
-            .js_filters
+            .js_this
             .iter()
-            .filter(|f| f.universal)
-            .map(|f| f.name.clone())
-            .chain(
-                opts.config
-                    .js_shortcodes
-                    .iter()
-                    .filter(|s| s.universal)
-                    .map(|s| s.name.clone()),
-            )
+            .map(|(n, _)| n.clone())
             .chain(opts.config.filters.iter().map(|f| f.name.clone()));
         let plugin = plugin_filters(rss, opts.config.html_base)
             .into_iter()
@@ -3449,24 +3441,20 @@ fn build_once(
         .into_iter()
         .map(|(n, _)| n)
         .collect();
-    js.node_filters = opts
-        .config
-        .js_filters
-        .iter()
-        .filter(|f| {
-            f.universal
-                && !opts.config.filters.iter().any(|c| c.name == f.name)
-                && !plugin_names.contains(&f.name.as_str())
-        })
-        .map(|f| (f.name.clone(), f.handle))
-        .chain(
-            opts.config
-                .js_shortcodes
-                .iter()
-                .filter(|s| s.universal)
-                .map(|s| (s.name.clone(), s.handle)),
-        )
-        .collect();
+    // One map, the last registration of a name winning, whatever kind it was.
+    let mut node_filters: Vec<(String, u32)> = Vec::new();
+    for (name, handle) in &opts.config.js_this {
+        if opts.config.filters.iter().any(|c| &c.name == name)
+            || plugin_names.contains(&name.as_str())
+        {
+            continue;
+        }
+        match node_filters.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = *handle,
+            None => node_filters.push((name.clone(), *handle)),
+        }
+    }
+    js.node_filters = node_filters;
     js.again = rerun.clone();
     js.check_ports = log.is_some();
     let GlobalData {

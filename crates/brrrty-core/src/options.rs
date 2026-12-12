@@ -259,6 +259,12 @@ pub struct ConfigOptions {
     pub nunjucks_globals: Vec<(String, brrrty_js::Value)>,
     /// Filters from the JS config, in the order added.
     pub js_filters: Vec<JsConfigFilter>,
+    /// Every function the JS config put on a JavaScript template's `this` (`addFilter`,
+    /// `addShortcode`, `addPairedShortcode` and their async forms, and `addJavaScriptFunction`,
+    /// `addJavaScriptFilter`, `addJavaScriptShortcode`, `addPairedJavaScriptShortcode`), as
+    /// `(name, handle in Node)` in registration order. 11ty keeps these in one map: the last
+    /// registration of a name wins, whatever kind it was.
+    pub js_this: Vec<(String, u32)>,
     /// Shortcodes from the JS config, in the order added.
     pub js_shortcodes: Vec<JsConfigShortcode>,
     /// Shortcodes from the JS config for Liquid, in the order added.
@@ -645,12 +651,6 @@ pub struct JsUnsupported {
 pub struct JsConfigFilter {
     pub name: String,
     pub engine: FilterEngine,
-    /// Set on one entry of each `addFilter` / `addAsyncFilter`: 11ty also
-    /// puts those on a JavaScript template's `this`.
-    pub universal: bool,
-    /// The config function's handle in Node, to run it on a JavaScript
-    /// template's `this`.
-    pub handle: u32,
     pub run: brrrty_liquid::ArgsFilterFn,
 }
 
@@ -670,11 +670,6 @@ pub struct JsConfigShortcode {
     pub name: String,
     pub paired: bool,
     pub engine: FilterEngine,
-    /// Set on the Nunjucks entry of each universal registration: 11ty also puts
-    /// those on a JavaScript template's `this`.
-    pub universal: bool,
-    /// The config function's handle in Node, to run it on a JavaScript template's `this`.
-    pub handle: u32,
     pub run: brrrty_liquid::ArgsFilterFn,
 }
 
