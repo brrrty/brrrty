@@ -1527,8 +1527,10 @@ impl Worker {
                 crate::wire::string(&mut text, ext);
                 text.push_str(",\"path\":");
                 crate::wire::string(&mut text, &file.to_string_lossy());
-                text.push_str(",\"content\":");
-                crate::wire::string(&mut text, content);
+                if let Some(content) = content {
+                    text.push_str(",\"content\":");
+                    crate::wire::string(&mut text, content);
+                }
                 text.push_str(",\"data\":");
                 self.table.page_data(data, true, &mut text, &mut added)?;
                 text.push_str(",\"traps\":");
@@ -2578,7 +2580,7 @@ impl JsRuntime for Worker {
         &mut self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Option<&str>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,

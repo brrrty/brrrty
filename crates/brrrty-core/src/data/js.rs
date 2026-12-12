@@ -898,7 +898,7 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
-        self.render_extension_string(ext, file, content, data, traps, false, shown)
+        self.render_extension_string(ext, file, Some(content), data, traps, false, shown)
     }
 
     /// [`Self::render_string`] for a permalink: the extension's `compileOptions.permalink`
@@ -912,7 +912,21 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
-        self.render_extension_string(ext, file, content, data, traps, true, shown)
+        self.render_extension_string(ext, file, Some(content), data, traps, true, shown)
+    }
+
+    /// The extension's `compileOptions.permalink` for a page with no `permalink`: 11ty calls it
+    /// with `undefined`. `Undefined` is the default permalink; a string or `false` is the
+    /// permalink as it is.
+    pub fn default_permalink(
+        &self,
+        ext: &str,
+        file: &Path,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, None, data, traps, true, shown)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -920,7 +934,7 @@ impl JsCalls {
         &self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Option<&str>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,

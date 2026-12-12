@@ -402,6 +402,11 @@ impl Locator<'_> {
                 }
                 self.call(*f, data, page)?
             }
+            // No `permalink`: 11ty still asks the extension's `compileOptions.permalink`, with
+            // `undefined`, and what it returns is the permalink as it is.
+            None | Some(Value::Null | Value::Undefined) if render && self.hook.is_some() => {
+                self.default_hook(data)?
+            }
             other => other.cloned(),
         };
         let permalink = resolve_value(
@@ -483,6 +488,30 @@ impl Locator<'_> {
             )),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other => Err(returned(kind(&other))),
+        }
+    }
+
+    /// The extension's `compileOptions.permalink` for a page with no `permalink`. `None`: the
+    /// default permalink.
+    fn default_hook(&self, data: &Data) -> Result<Option<Value>, Problem> {
+        let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
+            unreachable!("a hook has an extension");
+        };
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink comes from its extension's `compileOptions.permalink`, and JavaScript data isn't running",
+            )
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        match calls.default_permalink(ext, file, &scope, self.traps, self.shown)? {
+            Value::Undefined => Ok(None),
+            v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
+            other => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!("the extension's permalink returned {}", kind(&other)),
+            )
+            .with_help("Return a string, `false` to write nothing, or `undefined` for the default permalink.")),
         }
     }
 

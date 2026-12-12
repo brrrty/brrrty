@@ -3161,6 +3161,9 @@ async function renderPermalinkValue(ext, file, value, data) {
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
   const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  // No permalink in the page's data: what the hook returns is the permalink as it is (11ty's
+  // `_getLink`), `undefined` the default.
+  if (value === undefined && typeof made !== "function") return made;
   if (typeof made === "function") return text(await made.call(filtersThis(false), data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);

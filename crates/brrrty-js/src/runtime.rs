@@ -214,7 +214,9 @@ pub enum Op<'a> {
     RenderString {
         ext: &'a str,
         file: &'a Path,
-        content: &'a str,
+        /// `None`: a permalink call for a page that has no `permalink` (11ty gives the hook
+        /// `undefined`).
+        content: Option<&'a str>,
         data: &'a Value,
         traps: &'a [(String, String)],
         permalink: bool,
@@ -621,7 +623,7 @@ pub trait JsRuntime: Send {
         &mut self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Option<&str>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,
