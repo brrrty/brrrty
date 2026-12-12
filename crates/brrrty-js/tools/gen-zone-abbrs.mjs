@@ -31,8 +31,11 @@ function walk(dir, prefix, out) {
 // Eras: runs of time in which each offset has one word. ICU picks the name by instant,
 // and a few zones used one offset under different names (Indiana/Knox, Kentucky/Monticello,
 // North_Dakota/*); before 1970 every US zone prints `GMT-6`, which is written `GMT`.
-// Samples run monthly from 1850 to 2038; each era boundary is bisected to the millisecond.
+// Samples run monthly from 1850 to 2038, and every 6 hours across a month whose ends
+// differ in offset or word (Cambridge_Bay spent one week of 2000 on Eastern time, between
+// two monthly samples); each era boundary is bisected to the millisecond.
 const WORD = /^UTC$/;
+const SIX_HOURS = 6 * 3600 * 1000;
 const profiles = new Map();
 for (const zone of walk(root, '', []).sort()) {
   process.env.TZ = zone;
@@ -53,9 +56,20 @@ for (const zone of walk(root, '', []).sort()) {
   let prev = Date.UTC(1850, 0, 15, 12);
   const first = at(prev);
   eras[0].map.set(first[0], first[1]);
+  const monthly = [];
   for (let y = 1850; y <= 2038; y++) {
-    for (let m = 0; m < 12; m++) {
-      const t = Date.UTC(y, m, 15, 12);
+    for (let m = 0; m < 12; m++) monthly.push(Date.UTC(y, m, 15, 12));
+  }
+  const times = [];
+  for (let i = 1; i < monthly.length; i++) {
+    const [a, b] = [at(monthly[i - 1]), at(monthly[i])];
+    if (a[0] !== b[0] || a[1] !== b[1]) {
+      for (let t = monthly[i - 1] + SIX_HOURS; t < monthly[i]; t += SIX_HOURS) times.push(t);
+    }
+    times.push(monthly[i]);
+  }
+  for (const t of times) {
+    {
       let era = eras[eras.length - 1];
       if (!fits(era.map, t)) {
         let lo = prev; // fits
