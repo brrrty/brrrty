@@ -404,6 +404,7 @@ pub fn apply(
                     name: text(get(e, "name"))?,
                     output: text(get(e, "output"))?,
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
+                    use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                 })
             })
             .collect(),

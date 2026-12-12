@@ -314,6 +314,9 @@ pub struct CustomExtension {
     /// `compileOptions.permalink` is a function: 11ty calls it with each permalink, and Node
     /// renders the permalink the way it says.
     pub permalink_fn: bool,
+    /// `useLayouts` is not `false`: the page is wrapped in its layouts. 11ty skips them for
+    /// an extension that sets `useLayouts: false`.
+    pub use_layouts: bool,
 }
 
 impl ConfigOptions {

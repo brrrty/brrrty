@@ -1407,6 +1407,15 @@ fn load_page_inner(
             Err(loaded) => return Ok(loaded),
         },
     };
+    let layouts = if shared
+        .custom_extensions
+        .iter()
+        .any(|c| !c.use_layouts && rel_has_extension(rel, &c.name))
+    {
+        Vec::new()
+    } else {
+        layouts
+    };
     *blocked = layouts.iter().find_map(|l| l.unrenderable()).cloned();
     if let Some(log) = shared.survey {
         log.layouts(&shown, layouts.iter().map(|l| l.shown.clone()).collect());

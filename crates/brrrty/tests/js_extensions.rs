@@ -728,7 +728,10 @@ fn use_layouts_false_writes_the_compiled_content_with_no_layout() {
     let t = layout_site("useLayouts: false,");
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(t.path().join("_site/a.css")).unwrap(), "ABC");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
 }
 
 #[test]
