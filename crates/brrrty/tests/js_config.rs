@@ -1835,6 +1835,168 @@ fn add_plugin_of_the_rss_package_builds_the_native_feed() {
     assert_eq!(js, native);
 }
 
+const RSS2_OPTIONS: &str = r#"{ type: "rss", outputPath: "/feed.xml", collection: { name: "posts", limit: 0 }, metadata: { title: "T", subtitle: "S", language: "en", base: "https://example.com/", author: { name: "A" } } }"#;
+
+fn rss2_files(tz_sensitive_page: &str) -> Vec<(String, String)> {
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("2.0.4", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {RSS2_OPTIONS}); }};\n"
+        ),
+    ));
+    files.push((
+        "p.md".into(),
+        "---\ntags: posts\ntitle: Hi\nsummary: Sum\ndate: 2024-01-02\n---\nbody".into(),
+    ));
+    files.push(("d.njk".into(), tz_sensitive_page.into()));
+    files
+}
+
+fn build_in_zone(files: &[(String, String)], zone: &str) -> (tempfile::TempDir, Output) {
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    all.extend(refs);
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("TZ", zone)
+        .output()
+        .expect("run brrrty");
+    (t, o)
+}
+
+// Version 2.0.4 of the plugin: its feed template has no `script`, `summary` or icon, and
+// `dateToRfc822` writes `GMT` for UTC.
+#[test]
+fn add_plugin_of_rss_2_writes_the_2x_feed_in_utc() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("{{ 1704153600000 | dateToRfc822 }}");
+    let (t, o) = build_in_zone(&files, "UTC");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert_eq!(
+        feed,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"https://example.com/\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>\n    <title>T</title>\n    <link>https://example.com/</link>\n    <atom:link href=\"https://example.com/feed.xml\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>S</description>\n    <language>en</language>\n    <item>\n      <title>Hi</title>\n      <link>https://example.com/p/</link>\n      <description>&lt;p&gt;body&lt;/p&gt;\n</description>\n      <pubDate>Tue, 02 Jan 2024 00:00:00 GMT</pubDate>\n      <dc:creator>A</dc:creator>\n      <guid>https://example.com/p/</guid>\n    </item>\n  </channel>\n</rss>"
+    );
+    // The filter in a page of the site is version 2's too.
+    let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+    assert_eq!(page, "Tue, 02 Jan 2024 00:00:00 GMT");
+}
+
+#[test]
+fn add_plugin_of_rss_2_atom_feed_has_no_summary_or_script_line() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss2_files("x");
+    for (name, body) in files.iter_mut() {
+        if name == "eleventy.config.mjs" {
+            *body = body.replace("type: \"rss\"", "type: \"atom\", script: \"/s.js\"");
+        }
+    }
+    let (t, o) = build_in_zone(&files, "UTC");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("xml:lang=\"en\">\n  <title>T</title>"),
+        "{feed}"
+    );
+    assert!(
+        feed.contains("<id>https://example.com/p/</id>\n    <content type=\"html\">"),
+        "{feed}"
+    );
+    assert!(
+        !feed.contains("summary>") && !feed.contains("<script"),
+        "{feed}"
+    );
+}
+
+// ICU's US zone names start in 1970; before that Node prints `GMT-6`, written `GMT`.
+// -315576000000 is 1960-01-01T12:00:00Z.
+#[test]
+fn add_plugin_of_rss_2_zone_word_follows_the_instant() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("{{ -315576000000 | dateToRfc822 }}");
+    let (t, o) = build_in_zone(&files, "America/Chicago");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+    assert_eq!(page, "Fri, 01 Jan 1960 06:00:00 GMT");
+}
+
+// Version 2.0.4 writes the zone's local wall time and its en-US short name (or `GMT` when
+// that name is `GMT+1` and the like), the same on every machine. 1704153600000 is
+// 2024-01-02T00:00:00Z.
+#[test]
+fn add_plugin_of_rss_2_writes_every_zone() {
+    if !has_node() {
+        return;
+    }
+    let files = rss2_files("{{ 1704153600000 | dateToRfc822 }}|{{ 1719921600000 | dateToRfc822 }}");
+    for (zone, want) in [
+        (
+            "America/Chicago",
+            "Mon, 01 Jan 2024 18:00:00 CST|Tue, 02 Jul 2024 07:00:00 CDT",
+        ),
+        (
+            "America/Phoenix",
+            "Mon, 01 Jan 2024 17:00:00 MST|Tue, 02 Jul 2024 05:00:00 MST",
+        ),
+        (
+            "Pacific/Honolulu",
+            "Mon, 01 Jan 2024 14:00:00 HST|Tue, 02 Jul 2024 02:00:00 HST",
+        ),
+        (
+            "Europe/Berlin",
+            "Tue, 02 Jan 2024 01:00:00 GMT|Tue, 02 Jul 2024 14:00:00 GMT",
+        ),
+    ] {
+        let (t, o) = build_in_zone(&files, zone);
+        let s = text(&o);
+        assert!(o.status.success(), "{zone}: {s}");
+        let page = fs::read_to_string(t.path().join("_site/d/index.html")).expect(&s);
+        assert_eq!(page, want, "{zone}");
+    }
+    let (t, o) = build_in_zone(&files, "America/Chicago");
+    let s = text(&o);
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(
+        feed.contains("<pubDate>Mon, 01 Jan 2024 18:00:00 CST</pubDate>"),
+        "{feed}"
+    );
+}
+
+// 2.0.4 never reads `collection.sort`, so a value 3.x would refuse builds.
+#[test]
+fn add_plugin_of_rss_2_ignores_collection_sort() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss2_files("x");
+    for (name, body) in files.iter_mut() {
+        if name == "eleventy.config.mjs" {
+            *body = body.replace("name: \"posts\"", "name: \"posts\", sort: \"date\"");
+        }
+    }
+    let (t, o) = build_in_zone(&files, "UTC");
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/feed.xml").exists(), "{s}");
+}
+
 #[test]
 fn add_plugin_of_the_rss_default_export_adds_the_filters_natively() {
     if !has_node() {

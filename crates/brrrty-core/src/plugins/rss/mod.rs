@@ -54,6 +54,30 @@ impl FeedKind {
     }
 }
 
+/// Which major version of the plugin the site installs: the feed templates and
+/// `dateToRfc822` differ. Version 2's feeds have no `script`, `summary`, icon or logo,
+/// never sort (they only reverse), take every entry (no `eleventyFeedHasUrl`), and its
+/// `dateToRfc822` writes the zone name (`GMT`) where 3's writes the offset (`+0000`).
+/// Brrrty writes version 2's dates for UTC builds only: other zones print as `EST`,
+/// `GMT+1` and so on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RssVersion {
+    V2,
+    #[default]
+    V3,
+}
+
+impl RssVersion {
+    /// The version a plugin version string (`2.0.4`, `3.1.0`) names.
+    pub fn from_version(v: &str) -> Option<RssVersion> {
+        match v.trim().split('.').next()? {
+            "2" => Some(RssVersion::V2),
+            "3" => Some(RssVersion::V3),
+            _ => None,
+        }
+    }
+}
+
 /// `collection.sort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedSort {
@@ -74,6 +98,7 @@ pub struct FeedTemplate {
     pub sort: FeedSort,
     pub stylesheet: Option<String>,
     pub script: Option<String>,
+    pub version: RssVersion,
 }
 
 /// One `feedPlugin` call, as `getFeedTemplate` makes it: a virtual
@@ -115,8 +140,8 @@ pub fn universal_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
 }
 
 /// The filters the plugin adds to Nunjucks only (see [`universal_filters`]).
-pub fn nunjucks_filters() -> Vec<(&'static str, brrrty_js::FilterFn)> {
-    nunjucks::filters()
+pub fn nunjucks_filters(version: RssVersion) -> Vec<(&'static str, brrrty_js::FilterFn)> {
+    nunjucks::filters(version)
 }
 
 /// The plugin's `absoluteUrl(url, base)`: `new URL(url, base)`, or `url`

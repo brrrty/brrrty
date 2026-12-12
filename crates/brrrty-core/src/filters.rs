@@ -57,7 +57,7 @@ pub fn register_nunjucks_filters(
     engine: &mut Engine,
     js: &[JsConfigFilter],
     config: &[ConfigFilter],
-    rss: bool,
+    rss: Option<rss::RssVersion>,
     html_base: bool,
     path_prefix: Option<&str>,
 ) {
@@ -70,11 +70,11 @@ pub fn register_nunjucks_filters(
     for f in config {
         engine.register_filter(&f.name, shared(&f.name, f.run.clone(), false));
     }
-    if rss {
+    if let Some(version) = rss {
         for (name, f) in rss::universal_filters() {
             engine.register_filter(name, shared(name, f, false));
         }
-        for (name, f) in rss::nunjucks_filters() {
+        for (name, f) in rss::nunjucks_filters(version) {
             engine.register_filter(name, f);
         }
     } else if html_base {

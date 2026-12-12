@@ -7,7 +7,10 @@ use std::sync::Arc;
 use brrrty_js::{FilterEnv, FilterFn, Value};
 use chrono::DateTime;
 
-use super::feed::{date_to_rfc822_in, date_to_rfc3339, member, newest_date, now_ms};
+use super::RssVersion;
+use super::feed::{
+    date_to_rfc822_in, date_to_rfc822_v2_in, date_to_rfc3339, member, newest_date, now_ms,
+};
 use super::{absolute_url_checked, absolute_url_no_base};
 
 const REFUSE: &str = brrrty_js::REFUSAL_PREFIX;
@@ -44,7 +47,18 @@ fn date_to_rfc3339_filter(
 
 /// `dateToRfc822(value, timeZone = undefined)`: `new Date(value)` in the
 /// local zone.
-fn date_to_rfc822_filter(input: &Value, args: &[Value], env: &FilterEnv) -> Result<Value, String> {
+fn date_to_rfc822_filter(
+    version: RssVersion,
+) -> impl Fn(&Value, &[Value], &FilterEnv) -> Result<Value, String> {
+    move |input, args, env| date_to_rfc822_in_version(version, input, args, env)
+}
+
+fn date_to_rfc822_in_version(
+    version: RssVersion,
+    input: &Value,
+    args: &[Value],
+    env: &FilterEnv,
+) -> Result<Value, String> {
     if !matches!(args.first(), None | Some(Value::Undefined)) {
         return Err(format!(
             "{REFUSE}doesn't take a time zone argument for `dateToRfc822` yet"
@@ -63,7 +77,11 @@ fn date_to_rfc822_filter(input: &Value, args: &[Value], env: &FilterEnv) -> Resu
             ));
         }
     };
-    date_to_rfc822_in(env.timezone, ms).map(|s| Value::String(s.into()))
+    let date = match version {
+        RssVersion::V3 => date_to_rfc822_in(env.timezone, ms),
+        RssVersion::V2 => date_to_rfc822_v2_in(env.timezone, ms),
+    };
+    date.map(|s| Value::String(s.into()))
 }
 
 /// `getNewestCollectionItemDate(collection, emptyFallbackDate)`.
@@ -140,14 +158,14 @@ fn removed(message: &'static str) -> FilterFn {
 }
 
 /// The plugin's Nunjucks-only filters, by name.
-pub(crate) fn filters() -> Vec<(&'static str, FilterFn)> {
+pub(crate) fn filters(version: RssVersion) -> Vec<(&'static str, FilterFn)> {
     vec![
         (
             "getNewestCollectionItemDate",
             Arc::new(newest_filter) as FilterFn,
         ),
         ("dateToRfc3339", Arc::new(date_to_rfc3339_filter)),
-        ("dateToRfc822", Arc::new(date_to_rfc822_filter)),
+        ("dateToRfc822", Arc::new(date_to_rfc822_filter(version))),
         ("absoluteUrl", Arc::new(absolute_url_filter)),
         ("htmlToAbsoluteUrls", Arc::new(html_to_absolute_urls_filter)),
         (
