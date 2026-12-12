@@ -963,6 +963,8 @@ fn add_filters(
                     name: name.clone(),
                     paired,
                     engine: FilterEngine::Nunjucks,
+                    universal: engine == FilterEngine::All,
+                    handle: h.0,
                     run: as_filter(run),
                 }),
                 None => config.js_filters.push(JsConfigFilter {

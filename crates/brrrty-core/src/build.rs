@@ -3412,6 +3412,13 @@ fn build_once(
             .iter()
             .filter(|f| f.universal)
             .map(|f| f.name.clone())
+            .chain(
+                opts.config
+                    .js_shortcodes
+                    .iter()
+                    .filter(|s| s.universal)
+                    .map(|s| s.name.clone()),
+            )
             .chain(opts.config.filters.iter().map(|f| f.name.clone()));
         let plugin = plugin_filters(rss, opts.config.html_base)
             .into_iter()
@@ -3452,6 +3459,13 @@ fn build_once(
                 && !plugin_names.contains(&f.name.as_str())
         })
         .map(|f| (f.name.clone(), f.handle))
+        .chain(
+            opts.config
+                .js_shortcodes
+                .iter()
+                .filter(|s| s.universal)
+                .map(|s| (s.name.clone(), s.handle)),
+        )
         .collect();
     js.again = rerun.clone();
     js.check_ports = log.is_some();

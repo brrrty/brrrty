@@ -6911,5 +6911,8 @@ module.exports = function (c) {
     );
     assert!(o.status.success(), "{}", text(&o));
     let html = fs::read_to_string(t.path().join("out/index.html")).unwrap();
-    assert!(html.contains("<p>A,B|undefined|<i>b</i></p>Promise"), "{html}");
+    assert!(
+        html.contains("<p>A,B|undefined|<i>b</i></p>Promise"),
+        "{html}"
+    );
 }

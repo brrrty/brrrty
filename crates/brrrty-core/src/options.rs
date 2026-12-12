@@ -670,6 +670,11 @@ pub struct JsConfigShortcode {
     pub name: String,
     pub paired: bool,
     pub engine: FilterEngine,
+    /// Set on the Nunjucks entry of each universal registration: 11ty also puts
+    /// those on a JavaScript template's `this`.
+    pub universal: bool,
+    /// The config function's handle in Node, to run it on a JavaScript template's `this`.
+    pub handle: u32,
     pub run: brrrty_liquid::ArgsFilterFn,
 }
 
