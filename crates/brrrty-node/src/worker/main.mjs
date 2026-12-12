@@ -26,6 +26,39 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// What one request keeps while it runs. A request that suspends at an `await` leaves the next
+// one to start (see `handleLine`), so what each reads and writes is its own: the base state
+// serves every request that runs alone, and the worker's own code outside any.
+function freshState() {
+  return {
+    mentionedMade: false,
+    wrote: false,
+    touchedDates: [],
+    liveRoot: null,
+    liveOwn: null,
+    callClock: [],
+    clockFeed: null,
+    refusedInCall: null,
+    itemReadIds: new Set(),
+    itemTrapIds: new Set(),
+    closed: false,
+  };
+}
+// Read before the worker deletes it from its environment.
+const REPLAY_ROLE = process.env.BRRRTY_ROLE === "replay";
+const baseState = freshState();
+const requestContext = new AsyncLocalStorage();
+function S() {
+  const ctx = requestContext.getStore();
+  return ctx === undefined ? baseState : ctx.s;
+}
+// Where a write to data goes: the running request's, or the base state's when the request is
+// over (a timer or promise it left running), so the next request finds it (see `lateWrite`).
+function W() {
+  const st = S();
+  return st.closed ? baseState : st;
+}
+
 // --- Frames, written before anything else can touch stdout. ---
 
 const writeFd = fs.writeSync;
@@ -859,7 +892,7 @@ const handleOf = new Map();
 // on was made by a call.
 let loadHandles = Infinity;
 // Set when a reply mentions a function a call made.
-let mentionedMade = false;
+
 
 // The lists and objects Brrrty defined (`def`), by id: the data pages
 // share. A request refers to them (`{"$R": id}`), so each is one object
@@ -949,10 +982,10 @@ function ownPath(data, key) {
 // that changes its data is caught without walking the data before and
 // after.
 
-let wrote = false;
+
 const membraneOf = new WeakMap();
 const targetOf = new WeakMap();
-let touchedDates = [];
+
 
 function unwrapProxy(v) {
   return (v !== null && typeof v === "object" && targetOf.get(v)) || v;
@@ -960,7 +993,7 @@ function unwrapProxy(v) {
 unwrapHook = unwrapProxy;
 
 function noteWrite() {
-  wrote = true;
+  W().wrote = true;
 }
 
 const membrane = {
@@ -1036,7 +1069,7 @@ function ownedView(v) {
 function watch(v) {
   if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) {
-    touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
+    W().touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
     return v;
   }
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
@@ -1073,7 +1106,7 @@ const SAME_WHEN_PAGED = new Set(["page", "eleventy", "pkg"]);
 // being read, so that one page has one of each however it is reached.
 const pageObjects = new Map();
 const rootOfData = new WeakMap();
-let liveRoot = null;
+
 
 function pageKeyOf(page) {
   if (page === null || typeof page !== "object") return null;
@@ -1119,7 +1152,8 @@ function dataKeyOf(data) {
 // is that page's, and one view of it otherwise.
 function dataOfItem(v) {
   if (targetOf.has(v) || utilTypes.isProxy(v) || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
-  if (liveRoot !== null && liveRoot.key !== null && liveRoot.key === dataKeyOf(v)) return liveRoot.view;
+  const lr = S().liveRoot;
+  if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
   p = rootView(v, null);
@@ -1168,7 +1202,8 @@ const ownHandler = {
     }
     // What the calling template handed the function is the page's own
     // (see `liveOwn`): the same object here as there.
-    if (liveOwn !== null && liveOwn.args.has(v) && ownKey(this.top) === liveOwn.key) return liveOwn.args.get(v);
+    const lo = S().liveOwn;
+    if (lo !== null && lo.args.has(v) && ownKey(this.top) === lo.key) return lo.args.get(v);
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
@@ -1237,7 +1272,7 @@ function rootView(data, same) {
 // a collection and for no other. Brrrty says whose template is calling
 // (`own`), and while the call runs, a plain object among its arguments
 // is what that page's data gives wherever it holds the same value.
-let liveOwn = null;
+
 
 // Which page a root view's data is (see `dataKeyOf`), worked out once.
 function ownKey(top) {
@@ -1263,12 +1298,16 @@ function lateWrite() {
 
 // After a call: whether it wrote to its data.
 function takeWrote() {
-  for (const [d, t] of touchedDates) {
-    if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) noteWrite();
+  // A request's own, and what an earlier request left running wrote since.
+  let out = false;
+  for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
+    for (const [d, t] of st.touchedDates) {
+      if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
+    }
+    st.touchedDates = [];
+    out ||= st.wrote;
+    st.wrote = false;
   }
-  touchedDates = [];
-  const out = wrote;
-  wrote = false;
   return out;
 }
 
@@ -1297,8 +1336,8 @@ const originalNow = Date.now;
 const originalRandom = Math.random;
 let clockPhase = "load"; // "load" | "calls"
 const clockRecord = [];
-let callClock = [];
-let clockFeed = null;
+
+
 
 // One read of an ambient source: `real()` gives it, `toJson`/`fromJson`
 // carry it in the record.
@@ -1311,9 +1350,10 @@ let globalFeed = null;
 const globalCursor = new Map();
 
 function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
-  const record = clockPhase === "calls" ? callClock : clockRecord;
-  if (clockFeed !== null && clockFeed.length && clockFeed[0][0] === kind) {
-    const fed = clockFeed.shift();
+  const st = S();
+  const record = clockPhase === "calls" ? st.callClock : clockRecord;
+  if (st.clockFeed !== null && st.clockFeed.length && st.clockFeed[0][0] === kind) {
+    const fed = st.clockFeed.shift();
     record.push(fed);
     return fromJson(fed[1]);
   }
@@ -2530,7 +2570,7 @@ function register(fn) {
     at = handles.length - 1;
     handleOf.set(fn, at);
   }
-  if (at >= loadHandles) mentionedMade = true;
+  if (at >= loadHandles) S().mentionedMade = true;
   return at;
 }
 
@@ -3147,15 +3187,15 @@ function readAnswer() {
 // The request each piece of code runs for (timers and promises keep the
 // one they were made in), and the one in flight: a filter called from a
 // timer a render left behind is not that request's.
-const requestContext = new AsyncLocalStorage();
-let activeRequest = null;
+const activeIds = new Set();
+
 let strayFilter = null;
 
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
 // JavaScript, and wait for the result.
 function askFilter(name, args) {
   const ctx = requestContext.getStore();
-  if (!ctx || ctx.id !== activeRequest) {
+  if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
     // end of the build instead, naming where it came from.
     if (strayFilter === null) {
@@ -3174,7 +3214,7 @@ function askFilter(name, args) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
   }
-  frame("q", activeRequest, { filter: name, okText: text });
+  frame("q", ctx.id, { filter: name, okText: text });
   const answer = JSON.parse(readAnswer());
   if (answer.refused !== undefined) throw refuse(String(answer.refused));
   return fromWire(answer.ok);
@@ -3250,13 +3290,14 @@ const LAYOUT_PAGE =
 // the first page's: Brrrty sends page 0's page as `first`), the filters
 // assigned, then `render` called and awaited.
 async function renderTemplate(t, data, first) {
-  refusedInCall = null;
+  const st = S();
+  st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
   const inst = t.inst;
   const wdata = rootView(data, null);
-  const before = liveRoot;
-  liveRoot = { key: dataKeyOf(data), view: wdata };
+  const before = S().liveRoot;
+  S().liveRoot = { key: dataKeyOf(data), view: wdata };
   let value;
   try {
     if (t.layout) {
@@ -3282,12 +3323,12 @@ async function renderTemplate(t, data, first) {
       }
     }
   } catch (e) {
-    liveRoot = before;
+    S().liveRoot = before;
     const failed = renderRefusal(inst);
     if (failed) return failed;
     throw e;
   }
-  liveRoot = before;
+  S().liveRoot = before;
   const failed = renderRefusal(inst);
   if (failed) return failed;
   let text;
@@ -3309,7 +3350,7 @@ function describeRender(inst) {
 // Why a render that just ran can't be used, if it can't.
 function renderRefusal(inst) {
   const wroteData = takeWrote();
-  if (refusedInCall !== null) return { refused: `${describeRender(inst)} ${refusedInCall}` };
+  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
   if (wroteData) {
     dropPersistent();
     return {
@@ -3371,10 +3412,10 @@ function placeSyntaxError(e, file) {
 // A read Brrrty can't answer: a property whose value it doesn't have, or
 // `this` where 11ty passes an object Brrrty doesn't model. The call is
 // refused even when the site's code catches the error.
-let refusedInCall = null;
+
 
 function refuse(why) {
-  if (refusedInCall === null) refusedInCall = why;
+  if (S().refusedInCall === null) S().refusedInCall = why;
   const e = new Error(`Brrrty: this function ${why}`);
   e.brrrtyRefusal = why;
   return e;
@@ -3383,8 +3424,8 @@ function refuse(why) {
 // The ids of the collection items whose content the running call read:
 // with the content Brrrty sent (`filled`), or with none (`unfilled`). The
 // reply says which, so Brrrty can record them as reads of the page.
-const itemReadIds = new Set();
-const itemTrapIds = new Set();
+
+
 const CONTENT_KEY_NAMES = new Set(["templateContent", "content"]);
 
 // A definition's content for an item, sent once the item's page rendered:
@@ -3396,7 +3437,7 @@ function fillContent(req) {
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
-      itemReadIds.add(id);
+      S().itemReadIds.add(id);
       return v;
     };
     trapGetters.add(get);
@@ -3419,7 +3460,7 @@ function trapKey(o, k, why) {
   const get = () => {
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
-      if (id !== undefined) itemTrapIds.add(id);
+      if (id !== undefined) S().itemTrapIds.add(id);
     }
     throw refuse(why);
   };
@@ -3611,14 +3652,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
-  refusedInCall = null;
+  S().refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
   let value;
-  const before = liveRoot;
-  if (page !== null) liveRoot = { key: dataKeyOf(page.data), view: page.view };
+  const before = S().liveRoot;
+  if (page !== null) S().liveRoot = { key: dataKeyOf(page.data), view: page.view };
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
@@ -3630,7 +3671,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       for (let i = 0; i < args.length; i++) {
         if (handed[i] !== args[i] && isPlainObject11ty(args[i])) own.args.set(args[i], handed[i]);
       }
-      liveOwn = own.args.size ? own : null;
+      S().liveOwn = own.args.size ? own : null;
     }
     value = fn.apply(self, handed);
     if (settle === "await") {
@@ -3640,14 +3681,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       value.catch(() => {});
     }
   } catch (e) {
-    liveRoot = before;
-    liveOwn = null;
+    S().liveRoot = before;
+    S().liveOwn = null;
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   }
-  liveRoot = before;
-  liveOwn = null;
+  S().liveRoot = before;
+  S().liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
   const result = unwrapProxy(value);
@@ -3723,7 +3764,7 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wroteData = takeWrote();
-  if (refusedInCall !== null) return { refused: `${describeFn(fn)} ${refusedInCall}` };
+  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}` };
   if (wroteData) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
@@ -4218,7 +4259,7 @@ async function handle(req) {
       // The data files are loaded: from here on the clock marks a call.
       if (Number.isFinite(hideFiles.began)) hideFiles.root = root;
       clockPhase = "calls";
-      clockFeed = null;
+      S().clockFeed = null;
       const changed = [];
       let protos = false;
       if (!replaying) {
@@ -4323,7 +4364,7 @@ async function handle(req) {
       // A replay check's worker: it compares replies; the first run
       // already watched the data files' values.
       replaying = true;
-      clockFeed = (req.values || []).slice();
+      S().clockFeed = (req.values || []).slice();
       return { ok: null };
     }
     case "pageOpen": {
@@ -4352,7 +4393,7 @@ async function handle(req) {
       const fn = getHandle(req.handle);
       const proxy = new ComputedDataProxy(req.keys);
       const thisArg = filtersThis(true);
-      refusedInCall = null;
+      S().refusedInCall = null;
       let vars;
       try {
         vars = await proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
@@ -4401,9 +4442,9 @@ async function handle(req) {
       // loading. Their loads then take what this made.
       const consumed = [];
       for (const item of req.items || []) {
-        const saved = clockFeed;
-        clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
-        const before = clockFeed.length;
+        const saved = S().clockFeed;
+        S().clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
+        const before = S().clockFeed.length;
         try {
           if (item.kind === "template" && customExtensionOf(item.path)) {
             // A custom template's file is not a module: its load makes it, unless it aliases
@@ -4432,8 +4473,8 @@ async function handle(req) {
             }
           }
         } finally {
-          consumed.push(before - clockFeed.length);
-          clockFeed = saved;
+          consumed.push(before - S().clockFeed.length);
+          S().clockFeed = saved;
         }
       }
       return { ok: null, consumed };
@@ -4478,15 +4519,72 @@ let queue = Promise.resolve();
 // How many requests have been read and not yet run.
 let queued = 0;
 
+//
+// Requests start in the order they came. A page's step in the calls phase (a function of the
+// data, a render) runs beside the others: 11ty renders every page at once, so a function that
+// awaits real work (an image written to disk) overlaps across pages there, and one worker that
+// ran them one after another would be slower than 11ty. Such a request keeps its own state
+// (`freshState`), and the next starts when it first waits. The requests that change what
+// they read (a load, a definition of shared values, the end of the calls) wait for those
+// running to finish first.
+//
+// Replies still go out in the order the requests came: Brrrty's threads each read their own
+// replies in the order they sent the requests.
+const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose"]);
+// Quick, no reply, and they leave what a running call reads alone: they don't wait.
+const LIGHT = new Set(["def", "content"]);
+// The replay check runs the calls one after another, so each reads the clock and random values
+// the first run gave it.
+const SERIAL = REPLAY_ROLE;
+const flying = new Set();
+// The last overlapped request of each ticket.
+const tickets = new Map();
+// Done once every request so far has sent its reply.
+let lastDone = Promise.resolve();
+
+function flush() {
+  // Whatever the requests so far left unsent (they had no reply, or threw).
+  if (queued === 0 && held.length) out("");
+}
+
 function handleLine(line) {
   queued += 1;
   queue = queue.then(async () => {
     queued -= 1;
+    let req = null;
     try {
-      await handleRequest(line);
+      req = JSON.parse(line);
+    } catch {
+      // handleRequest says so.
+    }
+    const op = req !== null && typeof req === "object" ? req.op : undefined;
+    const prior = lastDone;
+    if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
+      // The requests Brrrty sent together (one ticket) run one after another, as a later one
+      // may read what an earlier one set; so do the ones that name no ticket.
+      // A page's steps do too, whichever ticket they came in.
+      const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
+      const after = Promise.all(keys.map((k) => tickets.get(k)));
+      const p = handleRequest(line, prior, after)
+        .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
+        .finally(() => {
+          flying.delete(p);
+          for (const k of keys) if (tickets.get(k) === p) tickets.delete(k);
+          flush();
+        });
+      for (const k of keys) tickets.set(k, p);
+      flying.add(p);
+      lastDone = p;
+      flush();
+      return;
+    }
+    try {
+      if (!LIGHT.has(op)) await Promise.all([...flying]);
+      const p = handleRequest(line, null);
+      if (!LIGHT.has(op)) lastDone = p.catch(() => {});
+      await p;
     } finally {
-      // Whatever this request left unsent (it had no reply, or threw).
-      if (queued === 0 && held.length) out("");
+      flush();
     }
   });
 }
@@ -4510,13 +4608,20 @@ async function settled() {
   }
 }
 
-async function handleRequest(line) {
+async function handleRequest(line, prior, after) {
+  if (after !== undefined) await after;
+  const overlapped = prior !== null;
+  // Where a reply waits for its turn: the replies of the requests before it are out.
+  const turn = async () => {
+    if (overlapped) await prior;
+  };
   if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
     let req;
     try {
       req = JSON.parse(line);
     } catch {
+      await turn();
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
@@ -4539,16 +4644,19 @@ async function handleRequest(line) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
+      await turn();
       frame("r", req.id, { again }, null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
+      await turn();
       frame("r", req.id, { stale: true }, null);
       return;
     }
     if (req.t !== undefined && req.t === brokenTicket && PAGE_STEPS.has(req.op)) {
       // A step of this page before it failed: 11ty stops the page there,
       // so the functions after it don't run.
+      await turn();
       frame("r", req.id, { after: true }, null);
       return;
     }
@@ -4558,22 +4666,23 @@ async function handleRequest(line) {
     let reply;
     // A call's clock and random reads, recorded, or handed back on a replay.
     const calling = clockPhase === "calls";
+    const s = overlapped ? freshState() : baseState;
     if (calling) {
-      callClock = [];
-      clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+      s.callClock = [];
+      s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
     const loadStart = clockRecord.length;
-    const savedFeed = clockFeed;
-    if (!calling && Array.isArray(req.feed)) clockFeed = req.feed.slice();
-    mentionedMade = false;
+    const savedFeed = s.clockFeed;
+    if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
+    s.mentionedMade = false;
+    activeIds.add(req.id);
     try {
-      activeRequest = req.id;
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await requestContext.run({ id: req.id, template: req.template }, () => handle(req));
+        reply = await requestContext.run({ id: req.id, template: req.template, s }, () => handle(req));
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
@@ -4593,21 +4702,22 @@ async function handleRequest(line) {
     }
     let clock = null;
     if (calling) {
-      clockFeed = null;
-      clock = callClock;
-      callClock = [];
+      s.clockFeed = null;
+      clock = s.callClock;
+      s.callClock = [];
     } else {
-      if (Array.isArray(req.feed)) clockFeed = savedFeed;
+      if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
       if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
     }
-    activeRequest = null;
-    if (itemReadIds.size || itemTrapIds.size) {
-      if (itemReadIds.size) reply.itemReads = [...itemReadIds];
-      if (itemTrapIds.size) reply.itemTraps = [...itemTrapIds];
-      itemReadIds.clear();
-      itemTrapIds.clear();
+    activeIds.delete(req.id);
+    if (s.itemReadIds.size || s.itemTrapIds.size) {
+      if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
+      if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
+      s.itemReadIds.clear();
+      s.itemTrapIds.clear();
     }
-    frame(mentionedMade ? "f" : "r", req.id, reply, clock);
+    await turn();
+    frame(s.mentionedMade ? "f" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
       checkAfterCall(() =>
@@ -4619,6 +4729,12 @@ async function handleRequest(line) {
     }
     if (calling && req.op === "render") {
       checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
+    }
+    // What the request left running writes to the base state from here on.
+    if (overlapped) {
+      s.closed = true;
+      if (s.wrote) baseState.wrote = true;
+      baseState.touchedDates.push(...s.touchedDates);
     }
   }
 }

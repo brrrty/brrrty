@@ -6809,3 +6809,61 @@ export default function (eleventyConfig) {
         text(&d)
     );
 }
+
+/// 11ty renders every page at once, so an async shortcode that awaits real
+/// work (an image pipeline) overlaps across pages. The worker must let a page's
+/// call start while earlier ones wait.
+#[test]
+fn async_shortcodes_overlap_across_pages() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "eleventy.config.js".into(),
+            r#"export default function (cfg) {
+  cfg.addAsyncShortcode("slow", async function (n) {
+    await new Promise((r) => setTimeout(r, 200));
+    return "slow" + n;
+  });
+  return { dir: { input: "src" } };
+}
+"#
+            .into(),
+        ),
+        ("package.json".into(), "{\"type\":\"module\"}".into()),
+    ];
+    for i in 0..30 {
+        files.push((format!("src/p{i}.njk"), format!("{{% slow {i} %}}")));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&files);
+    let start = std::time::Instant::now();
+    let o = run(
+        t.path(),
+        "build",
+        &[
+            "--input",
+            "src",
+            "--js-config",
+            "node",
+            "--js-data",
+            "node",
+            "--no-order-check",
+        ],
+    );
+    let took = start.elapsed();
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..30 {
+        let got = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(got, format!("slow{i}"));
+    }
+    // 30 x 200 ms in a row is 6 s; overlapped it is about 0.2 s plus startup.
+    assert!(
+        took < std::time::Duration::from_millis(3500),
+        "30 pages awaiting 200 ms each took {took:?}: the worker runs them one after another"
+    );
+}
