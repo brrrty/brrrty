@@ -566,7 +566,13 @@ function configRecorder() {
   // site's own markdown-it needs the plugin's own `highlight(str, lang)`, which this finds by
   // running the installed plugin against a config that keeps only `addMarkdownHighlighter`.
   let highlighterSource;
+  // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
+  let markdownHighlighter;
+  methods.addMarkdownHighlighter = (fn) => {
+    markdownHighlighter = fn;
+  };
   const findHighlighter = () => {
+    if (markdownHighlighter) return markdownHighlighter;
     if (!highlighterSource) return undefined;
     let found;
     const stub = new Proxy({}, {
@@ -1072,7 +1078,7 @@ function configRecorder() {
       if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
-      if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
+      if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
