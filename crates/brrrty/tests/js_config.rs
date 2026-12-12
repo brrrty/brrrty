@@ -6214,6 +6214,87 @@ fn extension_compile_options_permalink_function_places_pages() {
     );
 }
 
+/// An `addExtension` `compile(content, inputPath)` and `getData(inputPath)` get 11ty's `inputPath`,
+/// relative to the project with a leading `./`, not an absolute path.
+#[test]
+fn extension_compile_gets_relative_input_path() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("css");
+  eleventyConfig.addExtension("css", {
+    outputFileExtension: "css",
+    getData: async (path) => ({ seen: path }),
+    compile: async (content, path) => {
+      if (path !== "./s/main.css") return;
+      return async () => content.toUpperCase();
+    },
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("index.md", "hi\n"),
+        ("s/main.css", "a { color: red }\n"),
+        ("s/part.css", "b { color: blue }\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/s/main.css")).unwrap(),
+        "A { COLOR: RED }\n"
+    );
+    assert!(!t.path().join("_site/s/part.css").exists());
+}
+
+/// An `addExtension` `getData(inputPath)` and `getInstanceFromInputPath(inputPath)` get 11ty's
+/// `./`-relative `inputPath` too.
+#[test]
+fn extension_get_data_gets_relative_input_path() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("one,two");
+  eleventyConfig.addExtension("one", {
+    outputFileExtension: "txt",
+    getData: async (path) => ({ seen: path }),
+    compile: async () => async (data) => data.seen,
+  });
+  eleventyConfig.addExtension("two", {
+    outputFileExtension: "txt",
+    getData: true,
+    getInstanceFromInputPath: async (path) => ({ data: { seen: path } }),
+    compile: async () => async (data) => data.seen,
+  });
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("d/a.one", "x\n"),
+        ("d/b.two", "y\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/d/a.txt")).unwrap(),
+        "./d/a.one"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/d/b.txt")).unwrap(),
+        "./d/b.two"
+    );
+}
+
 const PERMALINK_HOOK_CONFIG: &str = r#"export default function (eleventyConfig) {
   eleventyConfig.addFilter("up", (s) => s.toUpperCase());
   eleventyConfig.addTemplateFormats("vto");

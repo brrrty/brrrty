@@ -2954,12 +2954,12 @@ async function customExtraData(ext, inputPath) {
     return data;
   }
   await runCustomInit(entry);
-  if (typeof entry.getData === "function") return entry.getData(inputPath);
+  if (typeof entry.getData === "function") return entry.getData(eleventyInputPath(inputPath));
   let keys = new Set(entry.getData === true ? ["data"] : Array.isArray(entry.getData) ? entry.getData : []);
   if (typeof entry.getInstanceFromInputPath !== "function") {
     throw new Error(`\`getInstanceFromInputPath\` callback missing from '${entry.extension}' template engine plugin. It is required when \`getData\` is in use. You can set \`getData: false\` to opt-out of this.`);
   }
-  const inst = await entry.getInstanceFromInputPath(inputPath);
+  const inst = await entry.getInstanceFromInputPath(eleventyInputPath(inputPath));
   if (inst && inst.eleventyDataKey) keys = new Set(inst.eleventyDataKey);
   const mixins = filtersThis(false);
   const results = await Promise.all([...keys].map(async (key) => {
@@ -3009,6 +3009,13 @@ function isJsAlias(entry) {
   return entry.key !== entry.extension && ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
 }
 
+// 11ty's `inputPath`: relative to the project with a leading `./`. Already-relative paths pass.
+function eleventyInputPath(file) {
+  const f = String(file);
+  if (!path.isAbsolute(f)) return f;
+  return `./${path.relative(root, f).split(path.sep).join("/")}`;
+}
+
 function customInstance(ext, inputPath, content, layout = false) {
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
@@ -3040,7 +3047,7 @@ function customInstance(ext, inputPath, content, layout = false) {
             }
           : undefined;
         const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer };
-        const made = typeof entry.compile === "function" ? entry.compile.call(self, content, inputPath) : defaultRenderer;
+        const made = typeof entry.compile === "function" ? entry.compile.call(self, content, eleventyInputPath(inputPath)) : defaultRenderer;
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
@@ -3064,7 +3071,7 @@ async function renderPermalinkValue(ext, file, value, data) {
   const entry = customExtensions.get(String(ext).toLowerCase());
   await runCustomInit(entry);
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
-  const inputPath = `./${path.relative(root, String(file)).split(path.sep).join("/")}`;
+  const inputPath = eleventyInputPath(file);
   const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
   if (typeof made === "function") return text(await made.call(filtersThis(false), data));
   if (typeof made !== "string") {
