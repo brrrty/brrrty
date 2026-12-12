@@ -6845,7 +6845,15 @@ fn async_shortcodes_overlap_across_pages() {
     let o = run(
         t.path(),
         "build",
-        &["--input", "src", "--js-config", "node", "--js-data", "node"],
+        &[
+            "--input",
+            "src",
+            "--js-config",
+            "node",
+            "--js-data",
+            "node",
+            "--no-order-check",
+        ],
     );
     let took = start.elapsed();
     assert!(o.status.success(), "{}", text(&o));
