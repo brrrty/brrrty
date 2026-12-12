@@ -5004,6 +5004,32 @@ fn set_library_md_renders_the_sites_markdown_in_node() {
     );
 }
 
+/// The markdown library's render is not replayed by the order check (the ruling on #118): a
+/// library that counts its calls builds, where a shortcode that counts is refused.
+#[test]
+fn a_markdown_library_render_is_not_replayed_by_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let mut files = vec![(
+        "eleventy.config.js".to_string(),
+        r#"let n = 0;
+module.exports = function (c) {
+  c.setLibrary("md", { render: (src) => "<p>" + src.trim() + " " + (++n) + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#
+        .to_string(),
+    )];
+    for i in 0..8 {
+        files.push((format!("src/p{i}.md"), format!("page {i}")));
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let (t, o) = build_with(&refs, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/p3/index.html").is_file(), "{s}");
+}
+
 /// A library that throws fails that page by name; the other pages still build.
 #[test]
 fn a_markdown_library_that_throws_fails_the_page() {
