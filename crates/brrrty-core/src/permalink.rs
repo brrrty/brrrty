@@ -507,7 +507,14 @@ impl Locator<'_> {
         match calls.default_permalink(ext, file, &scope, self.traps, self.shown)? {
             Value::Undefined => Ok(None),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
-            other => Err(Problem::error(
+            other @ (Value::Null
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink returned {}", kind(&other)),
             )
