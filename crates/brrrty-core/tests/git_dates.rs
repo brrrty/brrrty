@@ -25,8 +25,7 @@ fn git_keywords_read_commit_dates() {
     let root = std::env::temp_dir().join(format!("brrrty-git-dates-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src")).unwrap();
-    let page =
-        |k: &str| format!("---\ndate: {k}\n---\n{{{{ page.date | date: \"%Y-%m-%d\" }}}}");
+    let page = |k: &str| format!("---\ndate: {k}\n---\n{{{{ page.date | date: \"%Y-%m-%d\" }}}}");
     fs::write(root.join("src/last.md"), page("git Last Modified")).unwrap();
     fs::write(root.join("src/first.md"), page("git Created")).unwrap();
     git(&root, "2020-01-02T12:00:00Z", &["init", "-q"]);

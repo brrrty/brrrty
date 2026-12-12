@@ -203,6 +203,34 @@ fn parse_short_iso(text: &str) -> Option<DateTime<Utc>> {
     Some(naive.and_utc() - chrono::Duration::seconds(offset_secs))
 }
 
+/// Which commit a `git` date keyword reads.
+#[derive(Clone, Copy)]
+pub enum GitDate {
+    /// `git Last Modified`: the last commit that touched the file.
+    LastModified,
+    /// `git Created`: the commit that first added the file.
+    Created,
+}
+
+/// The commit time of `file` as 11ty's `git log` helpers read it: whole
+/// seconds, `None` when git is missing or the file is untracked.
+pub fn git_date(file: &Path, which: GitDate) -> Option<SystemTime> {
+    let name = file.file_name()?;
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(file.parent().filter(|p| !p.as_os_str().is_empty())?)
+        .arg("log");
+    if let GitDate::Created = which {
+        cmd.args(["--diff-filter=A", "--follow"]);
+    }
+    let out = cmd
+        .args(["-1", "--format=%at", "--"])
+        .arg(name)
+        .output()
+        .ok()?;
+    let secs: u64 = String::from_utf8(out.stdout).ok()?.trim().parse().ok()?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
 /// Resolves a page's date as 11ty's `getMappedDate` does: a truthy `date` in
 /// the data (a date, a timestamp, or one of the `Last Modified` / `Created`
 /// keywords, in any case), then the first `YYYY-MM-DD` anywhere in the
@@ -214,6 +242,7 @@ pub fn resolve_date(
     input_path: &Path,
     created: SystemTime,
     changed: SystemTime,
+    git: &dyn Fn(GitDate) -> Option<SystemTime>,
 ) -> Result<DateTime<Utc>, Problem> {
     if let Some(value) = data.get("date").filter(|v| v.js_truthy()) {
         let invalid = || {
@@ -233,11 +262,13 @@ pub fn resolve_date(
             _ => return Err(invalid()),
         };
         // 11ty keywords, in any case. `Last Modified` is the file's change
-        // time (`ctimeMs`), not its modification time. Git history lookups
-        // come later, so the `git` forms use the same file times.
+        // time (`ctimeMs`), not its modification time. The `git` forms read
+        // the file's commit history, and use the file times when it has none.
         match text.to_lowercase().as_str() {
-            "last modified" | "git last modified" => return Ok(changed.into()),
-            "created" | "git created" => return Ok(created.into()),
+            "last modified" => return Ok(changed.into()),
+            "created" => return Ok(created.into()),
+            "git last modified" => return Ok(git(GitDate::LastModified).unwrap_or(changed).into()),
+            "git created" => return Ok(git(GitDate::Created).unwrap_or(created).into()),
             _ => {}
         }
         if let Ok(d) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
@@ -313,19 +344,25 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-02");
         assert_eq!(
-            resolve_date(&fm, Path::new("2026-11-08-x.md"), epoch, epoch)
+            resolve_date(&fm, Path::new("2026-11-08-x.md"), epoch, epoch, &|_| None)
                 .unwrap()
                 .to_rfc3339(),
             "2020-01-02T00:00:00+00:00"
         );
         assert_eq!(
-            resolve_date(&Data::new(), Path::new("2026-11-08-x.md"), epoch, epoch)
-                .unwrap()
-                .to_rfc3339(),
+            resolve_date(
+                &Data::new(),
+                Path::new("2026-11-08-x.md"),
+                epoch,
+                epoch,
+                &|_| None
+            )
+            .unwrap()
+            .to_rfc3339(),
             "2026-11-08T00:00:00+00:00"
         );
         assert_eq!(
-            resolve_date(&Data::new(), Path::new("x.md"), epoch, epoch)
+            resolve_date(&Data::new(), Path::new("x.md"), epoch, epoch, &|_| None)
                 .unwrap()
                 .timestamp(),
             0
@@ -337,7 +374,8 @@ mod tests {
     fn iso_basic_offsets() {
         let epoch = SystemTime::UNIX_EPOCH;
         let got = |s: &str| {
-            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch).map(|d| d.to_rfc3339())
+            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch, &|_| None)
+                .map(|d| d.to_rfc3339())
         };
         assert_eq!(
             got("2026-09-02T21:00:00-0500").unwrap(),
@@ -362,14 +400,14 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-02T03:04:05+02:00");
         assert_eq!(
-            resolve_date(&fm, Path::new("x.md"), epoch, epoch)
+            resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
                 .unwrap()
                 .to_rfc3339(),
             "2020-01-02T01:04:05+00:00"
         );
         let bad = fm_date("nope");
         assert_eq!(
-            resolve_date(&bad, Path::new("x.md"), epoch, epoch)
+            resolve_date(&bad, Path::new("x.md"), epoch, epoch, &|_| None)
                 .unwrap_err()
                 .code,
             codes::DATE_INVALID
@@ -403,7 +441,7 @@ mod tests {
             ("1978-12-31T24:00:00Z", "1979-01-01T00:00:00+00:00"),
         ] {
             let fm = fm_date(input);
-            let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch)
+            let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
                 .unwrap_or_else(|e| panic!("{input}: {e:?}"));
             assert_eq!(got.to_rfc3339(), want, "{input}");
         }
@@ -418,7 +456,7 @@ mod tests {
             "1978-11-20T24:00:00.001+00:00",
         ] {
             let fm = fm_date(bad);
-            assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch).is_err());
+            assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None).is_err());
         }
     }
 
@@ -438,7 +476,7 @@ mod tests {
             let mut d = Data::new();
             d.insert("date".into(), v.clone());
             let got = |p: &str| {
-                resolve_date(&d, Path::new(p), created, modified)
+                resolve_date(&d, Path::new(p), created, modified, &|_| None)
                     .unwrap()
                     .to_rfc3339()
             };
@@ -448,7 +486,10 @@ mod tests {
         // A truthy non-date is still refused, as 11ty does.
         let mut d = Data::new();
         d.insert("date".into(), Value::Number(1_700_000_000_000.0));
-        let err = resolve_date(&d, Path::new("2021-03-04/x.md"), created, modified).unwrap_err();
+        let err = resolve_date(&d, Path::new("2021-03-04/x.md"), created, modified, &|_| {
+            None
+        })
+        .unwrap_err();
         assert_eq!(err.code, codes::DATE_INVALID);
     }
 
@@ -458,7 +499,8 @@ mod tests {
     fn keywords_match_in_any_case_and_untrimmed() {
         let created = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
         let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(172_800);
-        let got = |s: &str| resolve_date(&fm_date(s), Path::new("x.md"), created, modified);
+        let got =
+            |s: &str| resolve_date(&fm_date(s), Path::new("x.md"), created, modified, &|_| None);
         assert_eq!(got("last modified").unwrap().timestamp(), 172_800);
         assert_eq!(got("CREATED").unwrap().timestamp(), 86_400);
         assert_eq!(got("Git Created").unwrap().timestamp(), 86_400);
@@ -487,7 +529,8 @@ mod tests {
     fn dates_from_anywhere_in_path() {
         let t = SystemTime::UNIX_EPOCH;
         let none = Data::new();
-        let d = |p: &str| resolve_date(&none, Path::new(p), t, t).map(|d| d.to_rfc3339());
+        let d =
+            |p: &str| resolve_date(&none, Path::new(p), t, t, &|_| None).map(|d| d.to_rfc3339());
         assert_eq!(
             d("src/posts/2026-01-02/hello.md").unwrap(),
             "2026-01-02T00:00:00+00:00"
@@ -516,7 +559,7 @@ mod tests {
             "posts/\u{662}\u{660}\u{662}\u{666}-\u{660}\u{661}-\u{660}\u{662}-hello.md",
             "posts/\u{ff12}\u{ff10}\u{ff12}\u{ff16}-\u{ff10}\u{ff11}-\u{ff10}\u{ff12}-hello.md",
         ] {
-            let d = resolve_date(&none, Path::new(p), t, t).unwrap();
+            let d = resolve_date(&none, Path::new(p), t, t, &|_| None).unwrap();
             assert_eq!(d.to_rfc3339(), "1970-01-01T00:00:00+00:00", "{p}");
             let stem = Path::new(p).file_stem().unwrap().to_str().unwrap();
             assert_eq!(file_slug(Path::new(p)), stem, "{p}");
@@ -527,7 +570,7 @@ mod tests {
     fn front_matter_date_beats_bad_path_date() {
         let t = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-01");
-        let d = resolve_date(&fm, Path::new("src/2026-13-45-x/page.md"), t, t).unwrap();
+        let d = resolve_date(&fm, Path::new("src/2026-13-45-x/page.md"), t, t, &|_| None).unwrap();
         assert_eq!(d.to_rfc3339(), "2020-01-01T00:00:00+00:00");
     }
 
@@ -537,7 +580,7 @@ mod tests {
         let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2000);
         let secs = |kw: &str| {
             let fm = fm_date(kw);
-            resolve_date(&fm, Path::new("x.md"), created, modified)
+            resolve_date(&fm, Path::new("x.md"), created, modified, &|_| None)
                 .unwrap()
                 .timestamp()
         };
@@ -552,7 +595,7 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let date = |s: &str| {
             let fm = fm_date(s);
-            resolve_date(&fm, Path::new("x.md"), epoch, epoch)
+            resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
                 .unwrap()
                 .to_rfc3339()
         };
