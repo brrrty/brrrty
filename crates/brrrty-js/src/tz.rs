@@ -671,6 +671,12 @@ mod tests {
             word("America/North_Dakota/Center", -360, 1_279_195_200_000.0),
             "CST"
         );
+        // 2000-11-01T12:00Z: Cambridge Bay spent one week on Eastern time (2000-10-29 to
+        // 2000-11-05), between two monthly samples.
+        assert_eq!(
+            word("America/Cambridge_Bay", -300, 973_080_000_000.0),
+            "EST"
+        );
     }
 
     #[test]
