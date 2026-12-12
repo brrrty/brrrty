@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.87 - 2026-12-12
+
+- A global `_data/eleventyComputed.js` that exports a function for a key (for example `export const date = (data) => ...`) now works, as in 11ty: the function runs as computed data for every page. Before, a function for a key Brrrty also reads while building (such as `date`) was refused with `js-data-value`. As in 11ty, a computed `date` changes `date` but not `page.date` (#632, #635).
+
 ## 0.2.86 - 2026-12-12
 
 - `eleventyConfig.addExtension(name, { useLayouts: false, ... })` (for example a Sass extension) is now supported, as in 11ty: that extension's pages are written with no layout wrapped round them, no layout front matter joins their data, and a `layout` they get from front matter, data files or `eleventyComputed` is never looked up, so a missing one doesn't fail the build. Any falsy value turns layouts off; absent or `null` keeps them. Before, every page was refused at config load (#631, #633).
