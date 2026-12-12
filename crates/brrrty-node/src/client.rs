@@ -556,6 +556,8 @@ pub struct Worker {
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
+    /// Functions whose calls the replay check doesn't run again (see `skip_replay_of`).
+    replay_exempt: std::collections::HashSet<u32>,
     /// The longest a request took.
     slowest: Duration,
     /// How long a request may take before the worker is given up on (the
@@ -646,6 +648,12 @@ impl Worker {
     /// command line wins over the config for it.
     pub fn set_cli_dirs(&mut self, input: Option<String>, output: Option<String>) {
         self.cli_dirs = (input, output);
+    }
+
+    /// The replay check doesn't run calls of this function again: the site's markdown library's
+    /// render, which 11ty calls as one library, and not a function whose state the pages share.
+    pub fn skip_replay_of(&mut self, handle: u32) {
+        self.replay_exempt.insert(handle);
     }
 
     /// [`Worker::start`], with or without the replay check: without it
@@ -790,6 +798,7 @@ impl Worker {
             replays,
             replays_started: false,
             order_check,
+            replay_exempt: std::collections::HashSet::new(),
             slowest: Duration::ZERO,
             deadline: None,
             last_template: None,
@@ -1145,7 +1154,11 @@ impl Worker {
                     body,
                     clock,
                 });
-            } else if logged(req.op) && !self.order_check {
+            } else if logged(req.op)
+                && (!self.order_check
+                    || (req.op == "call"
+                        && req.handle.is_some_and(|h| self.replay_exempt.contains(&h))))
+            {
                 // Nothing runs the calls again: nothing is kept of them.
                 let dropped = frame
                     .as_ref()

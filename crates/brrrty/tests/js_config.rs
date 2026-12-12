@@ -5023,7 +5023,10 @@ module.exports = function (c) {
     for i in 0..8 {
         files.push((format!("src/p{i}.md"), format!("page {i}")));
     }
-    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
     let (t, o) = build_with(&refs, &[]);
     let s = text(&o);
     assert!(o.status.success(), "{s}");
