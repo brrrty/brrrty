@@ -585,9 +585,20 @@ mod tests {
                 .timestamp()
         };
         assert_eq!(secs("Last Modified"), 2000);
-        assert_eq!(secs("git Last Modified"), 2000);
         assert_eq!(secs("Created"), 1000);
-        assert_eq!(secs("git Created"), 1000);
+    }
+
+    #[test]
+    fn git_keywords_without_history_fall_back_to_now() {
+        // 11ty returns `new Date()` when git has nothing for the file, not
+        // the file's times.
+        let t = SystemTime::UNIX_EPOCH;
+        for kw in ["git Last Modified", "git Created"] {
+            let fm = fm_date(kw);
+            let d = resolve_date(&fm, Path::new("x.md"), t, t, &|_| None).unwrap();
+            let age = (Utc::now() - d).num_seconds().abs();
+            assert!(age < 60, "{kw}: {d}");
+        }
     }
 
     #[test]
