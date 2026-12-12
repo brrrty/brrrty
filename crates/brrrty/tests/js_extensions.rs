@@ -138,12 +138,12 @@ fn an_option_brrrty_does_not_model_is_refused_not_ignored() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addTemplateFormats("txt2");
-  eleventyConfig.addExtension("txt2", { compile: () => () => "x", useLayouts: false });
+  eleventyConfig.addExtension("txt2", { compile: () => () => "x", read: false });
 };
 "#;
     let t = site(&[("eleventy.config.js", config), ("src/a.txt2", "a")]);
     let o = build(t.path());
-    assert!(text(&o).contains("useLayouts"), "{}", text(&o));
+    assert!(text(&o).contains("read"), "{}", text(&o));
 }
 
 fn txt2(compile: &str, extra: &str) -> String {
@@ -707,4 +707,43 @@ fn an_extension_render_that_reverses_a_collection_in_place_names_the_cause() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("changes the data it is given"), "{out}");
     assert!(out.contains("[...list].sort()"), "{out}");
+}
+
+fn layout_site(option: &str) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => () => s.toUpperCase() }});\n}};\n"
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.scss", "---\nlayout: l.njk\n---\nabc"),
+        ("src/_includes/l.njk", "<b>{{ content }}</b>"),
+    ])
+}
+
+#[test]
+fn use_layouts_false_writes_the_compiled_content_with_no_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_site("useLayouts: false,");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(t.path().join("_site/a.css")).unwrap(), "ABC");
+}
+
+#[test]
+fn use_layouts_true_or_absent_still_wraps_in_the_layout() {
+    if !has_node() {
+        return;
+    }
+    for option in ["useLayouts: true,", ""] {
+        let t = layout_site(option);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+            "<b>ABC</b>",
+            "{option}"
+        );
+    }
 }
