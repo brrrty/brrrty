@@ -263,12 +263,15 @@ pub fn resolve_date(
         };
         // 11ty keywords, in any case. `Last Modified` is the file's change
         // time (`ctimeMs`), not its modification time. The `git` forms read
-        // the file's commit history, and use the file times when it has none.
+        // the file's commit history, and the current time when it has none (11ty's
+        // `new Date()`).
         match text.to_lowercase().as_str() {
             "last modified" => return Ok(changed.into()),
             "created" => return Ok(created.into()),
-            "git last modified" => return Ok(git(GitDate::LastModified).unwrap_or(changed).into()),
-            "git created" => return Ok(git(GitDate::Created).unwrap_or(created).into()),
+            "git last modified" => {
+                return Ok(git(GitDate::LastModified).map_or_else(Utc::now, DateTime::from));
+            }
+            "git created" => return Ok(git(GitDate::Created).map_or_else(Utc::now, DateTime::from)),
             _ => {}
         }
         if let Ok(d) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
@@ -503,7 +506,9 @@ mod tests {
             |s: &str| resolve_date(&fm_date(s), Path::new("x.md"), created, modified, &|_| None);
         assert_eq!(got("last modified").unwrap().timestamp(), 172_800);
         assert_eq!(got("CREATED").unwrap().timestamp(), 86_400);
-        assert_eq!(got("Git Created").unwrap().timestamp(), 86_400);
+        // Mixed case still reads git (here: nothing, so now).
+        let now = Utc::now().timestamp();
+        assert!((got("Git Created").unwrap().timestamp() - now).abs() < 60);
         for bad in [" 2020-01-01", "2020-01-01 ", "Last Modified "] {
             assert_eq!(got(bad).unwrap_err().code, codes::DATE_INVALID, "{bad:?}");
         }
