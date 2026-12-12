@@ -1478,10 +1478,10 @@ Math.random = function random() {
   setFn(perf, "now", function now() {
     return ambient("perf", perfNow);
   });
-  const hrtime = process.hrtime;
+  const realHrtime = process.hrtime;
   const hrBig = process.hrtime.bigint;
   const patched = function hrtime(prev) {
-    const t = ambient("hrtime", () => hrtime());
+    const t = ambient("hrtime", () => realHrtime());
     if (!prev) return t;
     let s = t[0] - prev[0];
     let ns = t[1] - prev[1];

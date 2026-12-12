@@ -1208,6 +1208,27 @@ fn a_computed_value_from_the_clock_builds_every_time() {
 }
 
 #[test]
+fn process_hrtime_in_a_data_file_does_not_overflow_the_stack() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/t.js",
+            "module.exports = () => {\n  const a = process.hrtime();\n  const d = process.hrtime(a);\n  const b = process.hrtime.bigint();\n  return { ok: Array.isArray(d), b: typeof b };\n};\n",
+        ),
+        (
+            "src/index.njk",
+            "---\npermalink: /x/\n---\n{{ t.ok }}{{ t.b }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "x/index.html").as_deref(), Some("truebigint"));
+}
+
+#[test]
 fn the_time_a_data_file_read_as_it_loaded_is_fine() {
     if !has_node() {
         return;
