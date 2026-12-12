@@ -320,6 +320,26 @@ fn the_replay_catches_state_between_renders_and_passes_a_cache() {
             &mut refuse_all,
         ));
     }
+    // The build is sent back to render serially, in 11ty's order...
+    match w.verify() {
+        JsResult::Failed(f) => assert!(f.again, "{f:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(brrrty_js::runtime::serial_order_wanted(t.path()));
+    // ...where the counter still differs when the same calls come twice.
+    let mut w = start(&t, &[]);
+    let count = load(&mut w, &t, "count.11ty.js");
+    ok(w.begin_calls());
+    for k in ["a", "b", "c"] {
+        let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
+        ok(w.render(
+            count.id,
+            &json(serde_json::json!({})),
+            None,
+            &[],
+            &mut refuse_all,
+        ));
+    }
     match w.verify() {
         JsResult::Refused(r) => assert!(r.impure, "{r:?}"),
         other => panic!("{other:?}"),

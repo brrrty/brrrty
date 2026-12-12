@@ -1346,13 +1346,12 @@ fn state_a_function_keeps_to_itself_and_returns_later_is_caught() {
 }
 
 #[test]
-fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
+fn a_helper_that_resets_and_counts_within_each_page_builds_as_11ty_does() {
     if !has_node() {
         return;
     }
-    // 11ty renders one page at a time and builds this; Brrrty's pages call
-    // functions at the same time, and the replay check runs the calls
-    // interleaved too, so it refuses it every time, never only sometimes.
+    // 11ty renders one page at a time and builds this; Brrrty's pages first called functions
+    // at the same time and refused it, then rendered one at a time in 11ty's order.
     let mut files = vec![
         ("brrrty.config.rhai", ON),
         (
@@ -1369,9 +1368,12 @@ fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
         })
         .collect();
     files.extend(pages.iter().map(|(a, b)| (a.as_str(), b.as_str())));
-    let (o, _t) = same_every_run(&files, 10);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    let (o, t) = same_every_run(&files, 10);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for i in 0..40 {
+        let got = fs::read_to_string(t.path().join(format!("_site/n{i}/index.html"))).unwrap();
+        assert_eq!(got, "123");
+    }
 }
 
 #[test]

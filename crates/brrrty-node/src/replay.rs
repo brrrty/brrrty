@@ -578,6 +578,12 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool, serial: bool) -> Resu
                 x.cmp(y).then(a.cmp(b))
             }
         });
+        // Serially the first run's order is 11ty's, so a function's results may follow the
+        // order of its calls. A cache gives the same answers when the same calls come again;
+        // a counter or a registry doesn't: run them all twice in a row.
+        if serial {
+            named.extend(named.clone());
+        }
         named
     };
     if plain {
