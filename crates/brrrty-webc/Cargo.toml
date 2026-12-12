@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-webc"
-version = "0.2.82"
+version = "0.2.83"
 description = "Static WebC components for Brrrty, an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "web-programming"]
 readme = false
 
 [dependencies]
-brrrty-js = { path = "../brrrty-js", version = "0.2.82" }
+brrrty-js = { path = "../brrrty-js", version = "0.2.83" }
 indexmap = "2"
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
