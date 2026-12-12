@@ -1059,7 +1059,7 @@ function configRecorder() {
             continue;
           }
         }
-        await runPlugin(fn, options);
+        await fromMacrotask(() => runPlugin(fn, options));
       }
     },
     async done(returned) {
@@ -1124,6 +1124,23 @@ function deepMerge(target, source) {
   return mergeItem(target, source);
 }
 
+// Calls `f` from a fresh macrotask. A call resumed after an `await` runs as a microtask, and
+// `deasync` (which plugins such as eleventy-plugin-shiki-twoslash use to wait on an async
+// setup) spins libuv from inside the call: promises can't settle in there while a microtask
+// drain is already running, so it would never finish. 11ty calls the config from a plain
+// stack too.
+function fromMacrotask(f) {
+  return new Promise((resolve, reject) => {
+    setImmediate(() => {
+      try {
+        resolve(f());
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
 async function loadConfig(file, cli) {
   let fn;
   let exported;
@@ -1144,7 +1161,7 @@ async function loadConfig(file, cli) {
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);
-  let returned = await fn(rec.proxy);
+  let returned = await fromMacrotask(() => fn(rec.proxy));
   if (isPlain(exported)) {
     returned = deepMerge(returned || {}, exported);
   }
