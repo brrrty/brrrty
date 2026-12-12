@@ -71,6 +71,62 @@ struct SiteEntry {
     /// records it and warns when the host's Node differs.
     #[serde(default)]
     node: Option<String>,
+    /// The site's folder inside the repo, for a monorepo (`packages/web`).
+    /// Packages install at the repo root; 11ty and Brrrty run from here.
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+impl SiteEntry {
+    /// `dir` as a relative path that stays inside the clone.
+    fn sub(&self) -> Result<PathBuf, String> {
+        let Some(dir) = self.dir.as_deref().filter(|d| !d.is_empty()) else {
+            return Ok(PathBuf::new());
+        };
+        let p = Path::new(dir);
+        let plain = p
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if plain {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!(
+                "dir {dir:?} for {} must be a relative path inside the repo",
+                self.repo
+            ))
+        }
+    }
+}
+
+/// How a site's packages get installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Installer {
+    /// npm, with a lockfile (`npm ci`).
+    NpmCi,
+    NpmInstall,
+    /// pnpm, when the repo root has `pnpm-lock.yaml` and no npm lockfile.
+    Pnpm,
+}
+
+impl Installer {
+    fn choose(root: &Path) -> Installer {
+        let has = |f: &str| root.join(f).is_file();
+        if has("package-lock.json") || has("npm-shrinkwrap.json") {
+            Installer::NpmCi
+        } else if has("pnpm-lock.yaml") {
+            Installer::Pnpm
+        } else {
+            Installer::NpmInstall
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Installer::NpmCi => "npm ci",
+            Installer::NpmInstall => "npm install",
+            Installer::Pnpm => "pnpm install",
+        }
+    }
 }
 
 /// Where the sites' JavaScript runs.
@@ -431,6 +487,11 @@ fn reference_flags(root: &Path) -> String {
         out += &format!(" --input={}", quote(i));
     }
     out
+}
+
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn build_ms(log: &Path) -> Vec<u64> {
@@ -812,6 +873,8 @@ struct Dirs {
     logs: PathBuf,
     /// The Docker volume holding the install.
     vol: String,
+    /// The site's folder inside the clone (empty when it is the root).
+    sub: PathBuf,
 }
 
 impl Dirs {
@@ -839,6 +902,13 @@ fn run_site(ctx: &mut Ctx, entry: &SiteEntry) -> SiteResult {
         work,
         outs: ctx.opts.output_dir.join(&slug),
         vol: docker_name("work", &slug),
+        sub: match entry.sub() {
+            Ok(p) => p,
+            Err(e) => {
+                r.clone = Some(failed(e));
+                return r;
+            }
+        },
     };
     for dir in [&d.logs, &d.outs] {
         if let Err(e) = fs::create_dir_all(dir) {
@@ -940,7 +1010,15 @@ fn clone_site(entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, deadline: Instant
 /// step with package.json fails `npm ci`; then `npm install` resolves it. An
 /// install script that fails (one that needs Python's pip, say) gets a
 /// second try without scripts. The log says which happened.
-fn install_script() -> String {
+fn install_script(installer: Installer) -> String {
+    if installer == Installer::Pnpm {
+        // corepack fetches the pnpm the repo's `packageManager` names.
+        return
+            "pn() { if command -v pnpm >/dev/null 2>&1; then pnpm \"$@\"; else corepack pnpm \"$@\"; fi; }; \
+             inst() { pn install --frozen-lockfile \"$@\" || { echo 'CI_FAILED'; rm -rf node_modules; pn install \"$@\"; }; }; \
+             inst || { echo 'SCRIPTS_FAILED'; rm -rf node_modules; inst --ignore-scripts; }"
+        .to_string();
+    }
     format!(
         "inst() {{ if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then \
            npm ci {NPM_FLAGS} \"$@\" || {{ echo 'CI_FAILED'; rm -rf node_modules; npm install {NPM_FLAGS} \"$@\"; }}; \
@@ -950,7 +1028,7 @@ fn install_script() -> String {
 }
 
 /// Records how the install went, from its log.
-fn record_install(r: &mut SiteResult, lock: bool, log: &Path, step: Step) -> bool {
+fn record_install(r: &mut SiteResult, installer: Installer, log: &Path, step: Step) -> bool {
     let ok = keep_going(r, "install", &step);
     let log = fs::read_to_string(log).unwrap_or_default();
     // Only the last attempt counts: the one after any retry without scripts.
@@ -958,8 +1036,14 @@ fn record_install(r: &mut SiteResult, lock: bool, log: &Path, step: Step) -> boo
         Some((_, last)) => (true, last),
         None => (false, log.as_str()),
     };
-    if lock && last.contains("CI_FAILED") {
-        r.installer = Some("npm install (npm ci failed)".into());
+    if installer != Installer::NpmInstall && last.contains("CI_FAILED") {
+        r.installer = Some(
+            match installer {
+                Installer::Pnpm => "pnpm install (frozen lockfile failed)",
+                _ => "npm install (npm ci failed)",
+            }
+            .into(),
+        );
     }
     if retried {
         let base = r.installer.take().unwrap_or_default();
@@ -977,7 +1061,7 @@ fn docker_reference(
     ctx: &mut Ctx,
     r: &mut SiteResult,
     d: &Dirs,
-    lock: bool,
+    installer: Installer,
     deadline: Instant,
 ) -> Option<bool> {
     let image = node_image(&d.clone);
@@ -998,7 +1082,7 @@ fn docker_reference(
     let name = docker_name("install", &r.slug);
     let install = format!(
         "set -e; cp -a /src/. /work/; cd /work; {}",
-        install_script()
+        install_script(installer)
     );
     let mut c = docker_run(&name, true);
     c.args(["--mount", &mount(&d.clone, "/src", true)])
@@ -1006,7 +1090,7 @@ fn docker_reference(
         .args(["-w", "/work", &image, "sh", "-c", &install]);
     let log = d.logs.join("install.log");
     let step = run(&mut c, left(deadline), Some(&name), &log);
-    if !record_install(r, lock, &log, step) {
+    if !record_install(r, installer, &log, step) {
         return None;
     }
 
@@ -1017,9 +1101,10 @@ fn docker_reference(
     let _ = fs::remove_dir_all(&reference);
     let tarball = d.work.join("ref.tar");
     let _ = fs::remove_file(&tarball);
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
+    let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
     let script = format!(
-        "{TIMED}; {ELEVENTY}; cd /work; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
+        "{TIMED}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
          timed node --require /shim/freeze-time.cjs \"$B\" --quiet{flags} --output=/tmp/_ref || exit $?; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
@@ -1076,7 +1161,7 @@ fn native_reference(
     ctx: &mut Ctx,
     r: &mut SiteResult,
     d: &Dirs,
-    lock: bool,
+    installer: Installer,
     deadline: Instant,
 ) -> Option<bool> {
     r.node_image = Some(format!("host node {}", ctx.node));
@@ -1100,10 +1185,10 @@ fn native_reference(
         r.install = Some(failed(e));
         return None;
     }
-    let mut c = ctx.native(&install_script(), &build, false);
+    let mut c = ctx.native(&install_script(installer), &build, false);
     let log = d.logs.join("install.log");
     let step = run(&mut c, left(deadline), None, &log);
-    if !record_install(r, lock, &log, step) {
+    if !record_install(r, installer, &log, step) {
         return None;
     }
 
@@ -1111,12 +1196,12 @@ fn native_reference(
     // allows it.
     let reference = d.outs.join("_ref");
     let _ = fs::remove_dir_all(&reference);
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
     let script = format!(
         "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
          timed node --require \"$SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
-    let mut c = ctx.native(&script, &build, true);
+    let mut c = ctx.native(&script, &build.join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
         .env("SHIM", shim_path(ctx.root))
         .env("REF_OUT", &reference);
@@ -1135,10 +1220,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     if !clone_site(entry, r, d, deadline) {
         return;
     }
-    let lock = ["package-lock.json", "npm-shrinkwrap.json"]
-        .iter()
-        .any(|f| d.clone.join(f).is_file());
-    r.installer = Some(if lock { "npm ci" } else { "npm install" }.to_string());
+    let installer = Installer::choose(&d.clone);
+    r.installer = Some(installer.label().to_string());
 
     // 2 and 3. Install, then build the reference with 11ty.
     let native = ctx.runner == Runner::Native;
@@ -1151,10 +1234,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             }
             .into(),
         );
-        native_reference(ctx, r, d, lock, deadline)
+        native_reference(ctx, r, d, installer, deadline)
     } else {
         r.runner = Some("docker".into());
-        docker_reference(ctx, r, d, lock, deadline)
+        docker_reference(ctx, r, d, installer, deadline)
     };
     let Some(ref_ok) = ref_ok else { return };
     let reference = d.outs.join("_ref");
@@ -1176,30 +1259,44 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // 4. A host copy for Brrrty. Natively it gets the installed
     // `node_modules` too: Brrrty runs JS data files in Node, and their
     // imports (luxon, zod, ...) must resolve as they do for 11ty.
-    let host = d.work.join("host");
-    let _ = fs::remove_dir_all(&host);
+    let host_root = d.work.join("host");
+    let host = host_root.join(&d.sub);
+    let _ = fs::remove_dir_all(&host_root);
     let copied = Command::new("cp")
         .arg("-R")
         .arg(&d.clone)
-        .arg(&host)
+        .arg(&host_root)
         .status()
         .is_ok_and(|s| s.success());
     if !copied {
         r.init = Some(failed(format!(
             "cannot copy the clone to {}",
-            host.display()
+            host_root.display()
         )));
         return;
     }
     if native {
         let nm = d.build().join("node_modules");
         if nm.is_dir() {
-            let _ = Command::new("cp").arg("-a").arg(&nm).arg(&host).status();
+            let _ = Command::new("cp")
+                .arg("-a")
+                .arg(&nm)
+                .arg(&host_root)
+                .status();
+        }
+        // A monorepo's site has its own `node_modules` of links into the root's.
+        let site_nm = d.build().join(&d.sub).join("node_modules");
+        if !d.sub.as_os_str().is_empty() && site_nm.is_dir() {
+            let _ = Command::new("cp")
+                .arg("-a")
+                .arg(&site_nm)
+                .arg(&host)
+                .status();
         }
     } else if config_mentions_node_modules(&host)
         && let Some(image) = r.node_image.clone()
     {
-        copy_node_modules(&image, d, &host, &r.slug, left(deadline));
+        copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
     let mut c = Command::new(&ctx.brrrty);
@@ -1252,14 +1349,14 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     }
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
     let loop_11ty = |input: &str, shim: &str| {
         format!(
-            "{TIMED}; {ELEVENTY}; {input}for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+            "{TIMED}; {input}{ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
         )
     };
     if native {
-        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build(), true);
+        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build().join(&d.sub), true);
         c.env("SHIM", shim_path(ctx.root))
             .env("T", d.outs.join("_time11ty"));
         let log = d.logs.join("time-eleventy.log");
@@ -1271,6 +1368,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     } else {
         let image = r.node_image.clone().unwrap_or_default();
         let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
         let name = docker_name("time11ty", &r.slug);
         let mut c = docker_run(&name, false);
         c.args(["--mount", &volume(&d.vol, "/work", false)])
@@ -1282,7 +1380,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                 &image,
                 "sh",
                 "-c",
-                &loop_11ty("cd /work; ", "/shim/freeze-time.cjs"),
+                &loop_11ty(&format!("cd {site}; "), "/shim/freeze-time.cjs"),
             ]);
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), Some(&name), &log);
@@ -1704,6 +1802,26 @@ mod tests {
         }
         assert_eq!(write_order(&dir), "sub/a.html\nb.html\nc.html\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn site_dir_and_pnpm_are_chosen() {
+        let list: SiteList = toml::from_str(
+            "[[site]]\nrepo = \"o/a\"\ndir = \"packages/web\"\n[[site]]\nrepo = \"o/b\"\ndir = \"../x\"\n[[site]]\nrepo = \"o/c\"\n",
+        )
+        .unwrap();
+        assert_eq!(list.site[0].sub().unwrap(), Path::new("packages/web"));
+        assert!(list.site[1].sub().is_err());
+        assert_eq!(list.site[2].sub().unwrap(), Path::new(""));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(Installer::choose(root), Installer::NpmInstall);
+        fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(Installer::choose(root), Installer::Pnpm);
+        assert!(install_script(Installer::Pnpm).contains("pn install --frozen-lockfile"));
+        fs::write(root.join("package-lock.json"), "{}").unwrap();
+        assert_eq!(Installer::choose(root), Installer::NpmCi);
     }
 
     #[test]
