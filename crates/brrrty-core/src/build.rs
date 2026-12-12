@@ -1357,6 +1357,12 @@ fn load_page_inner(
     // The layout whose front matter joins the data is the first truthy
     // `layout` of front matter, data files and global data; the one that
     // wraps the page is the merged `layout` (probed).
+    // An extension with `useLayouts: false` never looks a layout up: neither chain is
+    // resolved, so no layout front matter joins the data and a missing layout is fine.
+    let uses_layouts = !shared
+        .custom_extensions
+        .iter()
+        .any(|c| !c.use_layouts && rel_has_extension(rel, &c.name));
     let data_layout = [
         front.get("layout"),
         local.data.get("layout"),
@@ -1364,7 +1370,7 @@ fn load_page_inner(
     ]
     .into_iter()
     .flatten()
-    .find(|v| v.js_truthy());
+    .find(|v| uses_layouts && v.js_truthy());
     let data_layouts = match layout_chain(shared, data_layout, &shown, &text)? {
         Ok(chain) => chain,
         Err(loaded) => return Ok(loaded),
@@ -1401,20 +1407,12 @@ fn load_page_inner(
     }
 
     let layouts = match data.get("layout") {
+        _ if !uses_layouts => Vec::new(),
         v if v == data_layout => data_layouts.clone(),
         v => match layout_chain(shared, v, &shown, &text)? {
             Ok(chain) => chain,
             Err(loaded) => return Ok(loaded),
         },
-    };
-    let layouts = if shared
-        .custom_extensions
-        .iter()
-        .any(|c| !c.use_layouts && rel_has_extension(rel, &c.name))
-    {
-        Vec::new()
-    } else {
-        layouts
     };
     *blocked = layouts.iter().find_map(|l| l.unrenderable()).cloned();
     if let Some(log) = shared.survey {
