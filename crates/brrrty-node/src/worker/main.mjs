@@ -1314,6 +1314,7 @@ function takeWrote() {
 // Forget the kept values: one was changed. Brrrty defines what it needs
 // again, under new ids.
 function dropPersistent() {
+  for (const o of objects) if (o !== null && typeof o === "object") forgotten.add(o);
   objects = [];
   idOf = new WeakMap();
   keptObjects = new WeakSet();

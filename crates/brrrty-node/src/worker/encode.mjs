@@ -165,6 +165,10 @@ let unwrapHook = (v) => v;
 // all); the worker sets it.
 let refHook = () => -1;
 
+// The lists and objects the worker forgot when a call changed data (see `dropPersistent`):
+// one a function kept and returns later is no longer the object Brrrty holds.
+const forgotten = new WeakSet();
+
 // The getters `trapKey` made, and the keys a trap of Brrrty's own may
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
@@ -242,6 +246,11 @@ function encodeValue(value, register) {
     // A proxy can answer reads its own properties don't hold.
     if (utilTypes.isProxy(v)) {
       encodedLive = true;
+      if (stack.some((x) => forgotten.has(x))) {
+        return {
+          $x: "a Proxy (an item an earlier call changed and kept: Brrrty can't hand a changed item back, so change a copy of it instead)",
+        };
+      }
       return { $x: "a Proxy" };
     }
     const rid = refHook(v);
