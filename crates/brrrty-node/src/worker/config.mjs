@@ -73,6 +73,21 @@ function configPlace() {
   return "the config";
 }
 
+// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
+let eleventyRenderFns;
+function eleventyRenderExports() {
+  if (!eleventyRenderFns) {
+    eleventyRenderFns = new Set();
+    try {
+      const m = requireHere("@11ty/eleventy");
+      for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
+        if (m && typeof m[k] === "function") eleventyRenderFns.add(m[k]);
+      }
+    } catch {}
+  }
+  return eleventyRenderFns;
+}
+
 // The Brrrty-native name of 11ty 3.1.8's built-in plugins (src/Plugins/IdAttributePlugin.js,
 // HtmlBasePlugin.js and InputPathToUrl.js), told by function name and the source each has; null for any other.
 function nativePlugin(fn) {
@@ -82,6 +97,9 @@ function nativePlugin(fn) {
   } catch {
     return null;
   }
+  // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
+  // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
+  if (eleventyRenderExports().has(fn)) return "render";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
