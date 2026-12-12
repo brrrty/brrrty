@@ -1218,7 +1218,10 @@ fn process_hrtime_in_a_data_file_does_not_overflow_the_stack() {
             "src/_data/t.js",
             "module.exports = () => {\n  const a = process.hrtime();\n  const d = process.hrtime(a);\n  const b = process.hrtime.bigint();\n  return { ok: Array.isArray(d), b: typeof b };\n};\n",
         ),
-        ("src/index.njk", "---\npermalink: /x/\n---\n{{ t.ok }}{{ t.b }}"),
+        (
+            "src/index.njk",
+            "---\npermalink: /x/\n---\n{{ t.ok }}{{ t.b }}",
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert!(o.status.success(), "{}", text(&o));
