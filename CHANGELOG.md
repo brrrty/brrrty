@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.83 - 2026-12-12
+
+- `process.hrtime()`, `process.hrtime(prev)` and `process.hrtime.bigint()` in a JavaScript data file or config now work. Before, the first call overflowed the stack (`RangeError: Maximum call stack size exceeded`) and the pages using that data were refused (#619, #620).
+
 ## 0.2.82 - 2026-12-12
 
 - A JS config, or a plugin it adds, that blocks on an async setup with `deasync` (for example `eleventy-plugin-shiki-twoslash`, which waits for Shiki to load) now finishes loading, as in 11ty. Brrrty now starts the config function and each plugin from a fresh macrotask, not from the continuation of an `await`. Before, `deasync`'s nested event loop couldn't settle promises from inside a microtask, so the plugin gave up and stopped the build at config load (#616, #617).
