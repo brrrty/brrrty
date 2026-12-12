@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.86 - 2026-12-12
+
+- `eleventyConfig.addExtension(name, { useLayouts: false, ... })` (for example a Sass extension) is now supported, as in 11ty: that extension's pages are written with no layout wrapped round them, no layout front matter joins their data, and a `layout` they get from front matter, data files or `eleventyComputed` is never looked up, so a missing one doesn't fail the build. Any falsy value turns layouts off; absent or `null` keeps them. Before, every page was refused at config load (#631, #633).
+
 ## 0.2.85 - 2026-12-12
 
 - 11ty 2.x's `EleventyRenderPlugin` (or 3.x's `RenderPlugin`), taken from the installed `@11ty/eleventy` package and added with no options, now uses Brrrty's built-in render plugin (`renderTemplate`, `renderFile`, `renderContent`), as in 11ty. This also works when another plugin adds it. Before, the plugin's own code ran and its `addLiquidTag`/`addNunjucksTag` calls refused every page (#628, #629).
