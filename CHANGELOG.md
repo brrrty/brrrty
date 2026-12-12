@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.78 - 2026-12-11
+
+- A JS config that installs `@11ty/eleventy-plugin-rss` 2.0.4 now gets Brrrty's own RSS plugin, with version 2's output: its feed templates (no `script`, `summary`, `icon` or `logo`, every entry, newest first) and its `dateToRfc822`, which writes the local time and the zone's short name (`CST`, `HST`) or `GMT`, as Node does for that zone at that date. Before, the plugin ran as JavaScript and Brrrty refused its `addTemplate`. The `dateToRfc822` filter in the site's own pages follows the same version, and 2.0.4 ignores `collection.sort` as it does in 11ty (#542, #603).
+
 ## 0.2.77 - 2026-12-11
 
 - WebC expressions (`@text`, `@html`, `:attr`, `webc:if`, `webc:for`, `webc:setup` and the rest) now run whenever JavaScript data is on (`--js-data node`, `config.set_js_data("node")`, or a JS config), even in a site with no JS config or data file. This covers pages, components and layouts, including a `.webc` layout under a Markdown page. Before, Brrrty refused them unless a JavaScript file had started Node. When an expression can't run, the error now says why: JavaScript data is off (and how to turn it on), or Node can't be found. Other WebC refusals, such as `webc:scoped`, no longer tell you to turn on JavaScript data (#311, #601).
