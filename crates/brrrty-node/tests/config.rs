@@ -741,6 +741,41 @@ module.exports = (c) => {
     assert!(methods.is_empty(), "{methods:?}");
 }
 
+/// 11ty 2.x has no `eleventyPackage` on its plugins: `EleventyRenderPlugin` is told by being the
+/// `@11ty/eleventy` package's own export, even when added from inside another plugin.
+#[test]
+fn render_plugin_export_of_eleventy_is_native_from_a_nested_plugin() {
+    let Some(node) = node() else { return };
+    let pkg = r#"function R(c){ c.addLiquidTag("renderTemplate", function(){return {parse(){}, *render(){return ""}}}); c.addNunjucksTag("renderTemplate", function(){}); } module.exports={EleventyRenderPlugin:R};"#;
+    let cfg = r#"const { EleventyRenderPlugin } = require('@11ty/eleventy');
+const inner = (c) => { c.addPlugin(EleventyRenderPlugin); };
+module.exports = (c) => { c.addPlugin(inner); return {}; };
+"#;
+    let t = site(&[
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("render")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
 /// 11ty 3.1.8 and 4.x give the input-path-to-URL transform the package
 /// `@11ty/eleventy/inputpath-to-url-transform-plugin`; it is told by that, not by its function name.
 #[test]
