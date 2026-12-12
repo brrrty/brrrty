@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.85 - 2026-12-12
+
+- 11ty 2.x's `EleventyRenderPlugin` (or 3.x's `RenderPlugin`), taken from the installed `@11ty/eleventy` package and added with no options, now uses Brrrty's built-in render plugin (`renderTemplate`, `renderFile`, `renderContent`), as in 11ty. This also works when another plugin adds it. Before, the plugin's own code ran and its `addLiquidTag`/`addNunjucksTag` calls refused every page (#628, #629).
+
 ## 0.2.84 - 2026-12-12
 
 - A plugin's `eleventyConfig.addMarkdownHighlighter(fn)` (for example `eleventy-plugin-shiki-twoslash`) now highlights fenced code in Markdown, as in 11ty: Brrrty sets `fn` as the markdown library's `highlight` option, including on a library from `setLibrary("md", ...)`. Before, every page was refused at config load (#625, #626).
