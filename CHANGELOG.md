@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.82 - 2026-12-12
+
+- A JS config, or a plugin it adds, that blocks on an async setup with `deasync` (for example `eleventy-plugin-shiki-twoslash`, which waits for Shiki to load) now finishes loading, as in 11ty. Brrrty now starts the config function and each plugin from a fresh macrotask, not from the continuation of an `await`. Before, `deasync`'s nested event loop couldn't settle promises from inside a microtask, so the plugin gave up and stopped the build at config load (#616, #617).
+
 ## 0.2.81 - 2026-12-12
 
 - A function-style or class-style JavaScript template (`.11ty.js`) now has the config's shortcodes on `this`, as in 11ty: `addShortcode`, `addAsyncShortcode`, `addPairedShortcode`, and `addJavaScriptFunction`, `addJavaScriptFilter`, `addJavaScriptShortcode` and `addPairedJavaScriptShortcode`. Before, only filters were there, so `this.name(...)` stopped the build with `TypeError: this.name is not a function`. When a filter and a shortcode share a name, the last one registered wins, as in 11ty (#611, #614).
