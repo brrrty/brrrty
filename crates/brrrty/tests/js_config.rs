@@ -6258,6 +6258,54 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
     assert!(t.path().join("_site/built/f.css").exists());
 }
 
+/// A falsy `permalink` (`false`, `""`) is "no permalink" to 11ty's `_getLink`: the extension's
+/// `compileOptions.permalink` is called (with `false` for `false`, `undefined` for `""`) and a
+/// string it returns is the permalink as it is, not run through `compile`.
+#[test]
+fn extension_compile_options_permalink_function_runs_for_falsy_permalinks() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content.toUpperCase(),
+    compileOptions: {
+      permalink: (contents, inputPath) => {
+        if (inputPath.includes("/keep/")) return contents === false ? false : undefined;
+        return "build/" + String(contents) + "/" + inputPath.split("/").pop().replace("foo", "css");
+      },
+    },
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("src/off.foo", "---\npermalink: false\n---\na{b:c}\n"),
+        ("src/empty.foo", "---\npermalink: \"\"\n---\na{b:c}\n"),
+        ("src/keep/off.foo", "---\npermalink: false\n---\nk{l:m}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        t.path().join("_site/build/false/off.css").exists(),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        t.path().join("_site/build/undefined/empty.css").exists(),
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/keep").exists());
+}
+
 /// An `addExtension` `compile(content, inputPath)` and `getData(inputPath)` get 11ty's `inputPath`,
 /// relative to the project with a leading `./`, not an absolute path.
 #[test]
