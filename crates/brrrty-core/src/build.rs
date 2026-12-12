@@ -139,6 +139,8 @@ struct Source {
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
+    /// Whether the page uses layouts at all (`page_uses_layouts`).
+    uses_layouts: bool,
     /// Keys left out of the data because Brrrty can't supply their value.
     withheld: Vec<(String, Withheld)>,
     /// The same keys, with why, for a function from JavaScript data that
@@ -1091,14 +1093,26 @@ fn load(shared: &Shared<'_>, rel: &Path) -> Loaded {
     }
 }
 
-/// The layout chain `layout` names, for the page at `shown`.
+/// Whether the page at `rel` uses layouts at all: an extension with `useLayouts: false`
+/// never looks one up. Every layout lookup goes through `layout_chain`, which takes this.
+fn page_uses_layouts(shared: &Shared<'_>, rel: &Path) -> bool {
+    !shared
+        .custom_extensions
+        .iter()
+        .any(|c| !c.use_layouts && rel_has_extension(rel, &c.name))
+}
+
+/// The layout chain `layout` names, for the page at `shown`; empty when the page
+/// doesn't `uses_layouts` (see `page_uses_layouts`), whatever `layout` says.
 fn layout_chain(
     shared: &Shared<'_>,
+    uses_layouts: bool,
     layout: Option<&Value>,
     shown: &Path,
     text: &str,
 ) -> Result<Result<Vec<Arc<LayoutFile>>, Loaded>, Problem> {
     match layout {
+        _ if !uses_layouts => Ok(Ok(Vec::new())),
         None => Ok(Ok(Vec::new())),
         Some(v) if !v.js_truthy() => Ok(Ok(Vec::new())),
         Some(Value::String(name)) => match shared.layouts.chain(name, shown, text) {
@@ -1357,6 +1371,9 @@ fn load_page_inner(
     // The layout whose front matter joins the data is the first truthy
     // `layout` of front matter, data files and global data; the one that
     // wraps the page is the merged `layout` (probed).
+    // An extension with `useLayouts: false` never looks a layout up: neither chain is
+    // resolved, so no layout front matter joins the data and a missing layout is fine.
+    let uses_layouts = page_uses_layouts(shared, rel);
     let data_layout = [
         front.get("layout"),
         local.data.get("layout"),
@@ -1365,7 +1382,7 @@ fn load_page_inner(
     .into_iter()
     .flatten()
     .find(|v| v.js_truthy());
-    let data_layouts = match layout_chain(shared, data_layout, &shown, &text)? {
+    let data_layouts = match layout_chain(shared, uses_layouts, data_layout, &shown, &text)? {
         Ok(chain) => chain,
         Err(loaded) => return Ok(loaded),
     };
@@ -1402,7 +1419,7 @@ fn load_page_inner(
 
     let layouts = match data.get("layout") {
         v if v == data_layout => data_layouts.clone(),
-        v => match layout_chain(shared, v, &shown, &text)? {
+        v => match layout_chain(shared, uses_layouts, v, &shown, &text)? {
             Ok(chain) => chain,
             Err(loaded) => return Ok(loaded),
         },
@@ -1773,6 +1790,7 @@ fn load_page_inner(
         body_line: source_body_line,
         engines,
         layouts,
+        uses_layouts,
         withheld,
         traps: traps.clone(),
         feed: feed.map(|f| f.template.clone()),
@@ -2013,7 +2031,13 @@ impl Place<'_, '_> {
         if !self.plan.is_some_and(|p| p.sets_root("layout")) {
             return Ok(None);
         }
-        match layout_chain(self.shared, data.get("layout"), &self.source.shown, "")? {
+        match layout_chain(
+            self.shared,
+            self.source.uses_layouts,
+            data.get("layout"),
+            &self.source.shown,
+            "",
+        )? {
             Ok(chain) => Ok(Some(chain)),
             Err(Loaded::LayoutFailed(p) | Loaded::Failed(p) | Loaded::DataFailed(p)) => Err(p),
             Err(Loaded::Template(_)) => Ok(None),
