@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.81 - 2026-12-12
+
+- A function-style or class-style JavaScript template (`.11ty.js`) now has the config's shortcodes on `this`, as in 11ty: `addShortcode`, `addAsyncShortcode`, `addPairedShortcode`, and `addJavaScriptFunction`, `addJavaScriptFilter`, `addJavaScriptShortcode` and `addPairedJavaScriptShortcode`. Before, only filters were there, so `this.name(...)` stopped the build with `TypeError: this.name is not a function`. When a filter and a shortcode share a name, the last one registered wins, as in 11ty (#611, #614).
+
 ## 0.2.80 - 2026-12-11
 
 - `structuredClone` of page data in a JavaScript template, shortcode or filter (for example, a paginated alias) now clones the data, as in 11ty. Before, Brrrty stopped the build with `DataCloneError: #<Object> could not be cloned`. This also works when the data is inside a list, an object, a `Map`, a `Set` or a class instance (#610, #612).
