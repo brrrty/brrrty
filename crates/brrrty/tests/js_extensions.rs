@@ -750,3 +750,68 @@ fn use_layouts_true_or_absent_still_wraps_in_the_layout() {
         );
     }
 }
+
+fn layout_data_site(option: &str, layout: &str, layout_file: &str) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => (data) => () => s.toUpperCase() + \"|\" + (data.title || \"none\") }});\n}};\n"
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.scss", &format!("---\nlayout: {layout}\n---\nabc")),
+        ("src/_includes/l.njk", layout_file),
+    ])
+}
+
+#[test]
+fn use_layouts_false_does_not_merge_layout_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_data_site(
+        "useLayouts: false,",
+        "l.njk",
+        "---\ntitle: fromlayout\n---\n<b>{{ content }}</b>",
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC|none"
+    );
+}
+
+#[test]
+fn use_layouts_false_builds_a_page_whose_layout_does_not_exist() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_data_site("useLayouts: false,", "nope.njk", "x");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC|none"
+    );
+}
+
+#[test]
+fn use_layouts_follows_javascript_truthiness_like_11ty() {
+    if !has_node() {
+        return;
+    }
+    for (option, wrapped) in [
+        ("useLayouts: 0,", false),
+        ("useLayouts: \"\",", false),
+        ("useLayouts: null,", true),
+    ] {
+        let t = layout_site(option);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        let want = if wrapped { "<b>ABC</b>" } else { "ABC" };
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+            want,
+            "{option}"
+        );
+    }
+}
