@@ -371,6 +371,17 @@ impl Locator<'_> {
             Ok(None)
         };
         let rendered = match value {
+            // No `permalink` (none, null, undefined, `false`, `""`: all falsy): 11ty still asks
+            // the extension's `compileOptions.permalink`, with `false` for `false` and
+            // `undefined` for the rest, and what it returns is the permalink as it is.
+            None | Some(Value::Null | Value::Undefined | Value::Bool(false))
+                if render && self.hook.is_some() =>
+            {
+                self.default_hook(data, value)?
+            }
+            Some(Value::String(s)) if s.is_empty() && render && self.hook.is_some() => {
+                self.default_hook(data, value)?
+            }
             Some(Value::String(s)) => match text(s, undefined)? {
                 Some(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
@@ -483,6 +494,42 @@ impl Locator<'_> {
             )),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other => Err(returned(kind(&other))),
+        }
+    }
+
+    /// The extension's `compileOptions.permalink` for a page with no `permalink`. `None`: the
+    /// default permalink (`current`, the falsy value, stays).
+    fn default_hook(&self, data: &Data, current: Option<&Value>) -> Result<Option<Value>, Problem> {
+        let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
+            unreachable!("a hook has an extension");
+        };
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink comes from its extension's `compileOptions.permalink`, and JavaScript data isn't running",
+            )
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        let content = if matches!(current, Some(Value::Bool(false))) {
+            brrrty_js::runtime::Contents::False
+        } else {
+            brrrty_js::runtime::Contents::Undefined
+        };
+        match calls.default_permalink(ext, file, content, &scope, self.traps, self.shown)? {
+            Value::Undefined => Ok(current.cloned()),
+            v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
+            other @ (Value::Null
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)) => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!("the extension's permalink returned {}", kind(&other)),
+            )
+            .with_help("Return a string, `false` to write nothing, or `undefined` for the default permalink.")),
         }
     }
 

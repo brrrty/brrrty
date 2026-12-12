@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use brrrty_js::functions::{Caller, Settle, This};
 use brrrty_js::runtime::{
-    Begun, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId,
-    PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
+    Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
+    PageId, PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
 };
 use brrrty_js::{FnHandle, Value};
 
@@ -898,7 +898,15 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
-        self.render_extension_string(ext, file, content, data, traps, false, shown)
+        self.render_extension_string(
+            ext,
+            file,
+            Contents::Text(content),
+            data,
+            traps,
+            false,
+            shown,
+        )
     }
 
     /// [`Self::render_string`] for a permalink: the extension's `compileOptions.permalink`
@@ -912,6 +920,21 @@ impl JsCalls {
         traps: &[(String, String)],
         shown: &Path,
     ) -> Result<Value, Problem> {
+        self.render_extension_string(ext, file, Contents::Text(content), data, traps, true, shown)
+    }
+
+    /// The extension's `compileOptions.permalink` for a page with no `permalink` (`content` is
+    /// `Undefined`, or `False` for `permalink: false`). The result `Undefined` is the default
+    /// permalink; a string or `false` is the permalink as it is.
+    pub fn default_permalink(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: Contents<'_>,
+        data: &Value,
+        traps: &[(String, String)],
+        shown: &Path,
+    ) -> Result<Value, Problem> {
         self.render_extension_string(ext, file, content, data, traps, true, shown)
     }
 
@@ -920,7 +943,7 @@ impl JsCalls {
         &self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Contents<'_>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,

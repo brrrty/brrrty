@@ -3161,6 +3161,9 @@ async function renderPermalinkValue(ext, file, value, data) {
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
   const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
+  // permalink as it is (11ty's `_getLink`), `undefined` the default.
+  if ((value === undefined || value === false) && typeof made !== "function") return made;
   if (typeof made === "function") return text(await made.call(filtersThis(false), data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
@@ -4538,10 +4541,10 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content, req.permalink === true]);
+      const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.content) : customInstance(req.ext, req.path, req.content);
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content);
         t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult, JsRuntime,
-    LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure, Settle,
-    TemplateId, This, Waited,
+    Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
+    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure,
+    Settle, TemplateId, This, Waited,
 };
 use serde_json::{Value as Json, json};
 
@@ -1527,8 +1527,14 @@ impl Worker {
                 crate::wire::string(&mut text, ext);
                 text.push_str(",\"path\":");
                 crate::wire::string(&mut text, &file.to_string_lossy());
-                text.push_str(",\"content\":");
-                crate::wire::string(&mut text, content);
+                match content {
+                    Contents::Text(content) => {
+                        text.push_str(",\"content\":");
+                        crate::wire::string(&mut text, content);
+                    }
+                    Contents::Undefined => {}
+                    Contents::False => text.push_str(",\"off\":true"),
+                }
                 text.push_str(",\"data\":");
                 self.table.page_data(data, true, &mut text, &mut added)?;
                 text.push_str(",\"traps\":");
@@ -2578,7 +2584,7 @@ impl JsRuntime for Worker {
         &mut self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Contents<'_>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,
