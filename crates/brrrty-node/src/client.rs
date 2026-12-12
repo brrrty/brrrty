@@ -2784,6 +2784,10 @@ impl WalkMemo {
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
 /// (`BRRRTY_JS_TRACE`, for whoever looks into a slow build).
+fn cpu_ticks_from_stat(_stat: &str) -> Option<(u64, u64)> {
+    None
+}
+
 fn trace() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("BRRRTY_JS_TRACE").is_some());
@@ -3340,5 +3344,15 @@ mod guard_once {
             "{} vs {old_guarded}: {later}",
             later.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod cpu_time {
+    #[test]
+    fn stat_line_gives_user_and_system_ticks_even_with_spaces_in_the_name() {
+        let stat = "123 (node (worker) x) S 1 123 123 0 -1 4194560 1000 0 0 0 250 70 0 0 20 0 11 0 5 1 2";
+        assert_eq!(super::cpu_ticks_from_stat(stat), Some((250, 70)));
+        assert_eq!(super::cpu_ticks_from_stat("garbage"), None);
     }
 }
