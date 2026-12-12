@@ -6961,3 +6961,42 @@ fn last_registration_wins_on_this_in_a_javascript_template() {
     let html = fs::read_to_string(t.path().join("out/index.html")).unwrap();
     assert!(html.contains("FILTER|SC|X|y!|z?|TB|SC|JS"), "{html}");
 }
+
+/// `addMarkdownHighlighter(fn)` from a plugin in `node_modules` is the markdown library's
+/// `highlight` option (11ty sets it on the library), so a fenced block renders through it.
+#[test]
+fn add_markdown_highlighter_from_a_plugin_highlights_fences() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "node_modules/fake-hl/index.js",
+                "module.exports = (cfg) => cfg.addMarkdownHighlighter((code, lang) => `<pre class=\"hl ${lang}\">${code.toUpperCase()}</pre>`);\n",
+            ),
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addPlugin(require("fake-hl"));
+  c.setLibrary("md", {
+    opts: {},
+    set(o) { Object.assign(this.opts, o); },
+    render(src) {
+      const m = /```(\w+)\n([\s\S]*?)```/.exec(src);
+      return this.opts.highlight(m[2], m[1]) + "\n";
+    },
+  });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "# Hi\n\n```js\nlet a = 1;\n```\n"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("addMarkdownHighlighter"), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("<pre class=\"hl js\">LET A = 1;"), "{html}");
+}
