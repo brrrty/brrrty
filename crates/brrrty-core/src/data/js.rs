@@ -1461,17 +1461,24 @@ pub(crate) fn value_problem(keys: &str, file: &Path, at: &[PathPart], what: &str
 /// `permalink`, and anywhere outside the keys that change how a page is
 /// built, where templates call them.
 pub(crate) fn first_unusable(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
-    first_unusable_in(d, false)
+    first_unusable_in(d, &[])
 }
 
-/// [`first_unusable`] for a global data file; `whole` when the file is
-/// `eleventyDataSchema`, whose function at the root is the schema itself.
-pub(crate) fn first_unusable_in(d: &Decoded, whole: bool) -> Option<(Vec<PathPart>, String)> {
+/// [`first_unusable`] for a global data file whose key is `file_key`. The
+/// file `eleventyDataSchema` has its schema function at the root, and every
+/// function in `eleventyComputed` is allowed, wherever its file puts it
+/// (`eleventyComputed.js` exporting `date` is the key `eleventyComputed.date`).
+pub(crate) fn first_unusable_in(
+    d: &Decoded,
+    file_key: &[String],
+) -> Option<(Vec<PathPart>, String)> {
+    let whole = file_key == ["eleventyDataSchema"];
+    let computed = file_key.first().map(String::as_str) == Some("eleventyComputed");
     let refused = d.refused.first().cloned();
     let function = d
         .functions
         .iter()
-        .find(|(p, _)| !(function_allowed(p) || whole && p.is_empty()))
+        .find(|(p, _)| !(computed || function_allowed(p) || whole && p.is_empty()))
         .map(|(p, _)| (p.clone(), "a function".to_string()));
     match (refused, function) {
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),

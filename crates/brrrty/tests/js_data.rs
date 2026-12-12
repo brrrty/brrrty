@@ -3296,7 +3296,7 @@ fn a_class_instance_reached_by_two_paths_is_one_object() {
 }
 
 #[test]
-fn a_function_eleventy_computed_date_sets_page_date() {
+fn a_function_eleventy_computed_date_sets_date() {
     if !has_node() {
         return;
     }
@@ -3306,11 +3306,20 @@ fn a_function_eleventy_computed_date_sets_page_date() {
             "src/_data/eleventyComputed.js",
             "export const date = (data) => data.page.fileSlug === \"a\" ? new Date(\"2024-01-02\") : data.date;\n",
         ),
-        ("src/a.md", "---\n---\nhi {{ page.date | date: \"%Y\" }}"),
-        ("src/b.md", "---\ndate: 2020-05-06\n---\nbye {{ page.date | date: \"%Y\" }}"),
+        (
+            "src/a.md",
+            "---\n---\nhi {{ date | date: \"%Y\" }}x{{ page.date | date: \"%Y\" }}",
+        ),
+        (
+            "src/b.md",
+            "---\ndate: 2020-05-06\n---\nbye {{ date | date: \"%Y\" }}",
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(written(&t, "a/index.html").unwrap().contains("hi 2024"));
+    // 11ty dates `page.date` before it runs computed data, so only `date` changes.
+    let a = written(&t, "a/index.html").unwrap();
+    assert!(a.contains("hi 2024x"), "{a}");
+    assert!(!a.contains("x2024"), "{a}");
     assert!(written(&t, "b/index.html").unwrap().contains("bye 2020"));
 }

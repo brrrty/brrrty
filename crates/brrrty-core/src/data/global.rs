@@ -198,9 +198,7 @@ pub(crate) fn load_global(
                             path.clone(),
                             shown.clone(),
                         ));
-                        if let Some((at, what)) =
-                            first_unusable_in(&d, path == ["eleventyDataSchema"])
-                        {
+                        if let Some((at, what)) = first_unusable_in(&d, &path) {
                             out.js_values.push(JsValueRef {
                                 key_path: path.clone(),
                                 file: shown.clone(),
@@ -300,7 +298,7 @@ pub(crate) fn load_global(
             out.unavailable.insert(root_key);
             continue;
         }
-        if let Some((at, what)) = first_unusable_in(&d, *path == ["eleventyDataSchema"]) {
+        if let Some((at, what)) = first_unusable_in(&d, path) {
             out.js_values.push(JsValueRef {
                 key_path: path.clone(),
                 file: shown.clone(),
