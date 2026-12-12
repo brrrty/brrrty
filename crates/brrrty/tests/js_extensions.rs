@@ -815,3 +815,43 @@ fn use_layouts_follows_javascript_truthiness_like_11ty() {
         );
     }
 }
+
+fn computed_layout_site(layout: &str, layout_file: &str) -> tempfile::TempDir {
+    let config = "module.exports = function (c) {\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", { outputFileExtension: \"css\", useLayouts: false, compile: (s) => () => s.toUpperCase() });\n};\n";
+    let data =
+        format!("module.exports = {{ eleventyComputed: {{ layout: () => \"{layout}\" }} }};\n");
+    site(&[
+        ("eleventy.config.js", config),
+        ("src/a.scss", "abc"),
+        ("src/src.11tydata.js", &data),
+        ("src/_includes/l.njk", layout_file),
+    ])
+}
+
+#[test]
+fn use_layouts_false_ignores_a_computed_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_layout_site("l.njk", "<b>{{ content }}</b>");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
+}
+
+#[test]
+fn use_layouts_false_builds_a_page_whose_computed_layout_does_not_exist() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_layout_site("nope.njk", "x");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
+}
