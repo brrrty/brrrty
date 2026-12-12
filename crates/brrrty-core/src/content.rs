@@ -315,7 +315,15 @@ pub(crate) fn render_all(
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
     rayon::scope(|s| {
-        for (i, p) in pages.iter().enumerate() {
+        // A pool of one thread runs what was spawned last first: spawn in reverse so the
+        // pages render in input order, as 11ty's do (a pool of many has no order to keep).
+        let serial = rayon::current_num_threads() == 1;
+        let order: Box<dyn Iterator<Item = (usize, &ContentPage<'_>)>> = if serial {
+            Box::new(pages.iter().enumerate().rev())
+        } else {
+            Box::new(pages.iter().enumerate())
+        };
+        for (i, p) in order {
             if p.renderable {
                 let run = &run;
                 s.spawn(move |s| run.render(i, s));

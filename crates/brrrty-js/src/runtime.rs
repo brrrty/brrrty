@@ -18,6 +18,31 @@ pub enum PathPart {
     Entry(String),
 }
 
+/// The project folders whose builds must render their pages one at a time, in input path
+/// order, the way 11ty does: a function there kept state between calls (a memo keyed by its
+/// input), and the order of its calls decides the pages.
+fn serial_roots() -> std::sync::MutexGuard<'static, std::collections::HashSet<PathBuf>> {
+    static ROOTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::LazyLock::new(Default::default);
+    ROOTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn serial_key(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Whether builds of `root` render serially, in input path order (see [`want_serial_order`]).
+pub fn serial_order_wanted(root: &Path) -> bool {
+    serial_roots().contains(&serial_key(root))
+}
+
+/// The next build of `root` (and every one after it in this process) renders its pages one
+/// at a time in input path order. 11ty's order is fixed, so a function whose results follow
+/// the order of its calls gives 11ty's pages only when Brrrty's order is 11ty's.
+pub fn want_serial_order(root: &Path) {
+    serial_roots().insert(serial_key(root));
+}
+
 /// What the worker's encoding says of a plain object it refused for holding
 /// properties templates could see but Brrrty can't list.
 pub const UNLISTED_OBJECT: &str = "an object with properties Brrrty can't list";

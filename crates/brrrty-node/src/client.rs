@@ -551,7 +551,9 @@ pub struct Worker {
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
-    replays: Option<[crate::replay::Handle; 2]>,
+    replays: Option<Vec<crate::replay::Handle>>,
+    /// The build renders serially in input path order (see [`brrrty_js::runtime::want_serial_order`]).
+    serial: bool,
     /// The replays have been sent how this worker loaded the data.
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
@@ -753,6 +755,7 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         // The replay check's Node starts now, while this one loads.
+        let serial = replay.is_none() && brrrty_js::runtime::serial_order_wanted(root);
         let replays = (replay.is_none() && order_check).then(|| {
             let boot = || crate::replay::Boot {
                 node: node.clone(),
@@ -760,11 +763,16 @@ impl Worker {
                 run_mode,
                 walk: walk.clone(),
                 began_ms,
+                serial,
             };
-            [
-                crate::replay::Handle::start(boot(), true),
-                crate::replay::Handle::start(boot(), false),
-            ]
+            // Serially, the first run's order is 11ty's: only the order of the names, which
+            // is the same every build, is run against it.
+            let mut list = Vec::new();
+            if !serial {
+                list.push(crate::replay::Handle::start(boot(), true));
+            }
+            list.push(crate::replay::Handle::start(boot(), false));
+            list
         });
         Ok(Worker {
             _source_dir: source_dir,
@@ -796,6 +804,7 @@ impl Worker {
             load_handles: 0,
             cli_dirs: (None, None),
             replays,
+            serial,
             replays_started: false,
             order_check,
             replay_exempt: std::collections::HashSet::new(),
@@ -2658,18 +2667,28 @@ impl JsRuntime for Worker {
             self.trace("the pages' calls ended");
         }
         let checking = Instant::now();
-        let [a, b] = replays;
-        a.run(calls.clone());
-        b.run(calls);
-        let (a, b) = (a.finish(), b.finish());
+        for r in &replays {
+            r.run(calls.clone());
+        }
+        let finished: Vec<_> = replays.into_iter().map(|r| r.finish()).collect();
+        let result: Result<(), _> = finished.into_iter().collect();
         if trace() {
             eprintln!(
                 "note: the replay check took {:.3} s after the build's own calls",
                 checking.elapsed().as_secs_f64()
             );
         }
-        match a.and(b) {
+        match result {
             Ok(()) => JsResult::Ok(()),
+            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+                // Brrrty's render order isn't 11ty's, which is fixed: run the build again
+                // rendering one page at a time in input path order, and judge that.
+                brrrty_js::runtime::want_serial_order(&self.root);
+                let mut f = self.fail("a function's results depend on the order of its calls");
+                f.again = true;
+                self.failed = Some(f.clone());
+                JsResult::Failed(f)
+            }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 let named = handle
                     .and_then(|h| {

@@ -54,6 +54,9 @@ pub(crate) struct Boot {
     /// When the build's own worker started, in milliseconds since the Unix epoch: a file
     /// under the project newer than this was written by the build, so a replay can't see it.
     pub began_ms: u128,
+    /// The build renders serially: its pages' calls come page by page, a page's content and
+    /// then its layouts, as 11ty makes them.
+    pub serial: bool,
 }
 
 /// How the first run loaded the data.
@@ -252,7 +255,7 @@ fn work(
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
-        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
+        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, boot.serial, rx, cancelled),
         // The build ended without the check.
         _ => Ok(()),
     };
@@ -267,6 +270,7 @@ fn work_with(
     w: &mut Worker,
     loads: &Loads,
     reverse: bool,
+    serial: bool,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
@@ -305,7 +309,7 @@ fn work_with(
             Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
                 early?;
-                return replay(w, &calls, reverse);
+                return replay(w, &calls, reverse, serial);
             }
             // The build ended without the check.
             Err(_) => return Ok(()),
@@ -536,7 +540,7 @@ impl Calls {
     }
 }
 
-fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
+fn replay(w: &mut Worker, calls: &Calls, interleave: bool, serial: bool) -> Result<(), Failure> {
     w.deadline = Some(deadline(calls.slowest));
     // The clock and random values the first run's calls read, by kind,
     // in the order it read them.
@@ -566,7 +570,14 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
-        named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        named.sort_by(|a, b| {
+            let (x, y) = (&units[*a].label, &units[*b].label);
+            if serial {
+                page_order(x).cmp(&page_order(y)).then(a.cmp(b))
+            } else {
+                x.cmp(y).then(a.cmp(b))
+            }
+        });
         named
     };
     if plain {
@@ -591,6 +602,19 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         return ahead(w, calls, &sequence);
     }
     stepped(w, calls, &units, &order, interleave)
+}
+
+/// A render's place when pages go one at a time: a page's content, then its layouts, before
+/// the next page's, as 11ty renders them. Renders of other kinds keep their kind first.
+fn page_order(label: &str) -> (u8, &str, u8) {
+    match label.split_once(' ') {
+        Some((kind @ ("5" | "6"), rest)) => {
+            let file = rest.split_once(' ').map_or(rest, |(_, f)| f);
+            (5, file, kind.as_bytes()[0] - b'0')
+        }
+        Some((kind, rest)) => (kind.parse().unwrap_or(0), rest, 0),
+        None => (0, label, 0),
+    }
 }
 
 /// How many requests may be on their way before their replies are read.

@@ -2927,12 +2927,20 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
 
 fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) -> BuildReport {
     let start = Instant::now();
-    match rayon::ThreadPoolBuilder::new()
-        .stack_size(RENDER_STACK)
-        .build()
-    {
+    // 11ty renders one page at a time, in input path order. When a function's results follow
+    // the order of its calls (see `brrrty_js::runtime::want_serial_order`), so does this build.
+    let serial = brrrty_js::runtime::serial_order_wanted(&opts.root);
+    let mut threads = rayon::ThreadPoolBuilder::new().stack_size(RENDER_STACK);
+    if serial {
+        threads = threads.num_threads(1);
+    }
+    match threads.build() {
         Ok(pool) => {
-            let mut report = pool.install(|| build_in_pool(opts, markdown, start, mode));
+            let (mut report, restart) =
+                pool.install(|| build_in_pool(opts, markdown, start, mode, serial));
+            if restart {
+                return build_with(opts, markdown, mode);
+            }
             report.reads = opts.config.reads.paths();
             // Warnings the config's scripts raised while pages rendered.
             let late = opts.config.late_problems.all();
@@ -2974,7 +2982,8 @@ fn build_in_pool(
     markdown: &dyn MarkdownRenderer,
     start: Instant,
     mode: Mode,
-) -> BuildReport {
+    serial: bool,
+) -> (BuildReport, bool) {
     let mut found = Vec::new();
     // Set when the JavaScript runtime asks for the build to be run again:
     // it took a shortcut it can't stand behind for this site (see
@@ -2985,11 +2994,15 @@ fn build_in_pool(
         let mut again = Vec::new();
         let report = build_once(opts, markdown, start, mode, &found, &mut again, &rerun);
         if !reran && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // The pool has to be one thread to render serially: the caller starts it.
+            if !serial && brrrty_js::runtime::serial_order_wanted(&opts.root) {
+                return (report, true);
+            }
             reran = true;
             continue;
         }
         if again.is_empty() {
-            return report;
+            return (report, false);
         }
         found.extend(again);
     }
