@@ -291,6 +291,7 @@ impl SiteConfig {
             js_data: self.js_data,
             js_config: self.js_config,
             js_filters: Vec::new(),
+            js_this: Vec::new(),
             js_shortcodes: Vec::new(),
             js_liquid_shortcodes: Vec::new(),
             js_transforms: Vec::new(),

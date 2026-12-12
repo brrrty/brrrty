@@ -847,8 +847,15 @@ fn add_filters(
             Some("nunjucks") => FilterEngine::Nunjucks,
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
+            Some("javascript") => {
+                config.js_this.push((name, h.0));
+                continue;
+            }
             _ => continue,
         };
+        if engine == FilterEngine::All {
+            config.js_this.push((name.clone(), h.0));
+        }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
@@ -968,8 +975,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name: name.clone(),
                     engine: FilterEngine::Nunjucks,
-                    universal: false,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }
@@ -985,8 +990,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name,
                     engine: FilterEngine::Liquid,
-                    universal: engine == FilterEngine::All,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }
