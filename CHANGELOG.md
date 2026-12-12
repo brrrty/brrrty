@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.88 - 2026-12-12
+
+- `date: git Last Modified` and `date: git Created` now read the file's git history, as in 11ty: the last commit that touched the file, or the commit that first added it, in whole seconds. When git has nothing for the file (untracked, or no git), the date is the build time, as in 11ty. Before, both used the file's change or creation time (#639, #641).
+
 ## 0.2.87 - 2026-12-12
 
 - A global `_data/eleventyComputed.js` that exports a function for a key (for example `export const date = (data) => ...`) now works, as in 11ty: the function runs as computed data for every page. Before, a function for a key Brrrty also reads while building (such as `date`) was refused with `js-data-value`. As in 11ty, a computed `date` changes `date` but not `page.date` (#632, #635).
