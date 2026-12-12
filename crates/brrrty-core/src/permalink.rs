@@ -371,6 +371,17 @@ impl Locator<'_> {
             Ok(None)
         };
         let rendered = match value {
+            // No `permalink` (none, null, undefined, `false`, `""`: all falsy): 11ty still asks
+            // the extension's `compileOptions.permalink`, with `false` for `false` and
+            // `undefined` for the rest, and what it returns is the permalink as it is.
+            None | Some(Value::Null | Value::Undefined | Value::Bool(false))
+                if render && self.hook.is_some() =>
+            {
+                self.default_hook(data, value)?
+            }
+            Some(Value::String(s)) if s.is_empty() && render && self.hook.is_some() => {
+                self.default_hook(data, value)?
+            }
             Some(Value::String(s)) => match text(s, undefined)? {
                 Some(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
@@ -401,11 +412,6 @@ impl Locator<'_> {
                     .with_help("Remove `dynamicPermalink: false`, or make `permalink` a string."));
                 }
                 self.call(*f, data, page)?
-            }
-            // No `permalink`: 11ty still asks the extension's `compileOptions.permalink`, with
-            // `undefined`, and what it returns is the permalink as it is.
-            None | Some(Value::Null | Value::Undefined) if render && self.hook.is_some() => {
-                self.default_hook(data)?
             }
             other => other.cloned(),
         };
@@ -492,8 +498,8 @@ impl Locator<'_> {
     }
 
     /// The extension's `compileOptions.permalink` for a page with no `permalink`. `None`: the
-    /// default permalink.
-    fn default_hook(&self, data: &Data) -> Result<Option<Value>, Problem> {
+    /// default permalink (`current`, the falsy value, stays).
+    fn default_hook(&self, data: &Data, current: Option<&Value>) -> Result<Option<Value>, Problem> {
         let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
             unreachable!("a hook has an extension");
         };
@@ -504,8 +510,13 @@ impl Locator<'_> {
             )
         })?;
         let scope = Value::Object(Arc::new(data.clone()));
-        match calls.default_permalink(ext, file, &scope, self.traps, self.shown)? {
-            Value::Undefined => Ok(None),
+        let content = if matches!(current, Some(Value::Bool(false))) {
+            brrrty_js::runtime::Contents::False
+        } else {
+            brrrty_js::runtime::Contents::Undefined
+        };
+        match calls.default_permalink(ext, file, content, &scope, self.traps, self.shown)? {
+            Value::Undefined => Ok(current.cloned()),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other @ (Value::Null
             | Value::Number(_)

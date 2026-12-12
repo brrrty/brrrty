@@ -171,6 +171,17 @@ pub struct LoadedTemplate {
     pub data: Decoded,
 }
 
+/// What `render_string` renders: a string or, for a permalink call on a page with no permalink,
+/// what 11ty gives the extension's `compileOptions.permalink` then.
+#[derive(Debug, Clone, Copy)]
+pub enum Contents<'a> {
+    Text(&'a str),
+    /// `undefined`: no `permalink`, `null` or `""`.
+    Undefined,
+    /// `false`: `permalink: false`.
+    False,
+}
+
 /// An operation the pages make while they build, for [`JsRuntime::begin`].
 #[derive(Debug, Clone, Copy)]
 pub enum Op<'a> {
@@ -214,9 +225,7 @@ pub enum Op<'a> {
     RenderString {
         ext: &'a str,
         file: &'a Path,
-        /// `None`: a permalink call for a page that has no `permalink` (11ty gives the hook
-        /// `undefined`).
-        content: Option<&'a str>,
+        content: Contents<'a>,
         data: &'a Value,
         traps: &'a [(String, String)],
         permalink: bool,
@@ -623,7 +632,7 @@ pub trait JsRuntime: Send {
         &mut self,
         ext: &str,
         file: &Path,
-        content: Option<&str>,
+        content: Contents<'_>,
         data: &Value,
         traps: &[(String, String)],
         permalink: bool,
