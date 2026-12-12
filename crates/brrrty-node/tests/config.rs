@@ -772,3 +772,30 @@ module.exports = (c) => {
         .collect();
     assert!(methods.is_empty(), "{methods:?}");
 }
+
+/// `deasync` (used by plugins such as eleventy-plugin-shiki-twoslash to wait on an async
+/// setup) spins libuv from inside the call, which only finishes promises when the call is
+/// not itself running as a microtask. So the config function and the plugins it adds must
+/// start from a fresh macrotask, not from the continuation of an `await`.
+#[test]
+fn the_config_and_its_plugins_run_from_a_macrotask_so_deasync_can_spin_the_loop() {
+    let Some(node) = node() else { return };
+    let t = site(&[(
+        "eleventy.config.js",
+        r#"const fromMacrotask = () => /processImmediate|listOnTimeout|processTimers/.test(new Error().stack);
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addGlobalData("inConfig", fromMacrotask());
+  eleventyConfig.addPlugin((c) => { c.addGlobalData("inPlugin", fromMacrotask()); });
+  return {};
+};
+"#,
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let data = get(get(&d.value, "values"), "globalData");
+    assert_eq!(get(data, "inConfig"), &Value::Bool(true));
+    assert_eq!(get(data, "inPlugin"), &Value::Bool(true));
+}
