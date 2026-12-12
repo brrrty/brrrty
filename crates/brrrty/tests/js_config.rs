@@ -7000,3 +7000,40 @@ fn add_markdown_highlighter_from_a_plugin_highlights_fences() {
     let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert!(html.contains("<pre class=\"hl js\">LET A = 1;"), "{html}");
 }
+
+/// A collection function that changes the items it was given and keeps them
+/// (a memo), and a second one that returns the kept items: the worker forgot
+/// the first call's items, so the refusal names that, not a bare Proxy.
+#[test]
+fn js_collection_returning_kept_changed_items_names_the_cause() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let cache;
+const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("first", (c) => all(c));
+  eleventyConfig.addCollection("second", (c) => all(c).filter(() => true));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/p/1.md", "---\npermalink: false\n---\n"),
+            ("src/p/2.md", "---\npermalink: false\n---\n"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("collection `second` failed"), "{out}");
+    assert!(
+        out.contains("an item an earlier call changed and kept"),
+        "{out}"
+    );
+}
