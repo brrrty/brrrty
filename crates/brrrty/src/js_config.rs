@@ -655,6 +655,15 @@ pub fn apply(
     config
         .problems
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
+    if let Some(Value::Array(fns)) = get(v, "functions") {
+        for f in fns.iter() {
+            if let (Some("markdownRunner"), Some(Value::Function(h))) =
+                (text(get(f, "kind")).as_deref(), get(f, "fn"))
+            {
+                worker.skip_replay_of(h.0);
+            }
+        }
+    }
     config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
         std::sync::Mutex::new(Some(Box::new(worker))),
     )));
