@@ -753,7 +753,7 @@ fn use_layouts_true_or_absent_still_wraps_in_the_layout() {
 
 fn layout_data_site(option: &str, layout: &str, layout_file: &str) -> tempfile::TempDir {
     let config = format!(
-        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => (data) => () => s.toUpperCase() + \"|\" + (data.title || \"none\") }});\n}};\n"
+        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => (data) => s.toUpperCase() + \"|\" + (data.title || \"none\") }});\n}};\n"
     );
     site(&[
         ("eleventy.config.js", &config),
