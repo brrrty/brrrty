@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.80 - 2026-12-11
+
+- `structuredClone` of page data in a JavaScript template, shortcode or filter (for example, a paginated alias) now clones the data, as in 11ty. Before, Brrrty stopped the build with `DataCloneError: #<Object> could not be cloned`. This also works when the data is inside a list, an object, a `Map`, a `Set` or a class instance (#610, #612).
+
 ## 0.2.79 - 2026-12-11
 
 - An `addExtension` engine's `compile`, `getData` and `getInstanceFromInputPath` now get the page's `inputPath` as 11ty gives it: relative to the project, with a leading `./` (`./src/styles.css`). This is the same path `compileOptions.permalink` already got. Before, they got an absolute path, so a config that compared the path (for example, to compile one entry stylesheet and skip the partials) never matched, and Brrrty silently wrote nothing where 11ty wrote the compiled file (#596, #606).
