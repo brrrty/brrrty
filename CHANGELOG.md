@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.84 - 2026-12-12
+
+- A plugin's `eleventyConfig.addMarkdownHighlighter(fn)` (for example `eleventy-plugin-shiki-twoslash`) now highlights fenced code in Markdown, as in 11ty: Brrrty sets `fn` as the markdown library's `highlight` option, including on a library from `setLibrary("md", ...)`. Before, every page was refused at config load (#625, #626).
+
 ## 0.2.83 - 2026-12-12
 
 - `process.hrtime()`, `process.hrtime(prev)` and `process.hrtime.bigint()` in a JavaScript data file or config now work. Before, the first call overflowed the stack (`RangeError: Maximum call stack size exceeded`) and the pages using that data were refused (#619, #620).
