@@ -1402,6 +1402,53 @@ PatchedDate.now = function now() {
 };
 Object.defineProperty(OriginalDate.prototype, "constructor", { value: PatchedDate, writable: true, configurable: true, enumerable: false });
 globalThis.Date = PatchedDate;
+// `structuredClone` throws on a Proxy, and templates read data through views: clone the
+// value the view stands for. A view nested inside another value is unwrapped on a retry,
+// through every container structuredClone itself walks: lists (holes kept), Maps, Sets and
+// ordinary objects, class instances included (cloned as plain objects either way).
+const nativeStructuredClone = globalThis.structuredClone;
+const objectToString = Object.prototype.toString;
+function unwrapDeep(v, seen) {
+  if (v === null || typeof v !== "object") return v;
+  const u = unwrapProxy(v);
+  if (seen.has(u)) return seen.get(u);
+  if (Array.isArray(u)) {
+    const out = new Array(u.length);
+    seen.set(u, out);
+    for (const k of Object.keys(u)) out[k] = unwrapDeep(u[k], seen);
+    return out;
+  }
+  if (utilTypes.isMap(u)) {
+    const out = new Map();
+    seen.set(u, out);
+    for (const [k, x] of u) out.set(unwrapDeep(k, seen), unwrapDeep(x, seen));
+    return out;
+  }
+  if (utilTypes.isSet(u)) {
+    const out = new Set();
+    seen.set(u, out);
+    for (const x of u) out.add(unwrapDeep(x, seen));
+    return out;
+  }
+  // Dates, buffers, errors, boxed primitives and the like tag themselves; they hold no views.
+  if (isPlainObject11ty(u) || (!utilTypes.isProxy(u) && objectToString.call(u) === "[object Object]")) {
+    const out = {};
+    seen.set(u, out);
+    for (const k of Object.keys(u)) out[k] = unwrapDeep(u[k], seen);
+    return out;
+  }
+  return u;
+}
+if (typeof nativeStructuredClone === "function") {
+  globalThis.structuredClone = function structuredClone(value, ...rest) {
+    try {
+      return nativeStructuredClone(unwrapProxy(value), ...rest);
+    } catch (e) {
+      if (e && e.name === "DataCloneError") return nativeStructuredClone(unwrapDeep(value, new Map()), ...rest);
+      throw e;
+    }
+  };
+}
 Math.random = function random() {
   return ambient("random", () => originalRandom.call(Math));
 };
