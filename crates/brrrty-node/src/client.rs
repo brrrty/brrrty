@@ -866,6 +866,11 @@ impl Worker {
             s.received as f64 / 1e6,
             s.waited.as_secs_f64(),
         );
+        // Wall time against CPU time says whether Node is busy (its one JavaScript thread
+        // or the pool beneath it) or idle (waiting on files, timers, the network).
+        if let Some(cpu) = node_cpu_secs(self.pid) {
+            eprintln!("note: Node has used {cpu:.2} s of CPU so far (all its threads)");
+        }
     }
 
     /// Node's process id.
@@ -2784,6 +2789,22 @@ impl WalkMemo {
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
 /// (`BRRRTY_JS_TRACE`, for whoever looks into a slow build).
+/// User and system clock ticks from a `/proc/<pid>/stat` line. The name field is in
+/// parentheses and may hold spaces, so the fields are counted from the last `)`.
+fn cpu_ticks_from_stat(stat: &str) -> Option<(u64, u64)> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state is field 3, utime and stime are 14 and 15.
+    let mut f = rest.split_whitespace().skip(11);
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// What the worker's process has used of the CPU, in seconds (Linux; 100 ticks a second).
+fn node_cpu_secs(pid: u32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (u, s) = cpu_ticks_from_stat(&stat)?;
+    Some((u + s) as f64 / 100.0)
+}
+
 fn trace() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("BRRRTY_JS_TRACE").is_some());
@@ -3340,5 +3361,16 @@ mod guard_once {
             "{} vs {old_guarded}: {later}",
             later.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod cpu_time {
+    #[test]
+    fn stat_line_gives_user_and_system_ticks_even_with_spaces_in_the_name() {
+        let stat =
+            "123 (node (worker) x) S 1 123 123 0 -1 4194560 1000 0 0 0 250 70 0 0 20 0 11 0 5 1 2";
+        assert_eq!(super::cpu_ticks_from_stat(stat), Some((250, 70)));
+        assert_eq!(super::cpu_ticks_from_stat("garbage"), None);
     }
 }
