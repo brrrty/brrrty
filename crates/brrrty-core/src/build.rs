@@ -1543,7 +1543,9 @@ fn load_page_inner(
             }
         }
     }
-    let (date, date_problem) = match resolve_date(&dated, &shown, created, changed) {
+    let (date, date_problem) = match resolve_date(&dated, &shown, created, changed, &|w| {
+        crate::page::git_date(&full, w)
+    }) {
         Ok(d) => (d, None),
         Err(p) => {
             let p = p.with_path(&shown);
