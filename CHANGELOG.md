@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.89 - 2026-12-12
+
+- An `addExtension` `compileOptions.permalink` function now also runs for pages of that extension with no permalink of their own (none, `null`, `false` or `""`), as in 11ty: it gets `undefined` (or `false` for `permalink: false`) and the input path. A string it returns is the page's permalink, used as is. A function it returns is called with the page's data. `undefined` keeps the default (or `false`). Before, the hook ran only for a permalink in the page's data, so these pages were written at their default paths (#640, #643).
+
 ## 0.2.88 - 2026-12-12
 
 - `date: git Last Modified` and `date: git Created` now read the file's git history, as in 11ty: the last commit that touched the file, or the commit that first added it, in whole seconds. When git has nothing for the file (untracked, or no git), the date is the build time, as in 11ty. Before, both used the file's change or creation time (#639, #641).
