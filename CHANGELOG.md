@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.79 - 2026-12-11
+
+- An `addExtension` engine's `compile`, `getData` and `getInstanceFromInputPath` now get the page's `inputPath` as 11ty gives it: relative to the project, with a leading `./` (`./src/styles.css`). This is the same path `compileOptions.permalink` already got. Before, they got an absolute path, so a config that compared the path (for example, to compile one entry stylesheet and skip the partials) never matched, and Brrrty silently wrote nothing where 11ty wrote the compiled file (#596, #606).
+
 ## 0.2.78 - 2026-12-11
 
 - A JS config that installs `@11ty/eleventy-plugin-rss` 2.0.4 now gets Brrrty's own RSS plugin, with version 2's output: its feed templates (no `script`, `summary`, `icon` or `logo`, every entry, newest first) and its `dateToRfc822`, which writes the local time and the zone's short name (`CST`, `HST`) or `GMT`, as Node does for that zone at that date. Before, the plugin ran as JavaScript and Brrrty refused its `addTemplate`. The `dateToRfc822` filter in the site's own pages follows the same version, and 2.0.4 ignores `collection.sort` as it does in 11ty (#542, #603).
