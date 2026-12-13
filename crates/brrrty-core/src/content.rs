@@ -163,8 +163,10 @@ struct Run<'a, 'p> {
 
 impl Run<'_, '_> {
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
-        let unit =
-            brrrty_js::functions::UnitGuard::enter(format!("5 content {}", self.pages[i].label()));
+        let unit = brrrty_js::functions::UnitGuard::enter_page(
+            format!("5 content {}", self.pages[i].label()),
+            i,
+        );
         let draws = crate::random::PageGuard::enter(
             self.pages[i].job.shown,
             format!("content {}", self.pages[i].label()),
@@ -180,7 +182,11 @@ impl Run<'_, '_> {
         let mut drawn = draws.finish();
         // A feed reads the collections; so may a JavaScript template, in Node.
         let job = &self.pages[i].job;
-        drawn.touched |= job.feed.is_some() || matches!(job.engines, Engines::Js(_));
+        drawn.touched |= job.feed.is_some()
+            || matches!(
+                job.engines,
+                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+            );
         drop(unit);
 
         let mut ready = Vec::new();
@@ -207,6 +213,10 @@ impl Run<'_, '_> {
             }
         }
 
+        // A draft that waited for these pages, they are all done, and it read them as not there
+        // again: the content can't be handed to the function that reads it. Rendering again would
+        // never end.
+        let mut stuck = None;
         if !pending.is_empty() {
             // A draft: wait for the content it read, then render again.
             let mut waits = lock(&self.waits);
@@ -217,16 +227,52 @@ impl Run<'_, '_> {
                     count += 1;
                 }
             }
-            waits.count[i] = count;
-            *lock(&self.pending[i]) = pending;
-            drop(waits);
-            if count == 0 {
-                scope.spawn(move |s| self.render(i, s));
+            let mut again = pending.clone();
+            again.sort_unstable();
+            let mut before = lock(&self.pending[i]);
+            let mut seen = before.clone();
+            seen.sort_unstable();
+            if count == 0 && seen == again {
+                stuck = Some(pending[0]);
+                if crate::trace::enabled() {
+                    let labels: Vec<String> = pending
+                        .iter()
+                        .take(5)
+                        .map(|&j| self.pages[j].label().to_string())
+                        .collect();
+                    eprintln!(
+                        "brrrty: stuck: {} read {} items that stay not handed over, first: {}",
+                        self.pages[i].job.shown.display(),
+                        pending.len(),
+                        labels.join(" ")
+                    );
+                }
+            } else {
+                waits.count[i] = count;
+                *before = pending;
+                drop(before);
+                drop(waits);
+                if count == 0 {
+                    scope.spawn(move |s| self.render(i, s));
+                }
+                return;
             }
-            return;
         }
 
         let state = match (refused, result) {
+            (_, _) if stuck.is_some() => {
+                let label = &self.pages[stuck.unwrap_or(i)].label();
+                State::Failed(
+                    Problem::error(
+                        codes::CONTENT_UNAVAILABLE,
+                        format!(
+                            "this page reads `templateContent` of {label}, which is rendered but could not be handed to the JavaScript function reading it"
+                        ),
+                    )
+                    .with_path(self.pages[i].job.shown)
+                    .with_help("Brrrty stopped rendering this page again and again. This is a gap in how Brrrty gives a function a collection item's content, not a problem in your site."),
+                )
+            }
             (Some(j), _) => State::Needs(j),
             (None, Err((p, undefined))) => match (self.check)(i, &undefined) {
                 Some(named) => State::Failed(named),

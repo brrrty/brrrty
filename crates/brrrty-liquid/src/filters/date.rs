@@ -128,6 +128,10 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDat
             brrrty_js::functions::used_url("reads a date from");
             f64::NAN
         }
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("reads a date from");
+            f64::NAN
+        }
     };
     if ms.is_nan() {
         return Ok(None);

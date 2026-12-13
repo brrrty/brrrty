@@ -21,6 +21,7 @@ pub const FUNCTION_PREFIX: &str = "function.";
 pub const MAP_PREFIX: &str = "map.";
 /// The prefix of a trap for a `URL` from a JavaScript function used as anything but printed text.
 pub const URL_PREFIX: &str = "url.";
+pub const PRINTABLE_PREFIX: &str = "printable.";
 
 /// What `this` is inside a call.
 #[derive(Debug, Clone, Copy)]
@@ -117,7 +118,7 @@ pub fn take_safe_args() -> Vec<usize> {
 
 thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
-    static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
+    static UNIT: RefCell<Option<Unit>> = const { RefCell::new(None) };
 }
 
 /// How two calls of one expression name the value one makes and the other takes (`a | f | g`):
@@ -203,18 +204,40 @@ static NEXT_UNIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// The render the calls on this thread belong to (a page's content, its
 /// layouts, the placing of a template's pages): its id, and a name that
 /// orders it among the build's renders the same way every build.
-pub fn unit() -> Option<(u64, Arc<str>)> {
+pub fn unit() -> Option<Unit> {
     UNIT.with(|u| u.borrow().clone())
+}
+
+/// One render: see [`unit`].
+#[derive(Clone)]
+pub struct Unit {
+    pub id: u64,
+    pub label: Arc<str>,
+    /// The page's place in the build's list of pages, for a render of one
+    /// page's content or layouts: the order a serial build renders pages in
+    /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
+    pub page: Option<usize>,
 }
 
 /// Marks the calls made on this thread, until it drops, as one render
 /// named `label`.
-pub struct UnitGuard(Option<(u64, Arc<str>)>);
+pub struct UnitGuard(Option<Unit>);
 
 impl UnitGuard {
+    /// A render that isn't one page's own (the data, the placing of pages).
     pub fn enter(label: impl Into<Arc<str>>) -> UnitGuard {
+        Self::start(label.into(), None)
+    }
+
+    /// The render of the content or layouts of the page at `page` in the
+    /// build's list of pages.
+    pub fn enter_page(label: impl Into<Arc<str>>, page: usize) -> UnitGuard {
+        Self::start(label.into(), Some(page))
+    }
+
+    fn start(label: Arc<str>, page: Option<usize>) -> UnitGuard {
         let id = NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let before = UNIT.with(|u| u.borrow_mut().replace((id, label.into())));
+        let before = UNIT.with(|u| u.borrow_mut().replace(Unit { id, label, page }));
         UnitGuard(before)
     }
 }
@@ -287,7 +310,8 @@ fn holds_map(v: &Value) -> bool {
             | Value::String(_)
             | Value::Date(_)
             | Value::Function(_)
-            | Value::Url(_) => false,
+            | Value::Url(_)
+            | Value::Printable(_) => false,
         }
     }
     walk(v, &mut Default::default())
@@ -308,13 +332,18 @@ pub fn check_filter_args_with<'a>(
     let mut function = false;
     let mut map = false;
     let mut url = false;
+    let mut printable = false;
     for v in values {
         url |= matches!(v, Value::Url(_));
+        printable |= matches!(v, Value::Printable(_));
         function |= matches!(v, Value::Function(_));
         map |= holds_map(v);
     }
     if url {
         used_url(&format!("passes to the `{name}` filter"));
+    }
+    if printable {
+        used_printable(&format!("passes to the `{name}` filter"));
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {
         crate::traps::record(format!(
@@ -342,5 +371,14 @@ pub fn used_as_value(how: &str) {
 pub fn used_url(how: &str) {
     crate::traps::record(format!(
         "{URL_PREFIX}this page {how} a URL a JavaScript function returned, which Brrrty can only print as its `href`; return `url.href` or the part you need as text"
+    ));
+}
+
+/// Record that a page used an object from JavaScript data that has a `toString()` (an instance
+/// of a class of the site's own) as anything but printed text: only its text crosses, so a
+/// property, a loop, a filter or a comparison can't be followed. `how` says how ("loops over").
+pub fn used_printable(how: &str) {
+    crate::traps::record(format!(
+        "{PRINTABLE_PREFIX}this page {how} an object from JavaScript data that has a `toString()`, which Brrrty can only print as its text; give the page a string (`String(object)` or the part you need) instead"
     ));
 }

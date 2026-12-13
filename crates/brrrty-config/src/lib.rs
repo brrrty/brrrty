@@ -211,6 +211,9 @@ pub struct SiteConfig {
     pub feeds: Vec<brrrty_core::plugins::rss::FeedOptions>,
     /// `add_plugin("rss", #{ feed: false })`: the RSS plugin's filters without a feed.
     pub rss_filters: bool,
+    /// The major version of the RSS plugin the site installs (a JS config's `addPlugin` of
+    /// version 2 sets it); Rhai configs are always for version 3.
+    pub rss_version: brrrty_core::plugins::rss::RssVersion,
     /// `add_plugin("htmlbase")`: 11ty's HTML `<base>` plugin.
     pub html_base: bool,
     /// `add_plugin("idattribute")`: 11ty's `IdAttributePlugin`.
@@ -259,6 +262,7 @@ impl SiteConfig {
             markdown_rules: self.markdown_rules.clone(),
             feeds: self.feeds.clone(),
             rss_filters: self.rss_filters,
+            rss_version: self.rss_version,
             html_base: self.html_base,
             path_prefix: None,
             id_attribute: self.id_attribute,
@@ -287,11 +291,13 @@ impl SiteConfig {
             js_data: self.js_data,
             js_config: self.js_config,
             js_filters: Vec::new(),
+            js_this: Vec::new(),
             js_shortcodes: Vec::new(),
             js_liquid_shortcodes: Vec::new(),
             js_transforms: Vec::new(),
             js_posthtml: None,
             js_markdown: None,
+            js_njk: None,
             js_preprocessors: None,
             js_date_parsing: None,
             js_events: None,
@@ -545,6 +551,7 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         markdown_rules,
         feeds: state.feeds,
         rss_filters: state.rss_filters,
+        rss_version: Default::default(),
         html_base: state.html_base,
         id_attribute: state.id_attribute,
         input_path_to_url: state.input_path_to_url,
@@ -739,11 +746,12 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
                 continue;
             }
             "markdownTemplateEngine" => {
-                engines.markdown = template_engine(&key, value)?;
+                engines.markdown =
+                    brrrty_core::FormatEngine::from_lang(template_engine(&key, value)?);
                 continue;
             }
             "htmlTemplateEngine" => {
-                engines.html = template_engine(&key, value)?;
+                engines.html = brrrty_core::FormatEngine::from_lang(template_engine(&key, value)?);
                 continue;
             }
             // 11ty 3 no longer reads it (probed: data files are not

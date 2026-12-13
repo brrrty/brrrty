@@ -134,7 +134,7 @@ fn a_render_that_sorts_its_data_in_place_is_refused() {
 }
 
 #[test]
-fn state_kept_between_renders_is_caught_by_the_replay() {
+fn state_kept_between_renders_follows_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -145,11 +145,14 @@ fn state_kept_between_renders_is_caught_by_the_replay() {
             "let n = 0;\nmodule.exports = class { data() { return { pagination: { data: 'items', size: 1 }, items: [1, 2, 3, 4], permalink: (d) => `/c/${d.pagination.pageNumber}/` }; } render() { n += 1; return String(n); } };\n",
         ),
     ]);
+    // Built one page at a time in 11ty's order, the counter gives 1 to 4.
     let o = build(t.path(), &[]);
     let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("js-data-impure"), "{out}");
-    assert!(!t.path().join("_site/c/0/index.html").exists(), "{out}");
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    for i in 0..4 {
+        let page = fs::read_to_string(t.path().join(format!("_site/c/{i}/index.html")));
+        assert_eq!(page.as_deref().ok(), Some(&*(i + 1).to_string()), "{out}");
+    }
 }
 
 #[test]
@@ -1019,7 +1022,7 @@ fn a_filter_called_after_its_render_names_its_template() {
         ("brrrty.config.rhai".into(), ON.into()),
         (
             "src/timer.11ty.js".into(),
-            "module.exports = function () { setTimeout(() => this.slugify('late'), 0); return 'timer'; };\n".into(),
+            "module.exports = function () { setTimeout(() => this.inputPathToUrl('late'), 0); return 'timer'; };\n".into(),
         ),
     ];
     for i in 0..30 {

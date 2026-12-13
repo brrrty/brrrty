@@ -1,0 +1,6 @@
+<script webc:setup>
+if (true) { let title = "x"; }
+for (const title of ["a"]) {}
+const kind = typeof title;
+</script>
+<i @text="kind"></i>

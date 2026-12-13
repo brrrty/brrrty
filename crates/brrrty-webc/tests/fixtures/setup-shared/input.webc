@@ -1,0 +1,1 @@
+<my-card :n="1"></my-card><my-card :n="2"></my-card>

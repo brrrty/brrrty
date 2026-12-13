@@ -19,6 +19,9 @@ use crate::problem::{Problem, codes};
 /// The help on a problem that is a bug in Brrrty's Nunjucks engine.
 const NUNJUCKS_BUG_HELP: &str = "this is a bug in Brrrty's Nunjucks engine, not in your template. Please report the template at https://github.com/brrrty/brrrty/issues";
 
+/// The help on a failure of the site's own Nunjucks environment that is Brrrty's, not the site's.
+const JS_NJK_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the Nunjucks environment from `setLibrary(\"njk\", ...)`, not a problem in your site";
+
 /// Both engines and their loaders.
 pub(crate) struct Langs<'a> {
     pub liquid: &'a brrrty_liquid::Engine,
@@ -30,8 +33,14 @@ pub(crate) struct Langs<'a> {
     /// The config added 11ty's syntax highlighting plugin for Nunjucks,
     /// whose paired `{% highlight %}` shortcode is refused.
     pub nunjucks_highlight: bool,
+    /// The site's own Nunjucks environment, in Node, which renders every Nunjucks template
+    /// instead of `nunjucks`.
+    pub js_njk: Option<&'a crate::options::JsNjk>,
     /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
     pub webc: &'a brrrty_webc::Webc,
+    /// What to tell a page whose WebC expressions can't run: how to get a
+    /// JavaScript runtime (data is off), or why there is none (no Node).
+    pub webc_runtime_help: String,
 }
 
 /// Runs a WebC component's expressions in the build's JavaScript runtime.
@@ -56,8 +65,19 @@ struct CallsSession<'a> {
 }
 
 impl brrrty_webc::Session for CallsSession<'_> {
-    fn eval(&self, code: &str, page_data: bool, local: &Value) -> Result<Value, String> {
-        self.calls.eval_expression(self.id, page_data, code, local)
+    fn eval(&self, code: &str, scope: &brrrty_webc::ExprScope<'_>) -> Result<Value, String> {
+        self.calls.eval_expression(
+            self.id,
+            scope.page_data,
+            code,
+            scope.local,
+            scope.under,
+            scope.setup,
+        )
+    }
+
+    fn setup(&self, key: &str, file: &str, code: &str) -> Result<(), String> {
+        self.calls.eval_setup(self.id, key, file, code)
     }
 }
 
@@ -73,6 +93,8 @@ pub(crate) enum Compiled {
     Liquid(brrrty_liquid::Template),
     Nunjucks(brrrty_nunjucks::Compiled),
     Webc(Arc<WebcSource>),
+    /// A Nunjucks template the site's own environment renders, in Node.
+    JsNunjucks(Arc<WebcSource>),
 }
 
 /// A WebC template: it is parsed with its components when it renders.
@@ -89,6 +111,7 @@ impl std::fmt::Debug for Compiled {
             Compiled::Liquid(t) => f.debug_tuple("Liquid").field(t).finish(),
             Compiled::Nunjucks(c) => f.debug_tuple("Nunjucks").field(&c.name()).finish(),
             Compiled::Webc(w) => f.debug_tuple("Webc").field(&w.name).finish(),
+            Compiled::JsNunjucks(w) => f.debug_tuple("JsNunjucks").field(&w.name).finish(),
         }
     }
 }
@@ -178,6 +201,13 @@ impl Langs<'_> {
                 .parse(name, source)
                 .map(Compiled::Liquid)
                 .map_err(TplError::Liquid),
+            Lang::Nunjucks if self.js_njk.is_some() => {
+                Ok(Compiled::JsNunjucks(Arc::new(WebcSource {
+                    name: name.to_string(),
+                    path: path.map(Path::to_path_buf),
+                    source: source.to_string(),
+                })))
+            }
             Lang::Nunjucks => {
                 let compiled = crate::contain::catch(|| match path {
                     Some(p) => self
@@ -236,6 +266,20 @@ impl Langs<'_> {
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
                 }
             }
+            Compiled::JsNunjucks(w) => {
+                let js = self.js_njk.expect("compiled for the site's environment");
+                let file = w.path.as_ref().map(|p| p.display().to_string());
+                let r = crate::contain::catch(|| self.run_js_njk(js, w, file.as_deref(), data));
+                match r {
+                    Ok(Ok(output)) => Ok(Rendered {
+                        output,
+                        undefined: Vec::new(),
+                        reversed: false,
+                    }),
+                    Ok(Err(e)) => Err(TplError::Nunjucks(e)),
+                    Err(why) => Err(TplError::Nunjucks(crashed(&w.name, why))),
+                }
+            }
             Compiled::Webc(w) => {
                 // 11ty's plugin compiles pages and layouts with no slots: a layout's
                 // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
@@ -281,6 +325,49 @@ impl Langs<'_> {
                     }),
                 }
             }
+        }
+    }
+
+    /// The site's own Nunjucks environment renders `w`, once: a filter it lacks but Brrrty has
+    /// (11ty's own, the config's) is answered by Brrrty during that render.
+    fn run_js_njk(
+        &self,
+        js: &crate::options::JsNjk,
+        w: &WebcSource,
+        file: Option<&str>,
+        data: &Value,
+    ) -> Result<String, NunjucksError> {
+        let error = |message: String, help: &str| NunjucksError {
+            kind: brrrty_nunjucks::ErrorKind::Render,
+            message,
+            template: w.name.clone(),
+            line: None,
+            column: None,
+            help: Some(help.to_string()),
+            undefined: None,
+        };
+        let out = (js.run)(&w.source, data, &w.name, file).map_err(|why| {
+            error(
+                why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                    .unwrap_or(&why)
+                    .to_string(),
+                JS_NJK_GAP_HELP,
+            )
+        })?;
+        match out {
+            Value::String(html) => Ok(html.to_string()),
+            Value::Object(o) if o.contains_key("brrrtyThrew") => Err(error(
+                o["brrrtyThrew"].to_js_string(),
+                "11ty stops the build when the site's Nunjucks environment, a filter or a global from the config throws",
+            )),
+            // value-wildcard-ok: any other reply is not text, whatever it is
+            other => Err(error(
+                format!(
+                    "the site's Nunjucks environment gave {}, not text",
+                    other.to_js_string()
+                ),
+                JS_NJK_GAP_HELP,
+            )),
         }
     }
 
@@ -336,23 +423,36 @@ impl Langs<'_> {
         let p = match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
-            TplError::Webc { error, .. } => webc_problem(error, path, page),
+            TplError::Webc { error, .. } => {
+                webc_problem(error, path, page, &self.webc_runtime_help)
+            }
         };
         highlight_tag_problem(p, self.nunjucks_highlight)
     }
 }
 
 /// A WebC error as a problem in `path`. WebC errors have no line.
-fn webc_problem(e: &brrrty_webc::WebcError, path: PathBuf, page: Option<&Path>) -> Problem {
+fn webc_problem(
+    e: &brrrty_webc::WebcError,
+    path: PathBuf,
+    page: Option<&Path>,
+    runtime_help: &str,
+) -> Problem {
     let code = match e {
-        brrrty_webc::WebcError::Unsupported { .. } => codes::WEBC_UNSUPPORTED,
+        brrrty_webc::WebcError::Unsupported { .. } | brrrty_webc::WebcError::NoRuntime { .. } => {
+            codes::WEBC_UNSUPPORTED
+        }
         _ => codes::WEBC_RENDER,
     };
     let message = match page {
         Some(page) if page != path => format!("{e} while rendering {}", page.display()),
         _ => e.to_string(),
     };
-    Problem::error(code, message).with_path(path)
+    let p = Problem::error(code, message).with_path(path);
+    match e {
+        brrrty_webc::WebcError::NoRuntime { .. } => p.with_help(runtime_help.to_string()),
+        _ => p,
+    }
 }
 
 /// A Nunjucks error as a problem in `path`, whose text starts after

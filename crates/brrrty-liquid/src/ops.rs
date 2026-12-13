@@ -77,6 +77,10 @@ fn empty_equals(other: &Val) -> bool {
             brrrty_js::functions::used_url("compares");
             false
         }
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("compares");
+            false
+        }
         _ => false,
     }
 }
@@ -223,6 +227,11 @@ pub(crate) fn to_enumerable(v: &Val) -> Vec<Value> {
             .iter()
             .map(|(k, v)| Value::Array(Arc::new(vec![k.clone(), v.clone()])))
             .collect(),
+        // Its own keys don't cross: 11ty loops over them.
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("loops over");
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -234,6 +243,10 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
         Value::String(s) if !s.is_empty() => 1,
         Value::Object(o) => o.len(),
         Value::Map(m) => m.len(),
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("loops over");
+            0
+        }
         _ => 0,
     }
 }
@@ -319,6 +332,10 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
         }
         Value::Url(_) => {
             brrrty_js::functions::used_url("reads a property of");
+            None
+        }
+        Value::Printable(_) => {
+            brrrty_js::functions::used_printable("reads a property of");
             None
         }
         _ => None,

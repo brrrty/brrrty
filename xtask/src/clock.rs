@@ -77,6 +77,10 @@ fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {
     if let Some(node) = std::env::var_os("BRRRTY_NODE") {
         c.env("BRRRTY_NODE", node);
     }
+    // The phase trace, when the caller asked for it (a corpus run with `trace`).
+    if let Some(trace) = std::env::var_os("BRRRTY_JS_TRACE") {
+        c.env("BRRRTY_JS_TRACE", trace);
+    }
     c
 }
 

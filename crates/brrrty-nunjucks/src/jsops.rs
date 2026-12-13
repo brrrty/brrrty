@@ -89,6 +89,14 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
             )
             .with_help("Return `url.href` (or the part you need) from the filter as text"));
         }
+        // Printing and `String(x)` call its `toString()`, which is the text.
+        Val::V(Value::Printable(text)) if hint == Hint::String => Value::String(text.clone()),
+        Val::V(Value::Printable(_)) => {
+            return Err(unsupported(
+                "an object from JavaScript data that has a `toString()` can only be printed, not used as a value",
+            )
+            .with_help("Give the page a string from the data file (`String(object)`, or the part you need)"));
+        }
         Val::V(p) => p.clone(),
         Val::Safe(s) => Value::String(s.0.clone()),
         Val::Arr(a) => {
@@ -712,6 +720,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_url("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
+        Val::V(Value::Printable(_)) => {
+            brrrty_js::functions::used_printable("reads a property of");
+            return Ok(Prop::Value(Val::undef()));
+        }
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -858,6 +870,10 @@ pub(crate) fn has_own(obj: &Val, key: &str) -> R<bool> {
         }
         Val::V(Value::Url(_)) => {
             brrrty_js::functions::used_url("reads the properties of");
+            false
+        }
+        Val::V(Value::Printable(_)) => {
+            brrrty_js::functions::used_printable("reads the properties of");
             false
         }
         _ => false,

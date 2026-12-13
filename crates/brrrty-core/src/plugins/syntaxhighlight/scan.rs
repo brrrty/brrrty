@@ -330,7 +330,11 @@ fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Gl
     };
     f.body_at = body_at;
     f.body = Readers::of(match body_engines {
-        Engines::Raw | Engines::Markdown { pre: None } | Engines::Js(_) => None,
+        Engines::Raw
+        | Engines::Markdown { pre: None }
+        | Engines::Js(_)
+        | Engines::MarkdownJs(_)
+        | Engines::HtmlJs(_) => None,
         Engines::Template(l) | Engines::Markdown { pre: Some(l) } => Some(l),
     });
     f.front = Readers::of(data.lang);
@@ -1074,8 +1078,11 @@ mod tests {
         }
         let cx = Context {
             engines: TemplateEngines {
-                markdown,
-                html: Some(Lang::Liquid),
+                markdown: markdown.map_or(
+                    crate::options::FormatEngine::Off,
+                    crate::options::FormatEngine::Lang,
+                ),
+                html: crate::options::FormatEngine::Lang(Lang::Liquid),
             },
             liquid_tag: formats.0,
             nunjucks_tag: formats.1,

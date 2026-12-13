@@ -61,7 +61,7 @@ fn start(t: &tempfile::TempDir, filters: &[&str]) -> Worker {
     let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
     ok(w.set_argument(&json(serde_json::json!({}))));
     let names: Vec<String> = filters.iter().map(|s| s.to_string()).collect();
-    ok(w.template_setup(&names, &[]));
+    ok(w.template_setup(&names, &[], &twins()));
     w
 }
 
@@ -187,12 +187,12 @@ fn a_filter_call_a_trap_and_a_write_are_refused() {
     let t = site(&[
         (
             "f.11ty.js",
-            "module.exports = function () { return this.slugify('x'); };",
+            "module.exports = function () { return this.inputPathToUrl('x'); };",
         ),
         ("t.11ty.js", "module.exports = (d) => String(d.secret);"),
         ("w.11ty.js", "module.exports = (d) => d.list.sort().join();"),
     ]);
-    let mut w = start(&t, &["slugify"]);
+    let mut w = start(&t, &["inputPathToUrl"]);
     let data = json(serde_json::json!({"list": [2, 1]}));
     let f = load(&mut w, &t, "f.11ty.js");
     let tr = load(&mut w, &t, "t.11ty.js");
@@ -203,7 +203,8 @@ fn a_filter_call_a_trap_and_a_write_are_refused() {
         other => panic!("{other:?}"),
     };
     assert!(
-        refused(w.render(f.id, &data, None, &[], &mut refuse_all)).contains("calls `this.slugify`")
+        refused(w.render(f.id, &data, None, &[], &mut refuse_all))
+            .contains("calls `this.inputPathToUrl`")
     );
     let traps = [(
         "secret".to_string(),
@@ -311,6 +312,44 @@ fn the_replay_catches_state_between_renders_and_passes_a_cache() {
     let count = load(&mut w, &t, "count.11ty.js");
     ok(w.begin_calls());
     for k in ["a", "b", "c"] {
+        let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
+        ok(w.render(
+            count.id,
+            &json(serde_json::json!({})),
+            None,
+            &[],
+            &mut refuse_all,
+        ));
+    }
+    // The first run found it order-dependent: the build is asked to run
+    // again, rendering one page at a time.
+    match w.verify() {
+        JsResult::Failed(f) => assert!(f.again, "{f:?}"),
+        other => panic!("{other:?}"),
+    }
+    drop(w);
+    // Run again that way, in the order of the pages' names, it passes: it
+    // is 11ty's order.
+    let mut w = start(&t, &[]);
+    let count = load(&mut w, &t, "count.11ty.js");
+    ok(w.begin_calls());
+    for k in ["a", "b", "c"] {
+        let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
+        ok(w.render(
+            count.id,
+            &json(serde_json::json!({})),
+            None,
+            &[],
+            &mut refuse_all,
+        ));
+    }
+    ok(w.verify());
+    drop(w);
+    // Called in another order, it is refused.
+    let mut w = start(&t, &[]);
+    let count = load(&mut w, &t, "count.11ty.js");
+    ok(w.begin_calls());
+    for k in ["b", "a", "c"] {
         let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
         ok(w.render(
             count.id,
@@ -432,7 +471,7 @@ fn a_scope_opens_on_page_data_holding_a_guarded_collections() {
     let opened = w.scope_open(9, &page);
     brrrty_js::traps::close(id);
     assert!(matches!(opened, JsResult::Ok(())), "{opened:?}");
-    let d = ok(w.eval_expression(9, true, "collections.post.length", &none));
+    let d = ok(w.eval_expression(9, true, "collections.post.length", &none, &none, None));
     assert_eq!(d.value, Value::Number(1.0));
 }
 
@@ -446,20 +485,27 @@ fn an_expression_is_evaluated_against_a_scope() {
     let page = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
     let none = Value::from_json(&serde_json::json!({}));
     assert!(matches!(w.scope_open(7, &page), JsResult::Ok(())));
-    let d = ok(w.eval_expression(7, true, "title + \"!\"", &none));
+    let d = ok(w.eval_expression(7, true, "title + \"!\"", &none, &none, None));
     assert_eq!(d.value, Value::String("hi!".into()));
-    let d = ok(w.eval_expression(7, true, "items.map(x => x * 2)", &none));
+    let d = ok(w.eval_expression(7, true, "items.map(x => x * 2)", &none, &none, None));
     let Value::Array(a) = &d.value else {
         panic!("{:?}", d.value)
     };
     assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
     // A variable the scope doesn't give is `undefined`, as in @11ty/webc; Node's globals
     // (`Math`, `process`) are still there, as they are for it.
-    let d = ok(w.eval_expression(7, true, "missing", &none));
+    let d = ok(w.eval_expression(7, true, "missing", &none, &none, None));
     assert_eq!(d.value, Value::Undefined);
-    let d = ok(w.eval_expression(7, true, "typeof process + Math.max(1, 2)", &none));
+    let d = ok(w.eval_expression(
+        7,
+        true,
+        "typeof process + Math.max(1, 2)",
+        &none,
+        &none,
+        None,
+    ));
     assert_eq!(d.value, Value::String("object2".into()));
-    let why = match w.eval_expression(7, true, "missing.x", &none) {
+    let why = match w.eval_expression(7, true, "missing.x", &none, &none, None) {
         JsResult::Refused(r) => r.why,
         other => panic!("{other:?}"),
     };
@@ -467,9 +513,52 @@ fn an_expression_is_evaluated_against_a_scope() {
     // The local layer shadows the page's data; `$data` is the page's; a component's own
     // markup (`page_data` off) doesn't see the page's keys.
     let local = Value::from_json(&serde_json::json!({ "title": "mine" }));
-    let d = ok(w.eval_expression(7, true, "title + $data.title", &local));
+    let d = ok(w.eval_expression(7, true, "title + $data.title", &local, &none, None));
     assert_eq!(d.value, Value::String("minehi".into()));
-    let d = ok(w.eval_expression(7, false, "typeof items + $data.items.length", &none));
+    let d = ok(w.eval_expression(
+        7,
+        false,
+        "typeof items + $data.items.length",
+        &none,
+        &none,
+        None,
+    ));
     assert_eq!(d.value, Value::String("undefined2".into()));
     assert!(matches!(w.scope_close(7), JsResult::Ok(())));
+}
+
+/// 11ty's own `url`, `slug` and `slugify` run in the worker: a template that calls them asks
+/// Brrrty nothing (each ask is a trip across the bridge, and a layout in a loop makes a build
+/// quadratic). A filter only Brrrty has still asks.
+#[test]
+fn eleventys_own_filters_never_ask_brrrty() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[(
+        "f.11ty.js",
+        "module.exports = function (d) { let out = ''; for (let i = 0; i < 50; i++) { out = this.url('/a b/') + this.slug('Hello World ' + i) + this.slugify('It\\'s Ünï ' + i) + this.url('/x/', '/p/'); } return out + this.inputPathToUrl('./a.md'); };",
+    )]);
+    let mut w = start(&t, &["url", "slug", "slugify", "inputPathToUrl"]);
+    let l = load(&mut w, &t, "f.11ty.js");
+    let mut asked: Vec<String> = Vec::new();
+    let mut answer = |name: &str, _: &[Value]| -> Result<Value, String> {
+        asked.push(name.to_string());
+        Ok(Value::String("?".into()))
+    };
+    let r = ok(w.render(l.id, &json(serde_json::json!({})), None, &[], &mut answer));
+    assert_eq!(
+        text(&r.value),
+        "/a b/hello-world-49its-ueni-49/p/x/?",
+        "asked: {asked:?}"
+    );
+    assert_eq!(asked, ["inputPathToUrl"]);
+}
+
+/// What Brrrty sends when no config, plugin or i18n filter replaces 11ty's own.
+fn twins() -> brrrty_js::runtime::Twins {
+    brrrty_js::runtime::Twins {
+        names: ["slug", "slugify", "url"].map(String::from).to_vec(),
+        path_prefix: "/".into(),
+    }
 }

@@ -26,6 +26,39 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// What one request keeps while it runs. A request that suspends at an `await` leaves the next
+// one to start (see `handleLine`), so what each reads and writes is its own: the base state
+// serves every request that runs alone, and the worker's own code outside any.
+function freshState() {
+  return {
+    mentionedMade: false,
+    wrote: false,
+    touchedDates: [],
+    liveRoot: null,
+    liveOwn: null,
+    callClock: [],
+    clockFeed: null,
+    refusedInCall: null,
+    itemReadIds: new Set(),
+    itemTrapIds: new Set(),
+    closed: false,
+  };
+}
+// Read before the worker deletes it from its environment.
+const REPLAY_ROLE = process.env.BRRRTY_ROLE === "replay";
+const baseState = freshState();
+const requestContext = new AsyncLocalStorage();
+function S() {
+  const ctx = requestContext.getStore();
+  return ctx === undefined ? baseState : ctx.s;
+}
+// Where a write to data goes: the running request's, or the base state's when the request is
+// over (a timer or promise it left running), so the next request finds it (see `lateWrite`).
+function W() {
+  const st = S();
+  return st.closed ? baseState : st;
+}
+
 // --- Frames, written before anything else can touch stdout. ---
 
 const writeFd = fs.writeSync;
@@ -133,6 +166,74 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 // --- What the site's code reads. ---
 
 const root = process.cwd();
+
+// The replay check runs the build's calls again after (or while) the build wrote its output. A
+// function that looks at files there (eleventy-img reuses an image it finds, and then reports
+// the size without its `transform`) must find what the first run found. So in a replay worker the
+// file reads that ask whether something exists, or open it, answer "not there" for a file under
+// the project folder (so the output folder, wherever the config put it) that is newer than the build's start; the working folder, and so every path
+// the code sees, stays the same as the first run's. Hiding starts when the calls do (`callsBegin`), so
+// loading the files is unaffected.
+const hideFiles = { root: null, began: Number(process.env.BRRRTY_BUILD_BEGAN_MS) };
+delete process.env.BRRRTY_BUILD_BEGAN_MS;
+if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
+  const lstat = fs.lstatSync.bind(fs);
+  const hidden = (p) => {
+    if (hideFiles.root === null) return false;
+    let abs;
+    try {
+      abs = path.resolve(typeof p === "string" ? p : p instanceof URL ? fileURLToPath(p) : Buffer.isBuffer(p) ? p.toString() : "");
+    } catch {
+      return false;
+    }
+    if (abs !== hideFiles.root && !abs.startsWith(hideFiles.root + path.sep)) return false;
+    // A cache a library keeps (eleventy-fetch's `.cache`) is state the replay needs as it is.
+    if (path.relative(hideFiles.root, abs).split(path.sep).includes(".cache")) return false;
+    try {
+      const st = lstat(abs);
+      return st.isFile() && st.mtimeMs >= hideFiles.began;
+    } catch {
+      return false;
+    }
+  };
+  const gone = (p, call) =>
+    Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
+  const wrapSync = (name, ifHidden) => {
+    const real = fs[name];
+    fs[name] = function (p, ...rest) {
+      if (hidden(p)) return ifHidden(p, name, rest);
+      return real.call(this, p, ...rest);
+    };
+  };
+  const throws = (p, name) => { throw gone(p, name.replace(/Sync$/, "")); };
+  wrapSync("existsSync", () => false);
+  for (const n of ["accessSync", "readFileSync", "openSync"]) wrapSync(n, throws);
+  for (const n of ["statSync", "lstatSync"]) {
+    wrapSync(n, (p, name, rest) => (rest[0] && rest[0].throwIfNoEntry === false ? undefined : throws(p, name)));
+  }
+  for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
+    const real = fs[n];
+    fs[n] = function (p, ...rest) {
+      const cb = rest[rest.length - 1];
+      if (typeof cb === "function" && hidden(p)) return void process.nextTick(cb, gone(p, n));
+      return real.call(this, p, ...rest);
+    };
+  }
+  {
+    const real = fs.exists;
+    fs.exists = function (p, cb) {
+      if (hidden(p)) return void process.nextTick(cb, false);
+      return real.call(this, p, cb);
+    };
+  }
+  for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
+    const real = fs.promises[n];
+    fs.promises[n] = function (p, ...rest) {
+      if (hidden(p)) return Promise.reject(gone(p, n));
+      return real.call(this, p, ...rest);
+    };
+  }
+}
 const reads = new Set();
 
 // `process.argv` as `npx @11ty/eleventy` (with `--serve` under `brrrty
@@ -791,7 +892,7 @@ const handleOf = new Map();
 // on was made by a call.
 let loadHandles = Infinity;
 // Set when a reply mentions a function a call made.
-let mentionedMade = false;
+
 
 // The lists and objects Brrrty defined (`def`), by id: the data pages
 // share. A request refers to them (`{"$R": id}`), so each is one object
@@ -881,10 +982,10 @@ function ownPath(data, key) {
 // that changes its data is caught without walking the data before and
 // after.
 
-let wrote = false;
+
 const membraneOf = new WeakMap();
 const targetOf = new WeakMap();
-let touchedDates = [];
+
 
 function unwrapProxy(v) {
   return (v !== null && typeof v === "object" && targetOf.get(v)) || v;
@@ -892,11 +993,18 @@ function unwrapProxy(v) {
 unwrapHook = unwrapProxy;
 
 function noteWrite() {
-  wrote = true;
+  W().wrote = true;
 }
+
+// How many reads of the site's data one call of a site's filter on a Nunjucks environment may
+// make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
+// 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
+// count follows the function and its arguments, not the clock, so a replay refuses the same calls.
+const readMeter = { n: 0, max: Infinity, over: null };
 
 const membrane = {
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -968,7 +1076,7 @@ function ownedView(v) {
 function watch(v) {
   if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) {
-    touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
+    W().touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
     return v;
   }
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
@@ -1005,7 +1113,7 @@ const SAME_WHEN_PAGED = new Set(["page", "eleventy", "pkg"]);
 // being read, so that one page has one of each however it is reached.
 const pageObjects = new Map();
 const rootOfData = new WeakMap();
-let liveRoot = null;
+
 
 function pageKeyOf(page) {
   if (page === null || typeof page !== "object") return null;
@@ -1051,7 +1159,8 @@ function dataKeyOf(data) {
 // is that page's, and one view of it otherwise.
 function dataOfItem(v) {
   if (targetOf.has(v) || utilTypes.isProxy(v) || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
-  if (liveRoot !== null && liveRoot.key !== null && liveRoot.key === dataKeyOf(v)) return liveRoot.view;
+  const lr = S().liveRoot;
+  if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
   p = rootView(v, null);
@@ -1062,6 +1171,7 @@ function dataOfItem(v) {
 const ownHandler = {
   __proto__: null,
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -1100,7 +1210,8 @@ const ownHandler = {
     }
     // What the calling template handed the function is the page's own
     // (see `liveOwn`): the same object here as there.
-    if (liveOwn !== null && liveOwn.args.has(v) && ownKey(this.top) === liveOwn.key) return liveOwn.args.get(v);
+    const lo = S().liveOwn;
+    if (lo !== null && lo.args.has(v) && ownKey(this.top) === lo.key) return lo.args.get(v);
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
@@ -1169,7 +1280,7 @@ function rootView(data, same) {
 // a collection and for no other. Brrrty says whose template is calling
 // (`own`), and while the call runs, a plain object among its arguments
 // is what that page's data gives wherever it holds the same value.
-let liveOwn = null;
+
 
 // Which page a root view's data is (see `dataKeyOf`), worked out once.
 function ownKey(top) {
@@ -1195,18 +1306,23 @@ function lateWrite() {
 
 // After a call: whether it wrote to its data.
 function takeWrote() {
-  for (const [d, t] of touchedDates) {
-    if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) noteWrite();
+  // A request's own, and what an earlier request left running wrote since.
+  let out = false;
+  for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
+    for (const [d, t] of st.touchedDates) {
+      if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
+    }
+    st.touchedDates = [];
+    out ||= st.wrote;
+    st.wrote = false;
   }
-  touchedDates = [];
-  const out = wrote;
-  wrote = false;
   return out;
 }
 
 // Forget the kept values: one was changed. Brrrty defines what it needs
 // again, under new ids.
 function dropPersistent() {
+  for (const o of objects) if (o !== null && typeof o === "object") forgotten.add(o);
   objects = [];
   idOf = new WeakMap();
   keptObjects = new WeakSet();
@@ -1229,8 +1345,8 @@ const originalNow = Date.now;
 const originalRandom = Math.random;
 let clockPhase = "load"; // "load" | "calls"
 const clockRecord = [];
-let callClock = [];
-let clockFeed = null;
+
+
 
 // One read of an ambient source: `real()` gives it, `toJson`/`fromJson`
 // carry it in the record.
@@ -1243,9 +1359,10 @@ let globalFeed = null;
 const globalCursor = new Map();
 
 function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
-  const record = clockPhase === "calls" ? callClock : clockRecord;
-  if (clockFeed !== null && clockFeed.length && clockFeed[0][0] === kind) {
-    const fed = clockFeed.shift();
+  const st = S();
+  const record = clockPhase === "calls" ? st.callClock : clockRecord;
+  if (st.clockFeed !== null && st.clockFeed.length && st.clockFeed[0][0] === kind) {
+    const fed = st.clockFeed.shift();
     record.push(fed);
     return fromJson(fed[1]);
   }
@@ -1294,6 +1411,53 @@ PatchedDate.now = function now() {
 };
 Object.defineProperty(OriginalDate.prototype, "constructor", { value: PatchedDate, writable: true, configurable: true, enumerable: false });
 globalThis.Date = PatchedDate;
+// `structuredClone` throws on a Proxy, and templates read data through views: clone the
+// value the view stands for. A view nested inside another value is unwrapped on a retry,
+// through every container structuredClone itself walks: lists (holes kept), Maps, Sets and
+// ordinary objects, class instances included (cloned as plain objects either way).
+const nativeStructuredClone = globalThis.structuredClone;
+const objectToString = Object.prototype.toString;
+function unwrapDeep(v, seen) {
+  if (v === null || typeof v !== "object") return v;
+  const u = unwrapProxy(v);
+  if (seen.has(u)) return seen.get(u);
+  if (Array.isArray(u)) {
+    const out = new Array(u.length);
+    seen.set(u, out);
+    for (const k of Object.keys(u)) out[k] = unwrapDeep(u[k], seen);
+    return out;
+  }
+  if (utilTypes.isMap(u)) {
+    const out = new Map();
+    seen.set(u, out);
+    for (const [k, x] of u) out.set(unwrapDeep(k, seen), unwrapDeep(x, seen));
+    return out;
+  }
+  if (utilTypes.isSet(u)) {
+    const out = new Set();
+    seen.set(u, out);
+    for (const x of u) out.add(unwrapDeep(x, seen));
+    return out;
+  }
+  // Dates, buffers, errors, boxed primitives and the like tag themselves; they hold no views.
+  if (isPlainObject11ty(u) || (!utilTypes.isProxy(u) && objectToString.call(u) === "[object Object]")) {
+    const out = {};
+    seen.set(u, out);
+    for (const k of Object.keys(u)) out[k] = unwrapDeep(u[k], seen);
+    return out;
+  }
+  return u;
+}
+if (typeof nativeStructuredClone === "function") {
+  globalThis.structuredClone = function structuredClone(value, ...rest) {
+    try {
+      return nativeStructuredClone(unwrapProxy(value), ...rest);
+    } catch (e) {
+      if (e && e.name === "DataCloneError") return nativeStructuredClone(unwrapDeep(value, new Map()), ...rest);
+      throw e;
+    }
+  };
+}
 Math.random = function random() {
   return ambient("random", () => originalRandom.call(Math));
 };
@@ -1323,10 +1487,10 @@ Math.random = function random() {
   setFn(perf, "now", function now() {
     return ambient("perf", perfNow);
   });
-  const hrtime = process.hrtime;
+  const realHrtime = process.hrtime;
   const hrBig = process.hrtime.bigint;
   const patched = function hrtime(prev) {
-    const t = ambient("hrtime", () => hrtime());
+    const t = ambient("hrtime", () => realHrtime());
     if (!prev) return t;
     let s = t[0] - prev[0];
     let ns = t[1] - prev[1];
@@ -2462,7 +2626,7 @@ function register(fn) {
     at = handles.length - 1;
     handleOf.set(fn, at);
   }
-  if (at >= loadHandles) mentionedMade = true;
+  if (at >= loadHandles) S().mentionedMade = true;
   return at;
 }
 
@@ -2637,6 +2801,8 @@ try {
 const requestPromiseCache = new Map();
 // The JSON text last sent for each load, by call mode and path.
 const scopeData = new Map(); // page id -> the data of a page being rendered (WebC expressions)
+const scopeSetup = new Map(); // page id -> component key -> the build's run of its `webc:setup`
+const setupRuns = new Map(); // component key -> its `webc:setup` run (once per build, as in @11ty/webc)
 const lastSent = new Map();
 let argument;
 
@@ -2884,12 +3050,12 @@ async function customExtraData(ext, inputPath) {
     return data;
   }
   await runCustomInit(entry);
-  if (typeof entry.getData === "function") return entry.getData(inputPath);
+  if (typeof entry.getData === "function") return entry.getData(eleventyInputPath(inputPath));
   let keys = new Set(entry.getData === true ? ["data"] : Array.isArray(entry.getData) ? entry.getData : []);
   if (typeof entry.getInstanceFromInputPath !== "function") {
     throw new Error(`\`getInstanceFromInputPath\` callback missing from '${entry.extension}' template engine plugin. It is required when \`getData\` is in use. You can set \`getData: false\` to opt-out of this.`);
   }
-  const inst = await entry.getInstanceFromInputPath(inputPath);
+  const inst = await entry.getInstanceFromInputPath(eleventyInputPath(inputPath));
   if (inst && inst.eleventyDataKey) keys = new Set(inst.eleventyDataKey);
   const mixins = filtersThis(false);
   const results = await Promise.all([...keys].map(async (key) => {
@@ -2939,6 +3105,13 @@ function isJsAlias(entry) {
   return entry.key !== entry.extension && ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
 }
 
+// 11ty's `inputPath`: relative to the project with a leading `./`. Already-relative paths pass.
+function eleventyInputPath(file) {
+  const f = String(file);
+  if (!path.isAbsolute(f)) return f;
+  return `./${path.relative(root, f).split(path.sep).join("/")}`;
+}
+
 function customInstance(ext, inputPath, content, layout = false) {
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
@@ -2970,7 +3143,7 @@ function customInstance(ext, inputPath, content, layout = false) {
             }
           : undefined;
         const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer };
-        const made = typeof entry.compile === "function" ? entry.compile.call(self, content, inputPath) : defaultRenderer;
+        const made = typeof entry.compile === "function" ? entry.compile.call(self, content, eleventyInputPath(inputPath)) : defaultRenderer;
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
@@ -2981,6 +3154,33 @@ function customInstance(ext, inputPath, content, layout = false) {
       return fn === undefined ? fn : fn(data);
     },
   };
+}
+
+// A permalink of a custom extension's page whose `compileOptions.permalink` is a function, as
+// 11ty's `renderPermalink` runs it: the function gets the permalink and the input path; a
+// function it returns is called with the page's data, anything else is rendered by the
+// extension's `compile`.
+// `value` is a permalink string, or the function a page's data has for it. The hook gets 11ty's
+// `inputPath` (`./a.vto`, relative to the project), and it and the function it returns run with
+// `this` = the config's JavaScript functions; a Buffer result is a string.
+async function renderPermalinkValue(ext, file, value, data) {
+  const entry = customExtensions.get(String(ext).toLowerCase());
+  await runCustomInit(entry);
+  const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
+  const inputPath = eleventyInputPath(file);
+  const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
+  // permalink as it is (11ty's `_getLink`), `undefined` the default.
+  if ((value === undefined || value === false) && typeof made !== "function") return made;
+  if (typeof made === "function") return text(await made.call(filtersThis(false), data));
+  if (typeof made !== "string") {
+    throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
+  }
+  return customInstance(ext, inputPath, made).render(data);
+}
+
+function customPermalinkInstance(ext, file, permalink) {
+  return { render: (data) => renderPermalinkValue(ext, file, permalink, data) };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3046,15 +3246,15 @@ function readAnswer() {
 // The request each piece of code runs for (timers and promises keep the
 // one they were made in), and the one in flight: a filter called from a
 // timer a render left behind is not that request's.
-const requestContext = new AsyncLocalStorage();
-let activeRequest = null;
+const activeIds = new Set();
+
 let strayFilter = null;
 
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
 // JavaScript, and wait for the result.
 function askFilter(name, args) {
   const ctx = requestContext.getStore();
-  if (!ctx || ctx.id !== activeRequest) {
+  if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
     // end of the build instead, naming where it came from.
     if (strayFilter === null) {
@@ -3073,7 +3273,7 @@ function askFilter(name, args) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
   }
-  frame("q", activeRequest, { filter: name, okText: text });
+  frame("q", ctx.id, { filter: name, okText: text });
   const answer = JSON.parse(readAnswer());
   if (answer.refused !== undefined) throw refuse(String(answer.refused));
   return fromWire(answer.ok);
@@ -3099,6 +3299,12 @@ function filterFunctions(inst) {
         }
         return own.apply(ctx, args);
       };
+      continue;
+    }
+    // 11ty's own `url`, `slug` and `slugify` (see twins.mjs): nothing crosses to Brrrty.
+    const twin = twins.get(name);
+    if (twin !== undefined) {
+      out[name] = twin;
       continue;
     }
     const modifier = COLLECTION_ITEM_FILTERS[name];
@@ -3149,13 +3355,14 @@ const LAYOUT_PAGE =
 // the first page's: Brrrty sends page 0's page as `first`), the filters
 // assigned, then `render` called and awaited.
 async function renderTemplate(t, data, first) {
-  refusedInCall = null;
+  const st = S();
+  st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
   const inst = t.inst;
   const wdata = rootView(data, null);
-  const before = liveRoot;
-  liveRoot = { key: dataKeyOf(data), view: wdata };
+  const before = S().liveRoot;
+  S().liveRoot = { key: dataKeyOf(data), view: wdata };
   let value;
   try {
     if (t.layout) {
@@ -3181,12 +3388,12 @@ async function renderTemplate(t, data, first) {
       }
     }
   } catch (e) {
-    liveRoot = before;
+    S().liveRoot = before;
     const failed = renderRefusal(inst);
     if (failed) return failed;
     throw e;
   }
-  liveRoot = before;
+  S().liveRoot = before;
   const failed = renderRefusal(inst);
   if (failed) return failed;
   let text;
@@ -3208,7 +3415,7 @@ function describeRender(inst) {
 // Why a render that just ran can't be used, if it can't.
 function renderRefusal(inst) {
   const wroteData = takeWrote();
-  if (refusedInCall !== null) return { refused: `${describeRender(inst)} ${refusedInCall}` };
+  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
   if (wroteData) {
     dropPersistent();
     return {
@@ -3270,10 +3477,29 @@ function placeSyntaxError(e, file) {
 // A read Brrrty can't answer: a property whose value it doesn't have, or
 // `this` where 11ty passes an object Brrrty doesn't model. The call is
 // refused even when the site's code catches the error.
-let refusedInCall = null;
+
+
+// A refused call is never used, so no error made after the refusal needs its stack: nunjucks
+// builds and pretty-prints one for every error thrown through a render, which was about a fifth
+// of a corpus site's time. The limit comes back when the tick ends.
+let savedStackLimit = null;
+let refusalCount = 0;
 
 function refuse(why) {
-  if (refusedInCall === null) refusedInCall = why;
+  if (S().refusedInCall === null) S().refusedInCall = why;
+  refusalCount++;
+  // A build that never ends never reaches the summary, so say how it goes on the way.
+  if (process.env.BRRRTY_JS_TRACE && refusalCount % 500 === 0) {
+    process.stderr.write(`note: ${refusalCount} reads refused so far (latest: ${why})\n`);
+  }
+  if (savedStackLimit === null) {
+    savedStackLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    queueMicrotask(() => {
+      Error.stackTraceLimit = savedStackLimit;
+      savedStackLimit = null;
+    });
+  }
   const e = new Error(`Brrrty: this function ${why}`);
   e.brrrtyRefusal = why;
   return e;
@@ -3282,8 +3508,8 @@ function refuse(why) {
 // The ids of the collection items whose content the running call read:
 // with the content Brrrty sent (`filled`), or with none (`unfilled`). The
 // reply says which, so Brrrty can record them as reads of the page.
-const itemReadIds = new Set();
-const itemTrapIds = new Set();
+
+
 const CONTENT_KEY_NAMES = new Set(["templateContent", "content"]);
 
 // A definition's content for an item, sent once the item's page rendered:
@@ -3295,7 +3521,7 @@ function fillContent(req) {
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
-      itemReadIds.add(id);
+      S().itemReadIds.add(id);
       return v;
     };
     trapGetters.add(get);
@@ -3318,7 +3544,7 @@ function trapKey(o, k, why) {
   const get = () => {
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
-      if (id !== undefined) itemTrapIds.add(id);
+      if (id !== undefined) S().itemTrapIds.add(id);
     }
     throw refuse(why);
   };
@@ -3510,14 +3736,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
-  refusedInCall = null;
+  S().refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
   let value;
-  const before = liveRoot;
-  if (page !== null) liveRoot = { key: dataKeyOf(page.data), view: page.view };
+  const before = S().liveRoot;
+  if (page !== null) S().liveRoot = { key: dataKeyOf(page.data), view: page.view };
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
@@ -3529,7 +3755,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       for (let i = 0; i < args.length; i++) {
         if (handed[i] !== args[i] && isPlainObject11ty(args[i])) own.args.set(args[i], handed[i]);
       }
-      liveOwn = own.args.size ? own : null;
+      S().liveOwn = own.args.size ? own : null;
     }
     value = fn.apply(self, handed);
     if (settle === "await") {
@@ -3539,14 +3765,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       value.catch(() => {});
     }
   } catch (e) {
-    liveRoot = before;
-    liveOwn = null;
+    S().liveRoot = before;
+    S().liveOwn = null;
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   }
-  liveRoot = before;
-  liveOwn = null;
+  S().liveRoot = before;
+  S().liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
   const result = unwrapProxy(value);
@@ -3622,7 +3848,7 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wroteData = takeWrote();
-  if (refusedInCall !== null) return { refused: `${describeFn(fn)} ${refusedInCall}` };
+  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}` };
   if (wroteData) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
@@ -3682,6 +3908,80 @@ function filtersThis(computed) {
 // --- `---js` front matter. ---
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+// The names @11ty/webc exposes from a `webc:setup` script, as node-retrieve-globals picks them: every
+// function declaration at any depth, and every declarator whose id is a plain name, an array
+// pattern's plain names, or an object pattern's `key: name` and shorthand properties. (Nothing
+// else: not a nested pattern, a default, a rest or a class.) The script keeps a name only if it is
+// defined where the script ends.
+function setupNames(tree) {
+  const names = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration") {
+      names.add(node.id.name);
+    }
+    if (node.type === "VariableDeclarator") {
+      const id = node.id;
+      if (id.type === "ArrayPattern") {
+        for (const e of id.elements) if (e && e.type === "Identifier") names.add(e.name);
+      } else if (id.type === "ObjectPattern") {
+        for (const p of id.properties) if (p.type === "Property" && typeof p.value.name === "string") names.add(p.value.name);
+      } else if (id.name) {
+        names.add(id.name);
+      }
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  visit(tree);
+  return [...names];
+}
+
+// The names that bind in the wrapper's function scope and so hide the page's keys from the code
+// that reads them: `var` declarators at any block depth and function declarations, plus the
+// top level's own `let`/`const`/`class`. A walk that stops at function and class bodies, and leaves
+// out a `let`/`const`/`class` inside a block, which is scoped to that block and hides nothing outside.
+function setupOwn(tree) {
+  const own = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (node.type === "FunctionDeclaration") {
+      if (node.id) own.add(node.id.name);
+      return;
+    }
+    if (node.type === "ClassDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "ClassExpression") return;
+    if (node.type === "VariableDeclaration" && node.kind === "var") {
+      const all = [];
+      for (const d of node.declarations) declaredNames(d.id, all);
+      for (const n of all) own.add(n);
+    }
+    for (const k of Object.keys(node)) if (k !== "type") visit(node[k]);
+  };
+  // `tree` is the script inside the async wrapper: start at the wrapper's body. Its own statements
+  // may also declare with `let`/`const`/`class`.
+  const body = tree.body[0].expression.callee.body.body;
+  for (const st of Array.isArray(body) ? body : [body]) {
+    if (st.type === "VariableDeclaration" && st.kind !== "var") {
+      const all = [];
+      for (const d of st.declarations) declaredNames(d.id, all);
+      for (const n of all) own.add(n);
+    } else if (st.type === "ClassDeclaration" && st.id) own.add(st.id.name);
+  }
+  visit(body);
+  return own;
+}
+
+function setupSharedWhy(file, run) {
+  return `the \`webc:setup\` script of ${file} reads the page's data (${[...run.reads].map((k) => `\`${k}\``).join(", ")}), and 11ty runs it once per build with the first page's data, so every later page would get that page's values; Brrrty won't guess which page 11ty renders first`;
+}
 
 function declaredNames(node, out) {
   switch (node.type) {
@@ -3875,6 +4175,63 @@ async function handle(req) {
     }
     case "scopeClose": {
       scopeData.delete(req.sid);
+      scopeSetup.delete(req.sid);
+      return { okText: "null" };
+    }
+    case "evalSetup": {
+      // A component's `<script webc:setup>`, run the way @11ty/webc does: once per build (its
+      // ComponentManager caches by file path), over the data of the first page that uses the
+      // component, and exposing the names node-retrieve-globals finds (see setupNames).
+      cantVouch("a webc:setup script ran as JavaScript");
+      if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
+      const key = String(req.key);
+      const code = String(req.code);
+      const earlier = setupRuns.get(key);
+      if (earlier !== undefined && earlier.code === code) {
+        // A later page: 11ty gives it the first page's setup, whatever its own data says.
+        if (earlier.sid !== req.sid && earlier.reads.size > 0) return { refused: setupSharedWhy(req.file, earlier) };
+        scopeSetup.set(req.sid, (scopeSetup.get(req.sid) ?? new Map()).set(key, earlier));
+        return { okText: "null" };
+      }
+      const page = scopeData.get(req.sid);
+      const acorn = acornParser();
+      if (acorn === null) return { refused: "Brrrty cannot read the declarations of a `webc:setup` script (no parser in this Node)" };
+      let names;
+      let own;
+      try {
+        const tree = acorn.parse(`(async function() {\n${code}\n})();`, { ecmaVersion: "latest", sourceType: "script" });
+        names = setupNames(tree);
+        own = setupOwn(tree);
+      } catch (e) {
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
+      }
+      const run = { code, file: String(req.file), sid: req.sid, page, reads: new Set(), declared: {} };
+      const has = (k) => page !== null && typeof page === "object" && Object.hasOwn(page, k);
+      const scope = new Proxy({}, {
+        // A `var` the script declares hoists out of this `with`: leave those names to it.
+        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
+        get: (t, k) => {
+          if (k === Symbol.unscopables) return undefined;
+          if (k === "webc") return { helpers: {}, attributes: undefined };
+          // Whatever the script reads that isn't its own, even if this page has no such key.
+          run.reads.add(String(k));
+          if (k === "$data") return page;
+          return has(k) ? page[k] : undefined;
+        },
+      });
+      const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
+      try {
+        // A top-level `return` ends the script with no data, as in webc.
+        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope)) ?? {};
+      } catch (e) {
+        if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
+        const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+        return { refused: `the \`webc:setup\` script of ${req.file} failed: ${msg}` };
+      }
+      setupRuns.set(key, run);
+      if (!scopeSetup.has(req.sid)) scopeSetup.set(req.sid, new Map());
+      scopeSetup.get(req.sid).set(key, run);
+      encodedLive = false;
       return { okText: "null" };
     }
     case "evalExpr": {
@@ -3885,14 +4242,22 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
+      // The component's `webc:setup` data sits between its props (in `local`) and what was
+      // injected (the `webc:for` item, in `under`).
+      const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
+      const setup = setupRun === undefined ? {} : setupRun.declared;
+      const readsBefore = setupRun === undefined ? 0 : setupRun.reads.size;
+      const under = req.under === undefined || req.under === null ? {} : fromWire(req.under);
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k === "$data" || fromPage(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
+          if (k in setup) return setup[k];
+          if (k in under) return under[k];
           if (k === "$data") return page;
           return fromPage(k) ? page[k] : undefined;
         },
@@ -3904,6 +4269,9 @@ async function handle(req) {
         if (e && e.brrrtyRefusal) return { refused: `the expression \`${code}\` reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
         return { refused: `the expression \`${code}\` failed: ${msg}` };
+      }
+      if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.reads.size > readsBefore) {
+        return { refused: setupSharedWhy(setupRun.file, setupRun) };
       }
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -3927,7 +4295,15 @@ async function handle(req) {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();
       encodedLive = false;
-      return { okText: JSON.stringify(encodeValue(reply, register)) };
+      const okText = JSON.stringify(encodeValue(reply, register));
+      // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
+      if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
+        for (const f of reply.functions) {
+          const h = handleOf.get(f && f.fn);
+          if (h !== undefined) process.stderr.write(`note: function #${h} is ${f.kind} "${f.name}"\n`);
+        }
+      }
+      return { okText };
     }
     case "call": {
       const fn = getHandle(req.handle);
@@ -3971,9 +4347,11 @@ async function handle(req) {
       return { okText: r.okText };
     }
     case "callsBegin": {
+      setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
+      if (Number.isFinite(hideFiles.began)) hideFiles.root = root;
       clockPhase = "calls";
-      clockFeed = null;
+      S().clockFeed = null;
       const changed = [];
       let protos = false;
       if (!replaying) {
@@ -4026,6 +4404,7 @@ async function handle(req) {
     case "exportsFinal": {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
@@ -4078,7 +4457,7 @@ async function handle(req) {
       // A replay check's worker: it compares replies; the first run
       // already watched the data files' values.
       replaying = true;
-      clockFeed = (req.values || []).slice();
+      S().clockFeed = (req.values || []).slice();
       return { ok: null };
     }
     case "pageOpen": {
@@ -4107,7 +4486,7 @@ async function handle(req) {
       const fn = getHandle(req.handle);
       const proxy = new ComputedDataProxy(req.keys);
       const thisArg = filtersThis(true);
-      refusedInCall = null;
+      S().refusedInCall = null;
       let vars;
       try {
         vars = await proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
@@ -4122,7 +4501,9 @@ async function handle(req) {
     }
     case "pageCall": {
       const p = getPage(req.page);
-      const fn = getHandle(req.handle);
+      const handle = getHandle(req.handle);
+      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
       // A computed value is set where it goes; a plain permalink isn't.
       const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
@@ -4143,6 +4524,7 @@ async function handle(req) {
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
+      setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
     case "templateLoad":
@@ -4154,9 +4536,9 @@ async function handle(req) {
       // loading. Their loads then take what this made.
       const consumed = [];
       for (const item of req.items || []) {
-        const saved = clockFeed;
-        clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
-        const before = clockFeed.length;
+        const saved = S().clockFeed;
+        S().clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
+        const before = S().clockFeed.length;
         try {
           if (item.kind === "template" && customExtensionOf(item.path)) {
             // A custom template's file is not a module: its load makes it, unless it aliases
@@ -4185,8 +4567,8 @@ async function handle(req) {
             }
           }
         } finally {
-          consumed.push(before - clockFeed.length);
-          clockFeed = saved;
+          consumed.push(before - S().clockFeed.length);
+          S().clockFeed = saved;
         }
       }
       return { ok: null, consumed };
@@ -4202,10 +4584,11 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content]);
+      const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        t = { inst: customInstance(req.ext, req.path, req.content), layout: false, pageSet: false };
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content);
+        t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }
       const data = fromWire(req.data);
@@ -4230,15 +4613,72 @@ let queue = Promise.resolve();
 // How many requests have been read and not yet run.
 let queued = 0;
 
+//
+// Requests start in the order they came. A page's step in the calls phase (a function of the
+// data, a render) runs beside the others: 11ty renders every page at once, so a function that
+// awaits real work (an image written to disk) overlaps across pages there, and one worker that
+// ran them one after another would be slower than 11ty. Such a request keeps its own state
+// (`freshState`), and the next starts when it first waits. The requests that change what
+// they read (a load, a definition of shared values, the end of the calls) wait for those
+// running to finish first.
+//
+// Replies still go out in the order the requests came: Brrrty's threads each read their own
+// replies in the order they sent the requests.
+const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose"]);
+// Quick, no reply, and they leave what a running call reads alone: they don't wait.
+const LIGHT = new Set(["def", "content"]);
+// The replay check runs the calls one after another, so each reads the clock and random values
+// the first run gave it.
+const SERIAL = REPLAY_ROLE;
+const flying = new Set();
+// The last overlapped request of each ticket.
+const tickets = new Map();
+// Done once every request so far has sent its reply.
+let lastDone = Promise.resolve();
+
+function flush() {
+  // Whatever the requests so far left unsent (they had no reply, or threw).
+  if (queued === 0 && held.length) out("");
+}
+
 function handleLine(line) {
   queued += 1;
   queue = queue.then(async () => {
     queued -= 1;
+    let req = null;
     try {
-      await handleRequest(line);
+      req = JSON.parse(line);
+    } catch {
+      // handleRequest says so.
+    }
+    const op = req !== null && typeof req === "object" ? req.op : undefined;
+    const prior = lastDone;
+    if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
+      // The requests Brrrty sent together (one ticket) run one after another, as a later one
+      // may read what an earlier one set; so do the ones that name no ticket.
+      // A page's steps do too, whichever ticket they came in.
+      const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
+      const after = Promise.all(keys.map((k) => tickets.get(k)));
+      const p = handleRequest(line, prior, after)
+        .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
+        .finally(() => {
+          flying.delete(p);
+          for (const k of keys) if (tickets.get(k) === p) tickets.delete(k);
+          flush();
+        });
+      for (const k of keys) tickets.set(k, p);
+      flying.add(p);
+      lastDone = p;
+      flush();
+      return;
+    }
+    try {
+      if (!LIGHT.has(op)) await Promise.all([...flying]);
+      const p = handleRequest(line, null);
+      if (!LIGHT.has(op)) lastDone = p.catch(() => {});
+      await p;
     } finally {
-      // Whatever this request left unsent (it had no reply, or threw).
-      if (queued === 0 && held.length) out("");
+      flush();
     }
   });
 }
@@ -4262,13 +4702,20 @@ async function settled() {
   }
 }
 
-async function handleRequest(line) {
+async function handleRequest(line, prior, after) {
+  if (after !== undefined) await after;
+  const overlapped = prior !== null;
+  // Where a reply waits for its turn: the replies of the requests before it are out.
+  const turn = async () => {
+    if (overlapped) await prior;
+  };
   if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
     let req;
     try {
       req = JSON.parse(line);
     } catch {
+      await turn();
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
@@ -4291,16 +4738,19 @@ async function handleRequest(line) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
+      await turn();
       frame("r", req.id, { again }, null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
+      await turn();
       frame("r", req.id, { stale: true }, null);
       return;
     }
     if (req.t !== undefined && req.t === brokenTicket && PAGE_STEPS.has(req.op)) {
       // A step of this page before it failed: 11ty stops the page there,
       // so the functions after it don't run.
+      await turn();
       frame("r", req.id, { after: true }, null);
       return;
     }
@@ -4310,22 +4760,23 @@ async function handleRequest(line) {
     let reply;
     // A call's clock and random reads, recorded, or handed back on a replay.
     const calling = clockPhase === "calls";
+    const s = overlapped ? freshState() : baseState;
     if (calling) {
-      callClock = [];
-      clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+      s.callClock = [];
+      s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
     const loadStart = clockRecord.length;
-    const savedFeed = clockFeed;
-    if (!calling && Array.isArray(req.feed)) clockFeed = req.feed.slice();
-    mentionedMade = false;
+    const savedFeed = s.clockFeed;
+    if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
+    s.mentionedMade = false;
+    activeIds.add(req.id);
     try {
-      activeRequest = req.id;
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await requestContext.run({ id: req.id, template: req.template }, () => handle(req));
+        reply = await requestContext.run({ id: req.id, template: req.template, s }, () => handle(req));
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
@@ -4345,21 +4796,22 @@ async function handleRequest(line) {
     }
     let clock = null;
     if (calling) {
-      clockFeed = null;
-      clock = callClock;
-      callClock = [];
+      s.clockFeed = null;
+      clock = s.callClock;
+      s.callClock = [];
     } else {
-      if (Array.isArray(req.feed)) clockFeed = savedFeed;
+      if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
       if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
     }
-    activeRequest = null;
-    if (itemReadIds.size || itemTrapIds.size) {
-      if (itemReadIds.size) reply.itemReads = [...itemReadIds];
-      if (itemTrapIds.size) reply.itemTraps = [...itemTrapIds];
-      itemReadIds.clear();
-      itemTrapIds.clear();
+    activeIds.delete(req.id);
+    if (s.itemReadIds.size || s.itemTrapIds.size) {
+      if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
+      if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
+      s.itemReadIds.clear();
+      s.itemTrapIds.clear();
     }
-    frame(mentionedMade ? "f" : "r", req.id, reply, clock);
+    await turn();
+    frame(s.mentionedMade ? "f" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
       checkAfterCall(() =>
@@ -4371,6 +4823,12 @@ async function handleRequest(line) {
     }
     if (calling && req.op === "render") {
       checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
+    }
+    // What the request left running writes to the base state from here on.
+    if (overlapped) {
+      s.closed = true;
+      if (s.wrote) baseState.wrote = true;
+      baseState.touchedDates.push(...s.touchedDates);
     }
   }
 }

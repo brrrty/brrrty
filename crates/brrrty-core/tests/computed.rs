@@ -25,6 +25,7 @@ fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
             write_to: None,
+            configured_output: None,
             run_mode: Default::default(),
             root: root.to_path_buf(),
             input: PathBuf::from("src"),
@@ -158,13 +159,13 @@ fn reserved_names_in_computed_data_are_refused() {
 }
 
 /// Probed: a computed value that reads `collections` works in 11ty, which
-/// computes it after collections exist. Brrrty places pages before it builds
-/// collections, so the value is refused.
+/// computes it after collections exist. A value that places the page can't wait for
+/// them, so it is refused.
 #[test]
 fn a_computed_value_reading_collections_is_refused() {
     assert_refused(
-        "  n: \"{{ collections.all | size }}\"\n",
-        codes::DATA_UNSUPPORTED,
+        "  permalink: \"/{{ collections.all | size }}/\"\n",
+        codes::COMPUTED_UNSUPPORTED,
         "collections",
     );
 }
@@ -180,10 +181,6 @@ fn refusals_say_what_to_do() {
         (
             "  \"a.b\": x\n",
             "Rename the key so it isn't empty and has no `.`, `[` or `]`.",
-        ),
-        (
-            "  n: \"{{ collections.all | size }}\"\n",
-            "Read `collections` in the template itself, for example `{% assign posts = collections.post %}`.",
         ),
         (
             "  a: \"{{ b }}\"\n  b: \"{{ a }}\"\n",
