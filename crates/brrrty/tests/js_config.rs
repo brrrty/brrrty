@@ -7436,3 +7436,64 @@ fn an_njk_library_gives_config_filters_11tys_this() {
         "x@/"
     );
 }
+
+/// A `nunjucks` that counts how often a layout's source is compiled: `Template` compiles when it
+/// first renders, as nunjucks's does, and the layout prints the count so far.
+const NUNJUCKS_COMPILE_COUNTER: &str = r#"let compiled = 0;
+class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; this.path = path; this.done = false; }
+  render(ctx) {
+    if (!this.done) { this.done = true; if (this.src.includes("LAYOUT")) compiled++; }
+    return this.src.replace("{{compiles}}", String(compiled)).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A layout shared by many pages is compiled once, as 11ty does (it keeps the compiled layout):
+/// recompiling it for every page costs minutes on a site of a thousand pages.
+#[test]
+fn an_njk_library_compiles_a_shared_layout_once() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT compiles={{compiles}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_COMPILE_COUNTER.into(),
+    ));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) { c.setLibrary("njk", new nj.Environment()); return { dir: { input: "src" } }; };"#
+            .into(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let (t, o) = build_with(&refs, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for i in 0..5 {
+        let out = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert!(out.contains("compiles=1 "), "page {i}: {out}\n{s}");
+    }
+}
