@@ -3479,8 +3479,23 @@ function placeSyntaxError(e, file) {
 // refused even when the site's code catches the error.
 
 
+// A refused call is never used, so no error made after the refusal needs its stack: nunjucks
+// builds and pretty-prints one for every error thrown through a render, which was about a fifth
+// of a corpus site's time. The limit comes back when the tick ends.
+let savedStackLimit = null;
+let refusalCount = 0;
+
 function refuse(why) {
   if (S().refusedInCall === null) S().refusedInCall = why;
+  refusalCount++;
+  if (savedStackLimit === null) {
+    savedStackLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    queueMicrotask(() => {
+      Error.stackTraceLimit = savedStackLimit;
+      savedStackLimit = null;
+    });
+  }
   const e = new Error(`Brrrty: this function ${why}`);
   e.brrrtyRefusal = why;
   return e;
@@ -4385,6 +4400,7 @@ async function handle(req) {
     case "exportsFinal": {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
