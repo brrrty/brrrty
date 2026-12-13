@@ -314,8 +314,9 @@ function markdownRunner(library, amendments, findHighlighter) {
 // resolve through the environment's own loader. Shortcodes and async filters would need the
 // same wiring: they are refused rather than left out.
 //
-// The filters Brrrty has natively (11ty's own `url` and `slugify`, the collection item filters, a
-// filter from brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// 11ty's own `url`, `slug` and `slugify` and the collection item filters run in Node too (JavaScript
+// twins that never cross the bridge). The filters Brrrty has only natively (a filter from
+// brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
 // lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
 // call goes to Brrrty and back during the one render, so each template renders once and the site's
 // own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
@@ -341,6 +342,8 @@ function njkRunner(env, functions, values) {
     if (typeof f !== "function") {
       throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
     }
+    // 11ty's own `url`, `slug` and `slugify` run here (twins.mjs) and see a `SafeString` as 11ty's do.
+    if (twins.get(name) === f) return f;
     return function (...args) {
       const ctx = this && this.ctx;
       return f.apply({ ctx, page: ctx && ctx.page, eleventy: ctx && ctx.eleventy }, args.map((a) => (isSafe(a) ? String(a) : a)));

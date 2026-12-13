@@ -3323,6 +3323,7 @@ fn build_once(
         }
         names
     };
+    let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     let js_filter_fns = js_filters(
         &opts.config.filters,
         rss,
@@ -3350,6 +3351,24 @@ fn build_once(
         })
         .map(|f| (f.name.clone(), f.handle))
         .collect();
+    // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
+    // that name (a config's, a plugin's, the i18n plugin's).
+    js.twins = brrrty_js::runtime::Twins {
+        names: ["slug", "slugify", "url"]
+            .into_iter()
+            .filter(|n| {
+                !opts.config.filters.iter().any(|c| c.name == *n)
+                    && !plugin_names.contains(n)
+                    && !i18n_names.iter().any(|i| i == n)
+            })
+            .map(str::to_string)
+            .collect(),
+        path_prefix: opts
+            .config
+            .path_prefix
+            .clone()
+            .unwrap_or_else(|| "/".into()),
+    };
     js.again = rerun.clone();
     js.check_ports = log.is_some();
     let GlobalData {

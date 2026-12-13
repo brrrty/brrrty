@@ -267,6 +267,17 @@ pub struct PageId(pub u64);
 
 /// A JavaScript runtime that loads data files and calls the functions in
 /// them, one request at a time.
+/// The filters of 11ty's own that the worker runs itself, with JavaScript twins of Brrrty's Rust
+/// ones (`url`, `slug`, `slugify`), so a template that calls them asks Brrrty nothing.
+#[derive(Debug, Default, Clone)]
+pub struct Twins {
+    /// The names whose filter in Brrrty's table is still 11ty's own: a name a config, a plugin or
+    /// the i18n plugin replaced is not here.
+    pub names: Vec<String>,
+    /// The config's `pathPrefix`, which the `url` filter adds.
+    pub path_prefix: String,
+}
+
 pub trait JsRuntime: Send {
     /// The data 11ty hands an exported function (`addGlobalData` values and
     /// `eleventy`), sent once before any file loads.
@@ -554,7 +565,12 @@ pub trait JsRuntime: Send {
     /// The names 11ty puts on a JavaScript template's `this` as functions
     /// (its filters and shortcodes), in its order. Sent before any template
     /// loads.
-    fn template_setup(&mut self, filters: &[String], node: &[(String, u32)]) -> JsResult<()>;
+    fn template_setup(
+        &mut self,
+        filters: &[String],
+        node: &[(String, u32)],
+        twins: &Twins,
+    ) -> JsResult<()>;
     /// Import the JavaScript template or layout `file` (absolute) as 11ty
     /// does, make its instance, and read its `data`.
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate>;

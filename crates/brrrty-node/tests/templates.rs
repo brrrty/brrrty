@@ -61,7 +61,7 @@ fn start(t: &tempfile::TempDir, filters: &[&str]) -> Worker {
     let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
     ok(w.set_argument(&json(serde_json::json!({}))));
     let names: Vec<String> = filters.iter().map(|s| s.to_string()).collect();
-    ok(w.template_setup(&names, &[]));
+    ok(w.template_setup(&names, &[], &twins()));
     w
 }
 
@@ -187,12 +187,12 @@ fn a_filter_call_a_trap_and_a_write_are_refused() {
     let t = site(&[
         (
             "f.11ty.js",
-            "module.exports = function () { return this.slugify('x'); };",
+            "module.exports = function () { return this.inputPathToUrl('x'); };",
         ),
         ("t.11ty.js", "module.exports = (d) => String(d.secret);"),
         ("w.11ty.js", "module.exports = (d) => d.list.sort().join();"),
     ]);
-    let mut w = start(&t, &["slugify"]);
+    let mut w = start(&t, &["inputPathToUrl"]);
     let data = json(serde_json::json!({"list": [2, 1]}));
     let f = load(&mut w, &t, "f.11ty.js");
     let tr = load(&mut w, &t, "t.11ty.js");
@@ -203,7 +203,8 @@ fn a_filter_call_a_trap_and_a_write_are_refused() {
         other => panic!("{other:?}"),
     };
     assert!(
-        refused(w.render(f.id, &data, None, &[], &mut refuse_all)).contains("calls `this.slugify`")
+        refused(w.render(f.id, &data, None, &[], &mut refuse_all))
+            .contains("calls `this.inputPathToUrl`")
     );
     let traps = [(
         "secret".to_string(),
@@ -496,8 +497,16 @@ fn eleventys_own_filters_never_ask_brrrty() {
     let r = ok(w.render(l.id, &json(serde_json::json!({})), None, &[], &mut answer));
     assert_eq!(
         text(&r.value),
-        "/a b/hello-world-49its-uni-49/p/x/?",
+        "/a b/hello-world-49its-ueni-49/p/x/?",
         "asked: {asked:?}"
     );
     assert_eq!(asked, ["inputPathToUrl"]);
+}
+
+/// What Brrrty sends when no config, plugin or i18n filter replaces 11ty's own.
+fn twins() -> brrrty_js::runtime::Twins {
+    brrrty_js::runtime::Twins {
+        names: ["slug", "slugify", "url"].map(String::from).to_vec(),
+        path_prefix: "/".into(),
+    }
 }

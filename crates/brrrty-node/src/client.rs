@@ -32,6 +32,10 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
+    include_str!("worker/twin_tables.mjs"),
+    "\n",
+    include_str!("worker/twins.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -2462,7 +2466,12 @@ impl JsRuntime for Worker {
         self.filters = Some(filters);
     }
 
-    fn template_setup(&mut self, filters: &[String], node: &[(String, u32)]) -> JsResult<()> {
+    fn template_setup(
+        &mut self,
+        filters: &[String],
+        node: &[(String, u32)],
+        twins: &brrrty_js::runtime::Twins,
+    ) -> JsResult<()> {
         let text = op_text("templateSetup", |t| {
             t.push_str(",\"filters\":");
             crate::wire::strings(t, filters);
@@ -2477,6 +2486,10 @@ impl JsRuntime for Worker {
                 let _ = write!(t, ",{handle}]");
             }
             t.push(']');
+            t.push_str(",\"twins\":");
+            crate::wire::strings(t, &twins.names);
+            t.push_str(",\"pathPrefix\":");
+            crate::wire::string(t, &twins.path_prefix);
         });
         unit(self.request(
             Request::new("templateSetup", text),

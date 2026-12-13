@@ -56,6 +56,8 @@ pub(crate) struct JsSession<'a> {
     /// The JS config's filters among those names, with their handles in
     /// Node: Node runs them itself.
     pub node_filters: Vec<(String, u32)>,
+    /// 11ty's own filters Node runs itself, so they never ask Brrrty.
+    pub twins: brrrty_js::runtime::Twins,
     /// Set when the runtime asks for the build to be run again (see
     /// [`RuntimeFailure::again`]).
     pub again: Arc<std::sync::atomic::AtomicBool>,
@@ -96,6 +98,7 @@ impl<'a> JsSession<'a> {
             check_ports: false,
             filters: None,
             node_filters: Vec::new(),
+            twins: Default::default(),
             again: Arc::default(),
         }
     }
@@ -124,7 +127,7 @@ impl<'a> JsSession<'a> {
                     JsResult::Ok(()) => {
                         if let Some((names, f)) = &self.filters {
                             rt.set_filters(f.clone());
-                            match rt.template_setup(names, &self.node_filters) {
+                            match rt.template_setup(names, &self.node_filters, &self.twins) {
                                 JsResult::Ok(()) => {}
                                 JsResult::Failed(f) => {
                                     self.failed = Some(worker_failed_with(&f));

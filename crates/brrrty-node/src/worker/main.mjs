@@ -3101,6 +3101,12 @@ function filterFunctions(inst) {
       };
       continue;
     }
+    // 11ty's own `url`, `slug` and `slugify` (see twins.mjs): nothing crosses to Brrrty.
+    const twin = twins.get(name);
+    if (twin !== undefined) {
+      out[name] = twin;
+      continue;
+    }
     const modifier = COLLECTION_ITEM_FILTERS[name];
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
@@ -4143,6 +4149,7 @@ async function handle(req) {
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
+      setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
     case "templateLoad":
