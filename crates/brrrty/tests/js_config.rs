@@ -3422,6 +3422,40 @@ fn config_filter_reading_own_template_content_is_refused() {
     assert!(!t.path().join("_site/p1/index.html").exists());
 }
 
+/// `BRRRTY_JS_TRACE` names, for each JS collection, the first items' input paths in the order
+/// handed to the worker, so a collection order that differs from 11ty's can be read off a log.
+#[test]
+fn the_trace_lists_a_js_collections_first_items_in_hand_over_order() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("all2", (api) => api.getAll());
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config),
+        ("src/p1.md", "---\ndate: 2020-01-01\n---\none\n"),
+        ("src/p2.md", "---\ndate: 2021-01-01\n---\ntwo\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("collection all2 items:"))
+        .unwrap_or_else(|| panic!("no collection trace line in:\n{out}"));
+    let (a, b) = (line.find("p1.md"), line.find("p2.md"));
+    assert!(a.is_some() && b.is_some() && a < b, "{line}");
+}
+
 /// `addCollection` in a JS config: the function gets 11ty's collection API
 /// over the pages added so far, and its result is `collections.<name>`.
 #[test]
