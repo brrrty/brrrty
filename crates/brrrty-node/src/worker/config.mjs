@@ -418,6 +418,31 @@ function njkRunner(env, functions, values) {
     const getFilter = env.getFilter.bind(env);
     env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
   };
+  // 11ty keeps a layout's compiled template and renders it for every page, and nunjucks'
+  // `renderString` compiles its source again on each call, which on a site of a thousand pages
+  // is minutes. So a `Template` is made here (what `renderString` makes) and kept by source.
+  // Only the last few are kept: a page's own source is rendered once.
+  let templateClass;
+  const kept = new Map();
+  const compiled = (source, file) => {
+    if (templateClass === undefined) {
+      try {
+        const nj = requireHere("nunjucks");
+        templateClass = typeof nj.Template === "function" && typeof nj.Environment === "function" && env instanceof nj.Environment ? nj.Template : null;
+      } catch {
+        templateClass = null;
+      }
+    }
+    if (templateClass === null) return { render: (ctx) => env.renderString(source, ctx, file ? { path: file } : {}) };
+    const key = (file || "") + "\0" + source;
+    let t = kept.get(key);
+    if (t === undefined) {
+      if (kept.size >= 64) kept.delete(kept.keys().next().value);
+      t = new templateClass(source, env, file || undefined);
+      kept.set(key, t);
+    }
+    return t;
+  };
   return (source, data, name, file) => {
     if (!ready) prepare();
     // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
@@ -433,7 +458,7 @@ function njkRunner(env, functions, values) {
     for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
     let html;
     try {
-      html = env.renderString(source, ctx, file ? { path: file } : {});
+      html = compiled(source, file).render(ctx);
     } catch (e) {
       if (e && e.brrrtyRefusal) throw e;
       return { brrrtyThrew: String((e && e.message) || e) };
