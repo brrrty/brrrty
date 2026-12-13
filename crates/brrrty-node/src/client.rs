@@ -596,6 +596,9 @@ struct Stats {
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
     /// how many requests, and the wait.
     by_kind: std::collections::BTreeMap<String, (u64, Duration)>,
+    /// The wait of the calls, by the function called (its handle): how many calls, and the
+    /// wait, shared evenly over a ticket's requests.
+    by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -893,6 +896,14 @@ impl Worker {
                 wait.as_secs_f64()
             );
         }
+        let mut fns: Vec<_> = s.by_function.iter().collect();
+        fns.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (h, (n, wait)) in fns.into_iter().take(10) {
+            eprintln!(
+                "note:   function #{h}: {n} calls, {:.3} s waiting on Node",
+                wait.as_secs_f64()
+            );
+        }
         // Wall time against CPU time says whether Node is busy (its one JavaScript thread
         // or the pool beneath it) or idle (waiting on files, timers, the network).
         if let Some(cpu) = node_cpu_secs(self.pid) {
@@ -1108,6 +1119,18 @@ impl Worker {
             let e = self.stats.by_kind.entry(ops.join("+")).or_default();
             e.0 += sent.len() as u64;
             e.1 += waited;
+            if !sent.is_empty() {
+                let share = waited / sent.len() as u32;
+                for h in sent
+                    .iter()
+                    .filter(|r| r.op == "call")
+                    .filter_map(|r| r.handle)
+                {
+                    let e = self.stats.by_function.entry(h).or_default();
+                    e.0 += 1;
+                    e.1 += share;
+                }
+            }
         }
         let mut results: Vec<JsResult<Decoded>> = Vec::with_capacity(frames.len());
         // A call in the group changed a value the worker kept: the ones
