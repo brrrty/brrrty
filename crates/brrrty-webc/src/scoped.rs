@@ -34,64 +34,183 @@ fn digest(hasher: &mut Sha256) -> String {
     out
 }
 
+/// What a token is, after css-syntax-3 §4 (the part this port knows).
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Kind {
+    Space,
+    Comment,
+    Ident,
+    Hash,
+    Number,
+    Dimension,
+    Percentage,
+    /// A single other character (`.`, `*`, `>`, `!`, ...).
+    Delim,
+    Colon,
+    Semicolon,
+    Comma,
+    OpenBrace,
+    CloseBrace,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Tok<'a> {
+    kind: Kind,
+    text: &'a str,
+}
+
+impl Tok<'_> {
+    fn is_delim(&self, c: char) -> bool {
+        self.kind == Kind::Delim && self.text.starts_with(c)
+    }
+
+    /// Whitespace or a comment: a comment ends a token like whitespace does.
+    fn is_trivia(&self) -> bool {
+        matches!(self.kind, Kind::Space | Kind::Comment)
+    }
+}
+
+fn text_of(toks: &[Tok]) -> String {
+    toks.iter().map(|t| t.text).collect()
+}
+
+fn trim_trivia<'a, 'b>(mut toks: &'b [Tok<'a>]) -> &'b [Tok<'a>] {
+    while let [first, rest @ ..] = toks {
+        if !first.is_trivia() {
+            break;
+        }
+        toks = rest;
+    }
+    while let [rest @ .., last] = toks {
+        if !last.is_trivia() {
+            break;
+        }
+        toks = rest;
+    }
+    toks
+}
+
+/// Tokenize `css` once; every later decision reads these tokens. A character
+/// the tokenizer doesn't handle (strings, escapes, brackets, parentheses,
+/// non-ASCII, control characters) is refused.
+fn tokenize(css: &str) -> Result<Vec<Tok<'_>>, String> {
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < css.len() {
+        let rest = &css[i..];
+        let c = rest.chars().next().unwrap();
+        let second = rest[c.len_utf8()..].chars().next();
+        let third = rest[c.len_utf8()..].chars().nth(1);
+        let starts_number = c.is_ascii_digit()
+            || (c == '.' && second.is_some_and(|d| d.is_ascii_digit()))
+            || (matches!(c, '+' | '-')
+                && (second.is_some_and(|d| d.is_ascii_digit())
+                    || (second == Some('.') && third.is_some_and(|d| d.is_ascii_digit()))));
+        let (kind, len) = if is_css_whitespace(c) {
+            let len = rest.len() - rest.trim_start_matches(is_css_whitespace).len();
+            (Kind::Space, len)
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            (
+                Kind::Comment,
+                inner.find("*/").map_or(rest.len(), |e| e + 4),
+            )
+        } else if starts_number {
+            let len = number_len(rest).expect("a number starts here");
+            let after = &rest[len..];
+            match after.chars().next() {
+                Some('%') => (Kind::Percentage, len + 1),
+                Some(a) if is_name_start(a) => {
+                    let unit = after.len() - after.trim_start_matches(is_name).len();
+                    (Kind::Dimension, len + unit)
+                }
+                // `1-a` would be a dimension; not ported, so not guessed.
+                Some('-') => return Err(unsupported_char(c)),
+                _ => (Kind::Number, len),
+            }
+        } else if is_name_start(c)
+            || (c == '-' && second.is_some_and(|d| is_name_start(d) || d == '-'))
+        {
+            (
+                Kind::Ident,
+                rest.len() - rest.trim_start_matches(is_name).len(),
+            )
+        } else if c == '#' && second.is_some_and(is_name) {
+            (
+                Kind::Hash,
+                rest.len() - rest[1..].trim_start_matches(is_name).len(),
+            )
+        } else {
+            let kind = match c {
+                ':' => Kind::Colon,
+                ';' => Kind::Semicolon,
+                ',' => Kind::Comma,
+                '{' => Kind::OpenBrace,
+                '}' => Kind::CloseBrace,
+                '(' | ')' | '[' | ']' | '\\' | '"' | '\'' | '|' => {
+                    return Err(unsupported_char(c));
+                }
+                c if c.is_ascii_graphic() => Kind::Delim,
+                c => return Err(unsupported_char(c)),
+            };
+            (kind, c.len_utf8())
+        };
+        toks.push(Tok {
+            kind,
+            text: &rest[..len],
+        });
+        i += len;
+    }
+    Ok(toks)
+}
+
+fn unsupported_char(c: char) -> String {
+    format!(
+        "the character `{}` in `<style webc:scoped>`",
+        show(&c.to_string())
+    )
+}
+
 /// Prefix every selector in `css` with `.prefix`, as `CssPrefixer.process`.
 /// `Err` names what isn't supported.
 pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
-    let (css, comments) = strip_comments(css);
+    let toks = tokenize(css)?;
     let mut out = String::new();
     let mut pos = 0;
     loop {
-        pos += css[pos..].len() - css[pos..].trim_start_matches(is_css_whitespace).len();
-        let rest = &css[pos..];
-        if rest.is_empty() {
-            break;
+        while toks.get(pos).is_some_and(Tok::is_trivia) {
+            pos += 1;
         }
-        if rest.starts_with('@') {
+        let Some(first) = toks.get(pos) else { break };
+        if first.is_delim('@') {
             return Err("an at-rule inside `<style webc:scoped>`".to_string());
         }
-        let open = rest
-            .find('{')
+        let open = toks[pos..]
+            .iter()
+            .position(|t| t.kind == Kind::OpenBrace)
             .ok_or("CSS that isn't a list of rules in `<style webc:scoped>`")?
             + pos;
-        let close = css[open + 1..]
-            .find(['{', '}'])
+        let close = toks[open + 1..]
+            .iter()
+            .position(|t| matches!(t.kind, Kind::OpenBrace | Kind::CloseBrace))
             .map(|i| i + open + 1)
-            .filter(|&i| css.as_bytes()[i] == b'}')
+            .filter(|&i| toks[i].kind == Kind::CloseBrace)
             .ok_or("nested CSS in `<style webc:scoped>`")?;
         // A comment ends a token, and a selector can't be written back with
         // one in it: refuse those. (One before the selector, or after the
         // rule, is just dropped.)
-        if comments.iter().any(|&c| c > pos && c <= open) {
+        let prelude = &toks[pos..open];
+        if prelude.iter().any(|t| t.kind == Kind::Comment) {
             return Err(format!(
                 "a comment inside the selector `{}` in `<style webc:scoped>`",
-                show(&css[pos..open])
+                show(&text_of(trim_trivia(prelude)))
             ));
         }
-        let selectors = prefix_selectors(&css[pos..open], prefix)?;
-        let body = declarations(&css[open + 1..close], &comments, open + 1)?;
+        let selectors = prefix_selectors(trim_trivia(prelude), prefix)?;
+        let body = declarations(&toks[open + 1..close])?;
         out.push_str(&format!("{selectors}{{{body}}}"));
         pos = close + 1;
     }
     Ok(out)
-}
-
-/// `css` without its comments, and the byte offsets in the result where
-/// they were. Comment positions live beside the text, never in it, so no
-/// input character can be mistaken for one.
-fn strip_comments(css: &str) -> (String, Vec<usize>) {
-    let mut out = String::new();
-    let mut at = Vec::new();
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        at.push(out.len());
-        match rest[start + 2..].find("*/") {
-            Some(end) => rest = &rest[start + 2 + end + 2..],
-            None => return (out, at),
-        }
-    }
-    out.push_str(rest);
-    (out, at)
 }
 
 /// `s` for an error message: whitespace other than a plain space and control
@@ -115,60 +234,77 @@ fn is_css_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
-fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_'
-}
-
-fn prefix_selectors(list: &str, prefix: &str) -> Result<String, String> {
+fn prefix_selectors(list: &[Tok], prefix: &str) -> Result<String, String> {
     let mut selectors = Vec::new();
-    for selector in list.split(',') {
-        selectors.push(prefix_selector(
-            selector.trim_matches(is_css_whitespace),
-            prefix,
-        )?);
+    for selector in list.split(|t| t.kind == Kind::Comma) {
+        selectors.push(prefix_selector(trim_trivia(selector), prefix)?);
     }
     Ok(selectors.join(","))
 }
 
-fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
-    let unsupported = || format!("the selector `{}` in `<style webc:scoped>`", show(selector));
-    if selector.is_empty() || selector.contains(['(', '[', '\\', '"', '\'', '|', '%']) {
-        return Err(unsupported());
+/// One compound selector from the start of `toks`: one or more of a type
+/// (`a`), `*`, `#id`, `.class`, `:pseudo` and `::pseudo-element`, with
+/// nothing between them. Returns its text and how many tokens it took.
+fn compound(toks: &[Tok]) -> Option<(String, usize)> {
+    let mut at = 0;
+    let mut text = String::new();
+    while let Some(t) = toks.get(at) {
+        let next = |n: usize| toks.get(at + n).map(|t| t.kind);
+        let len = match t.kind {
+            Kind::Ident | Kind::Hash => 1,
+            Kind::Delim if t.text == "*" => 1,
+            Kind::Delim if t.text == "." && next(1) == Some(Kind::Ident) => 2,
+            Kind::Colon if next(1) == Some(Kind::Ident) => 2,
+            Kind::Colon if next(1) == Some(Kind::Colon) && next(2) == Some(Kind::Ident) => 3,
+            _ => break,
+        };
+        text.push_str(&text_of(&toks[at..at + len]));
+        at += len;
     }
-    // Compounds and combinators, as css-tree writes them.
-    let mut compounds: Vec<String> = Vec::new();
-    let mut combinator = String::new();
-    let mut compound = String::new();
-    let flush = |compound: &mut String, compounds: &mut Vec<String>, combinator: &mut String| {
-        if !compound.is_empty() {
-            compounds.push(format!("{combinator}{compound}"));
-            compound.clear();
-            combinator.clear();
-        }
+    (at > 0).then_some((text, at))
+}
+
+fn prefix_selector(selector: &[Tok], prefix: &str) -> Result<String, String> {
+    let unsupported = || {
+        format!(
+            "the selector `{}` in `<style webc:scoped>`",
+            show(&text_of(selector))
+        )
     };
-    for c in selector.chars() {
-        match c {
-            '>' | '+' | '~' => {
-                flush(&mut compound, &mut compounds, &mut combinator);
-                combinator = c.to_string();
-            }
-            c if is_css_whitespace(c) => {
-                flush(&mut compound, &mut compounds, &mut combinator);
-                if combinator.is_empty() && !compounds.is_empty() {
-                    combinator = " ".to_string();
+    // Compounds, each with the combinator in front of it as css-tree writes
+    // it: exactly one between two compounds, none repeated.
+    let mut compounds: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < selector.len() {
+        let mut space = false;
+        let mut combinator = None;
+        while let Some(t) = selector.get(at) {
+            if t.kind == Kind::Space {
+                space = true;
+            } else if matches!(t.text, ">" | "+" | "~") && t.kind == Kind::Delim {
+                if combinator.replace(t.text).is_some() {
+                    return Err(unsupported());
                 }
+            } else {
+                break;
             }
-            c if is_ident_char(c) || matches!(c, '.' | '#' | ':' | '*') => compound.push(c),
-            _ => return Err(unsupported()),
+            at += 1;
         }
+        let combinator = match combinator {
+            Some(c) => c,
+            None if space && !compounds.is_empty() => " ",
+            None => "",
+        };
+        let (text, len) = compound(&selector[at..]).ok_or_else(unsupported)?;
+        compounds.push(format!("{combinator}{text}"));
+        at += len;
     }
-    flush(&mut compound, &mut compounds, &mut combinator);
-    if !combinator.is_empty() && combinator != " " || compounds.is_empty() {
+    if compounds.is_empty() {
         return Err(unsupported());
     }
     let first = &compounds[0];
-    // from/to/percentages are keyframe selectors, which only live in at-rules.
-    if first == "from" || first == "to" || first.starts_with(|c: char| c.is_ascii_digit()) {
+    // from/to are keyframe selectors, which only live in at-rules.
+    if first == "from" || first == "to" {
         return Err(unsupported());
     }
     if let Some(after) = first.strip_prefix(":host") {
@@ -182,30 +318,33 @@ fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
 }
 
 /// A value's whitespace as css-tree's generator writes it: whitespace around
-/// commas goes, and between two words it stays only where the tokenizer needs
-/// it to keep them apart. Each word is classified by the CSS tokenizer's
-/// grammar (css-syntax-3 §4.3) and the join decided by the token pair:
+/// commas goes, and between two tokens it stays only where the tokenizer needs
+/// it to keep them apart. The join is decided by the token pair:
 /// - a name or number followed by a name or number: a space;
 /// - an ident or dimension followed by a `-` led word: a space (without it
 ///   the `-` would continue the name);
 /// - a number followed by a `-` led number, dimension or percentage: joined
 ///   (`0 -1px` is `0-1px`).
 ///
-/// Any other pair with whitespace between it, and any word the classifier
-/// doesn't know, is `None`: not known, so not guessed.
-fn join_value(value: &str) -> Option<String> {
-    use Token::*;
+/// Any other pair with whitespace between it, and any run of tokens with
+/// nothing between them, is `None`: not known, so not guessed.
+fn join_value(value: &[Tok]) -> Option<String> {
+    use Kind::*;
     let mut out = String::new();
-    for (i, part) in value.split(',').enumerate() {
+    for (i, part) in value.split(|t| t.kind == Comma).enumerate() {
         if i > 0 {
             out.push(',');
         }
-        let mut prev: Option<(&str, Token)> = None;
-        for word in part.split(is_css_whitespace).filter(|w| !w.is_empty()) {
-            let kind = classify(word)?;
-            if let Some((_, prev_kind)) = prev {
-                let signed = word.starts_with('-');
-                let named = |k: Token| matches!(k, Ident | Number | Dimension);
+        let mut prev: Option<Kind> = None;
+        for word in part.split(Tok::is_trivia).filter(|w| !w.is_empty()) {
+            let [word] = word else { return None };
+            if !matches!(word.kind, Ident | Number | Dimension | Percentage | Hash) {
+                return None;
+            }
+            let kind = word.kind;
+            if let Some(prev_kind) = prev {
+                let signed = word.text.starts_with('-');
+                let named = |k: Kind| matches!(k, Ident | Number | Dimension);
                 if signed && matches!(prev_kind, Ident | Dimension) {
                     out.push(' ');
                 } else if signed
@@ -219,20 +358,11 @@ fn join_value(value: &str) -> Option<String> {
                     return None;
                 }
             }
-            out.push_str(word);
-            prev = Some((word, kind));
+            out.push_str(word.text);
+            prev = Some(kind);
         }
     }
     Some(out)
-}
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum Token {
-    Ident,
-    Number,
-    Dimension,
-    Percentage,
-    Hash,
 }
 
 fn is_name_start(c: char) -> bool {
@@ -269,52 +399,18 @@ fn number_len(s: &str) -> Option<usize> {
     Some(i)
 }
 
-/// The token a whole word is, or `None` when it's more than one token or
-/// not one this port knows (so a stray `.` or `-` is refused, not guessed).
-fn classify(word: &str) -> Option<Token> {
-    if let Some(len) = number_len(word) {
-        let rest = &word[len..];
-        let mut chars = rest.chars();
-        return match chars.next() {
-            None => Some(Token::Number),
-            Some('%') if rest.len() == 1 => Some(Token::Percentage),
-            Some(c) if is_name_start(c) && rest.chars().all(is_name) => Some(Token::Dimension),
-            _ => None,
-        };
-    }
-    if let Some(hash) = word.strip_prefix('#') {
-        return (!hash.is_empty() && hash.chars().all(is_name)).then_some(Token::Hash);
-    }
-    let name = word.strip_prefix('-').unwrap_or(word);
-    let first = name.chars().next()?;
-    ((is_name_start(first) || (first == '-' && name.len() > 1 && word.starts_with('-')))
-        && name.chars().all(is_name))
-    .then_some(Token::Ident)
-}
-
-/// The declarations of a rule body that starts at `base` in the comment-free
-/// text; a comment inside it is a space (it ends a token). An empty
-/// declaration is only known to be dropped at the very end, so it's refused
-/// anywhere else.
-fn declarations(body: &str, comments: &[usize], base: usize) -> Result<String, String> {
-    let mut spaced = String::new();
-    for (i, c) in body.char_indices() {
-        if comments.contains(&(base + i)) {
-            spaced.push(' ');
-        }
-        spaced.push(c);
-    }
-    if comments.contains(&(base + body.len())) {
-        spaced.push(' ');
-    }
-    let parts: Vec<&str> = spaced.split(';').collect();
+/// The declarations of a rule body. A comment inside it ends a token like
+/// whitespace. An empty declaration is only known to be dropped at the very
+/// end, so it's refused anywhere else.
+fn declarations(body: &[Tok]) -> Result<String, String> {
+    let parts: Vec<&[Tok]> = body.split(|t| t.kind == Kind::Semicolon).collect();
     let mut out = Vec::new();
     for (i, declaration) in parts.iter().enumerate() {
-        let declaration = declaration.trim_matches(is_css_whitespace);
+        let declaration = trim_trivia(declaration);
         let unsupported = || {
             format!(
                 "the declaration `{}` in `<style webc:scoped>`",
-                show(declaration)
+                show(&text_of(declaration))
             )
         };
         if declaration.is_empty() {
@@ -323,27 +419,31 @@ fn declarations(body: &str, comments: &[usize], base: usize) -> Result<String, S
             }
             return Err("an empty declaration (`;;`) in `<style webc:scoped>`".to_string());
         }
-        let (property, value) = declaration.split_once(':').ok_or_else(unsupported)?;
-        let property = property.trim_matches(is_css_whitespace);
-        if property.is_empty() || property.starts_with("--") || !property.chars().all(is_ident_char)
-        {
+        let [property, rest @ ..] = declaration else {
+            return Err(unsupported());
+        };
+        if property.kind != Kind::Ident || property.text.starts_with("--") {
             return Err(unsupported());
         }
-        let (value, important) = match value
-            .trim_matches(is_css_whitespace)
-            .strip_suffix("!important")
-        {
-            Some(v) => (v.trim_end_matches(is_css_whitespace), "!important"),
-            None => (value.trim_matches(is_css_whitespace), ""),
+        let rest = trim_trivia(rest);
+        let Some((colon, value)) = rest.split_first() else {
+            return Err(unsupported());
         };
-        let allowed = |c: char| {
-            is_ident_char(c) || matches!(c, '.' | '%' | '#' | ',') || is_css_whitespace(c)
+        if colon.kind != Kind::Colon {
+            return Err(unsupported());
+        }
+        let value = trim_trivia(value);
+        let (value, important) = match value {
+            [rest @ .., bang, word] if bang.is_delim('!') && word.text == "important" => {
+                (trim_trivia(rest), "!important")
+            }
+            _ => (value, ""),
         };
-        if value.is_empty() || !value.chars().all(allowed) {
+        if value.is_empty() {
             return Err(unsupported());
         }
         let value = join_value(value).ok_or_else(unsupported)?;
-        out.push(format!("{property}:{value}{important}"));
+        out.push(format!("{}:{value}{important}", property.text));
     }
     Ok(out.join(";"))
 }
@@ -386,8 +486,8 @@ mod tests {
     }
 
     #[test]
-    fn classifies_words_like_the_css_tokenizer() {
-        use Token::*;
+    fn tokenizes_like_the_css_tokenizer() {
+        use Kind::*;
         for (word, kind) in [
             ("inf", Some(Ident)),
             ("nan", Some(Ident)),
@@ -402,12 +502,15 @@ mod tests {
             ("1e", Some(Dimension)),
             ("10%", Some(Percentage)),
             ("#fff", Some(Hash)),
+            // More than one token, or one that isn't known.
             ("1.", None),
             ("-", None),
             ("1.e3", None),
             ("#", None),
         ] {
-            assert_eq!(classify(word), kind, "{word}");
+            let toks = tokenize(word).unwrap();
+            let got = (toks.len() == 1 && toks[0].kind != Delim).then(|| toks[0].kind);
+            assert_eq!(got, kind, "{word}");
         }
     }
 
