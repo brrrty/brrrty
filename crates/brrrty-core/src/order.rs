@@ -188,13 +188,13 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
     }
     for ((files, layout, dated, last, lang), n, first, end) in &groups {
         eprintln!(
-            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} language={lang}: {n} templates, first at {first}, last at {end}"
+            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} language={lang}: {n} templates, first at {first}, last at {end} in the order"
         );
     }
     for &i in order.iter().take(10) {
         let t = &templates[i];
         eprintln!(
-            "brrrty: order entry: {} data_files={} layout={:?} dated={}",
+            "brrrty: order entry: {} data_files={} layout={:?} dated={} (order entry)",
             t.rel.display(),
             t.data_files,
             t.layout,
