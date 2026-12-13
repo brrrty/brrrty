@@ -4021,7 +4021,7 @@ fn build_once(
             entries,
             &opts.config.collections,
             order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).major() < 3,
+            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
             |i, so_far| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());

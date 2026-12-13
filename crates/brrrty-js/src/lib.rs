@@ -82,6 +82,33 @@ impl EleventyVersion {
             .unwrap_or(3)
     }
 
+    /// Whether 11ty orders its templates with the two graphs of 3.0.0 and
+    /// before: 2.x, 3.0.0 and the first 3.0.1 alphas. 3.0.1-alpha.3 on
+    /// uses another order.
+    pub fn orders_with_classic_graphs(&self) -> bool {
+        let mut parts = self
+            .coerced
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0));
+        let (major, minor, patch) = (
+            parts.next().unwrap_or(3),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        );
+        if major < 3 {
+            return true;
+        }
+        if (major, minor) != (3, 0) {
+            return false;
+        }
+        let pre = self.raw.split_once('-').map(|(_, p)| p);
+        match (patch, pre) {
+            (0, _) => true,
+            (1, Some(p)) => matches!(p, "alpha.1" | "alpha.2"),
+            _ => false,
+        }
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw
@@ -122,6 +149,25 @@ mod eleventy_version_tests {
         assert_eq!(eleventy_version(t.path()).raw(), ELEVENTY_VERSION);
         std::fs::write(d.join("package.json"), r#"{"version":"3.1.6"}"#).unwrap();
         assert_eq!(eleventy_version(t.path()).raw(), "3.1.6");
+    }
+
+    #[test]
+    fn knows_which_versions_order_with_the_classic_graphs() {
+        for (raw, classic) in [
+            ("2.0.1", true),
+            ("3.0.0", true),
+            ("3.0.0-beta.2", true),
+            ("3.0.1-alpha.2", true),
+            ("3.0.1-alpha.3", false),
+            ("3.1.0", false),
+            ("3.1.8", false),
+        ] {
+            assert_eq!(
+                EleventyVersion::new(raw).orders_with_classic_graphs(),
+                classic,
+                "{raw}"
+            );
+        }
     }
 
     #[test]
