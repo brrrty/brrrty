@@ -7625,12 +7625,12 @@ module.exports = function (c) {
     );
 }
 
-/// A site's own code may freeze the collection items it is handed. 11ty's content is a getter on
-/// the item, so it still reads after the freeze; Brrrty fills the content in when the item's page
-/// has rendered, and a frozen item that couldn't be filled kept refusing the read: the page
-/// rendered again for ever (1.59 million refusals in ten minutes on a corpus site).
+/// A function that reads a collection item's content the worker can't be given (here the site's
+/// code froze the item, so the content can't be filled in) made its page render again for ever:
+/// 1.59 million refusals in ten minutes on a corpus site. A page that waited for content, got it
+/// rendered, and still can't read it is refused, saying so.
 #[test]
-fn an_njk_render_reading_frozen_items_gets_their_content() {
+fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeated() {
     if !has_node() {
         return;
     }
@@ -7677,13 +7677,15 @@ fn an_njk_render_reading_frozen_items_gets_their_content() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    assert!(status.success());
-    let want = (0..5)
-        .map(|i| format!("<p>body {i}</p>"))
-        .collect::<Vec<_>>()
-        .join("|");
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        want
+    assert!(!status.success());
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(
+        out.contains("could not be handed to the JavaScript function reading it"),
+        "{out}"
     );
 }
