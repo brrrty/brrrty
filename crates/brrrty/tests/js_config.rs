@@ -7497,3 +7497,67 @@ module.exports = function (c) { c.setLibrary("njk", new nj.Environment()); retur
         assert!(out.contains("compiles=1 "), "page {i}: {out}\n{s}");
     }
 }
+
+/// A `nunjucks` whose layouts call the site's `slow` filter on the page's `items`: `{{slow}}`.
+const NUNJUCKS_CALLS_SLOW: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    return this.src.replace("{{slow}}", () => String(this.env.getFilter("slow")(ctx.items))).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A site's own filter that reads more of the site's data in one call than the limit (here 50
+/// reads; a call gets two million) is refused, naming the filter and the limit, instead of the
+/// build running on for the hour that a filter going over a thousand-page collection on every page
+/// takes through Brrrty's layer around the site's data. The refusal is the same for every page
+/// that calls it, so the replay check agrees with it.
+#[test]
+fn an_njk_library_refuses_a_site_filter_that_reads_too_much() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push(("src/_includes/l.njk".into(), "LAYOUT {{slow}} {{content}}".into()));
+    files.push(("node_modules/nunjucks/index.js".into(), NUNJUCKS_CALLS_SLOW.into()));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  c.addGlobalData("items", () => Array.from({ length: 100 }, (_, i) => ({ a: i })));
+  c.addFilter("slow", (items) => { let n = 0; for (const i of items) n += i.a; return n; });
+  return { dir: { input: "src" } };
+};"#
+            .into(),
+    ));
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    all.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env("BRRRTY_JS_FILTER_READS_MAX", "50")
+        .output()
+        .expect("run brrrty");
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("the filter `slow`"), "{s}");
+    assert!(s.contains("reads more than 50 properties"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+    assert!(!s.contains("js-data-impure"), "{s}");
+}
