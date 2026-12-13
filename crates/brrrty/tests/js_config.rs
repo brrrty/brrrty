@@ -7156,10 +7156,10 @@ fn add_markdown_highlighter_from_a_plugin_highlights_fences() {
     assert!(html.contains("<pre class=\"hl js\">LET A = 1;"), "{html}");
 }
 
-/// A collection function that keeps the items it was given (a memo) and changes them in a
-/// later call: the change would land on nothing Brrrty holds, so the refusal names that.
+/// A collection function that keeps the items it was given (a memo) and writes a key onto
+/// them in a later call: one item for the whole config run, so the write lands, as in 11ty.
 #[test]
-fn js_collection_changing_items_an_earlier_call_kept_names_the_cause() {
+fn js_collection_writing_items_an_earlier_call_kept_builds() {
     if !has_node() {
         return;
     }
@@ -7184,9 +7184,7 @@ module.exports = function (eleventyConfig) {
         &[],
     );
     let out = text(&o);
-    assert!(!o.status.success(), "{out}");
-    assert!(out.contains("collection `second` failed"), "{out}");
-    assert!(out.contains("an item an earlier call kept"), "{out}");
+    assert!(o.status.success(), "{out}");
 }
 
 /// Changing a property of an item other than a key of its `data` can't reach the pages.
@@ -7905,55 +7903,11 @@ fn js_collection_writes_that_depend_on_the_unknown_add_order_are_refused() {
     assert!(out.contains("getAll()"), "{out}");
 }
 
-/// A later collection callback that hands back an item an earlier one wrote a key onto
-/// (kept in a module-level memo, then sorted in place) is refused: Brrrty can't give
-/// the changed item back, and the in-place sort doesn't reach the first collection.
+/// The memo shape without any write: two collections that read items kept in a module-level
+/// memo build as 11ty does (one item identity for the whole config run), and a later collection
+/// that sorts a copy of the memo doesn't touch the first one's result.
 #[test]
-fn js_collection_refuses_an_item_an_earlier_call_changed_and_kept() {
-    if !has_node() {
-        return;
-    }
-    let config = r#"let memo;
-const photos = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
-module.exports = function (c) {
-  c.addCollection("first", (col) => {
-    const p = photos(col);
-    p.forEach((x) => { x.data.seen = true; });
-    return p;
-  });
-  c.addCollection("second", (col) => {
-    const p = photos(col);
-    return [...p].sort((a, b) => b.date - a.date);
-  });
-  return { dir: { input: "src" } };
-};
-"#;
-    let (t, o) = build_with(
-        &[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-            ("eleventy.config.js", config),
-            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
-            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
-            (
-                "src/x.njk",
-                "{% for p in collections.second %}{{ p.data.title }},{% endfor %}",
-            ),
-        ],
-        &[],
-    );
-    let out = text(&o);
-    assert!(
-        out.contains("an item an earlier call changed and kept"),
-        "{out}"
-    );
-    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
-}
-
-/// The memo shape without any write: a later collection that reads items an earlier
-/// collection kept in a module-level memo is refused too, since the earlier call's items are
-/// copies and a sort between the two collections would not reach both as it does in 11ty.
-#[test]
-fn js_collection_refuses_a_memo_of_items_shared_by_two_collections() {
+fn js_collection_builds_a_memo_of_items_shared_by_two_collections() {
     if !has_node() {
         return;
     }
@@ -7979,8 +7933,74 @@ module.exports = function (c) {
         &[],
     );
     let out = text(&o);
-    assert!(out.contains("an item an earlier call"), "{out}");
-    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
+    let page = std::fs::read_to_string(t.path().join("_site/x/index.html")).unwrap_or_default();
+    assert_eq!(page.trim(), "B,A,", "{out}");
+}
+
+/// A memo of unchanged items shared by two collections that filter it (no write, no sort).
+#[test]
+fn js_collection_builds_two_filters_of_one_memo() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const posts = (col) => memo || (memo = col.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("feed", (col) => posts(col).filter((p) => p.data.title));
+  c.addCollection("publicFeed", (col) => posts(col).filter((p) => !p.data.secret));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            ("src/p/c.md", "---\ndate: 2022-01-01\ntitle: C\n---\nc\n"),
+            (
+                "src/index.njk",
+                "{% for p in collections.feed %}{{ p.data.title }}{% endfor %}|{% for p in collections.publicFeed %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    let page = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+    assert_eq!(page.trim(), "ABC|ABC", "{out}");
+}
+
+/// A key an earlier collection call wrote on a memo'd item is there for a later call, as in
+/// 11ty (one object), and the page reads it.
+#[test]
+fn js_collection_write_in_one_call_is_seen_by_the_next() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const posts = (col) => memo || (memo = col.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("first", (col) => { posts(col).forEach((p) => { p.data.seen = "yes"; }); return posts(col); });
+  c.addCollection("second", (col) => posts(col).filter((p) => p.data.seen === "yes"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/index.njk",
+                "{% for p in collections.second %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    let page = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+    assert_eq!(page.trim(), "AB", "{out}");
 }
 
 /// A later callback that sorts, in place, the array an earlier one returned (a memo shared by

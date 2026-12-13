@@ -169,10 +169,6 @@ let refHook = () => -1;
 // one a function kept and returns later is no longer the object Brrrty holds.
 const forgotten = new WeakSet();
 
-// The item copies an earlier collection call wrote keys onto and kept: a later call that
-// hands one back would give a changed item Brrrty doesn't hold, so it is refused.
-const spentItems = new WeakSet();
-
 // The getters `trapKey` made, and the keys a trap of Brrrty's own may
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
@@ -256,11 +252,6 @@ function encodeValue(value, register) {
         };
       }
       return { $x: "a Proxy" };
-    }
-    if (spentItems.has(v)) {
-      return {
-        $x: "an item an earlier call changed and kept: Brrrty can't hand a changed item back, so change a copy of it instead",
-      };
     }
     const rid = refHook(v);
     if (rid >= 0) return { $R: rid };

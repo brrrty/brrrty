@@ -797,7 +797,8 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
-  const keptWritten = [];
+  const entries = new WeakMap();
+  let inCall = 0;
   let returnedArrays = 0;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
@@ -811,55 +812,62 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
-      // Copies an earlier call wrote to are spent now: its result has crossed.
-      for (const c of keptWritten.splice(0)) spentItems.add(c);
+    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit) {
+      const store = trial && !commit ? new WeakMap() : entries;
+      inCall++;
       // A callback may write onto the `data` of the items it is given (the prev/next idiom:
-      // `post[i].data.prevPost = post[i - 1]`). Each item the callback sees is a copy whose `data`
-      // is its own copy, so the writes land there; a copy crosses back as the item it copies
+      // `post[i].data.prevPost = post[i - 1]`). Each item has one copy for the whole config run
+      // (`entries`, made the first time any call sees it), as 11ty has one object: a memo of
+      // items crosses back as the same item, and a write in one call shows in the next. The copy's
+      // `data` is its own, so the writes land there; a copy crosses back as the item it copies
       // (`$R`), and the keys it gained or changed are sent as writes for Brrrty to put on the
       // page's own data and on the item. A write deeper in (a list the page shares) is still
-      // noted, and still refused.
-      const copies = new Map();
-      const originals = new Map();
-      let finished = false;
-      const own = (i) => {
-        let c = copies.get(i);
-        if (!c) {
-          const raw = unwrapProxy(items[i]);
-          c = Object.create(Object.getPrototypeOf(raw), Object.getOwnPropertyDescriptors(raw));
-          if (idOf.has(raw)) idOf.set(c, idOf.get(raw));
-          originals.set(i, { raw, data: null });
-          // `template` is a guard the callback may use (`template.read()`); it crosses back as
-          // the same unsupported marker the original has, so it is a trap that still answers.
-          const t = Object.getOwnPropertyDescriptor(raw, "template");
-          if (t && "value" in t && t.value !== null && typeof t.value === "object") {
-            const get = () => t.value;
-            trapGetters.add(get);
-            Object.defineProperty(c, "template", { get, set: undefined, enumerable: t.enumerable, configurable: true });
-          }
-          const d = Object.getOwnPropertyDescriptor(raw, "data");
-          if (d && "value" in d && d.value !== null && typeof d.value === "object" && !Array.isArray(d.value)) {
-            const data = unwrapProxy(d.value);
-            originals.get(i).data = data;
-            const mine = Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(data));
-            originals.get(i).mine = mine;
-            // Once the callback has returned its copy is spent: a later call that keeps writing
-            // to it would change nothing Brrrty holds.
-            const spent = () => {
-              if (finished) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item from an earlier call, so change a copy of it instead");
-            };
-            const view = new Proxy(ownedView(mine), {
-              set: (t, k, v) => (spent(), Reflect.set(t, k, v)),
-              defineProperty: (t, k, desc) => (spent(), Reflect.defineProperty(t, k, desc)),
-              deleteProperty: (t, k) => (spent(), Reflect.deleteProperty(t, k)),
-            });
-            targetOf.set(view, mine);
-            Object.defineProperty(c, "data", { ...d, value: view });
-          }
-          copies.set(i, c);
+      // noted, and still refused. A trial run works on throwaway clones of those copies.
+      const touched = new Map();
+      const entryOf = (raw) => {
+        let e = store.get(raw);
+        if (e) return e;
+        const from = entries.get(raw);
+        const c = Object.create(Object.getPrototypeOf(raw), Object.getOwnPropertyDescriptors(raw));
+        if (idOf.has(raw)) idOf.set(c, idOf.get(raw));
+        e = { c, raw, data: null, mine: null };
+        // `template` is a guard the callback may use (`template.read()`); it crosses back as
+        // the same unsupported marker the original has, so it is a trap that still answers.
+        const t = Object.getOwnPropertyDescriptor(raw, "template");
+        if (t && "value" in t && t.value !== null && typeof t.value === "object") {
+          const get = () => t.value;
+          trapGetters.add(get);
+          Object.defineProperty(c, "template", { get, set: undefined, enumerable: t.enumerable, configurable: true });
         }
-        return c;
+        const d = Object.getOwnPropertyDescriptor(raw, "data");
+        if (d && "value" in d && d.value !== null && typeof d.value === "object" && !Array.isArray(d.value)) {
+          const data = unwrapProxy(d.value);
+          e.data = data;
+          const seed = from && from.mine ? from.mine : data;
+          const mine = Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(seed));
+          e.mine = mine;
+          // A write outside a collection call (a later filter) would change nothing Brrrty holds.
+          const spent = () => {
+            if (!inCall) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item outside the collection that made it, so change a copy of it instead");
+          };
+          const view = new Proxy(ownedView(mine), {
+            set: (t, k, v) => (spent(), Reflect.set(t, k, v)),
+            defineProperty: (t, k, desc) => (spent(), Reflect.defineProperty(t, k, desc)),
+            deleteProperty: (t, k) => (spent(), Reflect.deleteProperty(t, k)),
+          });
+          targetOf.set(view, mine);
+          Object.defineProperty(c, "data", { ...d, value: view });
+        }
+        store.set(raw, e);
+        return e;
+      };
+      const own = (i) => {
+        let e = touched.get(i);
+        if (!e) {
+          e = entryOf(unwrapProxy(items[i]));
+          touched.set(i, e);
+        }
+        return e.c;
       };
       const pick = (isSorted, keep, keepItem = () => true) => {
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
@@ -896,6 +904,7 @@ function configRecorder() {
       try {
         result = await fn(api);
       } catch (e) {
+        inCall--;
         // A later call that changes, in place, an array an earlier call returned (a memo
         // sorted by another collection): 11ty shares that array, Brrrty can't.
         if (e instanceof TypeError && /read.only|not extensible|Cannot (add|delete|assign)/.test(e.message) && returnedArrays > 0) {
@@ -914,8 +923,9 @@ function configRecorder() {
       const refuse = (what) => {
         throw new Error(`the function ${what} of an item it was given, which 11ty keeps for later pages and templates; Brrrty can only follow a new or changed key of an item's \`data\`, so return a new value instead`);
       };
-      for (const [i, c] of copies) {
-        const { raw, data } = originals.get(i);
+      inCall--;
+      for (const [i, e] of touched) {
+        const { raw, data, c } = e;
         for (const key of new Set([...Reflect.ownKeys(raw), ...Reflect.ownKeys(c)])) {
           if (key === "data" && data) continue;
           if (key === "template") continue;
@@ -924,7 +934,7 @@ function configRecorder() {
           if (!a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set) refuse(`changes \`${String(key)}\``);
         }
         if (!data) continue;
-        const view = originals.get(i).mine;
+        const view = e.mine;
         for (const key of Reflect.ownKeys(data)) if (!Reflect.has(view, key)) refuse(`removes \`data.${String(key)}\``);
         for (const key of Reflect.ownKeys(view)) {
           if (typeof key !== "string") refuse("sets a symbol key on `data`");
@@ -935,9 +945,6 @@ function configRecorder() {
           writes.push([i, key, now.value]);
         }
       }
-      finished = true;
-      for (const c of copies.values()) keptWritten.push(c);
-      for (const c of copies.values()) Object.freeze(c);
       return [result, writes];
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });

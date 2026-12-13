@@ -1096,7 +1096,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool, commit: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1161,6 +1161,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     by_date,
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
+                    Value::Bool(commit),
                 ],
                 Settle::Await,
             )
@@ -1208,13 +1209,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // dates (the worker does that), so only the callback's own result decides.
         if input.unordered.is_some() {
             let flipped = reversed(input);
-            if let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&flipped, true))
+            if let (Ok(a), Ok(b)) = (run_once(input, true, true), run_once(&flipped, true, false))
                 && same_output(input, &a, &flipped, &b)
             {
                 return Ok(a);
             }
         }
-        run_once(input, false)
+        run_once(input, false, true)
     };
     std::sync::Arc::new(run)
 }
