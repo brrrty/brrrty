@@ -798,6 +798,7 @@ function configRecorder() {
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
   const keptWritten = [];
+  let returnedArrays = 0;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -891,7 +892,21 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
-      const result = await fn(api);
+      let result;
+      try {
+        result = await fn(api);
+      } catch (e) {
+        // A later call that changes, in place, an array an earlier call returned (a memo
+        // sorted by another collection): 11ty shares that array, Brrrty can't.
+        if (e instanceof TypeError && /read.only|not extensible|Cannot (add|delete|assign)/.test(e.message) && returnedArrays > 0) {
+          throw new Error("the function changes in place a list an earlier call returned and kept, which 11ty shares with that collection and Brrrty can't follow; change a copy of it instead (`[...list].sort(...)`)");
+        }
+        throw e;
+      }
+      if (Array.isArray(result)) {
+        Object.freeze(result);
+        returnedArrays++;
+      }
       // What the callback changed on its copies: a key of `data` that is new or holds another
       // value is a write; anything else it changed on an item (a removed key, another property)
       // is not something Brrrty can give the pages.

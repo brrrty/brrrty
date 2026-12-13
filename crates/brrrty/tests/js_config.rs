@@ -7923,8 +7923,7 @@ module.exports = function (c) {
   });
   c.addCollection("second", (col) => {
     const p = photos(col);
-    p.sort((a, b) => b.date - a.date);
-    return p;
+    return [...p].sort((a, b) => b.date - a.date);
   });
   return { dir: { input: "src" } };
 };
@@ -7945,6 +7944,42 @@ module.exports = function (c) {
     let out = text(&o);
     assert!(
         out.contains("an item an earlier call changed and kept"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
+}
+
+/// A later callback that sorts, in place, the array an earlier one returned (a memo shared by
+/// two collections) is refused: 11ty applies the sort to both, Brrrty can't.
+#[test]
+fn js_collection_refuses_an_in_place_sort_of_an_earlier_result() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const photos = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("first", (col) => photos(col));
+  c.addCollection("second", (col) => photos(col).sort((a, b) => b.date - a.date).filter(() => true));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.second %}{{ p.data.title }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(
+        out.contains("changes in place a list an earlier call returned"),
         "{out}"
     );
     assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
