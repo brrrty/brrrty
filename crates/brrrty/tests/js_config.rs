@@ -7203,11 +7203,15 @@ fn the_js_trace_splits_the_call_wait_by_function() {
             "eleventy.config.js",
             "module.exports = (c) => { c.addFilter(\"up\", (s) => String(s).toUpperCase()); return {}; };\n",
         ),
-        ("index.njk", "{{ 'x' | up }}\n"),
+        (
+            "_data/u.js",
+            "module.exports = { shout: (s) => String(s).toUpperCase() };\n",
+        ),
+        ("index.njk", "{{ u.shout('x') }}\n"),
     ]);
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
-        .args(["build", "--no-order-check"])
+        .args(["build"])
         .env("BRRRTY_JS_TRACE", "1")
         .output()
         .expect("run brrrty");
