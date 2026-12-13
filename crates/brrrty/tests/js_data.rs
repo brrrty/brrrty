@@ -2024,6 +2024,7 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
         let out = text(&o);
         assert!(!out.contains(skipped), "{out}");
         assert!(!out.contains("js-data-impure"), "{out}");
+        assert!(out.contains("All 2 pages will build"), "{out}");
     }
 }
 /// Requests go to Node ahead of its replies, a shared value's definition
