@@ -1,0 +1,5 @@
+<script webc:setup>
+const base = 10;
+function twice(n) { return n * 2 + base; }
+</script>
+<b @text="twice(n)"></b>

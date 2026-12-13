@@ -43,9 +43,11 @@
   {"name":"powershell","normalized":"powershell","known":true},
   {"name":"njk","normalized":"django","known":true},
   {"name":"gitignore","normalized":"ignore","known":true},
-  {"name":"scss","normalized":"scss","known":true}
+  {"name":"scss","normalized":"scss","known":true},
+  {"name":"java","normalized":"java","known":true},
+  {"name":"properties","normalized":"properties","known":true}
  ],
- "languages": {"plain":0,"plaintext":0,"text":0,"txt":0,"markup":1,"html":1,"mathml":1,"svg":1,"xml":23,"ssml":23,"atom":23,"rss":23,"css":5,"clike":29,"javascript":10,"js":10,"diff":30,"bash":37,"sh":37,"shell":37,"markup-templating":46,"php":47,"sql":65,"yaml":67,"yml":67,"ts":68,"json":78,"webmanifest":78,"ruby":79,"rb":79,"python":93,"py":93,"markdown":97,"md":97,"typescript":68,"ini":136,"vim":139,"liquid":140,"c":141,"nginx":143,"perl":146,"less":147,"jsx":152,"go":180,"toml":181,"rust":182,"r":187,"lua":188,"powershell":189,"django":191,"jinja2":191,"ignore":192,"gitignore":192,"hgignore":192,"npmignore":192,"scss":194},
+ "languages": {"plain":0,"plaintext":0,"text":0,"txt":0,"markup":1,"html":1,"mathml":1,"svg":1,"xml":23,"ssml":23,"atom":23,"rss":23,"css":5,"clike":29,"javascript":10,"js":10,"diff":30,"bash":37,"sh":37,"shell":37,"markup-templating":46,"php":47,"sql":65,"yaml":67,"yml":67,"ts":68,"json":78,"webmanifest":78,"ruby":79,"rb":79,"python":93,"py":93,"markdown":97,"md":97,"typescript":68,"ini":136,"vim":139,"liquid":140,"c":141,"nginx":143,"perl":146,"less":147,"go":152,"toml":153,"rust":154,"r":159,"lua":160,"powershell":161,"django":163,"jinja2":163,"ignore":164,"gitignore":164,"hgignore":164,"npmignore":164,"scss":166,"java":170,"jsx":177,"properties":205},
  "orderDependent": {"markdown":["front-matter-block/0 > front-matter/0: inside"],"md":["front-matter-block/0 > front-matter/0: inside"]},
  "hooksByLanguage": {
   "bash": {},
@@ -84,12 +86,14 @@
   "powershell": {},
   "django": {"before-tokenize":2,"after-tokenize":2},
   "ignore": {},
-  "scss": {}
+  "scss": {},
+  "java": {},
+  "properties": {}
  },
  "baseKeys": ["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],
- "keysByLanguage": {"bash":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell"],"php":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","php"],"javascript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"sql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","sql"],"conf":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"yaml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","yaml","yml"],"typescript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","typescript","ts"],"json":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","json","webmanifest"],"ruby":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ruby","rb"],"python":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","python","py"],"markdown":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markdown","md"],"jql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"ini":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ini"],"markup":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"css":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"console":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"vim":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","vim"],"liquid":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","liquid"],"c":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","c"],"nginx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","nginx"],"config":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"text":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"perl":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","perl"],"less":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","less"],"jsx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","jsx"],"go":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","go"],"zsh":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"toml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","toml"],"terraform":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"rust":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","rust"],"r":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","r"],"lua":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","lua"],"fstab":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"powershell":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","powershell"],"django":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","django","jinja2"],"ignore":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ignore","gitignore","hgignore","npmignore"],"scss":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","scss"]},
- "mutators": {"actionscript":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"asciidoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"adoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"cilkc":["c"],"cilk-c":["c"],"coffeescript":["jsx"],"coffee":["jsx"],"css-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"flow":["jsx"],"graphql":["ts","typescript","jsx"],"java":["jsx"],"javadoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"javadoclike":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"jsdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"js-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"js-templates":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"n4js":["jsx"],"n4jsd":["jsx"],"naniscript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss"],"nani":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","jsx","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss"],"opencl":["c"],"phpdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"php-extras":["php","jsx"],"regex":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","jsx","django","jinja2","scss"],"scala":["jsx"],"stata":["jsx"]},
- "hooks": {"wrap":["function (env) {\n\n\tif (env.type === 'entity') {\n\t\tenv.attributes['title'] = env.content.replace(/&amp;/, '&');\n\t}\n}","function (env) {\n\t\tvar diffLanguage; var diffGrammar;\n\n\t\tif (env.language !== 'diff') {\n\t\t\tvar langMatch = LANGUAGE_REGEX.exec(env.language);\n\t\t\tif (!langMatch) {\n\t\t\t\treturn; // not a language specific diff\n\t\t\t}\n\n\t\t\tdiffLanguage = langMatch[1];\n\t\t\tdiffGrammar = Prism.languages[diffLanguage];\n\t\t}\n\n\t\tvar PREFIXES = Prism.languages.diff && Prism.languages.diff.PREFIXES;\n\n\t\t// one of the diff tokens without any nested tokens\n\t\tif (PREFIXES && env.type in PREFIXES) {\n\t\t\t/** @type {string} */\n\t\t\tvar content = env.content.replace(HTML_TAG, ''); // remove all HTML tags\n\n\t\t\t/** @type {string} */\n\t\t\tvar decoded = content.replace(/&lt;/g, '<').replace(/&amp;/g, '&');\n\n\t\t\t// remove any one-character prefix\n\t\t\tvar code = decoded.replace(/(^|[\\r\\n])./g, '$1');\n\n\t\t\t// highlight, if possible\n\t\t\tvar highlighted;\n\t\t\tif (diffGrammar) {\n\t\t\t\thighlighted = Prism.highlight(code, diffGrammar, diffLanguage);\n\t\t\t} else {\n\t\t\t\thighlighted = Prism.util.encode(code);\n\t\t\t}\n\n\t\t\t// get the HTML source of the prefix token\n\t\t\tvar prefixToken = new Prism.Token('prefix', PREFIXES[env.type], [/\\w+/.exec(env.type)[0]]);\n\t\t\tvar prefix = Prism.Token.stringify(prefixToken, env.language);\n\n\t\t\t// add prefix\n\t\t\tvar lines = []; var m;\n\t\t\tHTML_LINE.lastIndex = 0;\n\t\t\twhile ((m = HTML_LINE.exec(highlighted))) {\n\t\t\t\tlines.push(prefix + m[0]);\n\t\t\t}\n\t\t\tif (/(?:^|[\\r\\n]).$/.test(decoded)) {\n\t\t\t\t// because both \"+a\\n+\" and \"+a\\n\" will map to \"a\\n\" after the line prefixes are removed\n\t\t\t\tlines.push(prefix);\n\t\t\t}\n\t\t\tenv.content = lines.join('');\n\n\t\t\tif (diffGrammar) {\n\t\t\t\tenv.classes.push('language-' + diffLanguage);\n\t\t\t}\n\t\t}\n\t}","function (env) {\n\t\tif (env.type !== 'code-block') {\n\t\t\treturn;\n\t\t}\n\n\t\tvar codeLang = '';\n\t\tfor (var i = 0, l = env.classes.length; i < l; i++) {\n\t\t\tvar cls = env.classes[i];\n\t\t\tvar match = /language-(.+)/.exec(cls);\n\t\t\tif (match) {\n\t\t\t\tcodeLang = match[1];\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\n\t\tvar grammar = Prism.languages[codeLang];\n\n\t\tif (!grammar) {\n\t\t\tif (codeLang && codeLang !== 'none' && Prism.plugins.autoloader) {\n\t\t\t\tvar id = 'md-' + new Date().valueOf() + '-' + Math.floor(Math.random() * 1e16);\n\t\t\t\tenv.attributes['id'] = id;\n\n\t\t\t\tPrism.plugins.autoloader.loadLanguages(codeLang, function () {\n\t\t\t\t\tvar ele = document.getElementById(id);\n\t\t\t\t\tif (ele) {\n\t\t\t\t\t\tele.innerHTML = Prism.highlight(ele.textContent, Prism.languages[codeLang], codeLang);\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t}\n\t\t} else {\n\t\t\tenv.content = Prism.highlight(textContent(env.content), grammar, codeLang);\n\t\t}\n\t}"],"before-sanity-check":["function (env) {\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !env.grammar) {\n\t\t\tenv.grammar = Prism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}"],"before-tokenize":["function (env) {\n\t\tif (!warningLogged && !Prism.languages.diff && !Prism.plugins.autoloader) {\n\t\t\twarningLogged = true;\n\t\t\tconsole.warn(\"Prism's Diff Highlight plugin requires the Diff language definition (prism-diff.js).\" +\n\t\t\t\t\"Make sure the language definition is loaded or use Prism's Autoloader plugin.\");\n\t\t}\n\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !Prism.languages[lang]) {\n\t\t\tPrism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}","function (env) {\n\t\tif (!/<\\?/.test(env.code)) {\n\t\t\treturn;\n\t\t}\n\n\t\tvar phpPattern = /<\\?(?:[^\"'/#]|\\/(?![*/])|(\"|')(?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*\\1|(?:\\/\\/|#(?!\\[))(?:[^?\\n\\r]|\\?(?!>))*(?=$|\\?>|[\\r\\n])|#\\[|\\/\\*(?:[^*]|\\*(?!\\/))*(?:\\*\\/|$))*?(?:\\?>|$)/g;\n\t\tPrism.languages['markup-templating'].buildPlaceholders(env, 'php', phpPattern);\n\t}","function (env) {\n\tvar liquidPattern = /\\{%\\s*comment\\s*%\\}[\\s\\S]*?\\{%\\s*endcomment\\s*%\\}|\\{(?:%[\\s\\S]*?%|\\{\\{[\\s\\S]*?\\}\\}|\\{[\\s\\S]*?\\})\\}/g;\n\tvar insideRaw = false;\n\n\tPrism.languages['markup-templating'].buildPlaceholders(env, 'liquid', liquidPattern, function (match) {\n\t\tvar tagMatch = /^\\{%-?\\s*(\\w+)/.exec(match);\n\t\tif (tagMatch) {\n\t\t\tvar tag = tagMatch[1];\n\t\t\tif (tag === 'raw' && !insideRaw) {\n\t\t\t\tinsideRaw = true;\n\t\t\t\treturn true;\n\t\t\t} else if (tag === 'endraw') {\n\t\t\t\tinsideRaw = false;\n\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\n\t\treturn !insideRaw;\n\t});\n}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'django', pattern);\n\t}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'jinja2', pattern);\n\t}"],"after-tokenize":["function (env) {\n\t\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'php');\n\t}","function (env) {\n\t\tif (env.language !== 'markdown' && env.language !== 'md') {\n\t\t\treturn;\n\t\t}\n\n\t\tfunction walkTokens(tokens) {\n\t\t\tif (!tokens || typeof tokens === 'string') {\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\tfor (var i = 0, l = tokens.length; i < l; i++) {\n\t\t\t\tvar token = tokens[i];\n\n\t\t\t\tif (token.type !== 'code') {\n\t\t\t\t\twalkTokens(token.content);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\t/*\n\t\t\t\t * Add the correct `language-xxxx` class to this code block. Keep in mind that the `code-language` token\n\t\t\t\t * is optional. But the grammar is defined so that there is only one case we have to handle:\n\t\t\t\t *\n\t\t\t\t * token.content = [\n\t\t\t\t *     <span class=\"punctuation\">```</span>,\n\t\t\t\t *     <span class=\"code-language\">xxxx</span>,\n\t\t\t\t *     '\\n', // exactly one new lines (\\r or \\n or \\r\\n)\n\t\t\t\t *     <span class=\"code-block\">...</span>,\n\t\t\t\t *     '\\n', // exactly one new lines again\n\t\t\t\t *     <span class=\"punctuation\">```</span>\n\t\t\t\t * ];\n\t\t\t\t */\n\n\t\t\t\tvar codeLang = token.content[1];\n\t\t\t\tvar codeBlock = token.content[3];\n\n\t\t\t\tif (codeLang && codeBlock &&\n\t\t\t\t\tcodeLang.type === 'code-language' && codeBlock.type === 'code-block' &&\n\t\t\t\t\ttypeof codeLang.content === 'string') {\n\n\t\t\t\t\t// this might be a language that Prism does not support\n\n\t\t\t\t\t// do some replacements to support C++, C#, and F#\n\t\t\t\t\tvar lang = codeLang.content.replace(/\\b#/g, 'sharp').replace(/\\b\\+\\+/g, 'pp');\n\t\t\t\t\t// only use the first word\n\t\t\t\t\tlang = (/[a-z][\\w-]*/i.exec(lang) || [''])[0].toLowerCase();\n\t\t\t\t\tvar alias = 'language-' + lang;\n\n\t\t\t\t\t// add alias\n\t\t\t\t\tif (!codeBlock.alias) {\n\t\t\t\t\t\tcodeBlock.alias = [alias];\n\t\t\t\t\t} else if (typeof codeBlock.alias === 'string') {\n\t\t\t\t\t\tcodeBlock.alias = [codeBlock.alias, alias];\n\t\t\t\t\t} else {\n\t\t\t\t\t\tcodeBlock.alias.push(alias);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'liquid');\n}","function (env) {\n\t\tif (env.language !== 'jsx' && env.language !== 'tsx') {\n\t\t\treturn;\n\t\t}\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'django');\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'jinja2');\n\t}"]},
+ "keysByLanguage": {"bash":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell"],"php":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","php"],"javascript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"sql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","sql"],"conf":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"yaml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","yaml","yml"],"typescript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","typescript","ts"],"json":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","json","webmanifest"],"ruby":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ruby","rb"],"python":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","python","py"],"markdown":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markdown","md"],"jql":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"ini":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ini"],"markup":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"css":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"console":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"vim":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","vim"],"liquid":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","liquid"],"c":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","c"],"nginx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","nginx"],"config":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"text":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"perl":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","perl"],"less":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","less"],"jsx":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","jsx"],"go":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","go"],"zsh":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"toml":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","toml"],"terraform":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"rust":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","rust"],"r":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","r"],"lua":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","lua"],"fstab":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff"],"powershell":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","powershell"],"django":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","markup-templating","django","jinja2"],"ignore":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","ignore","gitignore","hgignore","npmignore"],"scss":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","scss"],"java":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","java"],"properties":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","properties"]},
+ "mutators": {"actionscript":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","jsx"],"asciidoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"adoc":["markup","html","mathml","svg","xml","ssml","atom","rss","bash","sh","shell","markdown","md","nginx","jsx"],"cilkc":["c"],"cilk-c":["c"],"coffeescript":["jsx"],"coffee":["jsx"],"css-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","jsx"],"flow":["jsx"],"graphql":["ts","typescript","jsx"],"javadoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","java","jsx"],"javadoclike":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","java","jsx"],"jsdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","java","jsx"],"js-extras":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","jsx"],"js-templates":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","jsx"],"n4js":["jsx"],"n4jsd":["jsx"],"naniscript":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss","java","jsx","properties"],"nani":["plain","plaintext","text","txt","markup","html","mathml","svg","xml","ssml","atom","rss","css","clike","javascript","js","diff","bash","sh","shell","markup-templating","php","sql","yaml","yml","ts","json","webmanifest","ruby","rb","python","py","markdown","md","typescript","ini","vim","liquid","c","nginx","perl","less","go","toml","rust","r","lua","powershell","django","jinja2","ignore","gitignore","hgignore","npmignore","scss","java","jsx","properties"],"opencl":["c"],"phpdoc":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","java","jsx"],"php-extras":["php","jsx"],"regex":["markup","html","mathml","svg","xml","ssml","atom","rss","css","javascript","js","markup-templating","php","ts","markdown","md","typescript","liquid","less","django","jinja2","scss","jsx"]},
+ "hooks": {"wrap":["function (env) {\n\n\tif (env.type === 'entity') {\n\t\tenv.attributes['title'] = env.content.replace(/&amp;/, '&');\n\t}\n}","function (env) {\n\t\tvar diffLanguage; var diffGrammar;\n\n\t\tif (env.language !== 'diff') {\n\t\t\tvar langMatch = LANGUAGE_REGEX.exec(env.language);\n\t\t\tif (!langMatch) {\n\t\t\t\treturn; // not a language specific diff\n\t\t\t}\n\n\t\t\tdiffLanguage = langMatch[1];\n\t\t\tdiffGrammar = Prism.languages[diffLanguage];\n\t\t}\n\n\t\tvar PREFIXES = Prism.languages.diff && Prism.languages.diff.PREFIXES;\n\n\t\t// one of the diff tokens without any nested tokens\n\t\tif (PREFIXES && env.type in PREFIXES) {\n\t\t\t/** @type {string} */\n\t\t\tvar content = env.content.replace(HTML_TAG, ''); // remove all HTML tags\n\n\t\t\t/** @type {string} */\n\t\t\tvar decoded = content.replace(/&lt;/g, '<').replace(/&amp;/g, '&');\n\n\t\t\t// remove any one-character prefix\n\t\t\tvar code = decoded.replace(/(^|[\\r\\n])./g, '$1');\n\n\t\t\t// highlight, if possible\n\t\t\tvar highlighted;\n\t\t\tif (diffGrammar) {\n\t\t\t\thighlighted = Prism.highlight(code, diffGrammar, diffLanguage);\n\t\t\t} else {\n\t\t\t\thighlighted = Prism.util.encode(code);\n\t\t\t}\n\n\t\t\t// get the HTML source of the prefix token\n\t\t\tvar prefixToken = new Prism.Token('prefix', PREFIXES[env.type], [/\\w+/.exec(env.type)[0]]);\n\t\t\tvar prefix = Prism.Token.stringify(prefixToken, env.language);\n\n\t\t\t// add prefix\n\t\t\tvar lines = []; var m;\n\t\t\tHTML_LINE.lastIndex = 0;\n\t\t\twhile ((m = HTML_LINE.exec(highlighted))) {\n\t\t\t\tlines.push(prefix + m[0]);\n\t\t\t}\n\t\t\tif (/(?:^|[\\r\\n]).$/.test(decoded)) {\n\t\t\t\t// because both \"+a\\n+\" and \"+a\\n\" will map to \"a\\n\" after the line prefixes are removed\n\t\t\t\tlines.push(prefix);\n\t\t\t}\n\t\t\tenv.content = lines.join('');\n\n\t\t\tif (diffGrammar) {\n\t\t\t\tenv.classes.push('language-' + diffLanguage);\n\t\t\t}\n\t\t}\n\t}","function (env) {\n\t\tif (env.type !== 'code-block') {\n\t\t\treturn;\n\t\t}\n\n\t\tvar codeLang = '';\n\t\tfor (var i = 0, l = env.classes.length; i < l; i++) {\n\t\t\tvar cls = env.classes[i];\n\t\t\tvar match = /language-(.+)/.exec(cls);\n\t\t\tif (match) {\n\t\t\t\tcodeLang = match[1];\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\n\t\tvar grammar = Prism.languages[codeLang];\n\n\t\tif (!grammar) {\n\t\t\tif (codeLang && codeLang !== 'none' && Prism.plugins.autoloader) {\n\t\t\t\tvar id = 'md-' + new Date().valueOf() + '-' + Math.floor(Math.random() * 1e16);\n\t\t\t\tenv.attributes['id'] = id;\n\n\t\t\t\tPrism.plugins.autoloader.loadLanguages(codeLang, function () {\n\t\t\t\t\tvar ele = document.getElementById(id);\n\t\t\t\t\tif (ele) {\n\t\t\t\t\t\tele.innerHTML = Prism.highlight(ele.textContent, Prism.languages[codeLang], codeLang);\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t}\n\t\t} else {\n\t\t\tenv.content = Prism.highlight(textContent(env.content), grammar, codeLang);\n\t\t}\n\t}"],"before-sanity-check":["function (env) {\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !env.grammar) {\n\t\t\tenv.grammar = Prism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}"],"before-tokenize":["function (env) {\n\t\tif (!warningLogged && !Prism.languages.diff && !Prism.plugins.autoloader) {\n\t\t\twarningLogged = true;\n\t\t\tconsole.warn(\"Prism's Diff Highlight plugin requires the Diff language definition (prism-diff.js).\" +\n\t\t\t\t\"Make sure the language definition is loaded or use Prism's Autoloader plugin.\");\n\t\t}\n\n\t\tvar lang = env.language;\n\t\tif (LANGUAGE_REGEX.test(lang) && !Prism.languages[lang]) {\n\t\t\tPrism.languages[lang] = Prism.languages.diff;\n\t\t}\n\t}","function (env) {\n\t\tif (!/<\\?/.test(env.code)) {\n\t\t\treturn;\n\t\t}\n\n\t\tvar phpPattern = /<\\?(?:[^\"'/#]|\\/(?![*/])|(\"|')(?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*\\1|(?:\\/\\/|#(?!\\[))(?:[^?\\n\\r]|\\?(?!>))*(?=$|\\?>|[\\r\\n])|#\\[|\\/\\*(?:[^*]|\\*(?!\\/))*(?:\\*\\/|$))*?(?:\\?>|$)/g;\n\t\tPrism.languages['markup-templating'].buildPlaceholders(env, 'php', phpPattern);\n\t}","function (env) {\n\tvar liquidPattern = /\\{%\\s*comment\\s*%\\}[\\s\\S]*?\\{%\\s*endcomment\\s*%\\}|\\{(?:%[\\s\\S]*?%|\\{\\{[\\s\\S]*?\\}\\}|\\{[\\s\\S]*?\\})\\}/g;\n\tvar insideRaw = false;\n\n\tPrism.languages['markup-templating'].buildPlaceholders(env, 'liquid', liquidPattern, function (match) {\n\t\tvar tagMatch = /^\\{%-?\\s*(\\w+)/.exec(match);\n\t\tif (tagMatch) {\n\t\t\tvar tag = tagMatch[1];\n\t\t\tif (tag === 'raw' && !insideRaw) {\n\t\t\t\tinsideRaw = true;\n\t\t\t\treturn true;\n\t\t\t} else if (tag === 'endraw') {\n\t\t\t\tinsideRaw = false;\n\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\n\t\treturn !insideRaw;\n\t});\n}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'django', pattern);\n\t}","function (env) {\n\t\tmarkupTemplating.buildPlaceholders(env, 'jinja2', pattern);\n\t}"],"after-tokenize":["function (env) {\n\t\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'php');\n\t}","function (env) {\n\t\tif (env.language !== 'markdown' && env.language !== 'md') {\n\t\t\treturn;\n\t\t}\n\n\t\tfunction walkTokens(tokens) {\n\t\t\tif (!tokens || typeof tokens === 'string') {\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\tfor (var i = 0, l = tokens.length; i < l; i++) {\n\t\t\t\tvar token = tokens[i];\n\n\t\t\t\tif (token.type !== 'code') {\n\t\t\t\t\twalkTokens(token.content);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\t/*\n\t\t\t\t * Add the correct `language-xxxx` class to this code block. Keep in mind that the `code-language` token\n\t\t\t\t * is optional. But the grammar is defined so that there is only one case we have to handle:\n\t\t\t\t *\n\t\t\t\t * token.content = [\n\t\t\t\t *     <span class=\"punctuation\">```</span>,\n\t\t\t\t *     <span class=\"code-language\">xxxx</span>,\n\t\t\t\t *     '\\n', // exactly one new lines (\\r or \\n or \\r\\n)\n\t\t\t\t *     <span class=\"code-block\">...</span>,\n\t\t\t\t *     '\\n', // exactly one new lines again\n\t\t\t\t *     <span class=\"punctuation\">```</span>\n\t\t\t\t * ];\n\t\t\t\t */\n\n\t\t\t\tvar codeLang = token.content[1];\n\t\t\t\tvar codeBlock = token.content[3];\n\n\t\t\t\tif (codeLang && codeBlock &&\n\t\t\t\t\tcodeLang.type === 'code-language' && codeBlock.type === 'code-block' &&\n\t\t\t\t\ttypeof codeLang.content === 'string') {\n\n\t\t\t\t\t// this might be a language that Prism does not support\n\n\t\t\t\t\t// do some replacements to support C++, C#, and F#\n\t\t\t\t\tvar lang = codeLang.content.replace(/\\b#/g, 'sharp').replace(/\\b\\+\\+/g, 'pp');\n\t\t\t\t\t// only use the first word\n\t\t\t\t\tlang = (/[a-z][\\w-]*/i.exec(lang) || [''])[0].toLowerCase();\n\t\t\t\t\tvar alias = 'language-' + lang;\n\n\t\t\t\t\t// add alias\n\t\t\t\t\tif (!codeBlock.alias) {\n\t\t\t\t\t\tcodeBlock.alias = [alias];\n\t\t\t\t\t} else if (typeof codeBlock.alias === 'string') {\n\t\t\t\t\t\tcodeBlock.alias = [codeBlock.alias, alias];\n\t\t\t\t\t} else {\n\t\t\t\t\t\tcodeBlock.alias.push(alias);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\tPrism.languages['markup-templating'].tokenizePlaceholders(env, 'liquid');\n}","function (env) {\n\t\tif (env.language !== 'jsx' && env.language !== 'tsx') {\n\t\t\treturn;\n\t\t}\n\t\twalkTokens(env.tokens);\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'django');\n\t}","function (env) {\n\t\tmarkupTemplating.tokenizePlaceholders(env, 'jinja2');\n\t}","function (env) {\n\t\tif (env.language !== 'jsx' && env.language !== 'tsx') {\n\t\t\treturn;\n\t\t}\n\t\twalkTokens(env.tokens);\n\t}"]},
  "components": [
   ["markup",["html","xml","svg","mathml","ssml","atom","rss"]],
   ["css",[]],
@@ -4782,921 +4786,6 @@
      ]
     ],
     [
-     "prolog",
-     [
-      {"source":"<\\?[\\s\\S]+?\\?>","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "doctype",
-     [
-      {"source":"<!DOCTYPE(?:[^>\"'[\\]]|\"[^\"]*\"|'[^']*')+(?:\\[(?:[^<\"'\\]]|\"[^\"]*\"|'[^']*'|<(?!!--)|<!--(?:[^-]|-(?!->))*-->)*\\]\\s*)?>","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":153}
-     ]
-    ],
-    [
-     "style",
-     [
-      {"source":"(<style[^>]*>)(?:<!\\[CDATA\\[(?:[^\\]]|\\](?!\\]>))*\\]\\]>|(?!<!\\[CDATA\\[)[\\s\\S])*?(?=<\\/style>)","flags":"i","lookbehind":true,"greedy":true,"alias":[],"inside":154}
-     ]
-    ],
-    [
-     "script",
-     [
-      {"source":"(<script[^>]*>)(?:<!\\[CDATA\\[(?:[^\\]]|\\](?!\\]>))*\\]\\]>|(?!<!\\[CDATA\\[)[\\s\\S])*?(?=<\\/script>)","flags":"i","lookbehind":true,"greedy":true,"alias":[],"inside":159}
-     ]
-    ],
-    [
-     "cdata",
-     [
-      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "tag",
-     [
-      {"source":"<\\/?(?:[\\w.:-]+(?:(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)+(?:[\\w.:$-]+(?:=(?:\"(?:\\\\[\\s\\S]|[^\\\\\"])*\"|'(?:\\\\[\\s\\S]|[^\\\\'])*'|[^\\s{'\"/>=]+|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\})))?|(?:\\{(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\.{3}(?:[^{}]|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\}))*\\})))*(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\/?)?>","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":166}
-     ]
-    ],
-    [
-     "entity",
-     [
-      {"source":"&[\\da-z]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":["named-entity"],"inside":null},
-      {"source":"&#x?[\\da-f]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "hashbang",
-     [
-      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
-     ]
-    ],
-    [
-     "template-string",
-     [
-      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":175}
-     ]
-    ],
-    [
-     "string-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "class-name",
-     [
-      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":178},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "regex",
-     [
-      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":179}
-     ]
-    ],
-    [
-     "function-variable",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
-     ]
-    ],
-    [
-     "parameter",
-     [
-      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177}
-     ]
-    ],
-    [
-     "constant",
-     [
-      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "keyword",
-     [
-      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
-      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "boolean",
-     [
-      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "function",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "number",
-     [
-      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "literal-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "operator",
-     [
-      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "internal-subset",
-     [
-      {"source":"(^[^\\[]*\\[)[\\s\\S]+(?=\\]>$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":152}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"\"[^\"]*\"|'[^']*'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"^<!|>$|[[\\]]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "doctype-tag",
-     [
-      {"source":"^DOCTYPE","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "name",
-     [
-      {"source":"[^\\s<>'\"]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "included-cdata",
-     [
-      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":155}
-     ]
-    ],
-    [
-     "language-css",
-     [
-      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":156}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "language-css",
-     [
-      {"source":"(^<!\\[CDATA\\[)[\\s\\S]+?(?=\\]\\]>$)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":156}
-     ]
-    ],
-    [
-     "cdata",
-     [
-      {"source":"^<!\\[CDATA\\[|\\]\\]>$","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "comment",
-     [
-      {"source":"\\/\\*[\\s\\S]*?\\*\\/","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "atrule",
-     [
-      {"source":"@[\\w-](?:[^;{\\s\"']|\\s+(?!\\s)|(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*'))*?(?:;|(?=\\s*\\{))","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":157}
-     ]
-    ],
-    [
-     "url",
-     [
-      {"source":"\\burl\\((?:(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')|(?:[^\\\\\\r\\n()\"']|\\\\[\\s\\S])*)\\)","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":158}
-     ]
-    ],
-    [
-     "selector",
-     [
-      {"source":"(^|[{}\\s])[^{}\\s](?:[^{};\"'\\s]|\\s+(?![\\s{])|(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*'))*(?=\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "property",
-     [
-      {"source":"(^|[^-\\w\\xA0-\\uFFFF])(?!\\s)[-_a-z\\xA0-\\uFFFF](?:(?!\\s)[-\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "important",
-     [
-      {"source":"!important\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "function",
-     [
-      {"source":"(^|[^-a-z0-9])[-a-z0-9]+(?=\\()","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"[(){};:,]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "rule",
-     [
-      {"source":"^@[\\w-]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "selector-function-argument",
-     [
-      {"source":"(\\bselector\\s*\\(\\s*(?![\\s)]))(?:[^()\\s]|\\s+(?![\\s)])|\\((?:[^()]|\\([^()]*\\))*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":["selector"],"inside":null}
-     ]
-    ],
-    [
-     "keyword",
-     [
-      {"source":"(^|[^\\w-])(?:and|not|only|or)(?![\\w-])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": 156
-  },
-  {
-   "tokens": [
-    [
-     "function",
-     [
-      {"source":"^url","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"^\\(|\\)$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"^(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')$","flags":"","lookbehind":false,"greedy":false,"alias":["url"],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "included-cdata",
-     [
-      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":160}
-     ]
-    ],
-    [
-     "language-javascript",
-     [
-      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":161}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "language-javascript",
-     [
-      {"source":"(^<!\\[CDATA\\[)[\\s\\S]+?(?=\\]\\]>$)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":161}
-     ]
-    ],
-    [
-     "cdata",
-     [
-      {"source":"^<!\\[CDATA\\[|\\]\\]>$","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "comment",
-     [
-      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
-      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "hashbang",
-     [
-      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
-     ]
-    ],
-    [
-     "template-string",
-     [
-      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":162}
-     ]
-    ],
-    [
-     "string-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "class-name",
-     [
-      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":164},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "regex",
-     [
-      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":165}
-     ]
-    ],
-    [
-     "function-variable",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
-     ]
-    ],
-    [
-     "parameter",
-     [
-      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":161},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":161},
-      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":161},
-      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":161}
-     ]
-    ],
-    [
-     "constant",
-     [
-      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "keyword",
-     [
-      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
-      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "boolean",
-     [
-      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "function",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "number",
-     [
-      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "literal-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "operator",
-     [
-      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "template-punctuation",
-     [
-      {"source":"^`|`$","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":null}
-     ]
-    ],
-    [
-     "interpolation",
-     [
-      {"source":"((?:^|[^\\\\])(?:\\\\{2})*)\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":163}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "interpolation-punctuation",
-     [
-      {"source":"^\\$\\{|\\}$","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
-     ]
-    ]
-   ],
-   "rest": 161
-  },
-  {
-   "tokens": [
-    [
-     "punctuation",
-     [
-      {"source":"[.\\\\]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "regex-source",
-     [
-      {"source":"^(\\/)[\\s\\S]+(?=\\/[a-z]*$)","flags":"","lookbehind":true,"greedy":false,"alias":["language-regex"],"inside":null}
-     ]
-    ],
-    [
-     "regex-delimiter",
-     [
-      {"source":"^\\/|\\/$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "regex-flags",
-     [
-      {"source":"^[a-z]+$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "tag",
-     [
-      {"source":"^<\\/?[^\\s>\\/]*","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":167}
-     ]
-    ],
-    [
-     "script",
-     [
-      {"source":"=(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\})","flags":"","lookbehind":false,"greedy":false,"alias":["language-javascript"],"inside":168}
-     ]
-    ],
-    [
-     "special-attr",
-     [
-      {"source":"(^|[\"'\\s])(?:style)\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s'\">=]+(?=[\\s>]))","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":169},
-      {"source":"(^|[\"'\\s])(?:on(?:abort|blur|change|click|composition(?:end|start|update)|dblclick|error|focus(?:in|out)?|key(?:down|up)|load|mouse(?:down|enter|leave|move|out|over|up)|reset|resize|scroll|select|slotchange|submit|unload|wheel))\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s'\">=]+(?=[\\s>]))","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":171}
-     ]
-    ],
-    [
-     "attr-value",
-     [
-      {"source":"=(?!\\{)(?:\"(?:\\\\[\\s\\S]|[^\\\\\"])*\"|'(?:\\\\[\\s\\S]|[^\\\\'])*'|[^\\s'\">]+)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":173}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"\\/?>","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "spread",
-     [
-      {"source":"(?:\\{(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\.{3}(?:[^{}]|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\}))*\\})","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":152}
-     ]
-    ],
-    [
-     "attr-name",
-     [
-      {"source":"[^\\s>\\/]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":174}
-     ]
-    ],
-    [
-     "comment",
-     [
-      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
-      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "punctuation",
-     [
-      {"source":"^<\\/?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "namespace",
-     [
-      {"source":"^[^\\s>\\/:]+:","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "class-name",
-     [
-      {"source":"^[A-Z]\\w*(?:\\.[A-Z]\\w*)*$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "script-punctuation",
-     [
-      {"source":"^=(?=\\{)","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
-     ]
-    ]
-   ],
-   "rest": 152
-  },
-  {
-   "tokens": [
-    [
-     "attr-name",
-     [
-      {"source":"^[^\\s=]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "attr-value",
-     [
-      {"source":"=[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":170}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "value",
-     [
-      {"source":"(^=\\s*([\"']|(?![\"'])))\\S[\\s\\S]*(?=\\2$)","flags":"","lookbehind":true,"greedy":false,"alias":["css","language-css"],"inside":156}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
-      {"source":"\"|'","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "attr-name",
-     [
-      {"source":"^[^\\s=]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "attr-value",
-     [
-      {"source":"=[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":172}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "value",
-     [
-      {"source":"(^=\\s*([\"']|(?![\"'])))\\S[\\s\\S]*(?=\\2$)","flags":"","lookbehind":true,"greedy":false,"alias":["javascript","language-javascript"],"inside":161}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
-      {"source":"\"|'","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "punctuation",
-     [
-      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
-      {"source":"^(\\s*)[\"']|[\"']$","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "entity",
-     [
-      {"source":"&[\\da-z]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":["named-entity"],"inside":null},
-      {"source":"&#x?[\\da-f]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "namespace",
-     [
-      {"source":"^[^\\s>\\/:]+:","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "template-punctuation",
-     [
-      {"source":"^`|`$","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":null}
-     ]
-    ],
-    [
-     "interpolation",
-     [
-      {"source":"((?:^|[^\\\\])(?:\\\\{2})*)\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":176}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "interpolation-punctuation",
-     [
-      {"source":"^\\$\\{|\\}$","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
-     ]
-    ]
-   ],
-   "rest": 177
-  },
-  {
-   "tokens": [
-    [
-     "comment",
-     [
-      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
-      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "hashbang",
-     [
-      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
-     ]
-    ],
-    [
-     "template-string",
-     [
-      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":175}
-     ]
-    ],
-    [
-     "string-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "string",
-     [
-      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "class-name",
-     [
-      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":178},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "regex",
-     [
-      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":179}
-     ]
-    ],
-    [
-     "function-variable",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
-     ]
-    ],
-    [
-     "parameter",
-     [
-      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177},
-      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":177}
-     ]
-    ],
-    [
-     "constant",
-     [
-      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "keyword",
-     [
-      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
-      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "boolean",
-     [
-      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "function",
-     [
-      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "number",
-     [
-      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "literal-property",
-     [
-      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
-     ]
-    ],
-    [
-     "operator",
-     [
-      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "punctuation",
-     [
-      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "punctuation",
-     [
-      {"source":"[.\\\\]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "regex-source",
-     [
-      {"source":"^(\\/)[\\s\\S]+(?=\\/[a-z]*$)","flags":"","lookbehind":true,"greedy":false,"alias":["language-regex"],"inside":null}
-     ]
-    ],
-    [
-     "regex-delimiter",
-     [
-      {"source":"^\\/|\\/$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ],
-    [
-     "regex-flags",
-     [
-      {"source":"^[a-z]+$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
-     ]
-    ]
-   ],
-   "rest": null
-  },
-  {
-   "tokens": [
-    [
-     "comment",
-     [
-      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
-      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
-     ]
-    ],
-    [
      "char",
      [
       {"source":"'(?:\\\\.|[^'\\\\\\r\\n]){0,10}'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
@@ -5833,13 +4922,13 @@
     [
      "attribute",
      [
-      {"source":"#!?\\[(?:[^\\[\\]\"]|\"(?:\\\\[\\s\\S]|[^\\\\\"])*\")*\\]","flags":"","lookbehind":false,"greedy":true,"alias":["attr-name"],"inside":183}
+      {"source":"#!?\\[(?:[^\\[\\]\"]|\"(?:\\\\[\\s\\S]|[^\\\\\"])*\")*\\]","flags":"","lookbehind":false,"greedy":true,"alias":["attr-name"],"inside":155}
      ]
     ],
     [
      "closure-params",
      [
-      {"source":"([=(,:]\\s*|\\bmove\\s*)\\|[^|]*\\||\\|[^|]*\\|(?=\\s*(?:\\{|->))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":184}
+      {"source":"([=(,:]\\s*|\\bmove\\s*)\\|[^|]*\\||\\|[^|]*\\|(?=\\s*(?:\\{|->))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":156}
      ]
     ],
     [
@@ -5876,7 +4965,7 @@
      "module-declaration",
      [
       {"source":"(\\b(?:crate|mod)\\s+)[a-z][a-z_\\d]*","flags":"","lookbehind":true,"greedy":false,"alias":["namespace"],"inside":null},
-      {"source":"(\\b(?:crate|self|super)\\s*)::\\s*[a-z][a-z_\\d]*\\b(?:\\s*::(?:\\s*[a-z][a-z_\\d]*\\s*::)*)?","flags":"","lookbehind":true,"greedy":false,"alias":["namespace"],"inside":185}
+      {"source":"(\\b(?:crate|self|super)\\s*)::\\s*[a-z][a-z_\\d]*\\b(?:\\s*::(?:\\s*[a-z][a-z_\\d]*\\s*::)*)?","flags":"","lookbehind":true,"greedy":false,"alias":["namespace"],"inside":157}
      ]
     ],
     [
@@ -5913,7 +5002,7 @@
     [
      "namespace",
      [
-      {"source":"(?:\\b[a-z][a-z_\\d]*\\s*::\\s*)*\\b[a-z][a-z_\\d]*\\s*::(?!\\s*<)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":186}
+      {"source":"(?:\\b[a-z][a-z_\\d]*\\s*::\\s*)*\\b[a-z][a-z_\\d]*\\s*::(?!\\s*<)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":158}
      ]
     ],
     [
@@ -5963,7 +5052,7 @@
      ]
     ]
    ],
-   "rest": 182
+   "rest": 154
   },
   {
    "tokens": [
@@ -6107,7 +5196,7 @@
     [
      "string",
      [
-      {"source":"\"(?:`[\\s\\S]|[^`\"])*\"","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":190},
+      {"source":"\"(?:`[\\s\\S]|[^`\"])*\"","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":162},
       {"source":"'(?:[^']|'')*'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
      ]
     ],
@@ -6162,7 +5251,7 @@
     [
      "function",
      [
-      {"source":"(^|[^`])\\$\\((?:\\$\\([^\\r\\n()]*\\)|(?!\\$\\()[^\\r\\n)])*\\)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":189}
+      {"source":"(^|[^`])\\$\\((?:\\$\\([^\\r\\n()]*\\)|(?!\\$\\()[^\\r\\n)])*\\)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":161}
      ]
     ],
     [
@@ -6274,7 +5363,7 @@
     [
      "entry",
      [
-      {"source":"\\S(?:.*(?:(?:\\\\ )|\\S))?","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":193}
+      {"source":"\\S(?:.*(?:(?:\\\\ )|\\S))?","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":165}
      ]
     ]
    ],
@@ -6321,7 +5410,7 @@
     [
      "atrule",
      [
-      {"source":"@[\\w-](?:\\([^()]+\\)|[^()\\s]|\\s+(?!\\s))*?(?=\\s+[{;])","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":195}
+      {"source":"@[\\w-](?:\\([^()]+\\)|[^()\\s]|\\s+(?!\\s))*?(?=\\s+[{;])","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":167}
      ]
     ],
     [
@@ -6333,7 +5422,7 @@
     [
      "selector",
      [
-      {"source":"(?=\\S)[^@;{}()]?(?:[^@;{}()\\s]|\\s+(?!\\s)|#\\{\\$[-\\w]+\\})+(?=\\s*\\{(?:\\}|\\s|[^}][^:{}]*[:{][^}]))","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":196}
+      {"source":"(?=\\S)[^@;{}()]?(?:[^@;{}()\\s]|\\s+(?!\\s)|#\\{\\$[-\\w]+\\})+(?=\\s*\\{(?:\\}|\\s|[^}][^:{}]*[:{][^}]))","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":168}
      ]
     ],
     [
@@ -6345,7 +5434,7 @@
     [
      "property",
      [
-      {"source":"(?:[-\\w]|\\$[-\\w]|#\\{\\$[-\\w]+\\})+(?=\\s*:)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":197}
+      {"source":"(?:[-\\w]|\\$[-\\w]|#\\{\\$[-\\w]+\\})+(?=\\s*:)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":169}
      ]
     ],
     [
@@ -6420,7 +5509,7 @@
      ]
     ]
    ],
-   "rest": 194
+   "rest": 166
   },
   {
    "tokens": [
@@ -6451,6 +5540,1188 @@
      "variable",
      [
       {"source":"\\$[-\\w]+|#\\{\\$[-\\w]+\\}","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
+      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "triple-quoted-string",
+     [
+      {"source":"\"\"\"[ \\t]*[\\r\\n](?:(?:\"|\"\")?(?:\\\\.|[^\"\\\\]))*\"\"\"","flags":"","lookbehind":false,"greedy":true,"alias":["string"],"inside":null}
+     ]
+    ],
+    [
+     "char",
+     [
+      {"source":"'(?:\\\\.|[^'\\\\\\r\\n]){1,6}'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"(^|[^\\\\])\"(?:\\\\.|[^\"\\\\\\r\\n])*\"","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "annotation",
+     [
+      {"source":"(^|[^.])@\\w+(?:\\s*\\.\\s*\\w+)*","flags":"","lookbehind":true,"greedy":false,"alias":["punctuation"],"inside":null}
+     ]
+    ],
+    [
+     "generics",
+     [
+      {"source":"<(?:[\\w\\s,.?]|&(?!&)|<(?:[\\w\\s,.?]|&(?!&)|<(?:[\\w\\s,.?]|&(?!&)|<(?:[\\w\\s,.?]|&(?!&))*>)*>)*>)*>","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":171}
+     ]
+    ],
+    [
+     "import",
+     [
+      {"source":"(\\bimport\\s+)(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*|\\*)(?=\\s*;)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":174},
+      {"source":"(\\bimport\\s+static\\s+)(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*(?:\\w+|\\*)(?=\\s*;)","flags":"","lookbehind":true,"greedy":false,"alias":["static"],"inside":175}
+     ]
+    ],
+    [
+     "namespace",
+     [
+      {"source":"(\\b(?:exports|import(?:\\s+static)?|module|open|opens|package|provides|requires|to|transitive|uses|with)\\s+)(?!\\b(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|exports|extends|final|finally|float|for|goto|if|implements|import|instanceof|int|interface|long|module|native|new|non-sealed|null|open|opens|package|permits|private|protected|provides|public|record(?!\\s*[(){}[\\]<>=%~.:,;?+\\-*/&|^])|requires|return|sealed|short|static|strictfp|super|switch|synchronized|this|throw|throws|to|transient|transitive|try|uses|var|void|volatile|while|with|yield)\\b)[a-z]\\w*(?:\\.[a-z]\\w*)*\\.?","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":176}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"(^|[^\\w.])(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*[A-Z](?:[\\d_A-Z]*[a-z]\\w*)?\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":172},
+      {"source":"(^|[^\\w.])(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*[A-Z]\\w*(?=\\s+\\w+\\s*[;,=()]|\\s*(?:\\[[\\s,]*\\]\\s*)?::\\s*new\\b)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":172},
+      {"source":"(\\b(?:class|enum|extends|implements|instanceof|interface|new|record|throws)\\s+)(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*[A-Z]\\w*\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":172}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"\\b(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|exports|extends|final|finally|float|for|goto|if|implements|import|instanceof|int|interface|long|module|native|new|non-sealed|null|open|opens|package|permits|private|protected|provides|public|record(?!\\s*[(){}[\\]<>=%~.:,;?+\\-*/&|^])|requires|return|sealed|short|static|strictfp|super|switch|synchronized|this|throw|throws|to|transient|transitive|try|uses|var|void|volatile|while|with|yield)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"\\b\\w+(?=\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null},
+      {"source":"(::\\s*)[a-z_]\\w*","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "number",
+     [
+      {"source":"\\b0b[01][01_]*L?\\b|\\b0x(?:\\.[\\da-f_p+-]+|[\\da-f_]+(?:\\.[\\da-f_p+-]+)?)\\b|(?:\\b\\d[\\d_]*(?:\\.[\\d_]*)?|\\B\\.\\d[\\d_]*)(?:e[+-]?\\d[\\d_]*)?[dfl]?","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"(^|[^.])(?:<<=?|>>>?=?|->|--|\\+\\+|&&|\\|\\||::|[?:~]|[-+*/%&|^!=<>]=?)","flags":"m","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "constant",
+     [
+      {"source":"\\b[A-Z][A-Z_\\d]+\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "class-name",
+     [
+      {"source":"(^|[^\\w.])(?:[a-z]\\w*\\s*\\.\\s*)*(?:[A-Z]\\w*\\s*\\.\\s*)*[A-Z](?:[\\d_A-Z]*[a-z]\\w*)?\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":172}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"\\b(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|exports|extends|final|finally|float|for|goto|if|implements|import|instanceof|int|interface|long|module|native|new|non-sealed|null|open|opens|package|permits|private|protected|provides|public|record(?!\\s*[(){}[\\]<>=%~.:,;?+\\-*/&|^])|requires|return|sealed|short|static|strictfp|super|switch|synchronized|this|throw|throws|to|transient|transitive|try|uses|var|void|volatile|while|with|yield)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[<>(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"[?&|]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "namespace",
+     [
+      {"source":"^[a-z]\\w*(?:\\s*\\.\\s*[a-z]\\w*)*(?:\\s*\\.)?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":173}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"\\.","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"\\.","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "namespace",
+     [
+      {"source":"^[a-z]\\w*(?:\\s*\\.\\s*[a-z]\\w*)*(?:\\s*\\.)?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":173}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"\\.","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"\\*","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"\\w+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "namespace",
+     [
+      {"source":"^[a-z]\\w*(?:\\s*\\.\\s*[a-z]\\w*)*(?:\\s*\\.)?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":173}
+     ]
+    ],
+    [
+     "static",
+     [
+      {"source":"\\b\\w+$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"\\.","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"\\*","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"\\w+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"\\.","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
+      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "prolog",
+     [
+      {"source":"<\\?[\\s\\S]+?\\?>","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "doctype",
+     [
+      {"source":"<!DOCTYPE(?:[^>\"'[\\]]|\"[^\"]*\"|'[^']*')+(?:\\[(?:[^<\"'\\]]|\"[^\"]*\"|'[^']*'|<(?!!--)|<!--(?:[^-]|-(?!->))*-->)*\\]\\s*)?>","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":178}
+     ]
+    ],
+    [
+     "style",
+     [
+      {"source":"(<style[^>]*>)(?:<!\\[CDATA\\[(?:[^\\]]|\\](?!\\]>))*\\]\\]>|(?!<!\\[CDATA\\[)[\\s\\S])*?(?=<\\/style>)","flags":"i","lookbehind":true,"greedy":true,"alias":[],"inside":179}
+     ]
+    ],
+    [
+     "script",
+     [
+      {"source":"(<script[^>]*>)(?:<!\\[CDATA\\[(?:[^\\]]|\\](?!\\]>))*\\]\\]>|(?!<!\\[CDATA\\[)[\\s\\S])*?(?=<\\/script>)","flags":"i","lookbehind":true,"greedy":true,"alias":[],"inside":184}
+     ]
+    ],
+    [
+     "cdata",
+     [
+      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "tag",
+     [
+      {"source":"<\\/?(?:[\\w.:-]+(?:(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)+(?:[\\w.:$-]+(?:=(?:\"(?:\\\\[\\s\\S]|[^\\\\\"])*\"|'(?:\\\\[\\s\\S]|[^\\\\'])*'|[^\\s{'\"/>=]+|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\})))?|(?:\\{(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\.{3}(?:[^{}]|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\}))*\\})))*(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\/?)?>","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":191}
+     ]
+    ],
+    [
+     "entity",
+     [
+      {"source":"&[\\da-z]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":["named-entity"],"inside":null},
+      {"source":"&#x?[\\da-f]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "hashbang",
+     [
+      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
+     ]
+    ],
+    [
+     "template-string",
+     [
+      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":200}
+     ]
+    ],
+    [
+     "string-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":203},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex",
+     [
+      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":204}
+     ]
+    ],
+    [
+     "function-variable",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
+     ]
+    ],
+    [
+     "parameter",
+     [
+      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202}
+     ]
+    ],
+    [
+     "constant",
+     [
+      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
+      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "number",
+     [
+      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "literal-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "internal-subset",
+     [
+      {"source":"(^[^\\[]*\\[)[\\s\\S]+(?=\\]>$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":177}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"\"[^\"]*\"|'[^']*'","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"^<!|>$|[[\\]]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "doctype-tag",
+     [
+      {"source":"^DOCTYPE","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "name",
+     [
+      {"source":"[^\\s<>'\"]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "included-cdata",
+     [
+      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":180}
+     ]
+    ],
+    [
+     "language-css",
+     [
+      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":181}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "language-css",
+     [
+      {"source":"(^<!\\[CDATA\\[)[\\s\\S]+?(?=\\]\\]>$)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":181}
+     ]
+    ],
+    [
+     "cdata",
+     [
+      {"source":"^<!\\[CDATA\\[|\\]\\]>$","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"\\/\\*[\\s\\S]*?\\*\\/","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "atrule",
+     [
+      {"source":"@[\\w-](?:[^;{\\s\"']|\\s+(?!\\s)|(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*'))*?(?:;|(?=\\s*\\{))","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":182}
+     ]
+    ],
+    [
+     "url",
+     [
+      {"source":"\\burl\\((?:(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')|(?:[^\\\\\\r\\n()\"']|\\\\[\\s\\S])*)\\)","flags":"i","lookbehind":false,"greedy":true,"alias":[],"inside":183}
+     ]
+    ],
+    [
+     "selector",
+     [
+      {"source":"(^|[{}\\s])[^{}\\s](?:[^{};\"'\\s]|\\s+(?![\\s{])|(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*'))*(?=\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "property",
+     [
+      {"source":"(^|[^-\\w\\xA0-\\uFFFF])(?!\\s)[-_a-z\\xA0-\\uFFFF](?:(?!\\s)[-\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "important",
+     [
+      {"source":"!important\\b","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"(^|[^-a-z0-9])[-a-z0-9]+(?=\\()","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[(){};:,]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "rule",
+     [
+      {"source":"^@[\\w-]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "selector-function-argument",
+     [
+      {"source":"(\\bselector\\s*\\(\\s*(?![\\s)]))(?:[^()\\s]|\\s+(?![\\s)])|\\((?:[^()]|\\([^()]*\\))*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":["selector"],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"(^|[^\\w-])(?:and|not|only|or)(?![\\w-])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": 181
+  },
+  {
+   "tokens": [
+    [
+     "function",
+     [
+      {"source":"^url","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"^\\(|\\)$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"^(?:\"(?:\\\\(?:\\r\\n|[\\s\\S])|[^\"\\\\\\r\\n])*\"|'(?:\\\\(?:\\r\\n|[\\s\\S])|[^'\\\\\\r\\n])*')$","flags":"","lookbehind":false,"greedy":false,"alias":["url"],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "included-cdata",
+     [
+      {"source":"<!\\[CDATA\\[[\\s\\S]*?\\]\\]>","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":185}
+     ]
+    ],
+    [
+     "language-javascript",
+     [
+      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":186}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "language-javascript",
+     [
+      {"source":"(^<!\\[CDATA\\[)[\\s\\S]+?(?=\\]\\]>$)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":186}
+     ]
+    ],
+    [
+     "cdata",
+     [
+      {"source":"^<!\\[CDATA\\[|\\]\\]>$","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
+      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "hashbang",
+     [
+      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
+     ]
+    ],
+    [
+     "template-string",
+     [
+      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":187}
+     ]
+    ],
+    [
+     "string-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":189},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex",
+     [
+      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":190}
+     ]
+    ],
+    [
+     "function-variable",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
+     ]
+    ],
+    [
+     "parameter",
+     [
+      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":186},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":186},
+      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":186},
+      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":186}
+     ]
+    ],
+    [
+     "constant",
+     [
+      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
+      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "number",
+     [
+      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "literal-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "template-punctuation",
+     [
+      {"source":"^`|`$","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":null}
+     ]
+    ],
+    [
+     "interpolation",
+     [
+      {"source":"((?:^|[^\\\\])(?:\\\\{2})*)\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":188}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "interpolation-punctuation",
+     [
+      {"source":"^\\$\\{|\\}$","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
+     ]
+    ]
+   ],
+   "rest": 186
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"[.\\\\]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "regex-source",
+     [
+      {"source":"^(\\/)[\\s\\S]+(?=\\/[a-z]*$)","flags":"","lookbehind":true,"greedy":false,"alias":["language-regex"],"inside":null}
+     ]
+    ],
+    [
+     "regex-delimiter",
+     [
+      {"source":"^\\/|\\/$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex-flags",
+     [
+      {"source":"^[a-z]+$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "tag",
+     [
+      {"source":"^<\\/?[^\\s>\\/]*","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":192}
+     ]
+    ],
+    [
+     "script",
+     [
+      {"source":"=(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\})","flags":"","lookbehind":false,"greedy":false,"alias":["language-javascript"],"inside":193}
+     ]
+    ],
+    [
+     "special-attr",
+     [
+      {"source":"(^|[\"'\\s])(?:style)\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s'\">=]+(?=[\\s>]))","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":194},
+      {"source":"(^|[\"'\\s])(?:on(?:abort|blur|change|click|composition(?:end|start|update)|dblclick|error|focus(?:in|out)?|key(?:down|up)|load|mouse(?:down|enter|leave|move|out|over|up)|reset|resize|scroll|select|slotchange|submit|unload|wheel))\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s'\">=]+(?=[\\s>]))","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":196}
+     ]
+    ],
+    [
+     "attr-value",
+     [
+      {"source":"=(?!\\{)(?:\"(?:\\\\[\\s\\S]|[^\\\\\"])*\"|'(?:\\\\[\\s\\S]|[^\\\\'])*'|[^\\s'\">]+)","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":198}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"\\/?>","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "spread",
+     [
+      {"source":"(?:\\{(?:\\s|\\/\\/.*(?!.)|\\/\\*(?:[^*]|\\*(?!\\/))\\*\\/)*\\.{3}(?:[^{}]|(?:\\{(?:\\{(?:\\{[^{}]*\\}|[^{}])*\\}|[^{}])*\\}))*\\})","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":177}
+     ]
+    ],
+    [
+     "attr-name",
+     [
+      {"source":"[^\\s>\\/]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":199}
+     ]
+    ],
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
+      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"^<\\/?","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "namespace",
+     [
+      {"source":"^[^\\s>\\/:]+:","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"^[A-Z]\\w*(?:\\.[A-Z]\\w*)*$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "script-punctuation",
+     [
+      {"source":"^=(?=\\{)","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
+     ]
+    ]
+   ],
+   "rest": 177
+  },
+  {
+   "tokens": [
+    [
+     "attr-name",
+     [
+      {"source":"^[^\\s=]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "attr-value",
+     [
+      {"source":"=[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":195}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "value",
+     [
+      {"source":"(^=\\s*([\"']|(?![\"'])))\\S[\\s\\S]*(?=\\2$)","flags":"","lookbehind":true,"greedy":false,"alias":["css","language-css"],"inside":181}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
+      {"source":"\"|'","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "attr-name",
+     [
+      {"source":"^[^\\s=]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "attr-value",
+     [
+      {"source":"=[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":197}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "value",
+     [
+      {"source":"(^=\\s*([\"']|(?![\"'])))\\S[\\s\\S]*(?=\\2$)","flags":"","lookbehind":true,"greedy":false,"alias":["javascript","language-javascript"],"inside":186}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
+      {"source":"\"|'","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"^=","flags":"","lookbehind":false,"greedy":false,"alias":["attr-equals"],"inside":null},
+      {"source":"^(\\s*)[\"']|[\"']$","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "entity",
+     [
+      {"source":"&[\\da-z]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":["named-entity"],"inside":null},
+      {"source":"&#x?[\\da-f]{1,8};","flags":"i","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "namespace",
+     [
+      {"source":"^[^\\s>\\/:]+:","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "template-punctuation",
+     [
+      {"source":"^`|`$","flags":"","lookbehind":false,"greedy":false,"alias":["string"],"inside":null}
+     ]
+    ],
+    [
+     "interpolation",
+     [
+      {"source":"((?:^|[^\\\\])(?:\\\\{2})*)\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":201}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"[\\s\\S]+","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "interpolation-punctuation",
+     [
+      {"source":"^\\$\\{|\\}$","flags":"","lookbehind":false,"greedy":false,"alias":["punctuation"],"inside":null}
+     ]
+    ]
+   ],
+   "rest": 202
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"(^|[^\\\\])\\/\\*[\\s\\S]*?(?:\\*\\/|$)","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null},
+      {"source":"(^|[^\\\\:])\\/\\/.*","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "hashbang",
+     [
+      {"source":"^#!.*","flags":"","lookbehind":false,"greedy":true,"alias":["comment"],"inside":null}
+     ]
+    ],
+    [
+     "template-string",
+     [
+      {"source":"`(?:\\\\[\\s\\S]|\\$\\{(?:[^{}]|\\{(?:[^{}]|\\{[^}]*\\})*\\})+\\}|(?!\\$\\{)[^\\\\`])*`","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":200}
+     ]
+    ],
+    [
+     "string-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\2)[^\\\\\\r\\n])*\\2(?=\\s*:)","flags":"m","lookbehind":true,"greedy":true,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "string",
+     [
+      {"source":"([\"'])(?:\\\\(?:\\r\\n|[\\s\\S])|(?!\\1)[^\\\\\\r\\n])*\\1","flags":"","lookbehind":false,"greedy":true,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "class-name",
+     [
+      {"source":"(\\b(?:class|extends|implements|instanceof|interface|new)\\s+)[\\w.\\\\]+","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":203},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$A-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\.(?:constructor|prototype))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex",
+     [
+      {"source":"((?:^|[^$\\w\\xA0-\\uFFFF.\"'\\])\\s]|\\b(?:return|yield))\\s*)\\/(?:(?:\\[(?:[^\\]\\\\\\r\\n]|\\\\.)*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}|(?:\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.|\\[(?:[^[\\]\\\\\\r\\n]|\\\\.)*\\])*\\])*\\]|\\\\.|[^/\\\\\\[\\r\\n])+\\/[dgimyus]{0,7}v[dgimyus]{0,7})(?=(?:\\s|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/)*(?:$|[\\r\\n,.;:})\\]]|\\/\\/))","flags":"","lookbehind":true,"greedy":true,"alias":[],"inside":204}
+     ]
+    ],
+    [
+     "function-variable",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*[=:]\\s*(?:async\\s*)?(?:\\bfunction\\b|(?:\\((?:[^()]|\\([^()]*\\))*\\)|(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)\\s*=>))","flags":"","lookbehind":false,"greedy":false,"alias":["function"],"inside":null}
+     ]
+    ],
+    [
+     "parameter",
+     [
+      {"source":"(function(?:\\s+(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*)?\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\))","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"(^|[^$\\w\\xA0-\\uFFFF])(?!\\s)[_$a-z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*=>)","flags":"i","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"(\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*=>)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202},
+      {"source":"((?:\\b|\\s|^)(?!(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|set|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)(?![$\\w\\xA0-\\uFFFF]))(?:(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*\\s*)\\(\\s*|\\]\\s*\\(\\s*)(?!\\s)(?:[^()\\s]|\\s+(?![\\s)])|\\([^()]*\\))+(?=\\s*\\)\\s*\\{)","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":202}
+     ]
+    ],
+    [
+     "constant",
+     [
+      {"source":"\\b[A-Z](?:[A-Z_]|\\dx?)*\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "keyword",
+     [
+      {"source":"((?:^|\\})\\s*)catch\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null},
+      {"source":"(^|[^.]|\\.\\.\\.\\s*)\\b(?:as|assert(?=\\s*\\{)|async(?=\\s*(?:function\\b|\\(|[$\\w\\xA0-\\uFFFF]|$))|await|break|case|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally(?=\\s*(?:\\{|$))|for|from(?=\\s*(?:['\"]|$))|function|(?:get|set)(?=\\s*(?:[#\\[$\\w\\xA0-\\uFFFF]|$))|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|return|static|super|switch|this|throw|try|typeof|undefined|var|void|while|with|yield)\\b","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "boolean",
+     [
+      {"source":"\\b(?:false|true)\\b","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "function",
+     [
+      {"source":"#?(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*(?:\\.\\s*(?:apply|bind|call)\\s*)?\\()","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "number",
+     [
+      {"source":"(^|[^\\w$])(?:NaN|Infinity|0[bB][01]+(?:_[01]+)*n?|0[oO][0-7]+(?:_[0-7]+)*n?|0[xX][\\dA-Fa-f]+(?:_[\\dA-Fa-f]+)*n?|\\d+(?:_\\d+)*n|(?:\\d+(?:_\\d+)*(?:\\.(?:\\d+(?:_\\d+)*)?)?|\\.\\d+(?:_\\d+)*)(?:[Ee][+-]?\\d+(?:_\\d+)*)?)(?![\\w$])","flags":"","lookbehind":true,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "literal-property",
+     [
+      {"source":"((?:^|[,{])[ \\t]*)(?!\\s)[_$a-zA-Z\\xA0-\\uFFFF](?:(?!\\s)[$\\w\\xA0-\\uFFFF])*(?=\\s*:)","flags":"m","lookbehind":true,"greedy":false,"alias":["property"],"inside":null}
+     ]
+    ],
+    [
+     "operator",
+     [
+      {"source":"--|\\+\\+|\\*\\*=?|=>|&&=?|\\|\\|=?|[!=]==|<<=?|>>>?=?|[-+*/%&|^!=<>]=?|\\.{3}|\\?\\?=?|\\?\\.?|[~:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[{}[\\];(),.:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "punctuation",
+     [
+      {"source":"[.\\\\]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "regex-source",
+     [
+      {"source":"^(\\/)[\\s\\S]+(?=\\/[a-z]*$)","flags":"","lookbehind":true,"greedy":false,"alias":["language-regex"],"inside":null}
+     ]
+    ],
+    [
+     "regex-delimiter",
+     [
+      {"source":"^\\/|\\/$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "regex-flags",
+     [
+      {"source":"^[a-z]+$","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ]
+   ],
+   "rest": null
+  },
+  {
+   "tokens": [
+    [
+     "comment",
+     [
+      {"source":"^[ \\t]*[#!].*$","flags":"m","lookbehind":false,"greedy":false,"alias":[],"inside":null}
+     ]
+    ],
+    [
+     "value",
+     [
+      {"source":"(^[ \\t]*(?:\\\\(?:\\r\\n|[\\s\\S])|[^\\\\\\s:=])+(?: *[=:] *(?! )| ))(?:\\\\(?:\\r\\n|[\\s\\S])|[^\\\\\\r\\n])+","flags":"m","lookbehind":true,"greedy":false,"alias":["attr-value"],"inside":null}
+     ]
+    ],
+    [
+     "key",
+     [
+      {"source":"^[ \\t]*(?:\\\\(?:\\r\\n|[\\s\\S])|[^\\\\\\s:=])+(?= *[=:]| )","flags":"m","lookbehind":false,"greedy":false,"alias":["attr-name"],"inside":null}
+     ]
+    ],
+    [
+     "punctuation",
+     [
+      {"source":"[=:]","flags":"","lookbehind":false,"greedy":false,"alias":[],"inside":null}
      ]
     ]
    ],

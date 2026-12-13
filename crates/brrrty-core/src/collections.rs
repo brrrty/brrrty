@@ -191,7 +191,12 @@ impl Graph {
             index: HashMap::new(),
             out: Vec::new(),
             incoming: Vec::new(),
-            config: js_key_order(config),
+            // 11ty's `addConfigCollectionName` skips `all`: it is the
+            // built-in stage, even when the config replaces its value.
+            config: js_key_order(config)
+                .into_iter()
+                .filter(|c| c != "all")
+                .collect(),
         };
         // all uses [keys] uses [userconfig] uses [basic]
         let mut previous: Option<String> = None;
@@ -685,13 +690,27 @@ pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
     unordered: Option<&str>,
+    // 11ty before 3.0 runs the templates that paginate `collections` and
+    // `collections.all` in two passes after all the others (`TemplateMap.cache`).
+    legacy_order: bool,
     mut generate: impl FnMut(usize, &Arc<IndexMap<String, Value>>) -> Result<Vec<Page>, Problem>,
 ) -> Built {
     let config_names: Vec<String> = config.iter().map(|c| c.name.clone()).collect();
     let config_set: HashSet<String> = config_names.iter().cloned().collect();
     let mut graph = Graph::new(&config_names);
+    // 2.x passes 3 and 4: paginators of `collections`, then of
+    // `collections.all`. Their tags are ignored, so they stay out of the graph.
+    let mut late: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for e in &entries {
-        graph.template(&e.input_path, &e.membership);
+        let pass = match e.membership.pagination.as_deref() {
+            Some("[keys]") => Some(0),
+            Some("all") => Some(1),
+            _ => None,
+        };
+        match pass {
+            Some(n) if legacy_order && e.pages.is_none() => late[n].push(e.input_path.clone()),
+            _ => graph.template(&e.input_path, &e.membership),
+        }
     }
     let by_path: HashMap<String, usize> = entries
         .iter()
@@ -728,17 +747,11 @@ pub(crate) fn build(
         ))
     };
 
-    let keys = format!("{PREFIX}[keys]");
-    for node in graph.order() {
-        if node == keys {
-            let v = snapshot(&added, &mut sorted, &mut dirty, "all");
-            set(&mut data, &mut poisoned, &poison_in, "all", v);
-        } else if let Some(name) = node
-            .strip_prefix(PREFIX)
-            .and_then(|n| config.iter().find(|c| c.name == n))
-        {
-            // `setCollectionByTagName`: the config's function, given the
-            // pages added so far.
+    // `setCollectionByTagName` for a config collection: its function, given
+    // the pages added so far.
+    macro_rules! run_config {
+        ($name:expr) => {{
+            let name: &ConfigCollection = $name;
             let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
@@ -757,6 +770,33 @@ pub(crate) fn build(
                     broken.insert(key, problem);
                 }
             }
+        }};
+    }
+
+    let keys = format!("{PREFIX}[keys]");
+    let mut nodes = graph.order();
+    // `collections.all` is set again after each late pass.
+    for pass in late {
+        if !pass.is_empty() {
+            nodes.extend(pass);
+            nodes.push(format!("{PREFIX}all"));
+        }
+    }
+    for node in nodes {
+        if node == keys {
+            // `setCollectionByTagName("all")`: the config's `all` when it
+            // has one, the same path as every named collection.
+            if let Some(c) = config.iter().find(|c| c.name == "all") {
+                run_config!(c);
+            } else {
+                let v = snapshot(&added, &mut sorted, &mut dirty, "all");
+                set(&mut data, &mut poisoned, &poison_in, "all", v);
+            }
+        } else if let Some(name) = node
+            .strip_prefix(PREFIX)
+            .and_then(|n| config.iter().find(|c| c.name == n))
+        {
+            run_config!(name);
         } else if let Some(tag) = node.strip_prefix(PREFIX) {
             let v = snapshot(&added, &mut sorted, &mut dirty, tag);
             set(&mut data, &mut poisoned, &poison_in, tag, v);

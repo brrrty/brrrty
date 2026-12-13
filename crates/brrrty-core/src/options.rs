@@ -20,6 +20,9 @@ pub struct BuildOptions {
     /// `eleventy.directories.output`) and is still left out of the input.
     /// `brrrty serve` builds into a fresh folder each time this way.
     pub write_to: Option<PathBuf>,
+    /// The output folder the project's own config names (`dir.output`), whatever a flag
+    /// overrode. `brrrty doctor` sweeps this folder, while the config sees its scratch one.
+    pub configured_output: Option<PathBuf>,
     /// How 11ty was started, as `eleventy.env.runMode` shows it.
     pub run_mode: RunMode,
     /// Whether JavaScript data files run, and in which Node.
@@ -192,6 +195,8 @@ pub struct ConfigOptions {
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,
+    /// The major version of the RSS plugin the site installs (for its filters and feeds).
+    pub rss_version: crate::plugins::rss::RssVersion,
     /// The `pathPrefix` the JS config returned, when it isn't `/`: the `url` filter adds it.
     pub path_prefix: Option<String>,
     /// `addPlugin(EleventyHtmlBasePlugin)`: its filters (a feed or the RSS filters add them too).
@@ -254,6 +259,12 @@ pub struct ConfigOptions {
     pub nunjucks_globals: Vec<(String, brrrty_js::Value)>,
     /// Filters from the JS config, in the order added.
     pub js_filters: Vec<JsConfigFilter>,
+    /// Every function the JS config put on a JavaScript template's `this` (`addFilter`,
+    /// `addShortcode`, `addPairedShortcode` and their async forms, and `addJavaScriptFunction`,
+    /// `addJavaScriptFilter`, `addJavaScriptShortcode`, `addPairedJavaScriptShortcode`), as
+    /// `(name, handle in Node)` in registration order. 11ty keeps these in one map: the last
+    /// registration of a name wins, whatever kind it was.
+    pub js_this: Vec<(String, u32)>,
     /// Shortcodes from the JS config, in the order added.
     pub js_shortcodes: Vec<JsConfigShortcode>,
     /// Shortcodes from the JS config for Liquid, in the order added.
@@ -303,6 +314,12 @@ pub struct CustomExtension {
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,
+    /// `compileOptions.permalink` is a function: 11ty calls it with each permalink, and Node
+    /// renders the permalink the way it says.
+    pub permalink_fn: bool,
+    /// `useLayouts` is not `false`: the page is wrapped in its layouts. 11ty skips them for
+    /// an extension that sets `useLayouts: false`.
+    pub use_layouts: bool,
 }
 
 impl ConfigOptions {
@@ -331,8 +348,8 @@ impl ConfigOptions {
         self.template_formats
             .as_ref()
             .is_some_and(|f| f.iter().any(|x| x == "webc"))
-            || self.template_engines.html == Some(TemplateLanguage::Webc)
-            || self.template_engines.markdown == Some(TemplateLanguage::Webc)
+            || self.template_engines.html == FormatEngine::Lang(TemplateLanguage::Webc)
+            || self.template_engines.markdown == FormatEngine::Lang(TemplateLanguage::Webc)
     }
 
     /// The WebC plugin's components folder, which discovery and the build both
@@ -477,20 +494,48 @@ impl TemplateLanguage {
     }
 }
 
+/// What `markdownTemplateEngine` runs on a `.md` file before Markdown, or `htmlTemplateEngine`
+/// on a `.html` file. Every reader matches
+/// all three arms: `Custom` (an engine the config added with `addExtension`, the index into
+/// `ConfigOptions::custom_extensions`) runs in Node on the pages Brrrty loads, so a reader
+/// that can't run it there must refuse, not treat it as `Off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatEngine {
+    /// `false`: nothing runs.
+    Off,
+    Lang(TemplateLanguage),
+    Custom(usize),
+}
+
+impl FormatEngine {
+    /// A built-in language, or `Off` for `false`.
+    pub fn from_lang(l: Option<TemplateLanguage>) -> FormatEngine {
+        l.map_or(FormatEngine::Off, FormatEngine::Lang)
+    }
+
+    /// The built-in language, when it is one (`Off` and `Custom` have none).
+    pub fn lang(self) -> Option<TemplateLanguage> {
+        match self {
+            FormatEngine::Lang(l) => Some(l),
+            FormatEngine::Off | FormatEngine::Custom(_) => None,
+        }
+    }
+}
+
 /// What runs on `.md` and `.html` files before Markdown (11ty's
 /// `markdownTemplateEngine` and `htmlTemplateEngine`). `None` is `false`:
 /// nothing does. Both are Liquid by default, as in 11ty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateEngines {
-    pub markdown: Option<TemplateLanguage>,
-    pub html: Option<TemplateLanguage>,
+    pub markdown: FormatEngine,
+    pub html: FormatEngine,
 }
 
 impl Default for TemplateEngines {
     fn default() -> Self {
         TemplateEngines {
-            markdown: Some(TemplateLanguage::Liquid),
-            html: Some(TemplateLanguage::Liquid),
+            markdown: FormatEngine::Lang(TemplateLanguage::Liquid),
+            html: FormatEngine::Lang(TemplateLanguage::Liquid),
         }
     }
 }
@@ -612,12 +657,6 @@ pub struct JsUnsupported {
 pub struct JsConfigFilter {
     pub name: String,
     pub engine: FilterEngine,
-    /// Set on one entry of each `addFilter` / `addAsyncFilter`: 11ty also
-    /// puts those on a JavaScript template's `this`.
-    pub universal: bool,
-    /// The config function's handle in Node, to run it on a JavaScript
-    /// template's `this`.
-    pub handle: u32,
     pub run: brrrty_liquid::ArgsFilterFn,
 }
 

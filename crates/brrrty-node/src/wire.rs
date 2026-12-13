@@ -347,9 +347,14 @@ impl Writer<'_> {
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
         if let Value::Url(_) = v {
             // Only its `href` is known here: a function handed it would read a different object.
-            return Err(format!(
-                "{}a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
-                brrrty_js::REFUSAL_PREFIX
+            return Err(String::from(
+                "a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
+            ));
+        }
+        if let Value::Printable(_) = v {
+            // Only its text is known here: a function handed it would read a different object.
+            return Err(String::from(
+                "an object from JavaScript data that has a `toString()` can't be handed to a function, because only its text crosses",
             ));
         }
         if let Value::Map(entries) = v {
@@ -625,7 +630,11 @@ fn scalar(out: &mut String, v: &Value) {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
         // Refused before it gets here (see `Writer::value`).
-        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) => out.push_str("null"),
+        Value::Array(_)
+        | Value::Object(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Printable(_) => out.push_str("null"),
     }
 }
 

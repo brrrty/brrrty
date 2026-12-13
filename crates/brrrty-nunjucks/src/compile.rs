@@ -190,6 +190,11 @@ pub(crate) enum E {
     ChunkItems {
         generic: Box<E>,
     },
+    /// A read of `pagination` that cannot see the chunk (`pageNumber`,
+    /// `pages.length`, `href`...), so a reverse does not matter to it.
+    ChunkSafe {
+        generic: Box<E>,
+    },
     /// `pagination.items.reverse()`, written out. `generic` is the plain call.
     ChunkReverse {
         generic: Box<E>,
@@ -1265,6 +1270,10 @@ impl Compiler {
                     v = E::ChunkItems {
                         generic: Box::new(v),
                     };
+                } else if self.is_chunk_safe(e) {
+                    v = E::ChunkSafe {
+                        generic: Box::new(v),
+                    };
                 }
                 self.atom(v, out)
             }
@@ -1459,6 +1468,46 @@ impl Compiler {
         matches!(&**target, Expr::Symbol { name, .. } if name == "pagination")
             && self.lookup("pagination").is_none()
             && matches!(&**key, Expr::Literal { value: Literal::String(k), .. } if k == "items")
+    }
+
+    /// `pagination.<key>` for a key whose value is not the chunk or the
+    /// pages array, or `pagination.pages.length`.
+    fn is_chunk_safe(&self, e: &Expr) -> bool {
+        let Expr::Lookup { target, key, .. } = e else {
+            return false;
+        };
+        let Expr::Literal {
+            value: Literal::String(k),
+            ..
+        } = &**key
+        else {
+            return false;
+        };
+        let is_pagination = |x: &Expr| {
+            matches!(x, Expr::Symbol { name, .. } if name == "pagination")
+                && self.lookup("pagination").is_none()
+        };
+        if is_pagination(target) {
+            return matches!(
+                k.as_str(),
+                "pageNumber"
+                    | "href"
+                    | "hrefs"
+                    | "pageSlug"
+                    | "previousPageLink"
+                    | "nextPageLink"
+                    | "firstPageLink"
+                    | "lastPageLink"
+                    | "previousPageHref"
+                    | "nextPageHref"
+                    | "firstPageHref"
+                    | "lastPageHref"
+            );
+        }
+        k == "length"
+            && matches!(&**target, Expr::Lookup { target: t, key: pk, .. }
+                if is_pagination(t)
+                    && matches!(&**pk, Expr::Literal { value: Literal::String(p), .. } if p == "pages"))
     }
 
     /// `pagination.items.reverse()`.

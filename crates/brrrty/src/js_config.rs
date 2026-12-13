@@ -287,8 +287,17 @@ pub fn apply(
             };
             let bad = |why: String| vec![problem(why, Some(&shown), None)];
             match (name.as_str(), text(get(p, "kind")).as_deref()) {
-                ("rss", Some("feed")) => {
-                    let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
+                ("rss", kind) => {
+                    use brrrty_core::plugins::rss::RssVersion;
+                    let version = text(get(p, "version"))
+                        .and_then(|v| RssVersion::from_version(&v))
+                        .unwrap_or_default();
+                    config.rss_version = version;
+                    if kind != Some("feed") {
+                        config.rss_filters = true;
+                        continue;
+                    }
+                    let feed = brrrty_config::feed_js(&opts, version).map_err(bad)?;
                     match config
                         .feeds
                         .iter()
@@ -309,7 +318,6 @@ pub fn apply(
                     }
                     config.feeds.push(feed);
                 }
-                ("rss", _) => config.rss_filters = true,
                 ("syntaxhighlight", _) => {
                     if js_highlight {
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
@@ -395,6 +403,8 @@ pub fn apply(
                 Some(brrrty_core::CustomExtension {
                     name: text(get(e, "name"))?,
                     output: text(get(e, "output"))?,
+                    permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
+                    use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                 })
             })
             .collect(),
@@ -462,10 +472,20 @@ pub fn apply(
             let Some(e) = js_returned.and_then(|r| get(r, key)) else {
                 continue;
             };
+            let mut custom: Option<usize> = None;
             let lang = match e {
                 Value::Bool(false) => None,
                 Value::String(n) => match brrrty_core::TemplateLanguage::from_name(n) {
                     Some(l) => Some(l),
+                    // An engine the config added with `addExtension` runs the page's source.
+                    None if let Some(i) = config
+                        .custom_extensions
+                        .iter()
+                        .position(|c| c.name.eq_ignore_ascii_case(n)) =>
+                    {
+                        custom = Some(i);
+                        None
+                    }
                     None => {
                         return Err(vec![problem(
                             format!(
@@ -484,10 +504,15 @@ pub fn apply(
                     )]);
                 }
             };
+            let chosen = match (lang, custom) {
+                (Some(l), _) => brrrty_core::FormatEngine::Lang(l),
+                (None, Some(i)) => brrrty_core::FormatEngine::Custom(i),
+                (None, None) => brrrty_core::FormatEngine::Off,
+            };
             if slot == 0 {
-                config.template_engines.markdown = lang;
+                config.template_engines.markdown = chosen;
             } else {
-                config.template_engines.html = lang;
+                config.template_engines.html = chosen;
             }
         }
     }
@@ -630,6 +655,15 @@ pub fn apply(
     config
         .problems
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
+    if let Some(Value::Array(fns)) = get(v, "functions") {
+        for f in fns.iter() {
+            if let (Some("markdownRunner"), Some(Value::Function(h))) =
+                (text(get(f, "kind")).as_deref(), get(f, "fn"))
+            {
+                worker.skip_replay_of(h.0);
+            }
+        }
+    }
     config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
         std::sync::Mutex::new(Some(Box::new(worker))),
     )));
@@ -773,15 +807,12 @@ fn add_filters(
             Some("collection") => {
                 if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn"))
                 {
-                    if name.is_empty()
-                        || name == "all"
-                        || (name.starts_with('[') && name.ends_with(']'))
-                    {
+                    if name.is_empty() || (name.starts_with('[') && name.ends_with(']')) {
                         config.problems.push(
                             Problem::error(
                                 codes::CONFIG_INVALID,
                                 format!(
-                                    "addCollection(\"{name}\", ...): 11ty uses this name itself, or never reads it as a collection; pick another name"
+                                    "addCollection(\"{name}\", ...): 11ty never reads this name as a collection; pick another name"
                                 ),
                             )
                             .with_path(shown.to_path_buf()),
@@ -833,8 +864,15 @@ fn add_filters(
             Some("nunjucks") => FilterEngine::Nunjucks,
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
+            Some("javascript") => {
+                config.js_this.push((name, h.0));
+                continue;
+            }
             _ => continue,
         };
+        if engine == FilterEngine::All {
+            config.js_this.push((name.clone(), h.0));
+        }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
@@ -954,8 +992,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name: name.clone(),
                     engine: FilterEngine::Nunjucks,
-                    universal: false,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }
@@ -971,8 +1007,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name,
                     engine: FilterEngine::Liquid,
-                    universal: engine == FilterEngine::All,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }

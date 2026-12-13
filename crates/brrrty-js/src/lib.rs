@@ -9,9 +9,11 @@ mod loader;
 pub mod locale;
 mod number;
 pub mod runtime;
+pub mod serial;
 pub mod traps;
 pub mod tz;
 mod value;
+mod zone_abbrs;
 mod zones;
 
 pub use collate::{CollationRefusal, js_locale_compare};
@@ -69,6 +71,15 @@ impl EleventyVersion {
             raw: raw.to_owned(),
             coerced,
         }
+    }
+
+    /// The major version (`2` for 2.0.1), or 3 when the version has none.
+    pub fn major(&self) -> u64 {
+        self.coerced
+            .split('.')
+            .next()
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(3)
     }
 
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.

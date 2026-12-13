@@ -860,10 +860,47 @@ enum Step {
     Other,
 }
 
+/// `script` without the bodies of here-documents (`node <<'X' ... X`): their text is
+/// data for the command, or a script in another language, not shell steps. The body
+/// of a shell's own heredoc (`sh <<EOF`) is kept, since those lines are commands.
+fn without_heredocs(script: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    // The delimiter and whether the body is dropped, while inside a body.
+    let mut inside: Option<(String, bool)> = None;
+    for line in script.lines() {
+        if let Some((tag, drop)) = &inside {
+            if line.trim() == tag {
+                inside = None;
+            } else if !*drop {
+                out.push(line);
+            }
+            continue;
+        }
+        out.push(line);
+        let Some(at) = line.find("<<") else { continue };
+        let rest = line[at + 2..].trim_start_matches('-').trim_start();
+        let tag: String = rest
+            .trim_start_matches(['\'', '"'])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if tag.is_empty() || rest.starts_with('<') {
+            continue;
+        }
+        let first = line[..at]
+            .split_whitespace()
+            .next_back()
+            .unwrap_or_default();
+        let shell = matches!(first, "sh" | "bash" | "zsh" | "dash" | "ash" | "eval");
+        inside = Some((tag, !shell));
+    }
+    out.join("\n")
+}
+
 /// The steps of a script: `&&`, `||`, `;`, `|` and line breaks split it, and
 /// a subshell's or group's brackets are dropped.
 fn steps(script: &str) -> Vec<String> {
-    script
+    without_heredocs(script)
         .split("&&")
         .flat_map(|p| p.split("||"))
         .flat_map(|p| p.split(';'))
@@ -3207,5 +3244,39 @@ mod tests {
         write(&t, "package.json", &pkg.to_string());
         let c = find(&pkg, t.path());
         assert!(c.as_ref().is_none_or(|c| c.todos.is_empty()), "{c:?}");
+    }
+
+    #[test]
+    fn a_heredoc_body_in_a_ci_step_is_not_a_command() {
+        let t = site();
+        write(
+            &t,
+            ".github/workflows/ci.yml",
+            "jobs:\n  t:\n    steps:\n      - run: |\n          node <<'NODE'\n          const pkg = JSON.parse(require(\"node:fs\").readFileSync(\"package.json\", \"utf8\"));\n          if (!pkg.dependencies[\"@11ty/eleventy\"]) { throw new Error(\"missing\"); }\n          NODE\n",
+        );
+        let pkg = json!({
+            "scripts": { "build": "eleventy" },
+            "dependencies": { "@11ty/eleventy": "3.1.8" }
+        });
+        write(&t, "package.json", &pkg.to_string());
+        let c = find(&pkg, t.path());
+        assert!(c.as_ref().is_none_or(|c| c.todos.is_empty()), "{c:?}");
+    }
+
+    #[test]
+    fn a_shells_own_heredoc_is_still_read() {
+        let t = site();
+        write(
+            &t,
+            ".github/workflows/ci.yml",
+            "jobs:\n  t:\n    steps:\n      - run: |\n          bash <<'X'\n          eleventy --formats=njk $FOO\n          X\n",
+        );
+        let pkg = json!({
+            "scripts": { "build": "eleventy" },
+            "dependencies": { "@11ty/eleventy": "3.1.8" }
+        });
+        write(&t, "package.json", &pkg.to_string());
+        let c = find(&pkg, t.path());
+        assert!(c.as_ref().is_some_and(|c| !c.todos.is_empty()), "{c:?}");
     }
 }

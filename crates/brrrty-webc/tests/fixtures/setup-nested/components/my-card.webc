@@ -1,0 +1,6 @@
+<script webc:setup>
+function f() { const title = "x"; return title; }
+const out = title.toUpperCase() + f();
+const kind = typeof title;
+</script>
+<i @text="out"></i><i @text="kind"></i>

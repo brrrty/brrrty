@@ -171,6 +171,17 @@ pub struct LoadedTemplate {
     pub data: Decoded,
 }
 
+/// What `render_string` renders: a string or, for a permalink call on a page with no permalink,
+/// what 11ty gives the extension's `compileOptions.permalink` then.
+#[derive(Debug, Clone, Copy)]
+pub enum Contents<'a> {
+    Text(&'a str),
+    /// `undefined`: no `permalink`, `null` or `""`.
+    Undefined,
+    /// `false`: `permalink: false`.
+    False,
+}
+
 /// An operation the pages make while they build, for [`JsRuntime::begin`].
 #[derive(Debug, Clone, Copy)]
 pub enum Op<'a> {
@@ -187,6 +198,7 @@ pub enum Op<'a> {
         traps: &'a [(String, String)],
         defaults: &'a [String],
         f: FnHandle,
+        hook: Option<Hook<'a>>,
     },
     /// [`JsRuntime::page_open_with_vars`]: the results are the open's and
     /// each function's list, or the one that failed.
@@ -213,9 +225,10 @@ pub enum Op<'a> {
     RenderString {
         ext: &'a str,
         file: &'a Path,
-        content: &'a str,
+        content: Contents<'a>,
         data: &'a Value,
         traps: &'a [(String, String)],
+        permalink: bool,
     },
 }
 
@@ -250,9 +263,20 @@ pub enum Finished {
     Again,
 }
 
+/// The custom extension (`addExtension`) whose `compileOptions.permalink` function a permalink
+/// goes through, and the template file it is for.
+#[derive(Debug, Clone, Copy)]
+pub struct Hook<'a> {
+    pub ext: &'a str,
+    pub file: &'a std::path::Path,
+}
+
 /// One step of a page's computed data, for [`JsRuntime::page_run`].
 #[derive(Debug, Clone, Copy)]
 pub enum PageStep<'a> {
+    /// Call the permalink function with the page's data, as 11ty's `renderPermalink` does: the
+    /// extension's hook gets the function first.
+    Permalink(FnHandle, Hook<'a>),
     /// Call the function with the page's data, and set its result at the
     /// dotted key.
     Call(FnHandle, Option<&'a str>),
@@ -307,16 +331,28 @@ pub trait JsRuntime: Send {
         JsResult::Ok(())
     }
 
+    /// Run the `<script webc:setup>` `code` of the component `key` (read from `file`) for page
+    /// `id`, over the page's data. What it declares at the top level stays in the runtime, as
+    /// the data of that component's expressions (`setup` in [`JsRuntime::eval_expression`]).
+    fn eval_setup(&mut self, _id: u64, _key: &str, _file: &str, _code: &str) -> JsResult<Decoded> {
+        JsResult::Refused(Refusal::new(
+            "this runtime can't run a `webc:setup` script".to_string(),
+        ))
+    }
+
     /// Evaluate the JavaScript expression `code` for page `id`, with the keys of the object
-    /// `local` as its variables, over the page's data (its keys too when `page_data`; `$data` is
-    /// always the page's data) (WebC's `@text`, `:attr`, `webc:if` and `webc:for` read data this
-    /// way). A throw refuses, naming the expression.
+    /// `local` as its variables, over what the component `setup` declared (see
+    /// [`JsRuntime::eval_setup`]), the keys of `under`, and the page's data (its keys too when
+    /// `page_data`; `$data` is always the page's data) (WebC's `@text`, `:attr`, `webc:if` and
+    /// `webc:for` read data this way). A throw refuses, naming the expression.
     fn eval_expression(
         &mut self,
         _id: u64,
         _page_data: bool,
         _code: &str,
         _local: &Value,
+        _under: &Value,
+        _setup: Option<&str>,
     ) -> JsResult<Decoded> {
         JsResult::Refused(Refusal::new(
             "this runtime can't evaluate expressions".to_string(),
@@ -391,6 +427,7 @@ pub trait JsRuntime: Send {
                 traps,
                 defaults,
                 f,
+                hook: _,
             } => vec![self.page_once(data, traps, defaults, f)],
             Op::PageOpenWithVars {
                 data,
@@ -447,7 +484,8 @@ pub trait JsRuntime: Send {
                 content,
                 data,
                 traps,
-            } => vec![self.render_string(ext, file, content, data, traps, filters)],
+                permalink,
+            } => vec![self.render_string(ext, file, content, data, traps, permalink, filters)],
         };
         Begun::Done(Finished::Results {
             results,
@@ -529,6 +567,7 @@ pub trait JsRuntime: Send {
         for step in steps {
             let r = match step {
                 PageStep::Call(f, set) => self.page_call(page, *f, *set),
+                PageStep::Permalink(f, _) => self.page_call(page, *f, None),
                 PageStep::Set(key, value) => match self.page_set(page, key, value) {
                     JsResult::Ok(()) => JsResult::Ok(Decoded {
                         value: Value::Undefined,
@@ -601,14 +640,18 @@ pub trait JsRuntime: Send {
     /// Render `content` with the `compile` of the custom extension `ext` (`addExtension`), as
     /// 11ty does an `eleventyComputed` string of a page of that extension: `compile(content,
     /// file)` makes the render function (once per extension, file and content), which `data`
-    /// goes to.
+    /// goes to. With `permalink`, `content` is a permalink: the extension's
+    /// `compileOptions.permalink(content, file)` decides how it renders (a function it returns is
+    /// called with `data`; a string goes through `compile`).
+    #[allow(clippy::too_many_arguments)]
     fn render_string(
         &mut self,
         ext: &str,
         file: &Path,
-        content: &str,
+        content: Contents<'_>,
         data: &Value,
         traps: &[(String, String)],
+        permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
     /// Check that no call's result depended on the calls made before it:

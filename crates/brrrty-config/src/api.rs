@@ -342,13 +342,13 @@ pub fn engine_for(
          f: FnPtr|
          -> Result<(), Box<EvalAltResult>> {
             let pos = ctx.call_position();
-            // 11ty's `addCollection` refuses a name twice; `all`, a
-            // bracketed name and an empty one are 11ty's own (`all`) or
-            // can't be read (`collections[""]` isn't a config collection).
-            if name.is_empty() || name == "all" || (name.starts_with('[') && name.ends_with(']')) {
+            // 11ty's `addCollection` refuses a name twice; a bracketed name
+            // and an empty one can't be read (`collections[""]` isn't a
+            // config collection). `all` is fine: it replaces the built-in.
+            if name.is_empty() || (name.starts_with('[') && name.ends_with(']')) {
                 return Err(invalid(
                     format!(
-                        "add_collection(\"{name}\", ...): 11ty uses this name itself, or never reads it as a collection; pick another name"
+                        "add_collection(\"{name}\", ...): 11ty never reads this name as a collection; pick another name"
                     ),
                     pos,
                 ));

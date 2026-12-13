@@ -62,7 +62,7 @@ fn entry_text(key: &Json, i: usize) -> String {
     }
 }
 
-/// A list, object or Map already decoded (the n-th to finish), with what was
+/// A list, object, Map or class instance already decoded (the n-th to finish), with what was
 /// refused or a function inside it, by path from it: a second path to it
 /// (`{"$i": n}`) shares the value and reports the same things at its own path.
 struct Seen {
@@ -71,7 +71,7 @@ struct Seen {
     functions: Vec<(Vec<PathPart>, FnHandle)>,
 }
 
-/// Record a finished list, object or Map; `start` is the path length and the
+/// Record a finished list, object, Map or class instance; `start` is the path length and the
 /// refused and function counts from before it.
 fn finish(
     v: Value,
@@ -157,6 +157,10 @@ fn value(
                     .and_then(|id| refs.get(usize::try_from(id).ok()?))
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
+                ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
+                ("$printable", Json::String(s)) => {
+                    finish(Value::Printable(s.as_str().into()), start, d, seen)
+                }
                 ("$i", Json::Number(n)) => {
                     let s = n
                         .as_u64()

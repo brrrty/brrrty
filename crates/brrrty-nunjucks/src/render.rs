@@ -228,7 +228,7 @@ fn chunk_refusal(why: &str) -> RenderErr {
     jsops::unsupported(format!(
         "`pagination.items.reverse()` reverses the page's items in place in 11ty, and {why}"
     ))
-    .with_help("Brrrty matches only when that call is the one read of `pagination` (and its alias) in the page, its includes and its layouts; copy the items first with `.slice()`, or remove the other read")
+    .with_help("Brrrty matches only when that call is the one read of `pagination` (and its alias) that could see the items (`pageNumber`, `pages.length` and `href` are fine) in the page, its includes and its layouts; copy the items first with `.slice()`, or remove the other read")
 }
 
 impl<'a> Renderer<'a> {
@@ -651,6 +651,13 @@ impl<'a> Renderer<'a> {
                 }
                 self.chunk.items_read = true;
                 // Not another read of `pagination`.
+                let mode = std::mem::replace(&mut self.chunk.mode, ChunkMode::Free);
+                let v = self.eval(generic, scope);
+                self.chunk.mode = mode;
+                v?
+            }
+            E::ChunkSafe { generic } => {
+                // Not a read of the chunk.
                 let mode = std::mem::replace(&mut self.chunk.mode, ChunkMode::Free);
                 let v = self.eval(generic, scope);
                 self.chunk.mode = mode;

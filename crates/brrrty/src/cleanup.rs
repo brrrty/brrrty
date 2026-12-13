@@ -63,44 +63,135 @@ impl Drop for TempFolder {
     }
 }
 
-/// Removes, when dropped, what a run added to a folder: the folder itself if it was not there
-/// before, else the entries that were not.
+/// Removes, when dropped, what a run added that can only be the run's own, and nothing else:
+///
+/// - a folder that was not there before, at any depth, with what is in it;
+/// - a new file directly in one of the `file_dirs` (`.cache`, the output folder).
+///
+/// A new file anywhere else is never removed, since a person may have saved it while the run
+/// went on. Neither is anything in a folder that could not be listed at the start (its
+/// contents were unknown, not empty), or at or under `keep`. `node_modules` and `.git` are
+/// never looked into.
 pub struct NewFilesGuard {
     dir: PathBuf,
-    before: Option<std::collections::HashSet<std::ffi::OsString>>,
+    keep: Option<PathBuf>,
+    file_dirs: Vec<PathBuf>,
+    before: Option<Listed>,
+}
+
+/// What was there at the start: every path, and the folders whose listing was complete.
+struct Listed {
+    paths: std::collections::HashSet<PathBuf>,
+    complete: std::collections::HashSet<PathBuf>,
+}
+
+/// Folders that are neither walked nor swept.
+fn is_skipped(name: &std::ffi::OsStr) -> bool {
+    name == "node_modules" || name == ".git"
+}
+
+/// Every path under `dir`, relative to it. A folder whose listing fails in any way is left
+/// out of `complete`, so it is never swept.
+fn tree(dir: &Path) -> Option<Listed> {
+    fn walk(base: &Path, at: &Path, out: &mut Listed) {
+        let Ok(entries) = std::fs::read_dir(at) else {
+            return;
+        };
+        let mut whole = true;
+        let mut subs = Vec::new();
+        for e in entries {
+            let Ok(e) = e else {
+                whole = false;
+                continue;
+            };
+            let p = e.path();
+            if is_skipped(&e.file_name()) {
+                continue;
+            }
+            if let Ok(rel) = p.strip_prefix(base) {
+                out.paths.insert(rel.to_path_buf());
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => subs.push(p),
+                Ok(_) => {}
+                Err(_) => whole = false,
+            }
+        }
+        if whole && let Ok(rel) = at.strip_prefix(base) {
+            out.complete.insert(rel.to_path_buf());
+        }
+        for p in subs {
+            walk(base, &p, out);
+        }
+    }
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut out = Listed {
+        paths: Default::default(),
+        complete: Default::default(),
+    };
+    walk(dir, dir, &mut out);
+    Some(out)
 }
 
 impl NewFilesGuard {
-    pub fn new(dir: PathBuf) -> NewFilesGuard {
-        let before = std::fs::read_dir(&dir)
-            .ok()
-            .map(|r| r.filter_map(|e| e.ok().map(|e| e.file_name())).collect());
-        NewFilesGuard { dir, before }
+    /// `file_dirs` are the folders where a new file is the run's own.
+    pub fn new(dir: PathBuf, keep: Option<PathBuf>, file_dirs: Vec<PathBuf>) -> NewFilesGuard {
+        let before = tree(&dir);
+        NewFilesGuard {
+            dir,
+            keep,
+            file_dirs,
+            before,
+        }
+    }
+
+    /// Also remove new files directly in `dir`.
+    pub fn also_files_in(&mut self, dir: PathBuf) {
+        self.file_dirs.push(dir);
     }
 }
 
 impl Drop for NewFilesGuard {
     fn drop(&mut self) {
-        match &self.before {
-            None => {
-                let _ = std::fs::remove_dir_all(&self.dir);
+        // A root that could not be listed at the start is unknown, not new: remove nothing.
+        let Some(before) = &self.before else {
+            return;
+        };
+        fn sweep(g: &NewFilesGuard, before: &Listed, at: &Path) {
+            let Ok(rel_at) = at.strip_prefix(&g.dir) else {
+                return;
+            };
+            // A folder that was not listed whole at the start is not ours to sweep.
+            if !before.complete.contains(rel_at) {
+                return;
             }
-            Some(before) => {
-                let Ok(entries) = std::fs::read_dir(&self.dir) else {
-                    return;
+            let Ok(entries) = std::fs::read_dir(at) else {
+                return;
+            };
+            let files_ours = g.file_dirs.iter().any(|d| d == at);
+            for e in entries.flatten() {
+                let p = e.path();
+                let Ok(rel) = p.strip_prefix(&g.dir) else {
+                    continue;
                 };
-                for e in entries.flatten() {
-                    if !before.contains(&e.file_name()) {
-                        let p = e.path();
-                        let _ = if p.is_dir() {
-                            std::fs::remove_dir_all(&p)
-                        } else {
-                            std::fs::remove_file(&p)
-                        };
+                if is_skipped(&e.file_name()) || g.keep.as_ref().is_some_and(|k| p.starts_with(k)) {
+                    continue;
+                }
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                if before.paths.contains(rel) {
+                    if is_dir {
+                        sweep(g, before, &p);
                     }
+                } else if is_dir {
+                    let _ = std::fs::remove_dir_all(&p);
+                } else if files_ours {
+                    let _ = std::fs::remove_file(&p);
                 }
             }
         }
+        sweep(self, before, &self.dir);
     }
 }
 

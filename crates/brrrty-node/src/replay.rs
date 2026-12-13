@@ -51,6 +51,9 @@ pub(crate) struct Boot {
     /// Why the build's own worker walks, when Brrrty asked it to: the
     /// replays' workers do the same.
     pub walk: Option<String>,
+    /// When the build's own worker started, in milliseconds since the Unix epoch: a file
+    /// under the project newer than this was written by the build, so a replay can't see it.
+    pub began_ms: u128,
 }
 
 /// How the first run loaded the data.
@@ -76,6 +79,10 @@ pub(crate) struct Calls {
     pub lines: Vec<(Arc<str>, bool)>,
     /// A call changed a value the worker kept.
     pub dropped: bool,
+    /// The first run rendered one page after another (see
+    /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
+    /// content and layouts together.
+    pub serial: bool,
 }
 
 pub(crate) enum Failure {
@@ -244,7 +251,7 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(&boot.walk))
+    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
@@ -425,6 +432,7 @@ fn loads_reordered(
 /// One render's requests, in order.
 struct Unit {
     label: Arc<str>,
+    page: Option<usize>,
     records: Vec<usize>,
     /// Handles of functions made by calls that its requests use before its
     /// own replies made them: another unit must have made them.
@@ -503,6 +511,7 @@ impl Calls {
             let u = *index.entry(r.unit).or_insert_with(|| {
                 units.push(Unit {
                     label: r.label.clone(),
+                    page: r.page,
                     records: Vec::new(),
                     needs: HashSet::new(),
                 });
@@ -563,7 +572,11 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
-        named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        if calls.serial {
+            named.sort_by_cached_key(|&i| (page_major(&units[i]), i));
+        } else {
+            named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        }
         named
     };
     if plain {
@@ -952,6 +965,18 @@ fn difference(r: &Record, got: &str) -> String {
     )
 }
 
+/// The place of a render in 11ty's order: the data of every page first (the
+/// labels' phases 1 to 4, by name), then each page's content and layouts
+/// together, the pages in the build's order (not the order of their names).
+fn page_major(unit: &Unit) -> (u8, usize, String, String) {
+    let label = &unit.label;
+    let (phase, rest) = label.split_once(' ').unwrap_or(("", label));
+    match unit.page {
+        Some(page) => (1, page, String::new(), phase.to_string()),
+        None => (0, 0, phase.to_string(), rest.to_string()),
+    }
+}
+
 /// A render's name as a message shows it: "in the content of src/a.njk".
 fn where_(label: &str) -> Option<String> {
     let (kind, rest) = label.split_once(' ')?;
@@ -981,6 +1006,7 @@ mod difference_tests {
         Record {
             unit: 0,
             label: Arc::from("5 content src/a.md"),
+            page: None,
             op: "render",
             handle: None,
             text: "".into(),

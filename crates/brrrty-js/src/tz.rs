@@ -16,6 +16,7 @@
 
 use std::sync::OnceLock;
 
+use crate::zone_abbrs::ABBRS;
 use crate::zones::{PROFILES, ZONE_IDS};
 
 /// The time zone dates are printed and formatted in. JavaScript uses the
@@ -526,6 +527,31 @@ pub fn long_name(tz: Tz, offset_east: i64) -> String {
     }
 }
 
+/// The word version 2 of `@11ty/eleventy-plugin-rss` ends `dateToRfc822` with: the zone's
+/// en-US short name (`CST`, `HST`), or `GMT` for UTC and for a zone whose short name is an
+/// offset (`GMT+1`, which the plugin cuts at the `+`).
+pub fn rfc822_zone_word(tz: Tz, offset_east: i64, ms: f64) -> &'static str {
+    match tz {
+        Tz::Utc => "GMT",
+        Tz::Local => zone_id(tz).map_or("GMT", |id| rfc822_zone_word_of(id, offset_east, ms)),
+    }
+}
+
+/// [`rfc822_zone_word`] for the zone id `id` at the instant `ms` (ICU picks the name by
+/// instant). A zone or offset that is not in the table
+/// (a custom `TZ` like `CET-1CEST`) gets ICU's `GMT+1` form, which is `GMT` once cut.
+fn rfc822_zone_word_of(id: &str, offset_east: i64, ms: f64) -> &'static str {
+    let offset_min = (offset_east / 60) as i16;
+    let Ok(i) = ABBRS.binary_search_by_key(&id, |(p, _)| *p) else {
+        return "GMT";
+    };
+    let eras = ABBRS[i].1;
+    let era = eras.partition_point(|(start, _)| (*start as f64) <= ms);
+    eras.get(era.saturating_sub(1))
+        .and_then(|(_, words)| words.iter().find(|(o, _)| *o == offset_min))
+        .map_or("GMT", |(_, word)| *word)
+}
+
 /// `GMT+05:30`.
 fn gmt_offset(offset_east: i64) -> String {
     let sign = if offset_east < 0 { '-' } else { '+' };
@@ -586,6 +612,72 @@ pub fn date_to_string(tz: Tz, ms: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // node 24, TZ=<zone>: Intl.DateTimeFormat('en-US', {timeZoneName: 'short'}) with the
+    // plugin's `replace(/([,\s+\-]+)/g, ' ')`, in January and July.
+    #[test]
+    fn rfc822_zone_words_match_node() {
+        let word = |id: &str, east_min: i64| rfc822_zone_word_of(id, east_min * 60, JAN_2024);
+        assert_eq!(word("America/Chicago", -360), "CST");
+        assert_eq!(word("America/Chicago", -300), "CDT");
+        assert_eq!(word("America/Phoenix", -420), "MST");
+        assert_eq!(word("America/Anchorage", -540), "AKST");
+        assert_eq!(word("America/Anchorage", -480), "AKDT");
+        assert_eq!(word("Pacific/Honolulu", -600), "HST");
+        assert_eq!(word("America/Adak", -600), "HAST");
+        assert_eq!(word("America/Adak", -540), "HADT");
+        assert_eq!(word("America/Halifax", -240), "AST");
+        assert_eq!(word("America/Halifax", -180), "ADT");
+        assert_eq!(word("America/Puerto_Rico", -240), "AST");
+        assert_eq!(word("Europe/London", 0), "GMT");
+        assert_eq!(word("Europe/London", 60), "GMT");
+        assert_eq!(word("Europe/Berlin", 60), "GMT");
+        assert_eq!(word("Asia/Kolkata", 330), "GMT");
+        assert_eq!(word("America/St_Johns", -210), "GMT");
+        assert_eq!(word("Etc/GMT+5", -300), "GMT");
+        assert_eq!(word("UTC", 0), "GMT");
+    }
+    const JAN_2024: f64 = 1_704_196_800_000.0;
+
+    // node 24, same setup, at the instant `ms`: ICU's US names start in 1970, and a few
+    // zones used one offset under different names at different times.
+    #[test]
+    fn rfc822_zone_words_follow_the_instant() {
+        let word = |id: &str, east_min: i64, ms: f64| rfc822_zone_word_of(id, east_min * 60, ms);
+        // 1960-01-01T12:00Z: `GMT-6`, written `GMT`
+        assert_eq!(word("America/Chicago", -360, -315_576_000_000.0), "GMT");
+        // 2000-01-15T12:00Z
+        assert_eq!(word("America/Indiana/Knox", -300, 947_937_600_000.0), "EST");
+        // 2010-07-15T12:00Z
+        assert_eq!(
+            word("America/Indiana/Knox", -300, 1_279_195_200_000.0),
+            "CDT"
+        );
+        // 1995-07-15T12:00Z and 2010-07-15T12:00Z
+        assert_eq!(
+            word("America/Kentucky/Monticello", -300, 805_809_600_000.0),
+            "CDT"
+        );
+        assert_eq!(
+            word("America/Kentucky/Monticello", -300, 1_279_195_200_000.0),
+            "EST"
+        );
+        // 1990-07-15T12:00Z
+        assert_eq!(
+            word("America/North_Dakota/Center", -360, 648_648_000_000.0),
+            "MDT"
+        );
+        assert_eq!(
+            word("America/North_Dakota/Center", -360, 1_279_195_200_000.0),
+            "CST"
+        );
+        // 2000-11-01T12:00Z: Cambridge Bay spent one week on Eastern time (2000-10-29 to
+        // 2000-11-05), between two monthly samples.
+        assert_eq!(
+            word("America/Cambridge_Bay", -300, 973_080_000_000.0),
+            "EST"
+        );
+    }
 
     #[test]
     fn utc_prints_like_node() {
