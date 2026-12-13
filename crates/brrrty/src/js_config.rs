@@ -1206,12 +1206,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     let run = move |input: &brrrty_core::CollectionInput| {
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
-        if input.unordered.is_some()
-            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
-            && same_result(&a.value, &b.value)
-            && same_writes(&a, &b)
-        {
-            return Ok(a);
+        if input.unordered.is_some() {
+            let flipped = reversed(input);
+            if let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&flipped, true))
+                && same_output(input, &a, &flipped, &b)
+            {
+                return Ok(a);
+            }
         }
         run_once(input, false)
     };
@@ -1242,13 +1243,42 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
     }
 }
 
-/// Whether two runs of a callback wrote the same keys.
-fn same_writes(a: &brrrty_core::CollectionOutput, b: &brrrty_core::CollectionOutput) -> bool {
-    a.writes.len() == b.writes.len()
-        && a.writes
+/// Whether two runs of a callback gave the same output: the same result, and the same
+/// values written on the same pages. One comparison over the whole [`CollectionOutput`],
+/// so a field can't be left out. Pages are named by input path and place within it, since
+/// their indexes differ between the two orders.
+fn same_output(
+    input_a: &brrrty_core::CollectionInput,
+    a: &brrrty_core::CollectionOutput,
+    input_b: &brrrty_core::CollectionInput,
+    b: &brrrty_core::CollectionOutput,
+) -> bool {
+    let named = |input: &brrrty_core::CollectionInput, out: &brrrty_core::CollectionOutput| {
+        let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+        let ids: Vec<(String, usize)> = input
+            .pages
             .iter()
-            .zip(&b.writes)
-            .all(|(x, y)| x.page == y.page && x.key == y.key)
+            .map(|p| {
+                let n = seen.entry(p.input_path.as_str()).or_insert(0);
+                *n += 1;
+                (p.input_path.clone(), *n)
+            })
+            .collect();
+        let mut w: Vec<_> = out
+            .writes
+            .iter()
+            .map(|w| (ids.get(w.page).cloned(), w.key.clone(), w.value.clone()))
+            .collect();
+        w.sort_by(|x, y| (&x.0, &x.1).cmp(&(&y.0, &y.1)));
+        w
+    };
+    let (wa, wb) = (named(input_a, a), named(input_b, b));
+    same_result(&a.value, &b.value)
+        && wa.len() == wb.len()
+        && wa
+            .iter()
+            .zip(&wb)
+            .all(|(x, y)| x.0 == y.0 && x.1 == y.1 && same_result(&x.2, &y.2))
 }
 
 /// Whether two results of a collection callback are the same list of the same pages.

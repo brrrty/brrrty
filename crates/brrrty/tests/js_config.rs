@@ -7868,3 +7868,84 @@ fn a_collection_link_read_too_deep_is_refused() {
         "{out}"
     );
 }
+
+/// A callback whose written values depend on the `getAll()` order is refused when a
+/// `.11ty.js` template makes that order unknown, even if its result is the same under
+/// both orders (a total sort).
+#[test]
+fn js_collection_writes_that_depend_on_the_unknown_add_order_are_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("x", (col) => {
+    const all = col.getAll().filter((p) => p.data.title);
+    all.forEach((p) => { p.data.first = all[0].data.title; });
+    return all.sort((a, b) => a.date - b.date);
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = "module.exports = { data: { permalink: \"t/\" }, render() { return \"t\"; } };\n";
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/t.11ty.js", page),
+            ("src/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/x.njk",
+                "---\ndate: 2018-01-01\n---\n{% for p in collections.x %}{{ p.data.title }}={{ p.data.first }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("getAll()"), "{out}");
+}
+
+/// A later collection callback that hands back an item an earlier one wrote a key onto
+/// (kept in a module-level memo, then sorted in place) is refused: Brrrty can't give
+/// the changed item back, and the in-place sort doesn't reach the first collection.
+#[test]
+fn js_collection_refuses_an_item_an_earlier_call_changed_and_kept() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const photos = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("first", (col) => {
+    const p = photos(col);
+    p.forEach((x) => { x.data.seen = true; });
+    return p;
+  });
+  c.addCollection("second", (col) => {
+    const p = photos(col);
+    p.sort((a, b) => b.date - a.date);
+    return p;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.second %}{{ p.data.title }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(
+        out.contains("an item an earlier call changed and kept"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
+}

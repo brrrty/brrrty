@@ -797,6 +797,7 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  const keptWritten = [];
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -810,6 +811,8 @@ function configRecorder() {
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
     const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
+      // Copies an earlier call wrote to are spent now: its result has crossed.
+      for (const c of keptWritten.splice(0)) spentItems.add(c);
       // A callback may write onto the `data` of the items it is given (the prev/next idiom:
       // `post[i].data.prevPost = post[i - 1]`). Each item the callback sees is a copy whose `data`
       // is its own copy, so the writes land there; a copy crosses back as the item it copies
@@ -918,6 +921,7 @@ function configRecorder() {
         }
       }
       finished = true;
+      for (const [i, c] of copies) if (writes.some((w) => w[0] === i)) keptWritten.push(c);
       for (const c of copies.values()) Object.freeze(c);
       return [result, writes];
     };
