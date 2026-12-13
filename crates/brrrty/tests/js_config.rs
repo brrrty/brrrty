@@ -7224,3 +7224,31 @@ fn the_js_trace_splits_the_call_wait_by_function() {
         "{out}"
     );
 }
+
+#[test]
+fn the_js_trace_names_the_functions_its_handles_stand_for() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"upfilter\", (s) => String(s).toUpperCase()); return {}; };\n",
+        ),
+        ("index.njk", "{{ 'x' | upfilter }}\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("note: function #") && l.contains("\"upfilter\"")),
+        "{out}"
+    );
+}
