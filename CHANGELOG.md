@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.93 - 2026-12-13
+
+- `eleventyConfig.setLibrary("njk", env)` with a site's own `nunjucks.Environment` is now supported, as in 11ty. It was refused before. Pages, layouts, permalinks and `eleventyComputed` strings render through that environment: its loader resolves `{% include %}`/`{% extends %}`, and its options (`trimBlocks`, `lstripBlocks`, `autoescape`) and globals apply. The config's filters and function globals are added to it with 11ty's `this` (`page`, `eleventy`, `ctx`), and so are 11ty's own filters (`url`, `slug`, `slugify`, the collection item filters), which run inside Node. Nunjucks shortcodes, paired shortcodes and async filters on that environment are refused with a clear error. A site filter that reads more than 200,000 properties of the site's data in one call is refused and named (#548, #549).
+- Sites on 11ty 3.0.0 and earlier (2.x, and 3.0.1 alphas 1 and 2) now add templates to collections in the order those versions use. Before, Brrrty used 11ty 3.1's order, which could reorder same-date items in `getAll()` and in collections sorted from it (#549).
+
 ## 0.2.92 - 2026-12-12
 
 - `brrrty doctor` no longer reports `js-worker-failed` (with the internal "rendered one at a time" message) for a site that needs both the walk rerun and the serial rerun. Doctor now says the pages build, as the build does (#651, #653).
