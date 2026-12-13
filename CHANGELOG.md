@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.91 - 2026-12-12
+
+- A JavaScript function whose result depends on the order of the pages' calls (a memoizing filter, a counter, a registry) no longer always refuses the build with `js-data-impure`. When the order check finds one, Brrrty renders the pages again one at a time, in 11ty's input path order (checked against 11ty 3.0.0 and 3.1.8). The pages get the results 11ty gives them. What still differs in that order is refused as before, for example a counter called in both a page and its layout (#174, #650).
+
 ## 0.2.90 - 2026-12-12
 
 - The JavaScript order check no longer replays the site's markdown library (`setLibrary("md", ...)`, `amendLibrary`): each page's Markdown is rendered once, not three times. A library that keeps state across pages (for example a counter) is no longer refused with `js-data-impure`. Like any shared state, it follows Brrrty's page order (#118, #646).
