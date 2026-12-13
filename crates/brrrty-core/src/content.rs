@@ -163,8 +163,10 @@ struct Run<'a, 'p> {
 
 impl Run<'_, '_> {
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
-        let unit =
-            brrrty_js::functions::UnitGuard::enter(format!("5 content {}", self.pages[i].label()));
+        let unit = brrrty_js::functions::UnitGuard::enter_page(
+            format!("5 content {}", self.pages[i].label()),
+            i,
+        );
         let draws = crate::random::PageGuard::enter(
             self.pages[i].job.shown,
             format!("content {}", self.pages[i].label()),

@@ -200,6 +200,8 @@ pub(crate) struct Record {
     /// made outside one is a unit of its own.
     pub unit: u64,
     pub label: Arc<str>,
+    /// The page the render belongs to ([`brrrty_js::functions::Unit::page`]).
+    pub page: Option<usize>,
     pub op: &'static str,
     /// The function called, when the request calls one.
     pub handle: Option<u32>,
@@ -556,6 +558,10 @@ pub struct Worker {
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
+    /// The build renders one page after another in input path order (see
+    /// [`brrrty_js::serial`]): the calls' order is 11ty's, so only the
+    /// replay in the order of the pages' names is run.
+    serial: bool,
     /// Functions whose calls the replay check doesn't run again (see `skip_replay_of`).
     replay_exempt: std::collections::HashSet<u32>,
     /// The longest a request took.
@@ -798,6 +804,7 @@ impl Worker {
             replays,
             replays_started: false,
             order_check,
+            serial: replay.is_none() && brrrty_js::serial::requested(root),
             replay_exempt: std::collections::HashSet::new(),
             slowest: Duration::ZERO,
             deadline: None,
@@ -1166,9 +1173,9 @@ impl Worker {
                 self.dropped |= dropped;
                 unchecked |= dropped;
             } else if logged(req.op) {
-                let (unit, label) = match brrrty_js::functions::unit() {
-                    Some(u) => u,
-                    None => (u64::MAX - self.call_log.len() as u64, Arc::from("")),
+                let (unit, label, page) = match brrrty_js::functions::unit() {
+                    Some(u) => (u.id, u.label, u.page),
+                    None => (u64::MAX - self.call_log.len() as u64, Arc::from(""), None),
                 };
                 let dropped = frame
                     .as_ref()
@@ -1189,6 +1196,7 @@ impl Worker {
                     at,
                     unit,
                     label,
+                    page,
                     op: req.op,
                     handle: req.handle,
                     text: req.text.into_boxed_str(),
@@ -2653,15 +2661,24 @@ impl JsRuntime for Worker {
             dynamic: std::mem::take(&mut self.table.dynamic),
             lines: self.table.lines.clone(),
             dropped: self.dropped,
+            serial: self.serial,
         });
         if trace() {
             self.trace("the pages' calls ended");
         }
         let checking = Instant::now();
         let [a, b] = replays;
-        a.run(calls.clone());
-        b.run(calls);
-        let (a, b) = (a.finish(), b.finish());
+        // A serial build made the calls in 11ty's order: the replay in the
+        // reverse of it would only find what 11ty's own order hides.
+        let (a, b) = if self.serial {
+            drop(a);
+            b.run(calls);
+            (Ok(()), b.finish())
+        } else {
+            a.run(calls.clone());
+            b.run(calls);
+            (a.finish(), b.finish())
+        };
         if trace() {
             eprintln!(
                 "note: the replay check took {:.3} s after the build's own calls",
@@ -2670,7 +2687,22 @@ impl JsRuntime for Worker {
         }
         match a.and(b) {
             Ok(()) => JsResult::Ok(()),
+            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+                // 11ty renders in one order and Brrrty in whichever its
+                // threads reach: the build runs again one page at a time in
+                // 11ty's order, and what still differs then is refused.
+                brrrty_js::serial::request(&self.root);
+                let mut f = self.fail(
+                    "a function's result depends on the order of the pages' calls, so the pages are rendered one at a time in 11ty's order",
+                );
+                f.again = true;
+                self.failed = Some(f.clone());
+                JsResult::Failed(f)
+            }
             Err(crate::replay::Failure::Differs(why, handle)) => {
+                // A refusal ends the serial rendering: the next build tries
+                // the parallel one again.
+                brrrty_js::serial::clear(&self.root);
                 let named = handle
                     .and_then(|h| {
                         let text = op_text("describe", |t| {

@@ -770,7 +770,7 @@ fn written(t: &tempfile::TempDir, rel: &str) -> Option<String> {
 }
 
 #[test]
-fn a_function_that_keeps_state_writes_nothing_and_names_its_line() {
+fn a_counter_across_pages_builds_in_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -784,18 +784,16 @@ fn a_function_that_keeps_state_writes_nothing_and_names_its_line() {
         ("src/b.njk", "{{ ids.next() }}"),
         ("src/c.njk", "plain"),
     ]);
+    // 11ty renders a, b, c in input path order: the counter gives 1 and 2.
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    let out = text(&o);
-    assert!(out.contains("js-data-impure"), "{out}");
-    assert!(out.contains("`next`"), "{out}");
-    assert!(out.contains("src/_data/ids.js:3:"), "{out}");
-    // Any page may hold a result from it: nothing is written.
-    assert_eq!(written(&t, "c/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("1"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("2"));
+    assert_eq!(written(&t, "c/index.html").as_deref(), Some("plain"));
 }
 
 #[test]
-fn a_function_that_remembers_earlier_calls_is_caught_across_pages() {
+fn a_function_that_remembers_earlier_calls_follows_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -811,10 +809,9 @@ fn a_function_that_remembers_earlier_calls_is_caught_across_pages() {
         ("src/b.njk", "{{ seen.mark(\"x\") }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
-    assert_eq!(written(&t, "a/index.html"), None);
-    assert_eq!(written(&t, "b/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("new"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("again"));
 }
 
 #[test]
@@ -1101,7 +1098,7 @@ fn same_every_run(files: &[(&str, &str)], runs: usize) -> (Output, tempfile::Tem
 }
 
 #[test]
-fn a_registry_shared_between_calls_is_refused_every_time() {
+fn a_registry_shared_between_calls_builds_as_11ty_does_every_time() {
     if !has_node() {
         return;
     }
@@ -1118,17 +1115,21 @@ fn a_registry_shared_between_calls_is_refused_every_time() {
     let mut files: Vec<(&str, &str)> = vec![("brrrty.config.rhai", ON), ("src/_data/reg.js", reg)];
     files.extend(pages.iter().map(|(a, b)| (a.as_str(), b.as_str())));
     let (o, t) = same_every_run(&files, 10);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
-    assert_eq!(written(&t, "p1/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 1..=4 {
+        assert_eq!(
+            written(&t, &format!("p{i}/index.html")).as_deref(),
+            Some(format!("p{i}:{i}").as_str())
+        );
+    }
 }
 
 #[test]
-fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
+fn a_flag_one_page_sets_and_another_reads_builds_in_11tys_page_order() {
     if !has_node() {
         return;
     }
-    let (o, _t) = same_every_run(
+    let (o, t) = same_every_run(
         &[
             ("brrrty.config.rhai", ON),
             (
@@ -1141,8 +1142,9 @@ fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
         ],
         10,
     );
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    // 11ty renders a before b, so b reads the flag a set.
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("true"));
 }
 
 #[test]
@@ -1321,7 +1323,7 @@ fn a_function_that_changes_a_data_files_own_list_is_refused() {
 }
 
 #[test]
-fn state_a_function_keeps_to_itself_and_returns_later_is_caught() {
+fn state_a_function_keeps_to_itself_and_returns_later_follows_page_order() {
     if !has_node() {
         return;
     }
@@ -1338,15 +1340,12 @@ fn state_a_function_keeps_to_itself_and_returns_later_is_caught() {
         ],
         5,
     );
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    let out = text(&o);
-    assert!(out.contains("js-data-impure"), "{out}");
-    // Named as a reader would: no internal labels.
-    assert!(out.contains("in the content of src/"), "{out}");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&_t, "b/index.html").as_deref(), Some("[a]"));
 }
 
 #[test]
-fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
+fn a_helper_that_resets_and_counts_within_each_page_builds_every_time() {
     if !has_node() {
         return;
     }
@@ -1369,9 +1368,14 @@ fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
         })
         .collect();
     files.extend(pages.iter().map(|(a, b)| (a.as_str(), b.as_str())));
-    let (o, _t) = same_every_run(&files, 10);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    let (o, t) = same_every_run(&files, 10);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..40 {
+        assert_eq!(
+            written(&t, &format!("n{i}/index.html")).as_deref(),
+            Some("123")
+        );
+    }
 }
 
 #[test]
@@ -1900,11 +1904,11 @@ fn a_slow_data_file_loads_again_in_the_replay_check() {
 
 /// The replay check's orders are made from the order Node ran the calls
 /// in, which is not the order the render threads took their replies in.
-/// Two pages that call a counter are refused every time, whichever
+/// Two pages that call a counter are built the same every time, whichever
 /// thread was first to its reply: built 200 times, with more pages than
 /// threads so that the replies race.
 #[test]
-fn a_counter_is_refused_every_time_however_the_threads_race() {
+fn a_counter_builds_the_same_every_time_however_the_threads_race() {
     if !has_node() {
         return;
     }
@@ -1931,7 +1935,10 @@ fn a_counter_is_refused_every_time_however_the_threads_race() {
                     let t = site(&files);
                     let o = build(t.path(), &[], &[]);
                     let out = text(&o);
-                    if o.status.code() != Some(1) || !out.contains("js-data-impure") {
+                    if !o.status.success()
+                        || written(&t, "a/index.html").as_deref() != Some("1")
+                        || written(&t, "b/index.html").as_deref() != Some("2")
+                    {
                         passed.lock().unwrap().push(format!(
                             "a={:?} b={:?}\n{out}",
                             written(&t, "a/index.html"),
@@ -1945,7 +1952,7 @@ fn a_counter_is_refused_every_time_however_the_threads_race() {
     let passed = passed.into_inner().unwrap();
     assert!(
         passed.is_empty(),
-        "{} of 200 builds were not refused; the first:\n{}",
+        "{} of 200 builds were not 1 and 2; the first:\n{}",
         passed.len(),
         passed[0]
     );
@@ -1981,12 +1988,14 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
     };
     let one_and_two = [Some("1".to_string()), Some("2".to_string())];
 
-    // Checked, as always: refused.
+    // Checked, as always: the check finds the counter depends on the
+    // order, the pages are built one at a time in 11ty's order, and the
+    // check passes there.
     let t = with_config(ON);
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(!text(&o).contains(skipped), "{}", text(&o));
+    assert_eq!(pages(&t), one_and_two);
 
     // The flag.
     let t = with_config(ON);
@@ -2013,11 +2022,8 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
             .output()
             .expect("run brrrty doctor");
         let out = text(&o);
-        assert!(
-            out.contains("gives a different result when the pages' calls"),
-            "{out}"
-        );
         assert!(!out.contains(skipped), "{out}");
+        assert!(!out.contains("js-data-impure"), "{out}");
     }
 }
 /// Requests go to Node ahead of its replies, a shared value's definition
@@ -2083,7 +2089,7 @@ fn a_definition_written_before_brrrty_hears_of_a_change_is_not_a_protocol_error(
 /// shows the difference: the build is refused whatever order its threads
 /// took.
 #[test]
-fn a_result_two_orders_agree_on_is_refused_by_the_third_every_time() {
+fn a_result_two_orders_agree_on_is_built_as_11ty_does_every_time() {
     if !has_node() {
         return;
     }
@@ -2105,9 +2111,12 @@ fn a_result_two_orders_agree_on_is_refused_by_the_third_every_time() {
     for run in 0..30 {
         let o = build(t.path(), &[], &[]);
         let out = text(&o);
-        assert_eq!(o.status.code(), Some(1), "run {run}: {out}");
-        assert!(out.contains("js-data-impure"), "{out}");
-        assert!(!t.path().join("_site").exists());
+        assert_eq!(o.status.code(), Some(0), "run {run}: {out}");
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/x/index.html")).unwrap(),
+            "BX",
+            "run {run}: {out}"
+        );
     }
 }
 

@@ -2983,7 +2983,27 @@ fn build_in_pool(
     let mut reran = false;
     loop {
         let mut again = Vec::new();
-        let report = build_once(opts, markdown, start, mode, &found, &mut again, &rerun);
+        // A build the replay check found order-dependent runs again with
+        // one render thread, so the pages' calls come in 11ty's order.
+        let serial = opts
+            .root_dir()
+            .is_ok_and(|root| brrrty_js::serial::requested(&root));
+        #[allow(deprecated)] // `breadth_first` is what keeps spawned pages in order
+        let report = if serial {
+            match rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .breadth_first() // spawned pages run in order, as 11ty renders them
+                .stack_size(RENDER_STACK)
+                .build()
+            {
+                Ok(pool) => pool.install(|| {
+                    build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+                }),
+                Err(_) => build_once(opts, markdown, start, mode, &found, &mut again, &rerun),
+            }
+        } else {
+            build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+        };
         if !reran && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reran = true;
             continue;
@@ -4601,7 +4621,7 @@ fn build_once(
         .filter(|&i| writes(&prepared[i]))
         .map(|i| -> Ready<'_> {
             let p = &prepared[i];
-            let _unit = UnitGuard::enter(format!("6 layout {}", p.label()));
+            let _unit = UnitGuard::enter_page(format!("6 layout {}", p.label()), i);
             let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
             let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
             if let Some(problem) = unsupported_layout(p) {
