@@ -3488,6 +3488,10 @@ let refusalCount = 0;
 function refuse(why) {
   if (S().refusedInCall === null) S().refusedInCall = why;
   refusalCount++;
+  // A build that never ends never reaches the summary, so say how it goes on the way.
+  if (process.env.BRRRTY_JS_TRACE && refusalCount % 500 === 0) {
+    process.stderr.write(`note: ${refusalCount} reads refused so far (latest: ${why})\n`);
+  }
   if (savedStackLimit === null) {
     savedStackLimit = Error.stackTraceLimit;
     Error.stackTraceLimit = 0;
