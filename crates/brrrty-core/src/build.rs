@@ -2966,6 +2966,10 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
     }
 }
 
+/// The reruns the JavaScript runtime may ask for: the walk and the serial
+/// one, in either order, and a spare for each.
+const MAX_RERUNS: u32 = 4;
+
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed
 /// grammars, and there are finitely many, so this ends.
@@ -2980,7 +2984,8 @@ fn build_in_pool(
     // it took a shortcut it can't stand behind for this site (see
     // `RuntimeFailure::again`), and the next one it starts here won't.
     let rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut reran = false;
+    // The walk and the serial rerun each happen once, in either order.
+    let mut reruns = 0;
     loop {
         let mut again = Vec::new();
         // A build the replay check found order-dependent runs again with
@@ -3004,9 +3009,15 @@ fn build_in_pool(
         } else {
             build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
         };
-        if !reran && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            reran = true;
+        if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            reruns += 1;
             continue;
+        }
+        if rerun.load(std::sync::atomic::Ordering::SeqCst) {
+            // No rerun left: the next build must not start serial.
+            if let Ok(root) = opts.root_dir() {
+                brrrty_js::serial::clear(&root);
+            }
         }
         if again.is_empty() {
             return report;

@@ -2024,6 +2024,7 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
         let out = text(&o);
         assert!(!out.contains(skipped), "{out}");
         assert!(!out.contains("js-data-impure"), "{out}");
+        assert!(out.contains("All 2 pages will build"), "{out}");
     }
 }
 /// Requests go to Node ahead of its replies, a shared value's definition
@@ -3331,4 +3332,46 @@ fn a_function_eleventy_computed_date_sets_date() {
     assert!(a.contains("hi 2024x"), "{a}");
     assert!(!a.contains("x2024"), "{a}");
     assert!(written(&t, "b/index.html").unwrap().contains("bye 2020"));
+}
+
+/// A site that needs both reruns, the walk (a sloppy file strict mode
+/// would stop) and the serial one (a counter two pages share): the build
+/// and `brrrty doctor` both get to the end, and doctor says the pages
+/// build, not that the worker failed.
+#[test]
+fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let files = [
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/s.js",
+            "module.exports = { next() { sloppy = 5; return sloppy; } };",
+        ),
+        (
+            "src/_data/ids.js",
+            "let n = 0;\nmodule.exports = { next: () => ++n };\n",
+        ),
+        ("src/a.njk", "{{ ids.next() }}{{ s.next() }}"),
+        ("src/b.njk", "{{ ids.next() }}{{ s.next() }}"),
+    ];
+    let t = site(&files);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let mut both = [written(&t, "a/index.html"), written(&t, "b/index.html")];
+    both.sort();
+    assert_eq!(both, [Some("15".to_string()), Some("25".to_string())]);
+
+    let t = site(&files);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["doctor", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty doctor");
+    let out = text(&o);
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(!out.contains("rendered one at a time"), "{out}");
+    assert!(out.contains("All 2 pages will build"), "{out}");
 }
