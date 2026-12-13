@@ -473,3 +473,31 @@ fn an_expression_is_evaluated_against_a_scope() {
     assert_eq!(d.value, Value::String("undefined2".into()));
     assert!(matches!(w.scope_close(7), JsResult::Ok(())));
 }
+
+/// 11ty's own `url`, `slug` and `slugify` run in the worker: a template that calls them asks
+/// Brrrty nothing (each ask is a trip across the bridge, and a layout in a loop makes a build
+/// quadratic). A filter only Brrrty has still asks.
+#[test]
+fn eleventys_own_filters_never_ask_brrrty() {
+    if node().is_none() {
+        return;
+    }
+    let t = site(&[(
+        "f.11ty.js",
+        "module.exports = function (d) { let out = ''; for (let i = 0; i < 50; i++) { out = this.url('/a b/') + this.slug('Hello World ' + i) + this.slugify('It\\'s Ünï ' + i) + this.url('/x/', '/p/'); } return out + this.inputPathToUrl('./a.md'); };",
+    )]);
+    let mut w = start(&t, &["url", "slug", "slugify", "inputPathToUrl"]);
+    let l = load(&mut w, &t, "f.11ty.js");
+    let mut asked: Vec<String> = Vec::new();
+    let mut answer = |name: &str, _: &[Value]| -> Result<Value, String> {
+        asked.push(name.to_string());
+        Ok(Value::String("?".into()))
+    };
+    let r = ok(w.render(l.id, &json(serde_json::json!({})), None, &[], &mut answer));
+    assert_eq!(
+        text(&r.value),
+        "/a b/hello-world-49its-uni-49/p/x/?",
+        "asked: {asked:?}"
+    );
+    assert_eq!(asked, ["inputPathToUrl"]);
+}
