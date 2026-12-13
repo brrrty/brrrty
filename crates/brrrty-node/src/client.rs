@@ -200,6 +200,8 @@ pub(crate) struct Record {
     /// made outside one is a unit of its own.
     pub unit: u64,
     pub label: Arc<str>,
+    /// The page the render belongs to ([`brrrty_js::functions::Unit::page`]).
+    pub page: Option<usize>,
     pub op: &'static str,
     /// The function called, when the request calls one.
     pub handle: Option<u32>,
@@ -1171,9 +1173,9 @@ impl Worker {
                 self.dropped |= dropped;
                 unchecked |= dropped;
             } else if logged(req.op) {
-                let (unit, label) = match brrrty_js::functions::unit() {
-                    Some(u) => u,
-                    None => (u64::MAX - self.call_log.len() as u64, Arc::from("")),
+                let (unit, label, page) = match brrrty_js::functions::unit() {
+                    Some(u) => (u.id, u.label, u.page),
+                    None => (u64::MAX - self.call_log.len() as u64, Arc::from(""), None),
                 };
                 let dropped = frame
                     .as_ref()
@@ -1194,6 +1196,7 @@ impl Worker {
                     at,
                     unit,
                     label,
+                    page,
                     op: req.op,
                     handle: req.handle,
                     text: req.text.into_boxed_str(),

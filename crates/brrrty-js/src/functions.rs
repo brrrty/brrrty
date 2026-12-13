@@ -118,7 +118,7 @@ pub fn take_safe_args() -> Vec<usize> {
 
 thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
-    static UNIT: RefCell<Option<(u64, Arc<str>)>> = const { RefCell::new(None) };
+    static UNIT: RefCell<Option<Unit>> = const { RefCell::new(None) };
 }
 
 /// How two calls of one expression name the value one makes and the other takes (`a | f | g`):
@@ -204,18 +204,40 @@ static NEXT_UNIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// The render the calls on this thread belong to (a page's content, its
 /// layouts, the placing of a template's pages): its id, and a name that
 /// orders it among the build's renders the same way every build.
-pub fn unit() -> Option<(u64, Arc<str>)> {
+pub fn unit() -> Option<Unit> {
     UNIT.with(|u| u.borrow().clone())
+}
+
+/// One render: see [`unit`].
+#[derive(Clone)]
+pub struct Unit {
+    pub id: u64,
+    pub label: Arc<str>,
+    /// The page's place in the build's list of pages, for a render of one
+    /// page's content or layouts: the order a serial build renders pages in
+    /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
+    pub page: Option<usize>,
 }
 
 /// Marks the calls made on this thread, until it drops, as one render
 /// named `label`.
-pub struct UnitGuard(Option<(u64, Arc<str>)>);
+pub struct UnitGuard(Option<Unit>);
 
 impl UnitGuard {
+    /// A render that isn't one page's own (the data, the placing of pages).
     pub fn enter(label: impl Into<Arc<str>>) -> UnitGuard {
+        Self::start(label.into(), None)
+    }
+
+    /// The render of the content or layouts of the page at `page` in the
+    /// build's list of pages.
+    pub fn enter_page(label: impl Into<Arc<str>>, page: usize) -> UnitGuard {
+        Self::start(label.into(), Some(page))
+    }
+
+    fn start(label: Arc<str>, page: Option<usize>) -> UnitGuard {
         let id = NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let before = UNIT.with(|u| u.borrow_mut().replace((id, label.into())));
+        let before = UNIT.with(|u| u.borrow_mut().replace(Unit { id, label, page }));
         UnitGuard(before)
     }
 }

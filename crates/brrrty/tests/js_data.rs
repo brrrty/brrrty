@@ -1125,11 +1125,11 @@ fn a_registry_shared_between_calls_builds_as_11ty_does_every_time() {
 }
 
 #[test]
-fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
+fn a_flag_one_page_sets_and_another_reads_builds_in_11tys_page_order() {
     if !has_node() {
         return;
     }
-    let (o, _t) = same_every_run(
+    let (o, t) = same_every_run(
         &[
             ("brrrty.config.rhai", ON),
             (
@@ -1142,8 +1142,9 @@ fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
         ],
         10,
     );
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    // 11ty renders a before b, so b reads the flag a set.
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("true"));
 }
 
 #[test]
