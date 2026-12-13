@@ -7,7 +7,7 @@ export async function load(url, context, nextLoad) {
   }
   const source = String(result.source);
   const marker = "this.items.push(item);";
-  if (!source.includes(marker)) {
+  if (!source.includes(marker) || source.includes("__orderFs")) {
     return result;
   }
   const patched =
