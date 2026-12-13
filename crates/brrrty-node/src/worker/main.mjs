@@ -4262,7 +4262,15 @@ async function handle(req) {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();
       encodedLive = false;
-      return { okText: JSON.stringify(encodeValue(reply, register)) };
+      const okText = JSON.stringify(encodeValue(reply, register));
+      // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
+      if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
+        for (const f of reply.functions) {
+          const h = handleOf.get(f && f.fn);
+          if (h !== undefined) process.stderr.write(`note: function #${h} is ${f.kind} "${f.name}"\n`);
+        }
+      }
+      return { okText };
     }
     case "call": {
       const fn = getHandle(req.handle);
