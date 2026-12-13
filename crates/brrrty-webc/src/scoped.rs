@@ -490,4 +490,20 @@ mod tests {
         assert!(err.contains("\\u{b}"), "{err}");
         assert!(!err.contains('\u{b}'), "{err:?}");
     }
+
+    #[test]
+    fn selectors_css_tree_keeps_raw_or_doubles_are_refused() {
+        // css-tree can't parse these preludes and keeps them as Raw, which
+        // webc writes unprefixed; and it keeps repeated combinators that a
+        // hand join would lose. Refused, not guessed.
+        for selector in [
+            "a.", "a#", "a:", "a::", ".", "#", ":", "a..b", ".1a", "-1a", "a:1", "a:b:", ":::a",
+            ".-1", "a.-", "-", ":host:", ":host.", "a>>b", "a > > b", "a>+b",
+        ] {
+            let css = format!("{selector}{{b:c}}");
+            assert!(prefix_css(&css, "w").is_err(), "{css}");
+        }
+        // A property css-tree can't parse is Raw too, and webc keeps its spaces.
+        assert!(prefix_css("a{1b : c}", "w").is_err());
+    }
 }
