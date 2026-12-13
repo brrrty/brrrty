@@ -1022,7 +1022,7 @@ fn a_filter_called_after_its_render_names_its_template() {
         ("brrrty.config.rhai".into(), ON.into()),
         (
             "src/timer.11ty.js".into(),
-            "module.exports = function () { setTimeout(() => this.slugify('late'), 0); return 'timer'; };\n".into(),
+            "module.exports = function () { setTimeout(() => this.inputPathToUrl('late'), 0); return 'timer'; };\n".into(),
         ),
     ];
     for i in 0..30 {

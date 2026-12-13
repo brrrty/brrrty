@@ -3422,6 +3422,40 @@ fn config_filter_reading_own_template_content_is_refused() {
     assert!(!t.path().join("_site/p1/index.html").exists());
 }
 
+/// `BRRRTY_JS_TRACE` names, for each JS collection, the first items' input paths in the order
+/// handed to the worker, so a collection order that differs from 11ty's can be read off a log.
+#[test]
+fn the_trace_lists_a_js_collections_first_items_in_hand_over_order() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("all2", (api) => api.getAll());
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config),
+        ("src/p1.md", "---\ndate: 2020-01-01\n---\none\n"),
+        ("src/p2.md", "---\ndate: 2021-01-01\n---\ntwo\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("collection all2 items:"))
+        .unwrap_or_else(|| panic!("no collection trace line in:\n{out}"));
+    let (a, b) = (line.find("p1.md"), line.find("p2.md"));
+    assert!(a.is_some() && b.is_some() && a < b, "{line}");
+}
+
 /// `addCollection` in a JS config: the function gets 11ty's collection API
 /// over the pages added so far, and its result is `collections.<name>`.
 #[test]
@@ -7249,6 +7283,443 @@ fn the_js_trace_names_the_functions_its_handles_stand_for() {
     assert!(
         out.lines()
             .any(|l| l.starts_with("note: function #") && l.contains("\"upfilter\"")),
+        "{out}"
+    );
+}
+
+/// A stand-in for a `nunjucks.Environment`: enough of its API for `setLibrary("njk", env)`.
+const NJK_STUB_ENV: &str = r#"const env = {
+  filters: {},
+  globals: {},
+  getFilter(n) { if (!this.filters[n]) throw new Error("filter not found: " + n); return this.filters[n]; },
+  addFilter(n, f) { this.filters[n] = f; },
+  addGlobal(n, v) { this.globals[n] = v; },
+  renderString(src, data) { return RENDER; },
+};"#;
+
+fn njk_stub_config(render: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// The site's own environment throwing is 11ty's failure too, and the help says so.
+#[test]
+fn an_njk_library_that_throws_fails_the_page_as_the_sites_own_error() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"(() => { throw new Error("kaboom"); })()"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("kaboom"), "{s}");
+    assert!(s.contains("11ty stops the build when"), "{s}");
+    assert!(!s.contains("gap in how Brrrty"), "{s}");
+}
+
+/// A filter Brrrty doesn't have and the environment lacks is Brrrty's gap, not the site's
+/// throw: the help says 11ty builds it.
+#[test]
+fn an_njk_library_missing_a_filter_is_a_brrrty_gap_not_an_11ty_failure() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"this.getFilter("noSuchFilter")("x")"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("noSuchFilter"), "{s}");
+    assert!(s.contains("gap in how Brrrty"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+}
+
+/// 11ty's own filters are on the site's environment: `url` runs for it, with the config's
+/// `pathPrefix`.
+#[test]
+fn an_njk_library_gets_11tys_own_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"this.getFilter("url")("/x/") + this.getFilter("slugify")("A B")"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/x/a-b"
+    );
+}
+
+/// The environment calls its filters as nunjucks does: `getFilter(name).call(context, ...)`, with
+/// the page's data as `context.ctx`.
+fn njk_stub_ctx_config(render: &str, extra: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); {extra} return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// A site's own filter runs once per call, and a filter Brrrty answers (`url`) doesn't render the
+/// template again: 11ty writes `x#1 /y/`, a second round would write `x#2 /y/`.
+#[test]
+fn an_njk_library_runs_the_sites_filters_once_beside_a_filter_brrrty_answers() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"(() => { const c = { ctx: data }; return this.getFilter("count").call(c, "x") + " " + this.getFilter("url").call(c, "/y/"); })()"#,
+                    r##"let n = 0; c.addFilter("count", (s) => s + "#" + (++n));"##,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x#1 /y/"
+    );
+}
+
+/// 11ty's collection filters take collection items (which JSON can't carry): the next post of a
+/// collection through the environment.
+#[test]
+fn an_njk_library_gets_the_collection_item_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"(() => { const col = data.collections.post; const n = this.getFilter("getNextCollectionItem").call({ ctx: data }, col, col[0]); return n ? n.url : "none"; })()"#,
+                ),
+            ),
+            ("src/posts/a.njk", "---\ntags: post\n---\n{{ 1 }}"),
+            ("src/posts/b.njk", "---\ntags: post\n---\n{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap(),
+        "/posts/b/"
+    );
+}
+
+/// A config filter on the environment has 11ty's `this`: `page`, `eleventy` and `ctx` of the
+/// template being rendered.
+#[test]
+fn an_njk_library_gives_config_filters_11tys_this() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"this.getFilter("where").call({ ctx: data }, "x")"#,
+                    r#"c.addFilter("where", function (s) { return s + "@" + this.page.url + (this.ctx === undefined ? "!" : "") + (this.eleventy === undefined ? "?" : ""); });"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x@/"
+    );
+}
+
+/// A `nunjucks` that counts how often a layout's source is compiled: `Template` compiles when it
+/// first renders, as nunjucks's does, and the layout prints the count so far.
+const NUNJUCKS_COMPILE_COUNTER: &str = r#"let compiled = 0;
+class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; this.path = path; this.done = false; }
+  render(ctx) {
+    if (!this.done) { this.done = true; if (this.src.includes("LAYOUT")) compiled++; }
+    return this.src.replace("{{compiles}}", String(compiled)).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A layout shared by many pages is compiled once, as 11ty does (it keeps the compiled layout):
+/// recompiling it for every page costs minutes on a site of a thousand pages.
+#[test]
+fn an_njk_library_compiles_a_shared_layout_once() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT compiles={{compiles}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_COMPILE_COUNTER.into(),
+    ));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) { c.setLibrary("njk", new nj.Environment()); return { dir: { input: "src" } }; };"#
+            .into(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let (t, o) = build_with(&refs, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for i in 0..5 {
+        let out = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert!(out.contains("compiles=1 "), "page {i}: {out}\n{s}");
+    }
+}
+
+/// A `nunjucks` whose layouts call the site's `slow` filter on the page's `items`: `{{slow}}`.
+const NUNJUCKS_CALLS_SLOW: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    return this.src.replace("{{slow}}", () => String(this.env.getFilter("slow")(ctx.items))).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A site's own filter that reads more of the site's data in one call than the limit (here 50
+/// reads; a call gets 200,000) is refused, naming the filter and the limit, instead of the
+/// build running on for the hour that a filter going over a thousand-page collection on every page
+/// takes through Brrrty's layer around the site's data. The refusal is the same for every page
+/// that calls it, so the replay check agrees with it.
+#[test]
+fn an_njk_library_refuses_a_site_filter_that_reads_too_much() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT {{slow}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_CALLS_SLOW.into(),
+    ));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  c.addGlobalData("items", () => Array.from({ length: 100 }, (_, i) => ({ a: i })));
+  c.addFilter("slow", (items) => { let n = 0; for (const i of items) n += i.a; return n; });
+  return { dir: { input: "src" } };
+};"#
+        .into(),
+    ));
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    all.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env("BRRRTY_JS_FILTER_READS_MAX", "50")
+        .output()
+        .expect("run brrrty");
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("the filter `slow`"), "{s}");
+    assert!(s.contains("reads more than 50 properties"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+    assert!(!s.contains("js-data-impure"), "{s}");
+}
+
+const NUNJUCKS_PROBES_STACK: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    try {
+      return String(ctx.collections.all[0].templateContent) + this.src;
+    } catch (e) {
+      require("fs").appendFileSync(require("path").join(__dirname, "..", "..", "probe.txt"), new Error("probe").stack.split("\n").length + "\n");
+      throw e;
+    }
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A refused read inside an njk render is thrown through nunjucks, which builds a pretty-printed
+/// stack for it; a site whose pages each list others' content has thousands of them. Once a
+/// call is refused its errors' stacks are never read, so none is captured: an error made after
+/// the refusal in the same tick has no frames.
+#[test]
+fn a_refused_read_in_an_njk_render_captures_no_stacks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("src/a.njk", "---\nlayout: l.njk\n---\na"),
+        ("src/b.njk", "---\nlayout: l.njk\n---\nb"),
+        ("src/_includes/l.njk", "L {{content}}"),
+        ("node_modules/nunjucks/index.js", NUNJUCKS_PROBES_STACK),
+        (
+            "eleventy.config.js",
+            r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  return { dir: { input: "src" } };
+};"#,
+        ),
+    ]);
+    let _ = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .output()
+        .expect("run brrrty");
+    let probe = std::fs::read_to_string(t.path().join("probe.txt")).unwrap_or_default();
+    assert!(!probe.is_empty(), "the render never read the trapped key");
+    assert!(
+        probe.lines().all(|l| l == "1"),
+        "an error made after a refusal captured frames: {probe}"
+    );
+}
+
+/// A function that reads a collection item's content the worker can't be given (here the site's
+/// code froze the item, so the content can't be filled in) made its page render again for ever:
+/// 1.59 million refusals in ten minutes on a corpus site. A page that waited for content, got it
+/// rendered, and still can't read it is refused, saying so.
+#[test]
+fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeated() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/item{i}.md"),
+                format!("---\ntags: item\n---\nbody {i}\n"),
+            )
+        })
+        .collect();
+    files.push((
+        "eleventy.config.js".to_string(),
+        njk_stub_config(
+            r#"(data.collections.item ? (data.collections.item.forEach((p) => Object.freeze(p)), data.collections.item.map((p) => p.templateContent.trim()).join("|")) : src)"#,
+        ),
+    ));
+    files.push(("src/index.njk".to_string(), "{{ 1 }}".to_string()));
+    files.push((
+        "brrrty.config.rhai".to_string(),
+        "config.set_js_config(\"node\");\n".to_string(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run brrrty");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the build never ended: a frozen item's content is refused again and again");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(
+        out.contains("could not be handed to the JavaScript function reading it"),
         "{out}"
     );
 }

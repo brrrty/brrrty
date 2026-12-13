@@ -4,6 +4,10 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
+pub fn enabled() -> bool {
+    on()
+}
+
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BRRRTY_JS_TRACE").is_some())

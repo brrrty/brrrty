@@ -258,10 +258,14 @@ impl Table {
     /// Add, before the request, the content of the items it refers to that
     /// pages have rendered (see [`Table::wants_content`]).
     fn send_content(&mut self, added: &mut Added) {
-        let roots = std::mem::take(&mut added.roots);
+        added.roots.clear();
         if !self.wants_content || !brrrty_js::traps::has_source() {
             return;
         }
+        // Every item defined so far, not only those in the roots this request
+        // refers to: an item is defined once, in the root that first held it,
+        // and a request may reach it through another root.
+        let roots: Vec<u32> = self.items.keys().copied().collect();
         for root in roots {
             let Some(mut items) = self.items.remove(&root) else {
                 continue;

@@ -996,8 +996,15 @@ function noteWrite() {
   W().wrote = true;
 }
 
+// How many reads of the site's data one call of a site's filter on a Nunjucks environment may
+// make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
+// 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
+// count follows the function and its arguments, not the clock, so a replay refuses the same calls.
+const readMeter = { n: 0, max: Infinity, over: null };
+
 const membrane = {
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -1164,6 +1171,7 @@ function dataOfItem(v) {
 const ownHandler = {
   __proto__: null,
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -3293,6 +3301,12 @@ function filterFunctions(inst) {
       };
       continue;
     }
+    // 11ty's own `url`, `slug` and `slugify` (see twins.mjs): nothing crosses to Brrrty.
+    const twin = twins.get(name);
+    if (twin !== undefined) {
+      out[name] = twin;
+      continue;
+    }
     const modifier = COLLECTION_ITEM_FILTERS[name];
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
@@ -3465,8 +3479,27 @@ function placeSyntaxError(e, file) {
 // refused even when the site's code catches the error.
 
 
+// A refused call is never used, so no error made after the refusal needs its stack: nunjucks
+// builds and pretty-prints one for every error thrown through a render, which was about a fifth
+// of a corpus site's time. The limit comes back when the tick ends.
+let savedStackLimit = null;
+let refusalCount = 0;
+
 function refuse(why) {
   if (S().refusedInCall === null) S().refusedInCall = why;
+  refusalCount++;
+  // A build that never ends never reaches the summary, so say how it goes on the way.
+  if (process.env.BRRRTY_JS_TRACE && refusalCount % 500 === 0) {
+    process.stderr.write(`note: ${refusalCount} reads refused so far (latest: ${why})\n`);
+  }
+  if (savedStackLimit === null) {
+    savedStackLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    queueMicrotask(() => {
+      Error.stackTraceLimit = savedStackLimit;
+      savedStackLimit = null;
+    });
+  }
   const e = new Error(`Brrrty: this function ${why}`);
   e.brrrtyRefusal = why;
   return e;
@@ -4371,6 +4404,7 @@ async function handle(req) {
     case "exportsFinal": {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
@@ -4490,6 +4524,7 @@ async function handle(req) {
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
+      setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
     case "templateLoad":

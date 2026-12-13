@@ -32,6 +32,10 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
+    include_str!("worker/twin_tables.mjs"),
+    "\n",
+    include_str!("worker/twins.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -584,6 +588,8 @@ pub struct Worker {
 #[derive(Default)]
 struct Stats {
     started: Option<Instant>,
+    /// When `BRRRTY_JS_TRACE` last printed a progress line.
+    last_trace: Option<Instant>,
     requests: u64,
     /// Bytes of requests, and of definitions.
     sent: u64,
@@ -1747,6 +1753,16 @@ impl Worker {
         self.stats.sent += line.len() as u64;
         self.stats.received += frame.body.len() as u64;
         self.stats.waited += took;
+        // A build that never ends still says where its time goes.
+        if trace()
+            && self
+                .stats
+                .last_trace
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.stats.last_trace = Some(Instant::now());
+            self.trace("progress");
+        }
         if frame.id != id {
             let head = frame.head.clone();
             return Err(self.fail(&format!("a reply out of order: {head}")));
@@ -2590,7 +2606,12 @@ impl JsRuntime for Worker {
         self.filters = Some(filters);
     }
 
-    fn template_setup(&mut self, filters: &[String], node: &[(String, u32)]) -> JsResult<()> {
+    fn template_setup(
+        &mut self,
+        filters: &[String],
+        node: &[(String, u32)],
+        twins: &brrrty_js::runtime::Twins,
+    ) -> JsResult<()> {
         let text = op_text("templateSetup", |t| {
             t.push_str(",\"filters\":");
             crate::wire::strings(t, filters);
@@ -2605,6 +2626,10 @@ impl JsRuntime for Worker {
                 let _ = write!(t, ",{handle}]");
             }
             t.push(']');
+            t.push_str(",\"twins\":");
+            crate::wire::strings(t, &twins.names);
+            t.push_str(",\"pathPrefix\":");
+            crate::wire::string(t, &twins.path_prefix);
         });
         unit(self.request(
             Request::new("templateSetup", text),

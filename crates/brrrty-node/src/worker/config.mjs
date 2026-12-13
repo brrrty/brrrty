@@ -361,6 +361,134 @@ function markdownRunner(library, amendments, findHighlighter) {
   };
 }
 
+// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
+// 11ty adds its filters and globals to that environment, then renders each template as
+// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
+// resolve through the environment's own loader. Shortcodes and async filters would need the
+// same wiring: they are refused rather than left out.
+//
+// 11ty's own `url`, `slug` and `slugify` and the collection item filters run in Node too (JavaScript
+// twins that never cross the bridge). The filters Brrrty has only natively (a filter from
+// brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
+// call goes to Brrrty and back during the one render, so each template renders once and the site's
+// own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
+//
+// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
+// `eleventy` of the template being rendered.
+//
+// A render that throws in the site's own code (a filter, a global, the loader, a template error)
+// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
+// and Brrrty says it is its own gap.
+function njkRunner(env, functions, values) {
+  let ready = false;
+  let host = null;
+  const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
+  // A site's own filter reads the site's data through the layer that watches what it reads and
+  // writes, which is slow on a filter that goes over a whole big collection on every page (a
+  // navigation plugin's breadcrumbs: an hour on a thousand pages, where 11ty takes seconds). A
+  // single call that reads more than this many properties is refused, naming the filter and the
+  // count, rather than the build running on for an hour.
+  const readsMax = Number(process.env.BRRRTY_JS_FILTER_READS_MAX) || 200000;
+  const augment = (fn, name) =>
+    function (...args) {
+      const ctx = this && this.ctx;
+      const [was, wasMax, wasOver] = [readMeter.n, readMeter.max, readMeter.over];
+      readMeter.n = 0;
+      readMeter.max = readsMax;
+      readMeter.over = () =>
+        refuse(
+          `calls the filter \`${name}\`, which reads more than ${readsMax.toLocaleString("en-US")} properties of the site's data in one call; 11ty does that in milliseconds, but Brrrty runs a site's own filters through a layer that watches what they read, which costs about a microsecond a read (so at least ${(readsMax / 1e6).toFixed(1)} s a call and every page that calls it pays that), so a filter like that on every page of a big site makes the build far slower than 11ty. Brrrty refuses the pages that call it`,
+        );
+      try {
+        return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
+      } finally {
+        [readMeter.n, readMeter.max, readMeter.over] = [was + readMeter.n, wasMax, wasOver];
+      }
+    };
+  const hostFilter = (name) => {
+    if (host === null) host = filterFunctions();
+    const f = host[name];
+    if (typeof f !== "function") {
+      throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
+    }
+    // 11ty's own `url`, `slug` and `slugify` run here (twins.mjs) and see a `SafeString` as 11ty's do.
+    if (twins.get(name) === f) return f;
+    return function (...args) {
+      const ctx = this && this.ctx;
+      return f.apply({ ctx, page: ctx && ctx.page, eleventy: ctx && ctx.eleventy }, args.map((a) => (isSafe(a) ? String(a) : a)));
+    };
+  };
+  const prepare = () => {
+    ready = true;
+    for (const f of functions) {
+      const forNunjucks = f.engine === "all" || f.engine === "nunjucks";
+      if (!forNunjucks) continue;
+      if (f.kind === "shortcode" || f.kind === "pairedShortcode") {
+        throw new Error(`the ${f.kind === "shortcode" ? "shortcode" : "paired shortcode"} \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      }
+      if (f.kind !== "filter") continue;
+      if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      env.addFilter(f.name, augment(f.fn, f.name));
+    }
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value, name) : value);
+    const getFilter = env.getFilter.bind(env);
+    env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
+  };
+  // 11ty keeps a layout's compiled template and renders it for every page, and nunjucks'
+  // `renderString` compiles its source again on each call, which on a site of a thousand pages
+  // is minutes. So a `Template` is made here (what `renderString` makes) and kept by source.
+  // Only the last few are kept: a page's own source is rendered once.
+  let templateClass;
+  const kept = new Map();
+  const compiled = (source, file) => {
+    if (templateClass === undefined) {
+      try {
+        const nj = requireHere("nunjucks");
+        templateClass = typeof nj.Template === "function" && typeof nj.Environment === "function" && env instanceof nj.Environment ? nj.Template : null;
+      } catch {
+        templateClass = null;
+      }
+    }
+    if (templateClass === null) return { render: (ctx) => env.renderString(source, ctx, file ? { path: file } : {}) };
+    const key = (file || "") + "\0" + source;
+    let t = kept.get(key);
+    if (t === undefined) {
+      if (kept.size >= 64) kept.delete(kept.keys().next().value);
+      t = new templateClass(source, env, file || undefined);
+      kept.set(key, t);
+    }
+    return t;
+  };
+  return (source, data, name, file) => {
+    if (!ready) prepare();
+    // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
+    // context nunjucks copies, and is a global that refuses when the template reads it.
+    const ctx = {};
+    const withheld = [];
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) withheld.push([key, d]);
+      else ctx[key] = data[key];
+    }
+    const saved = withheld.map(([key]) => [key, Object.getOwnPropertyDescriptor(env.globals, key)]);
+    for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
+    let html;
+    try {
+      html = compiled(source, file).render(ctx);
+    } catch (e) {
+      if (e && e.brrrtyRefusal) throw e;
+      return { brrrtyThrew: String((e && e.message) || e) };
+    } finally {
+      for (const [key, d] of saved) {
+        if (d) Object.defineProperty(env.globals, key, d);
+        else delete env.globals[key];
+      }
+    }
+    return html;
+  };
+}
+
 // 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
@@ -599,7 +727,15 @@ function configRecorder() {
     highlighterSource(stub);
     return found;
   };
+  // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
+  // in Node (see `njkRunner`).
+  let njkEnvironment;
   methods.setLibrary = (name, lib) => {
+    if (String(name).toLowerCase() === "njk") {
+      if (!lib || typeof lib.renderString !== "function") throw new Error('setLibrary("njk", env): the library needs a `renderString(source, data)` method (a `nunjucks.Environment`)');
+      njkEnvironment = lib;
+      return;
+    }
     if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
     if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
     markdownLibrary = lib;
@@ -699,6 +835,12 @@ function configRecorder() {
           return byDate.map((i) => items[i]);
         },
       };
+      if (process.env.BRRRTY_JS_TRACE) {
+        const first = (list) => list.slice(0, 10).map((i) => items[i]?.inputPath).join(" ");
+        process.stderr.write(`note: collection ${name} items: ${items.length}${trial ? " (trial)" : ""}, added order: ${first(items.map((_, i) => i))}\n`);
+        process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
+        process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
+      }
       return fn(api);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
@@ -1098,6 +1240,9 @@ function configRecorder() {
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+      }
+      if (njkEnvironment !== undefined) {
+        functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

@@ -3411,6 +3411,7 @@ fn build_once(
         nunjucks_highlight: highlight
             .as_ref()
             .is_some_and(|p| p.options.has_format("njk")),
+        js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
     let mut layouts = Layouts::new(
@@ -3482,6 +3483,7 @@ fn build_once(
         }
         names
     };
+    let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     let js_filter_fns = js_filters(
         &opts.config.filters,
         rss,
@@ -3512,6 +3514,24 @@ fn build_once(
         }
     }
     js.node_filters = node_filters;
+    // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
+    // that name (a config's, a plugin's, the i18n plugin's).
+    js.twins = brrrty_js::runtime::Twins {
+        names: ["slug", "slugify", "url"]
+            .into_iter()
+            .filter(|n| {
+                !opts.config.filters.iter().any(|c| c.name == *n)
+                    && !plugin_names.contains(n)
+                    && !i18n_names.iter().any(|i| i == n)
+            })
+            .map(str::to_string)
+            .collect(),
+        path_prefix: opts
+            .config
+            .path_prefix
+            .clone()
+            .unwrap_or_else(|| "/".into()),
+    };
     js.again = rerun.clone();
     js.check_ports = log.is_some();
     let GlobalData {
@@ -3913,11 +3933,15 @@ fn build_once(
         None
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let templates: Vec<Templ> =
-        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel))
-            .into_iter()
-            .filter_map(|i| by_index[i].take())
-            .collect();
+    let entry_indexes =
+        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
+    if crate::trace::enabled() {
+        crate::order::trace_keys(&order_inputs, &entry_indexes);
+    }
+    let templates: Vec<Templ> = entry_indexes
+        .into_iter()
+        .filter_map(|i| by_index[i].take())
+        .collect();
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -3997,7 +4021,7 @@ fn build_once(
             entries,
             &opts.config.collections,
             order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).major() < 3,
+            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
             |i, so_far| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
