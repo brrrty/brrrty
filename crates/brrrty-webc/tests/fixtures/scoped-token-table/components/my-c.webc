@@ -35,4 +35,22 @@ a{b:c !important}
 a{b:c	!important}
 a{b:x/**/y}
 a{b:1/**/-1}
+a{b:-.5}
+a{b:1e3}
+a{b:1E3}
+a{b:1.0}
+a{b:01px}
+a{}
+a{b:c;}
+a{b:-1 -1px}
+a{b:1 -1%}
+a{b:x 1}
+a{b:1px 1}
+a{b:x/**/,y}
+a{b:c/**/!important}
+:host>a{b:c}
+a{b:#fff}
+a{b:x
+y}
+A{B:C}
 </style>

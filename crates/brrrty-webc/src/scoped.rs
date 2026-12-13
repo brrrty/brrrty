@@ -37,49 +37,75 @@ fn digest(hasher: &mut Sha256) -> String {
 /// Prefix every selector in `css` with `.prefix`, as `CssPrefixer.process`.
 /// `Err` names what isn't supported.
 pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
-    let css = mark_comments(css);
+    let (css, comments) = strip_comments(css);
     let mut out = String::new();
-    let between_rules = |c: char| c == COMMENT || is_css_whitespace(c);
-    let mut rest = css.trim_matches(between_rules);
-    while !rest.is_empty() {
+    let mut pos = 0;
+    loop {
+        pos += css[pos..].len() - css[pos..].trim_start_matches(is_css_whitespace).len();
+        let rest = &css[pos..];
+        if rest.is_empty() {
+            break;
+        }
         if rest.starts_with('@') {
             return Err("an at-rule inside `<style webc:scoped>`".to_string());
         }
         let open = rest
             .find('{')
-            .ok_or("CSS that isn't a list of rules in `<style webc:scoped>`")?;
-        let close = rest[open + 1..]
+            .ok_or("CSS that isn't a list of rules in `<style webc:scoped>`")?
+            + pos;
+        let close = css[open + 1..]
             .find(['{', '}'])
             .map(|i| i + open + 1)
-            .filter(|&i| rest.as_bytes()[i] == b'}')
+            .filter(|&i| css.as_bytes()[i] == b'}')
             .ok_or("nested CSS in `<style webc:scoped>`")?;
-        let selectors = prefix_selectors(&rest[..open], prefix)?;
-        let body = declarations(&rest[open + 1..close])?;
+        // A comment ends a token, and a selector can't be written back with
+        // one in it: refuse those. (One before the selector, or after the
+        // rule, is just dropped.)
+        if comments.iter().any(|&c| c > pos && c <= open) {
+            return Err(format!(
+                "a comment inside the selector `{}` in `<style webc:scoped>`",
+                show(&css[pos..open])
+            ));
+        }
+        let selectors = prefix_selectors(&css[pos..open], prefix)?;
+        let body = declarations(&css[open + 1..close], &comments, open + 1)?;
         out.push_str(&format!("{selectors}{{{body}}}"));
-        rest = rest[close + 1..].trim_start_matches(between_rules);
+        pos = close + 1;
     }
     Ok(out)
 }
 
-/// Marks where a comment was. A comment ends a token (css-syntax-3), so it
-/// can't just vanish: in a value it's a word break, and anywhere else the
-/// marker is a character no selector accepts, so it's refused there. In a
-/// declaration it becomes a space before the property is checked.
-const COMMENT: char = '\u{1}';
-
-fn mark_comments(css: &str) -> String {
+/// `css` without its comments, and the byte offsets in the result where
+/// they were. Comment positions live beside the text, never in it, so no
+/// input character can be mistaken for one.
+fn strip_comments(css: &str) -> (String, Vec<usize>) {
     let mut out = String::new();
+    let mut at = Vec::new();
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
-        out.push(COMMENT);
+        at.push(out.len());
         match rest[start + 2..].find("*/") {
             Some(end) => rest = &rest[start + 2 + end + 2..],
-            None => return out,
+            None => return (out, at),
         }
     }
     out.push_str(rest);
-    out
+    (out, at)
+}
+
+/// `s` for an error message: whitespace other than a plain space and control
+/// characters as `\u{..}`, so what was refused can be seen.
+fn show(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || (c.is_whitespace() && c != ' ') {
+                c.escape_unicode().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// css-syntax-3 whitespace: space, tab, LF, CR and FF. Not Rust's Unicode
@@ -105,7 +131,7 @@ fn prefix_selectors(list: &str, prefix: &str) -> Result<String, String> {
 }
 
 fn prefix_selector(selector: &str, prefix: &str) -> Result<String, String> {
-    let unsupported = || format!("the selector `{selector}` in `<style webc:scoped>`");
+    let unsupported = || format!("the selector `{}` in `<style webc:scoped>`", show(selector));
     if selector.is_empty() || selector.contains(['(', '[', '\\', '"', '\'', '|', '%']) {
         return Err(unsupported());
     }
@@ -266,15 +292,37 @@ fn classify(word: &str) -> Option<Token> {
     .then_some(Token::Ident)
 }
 
-fn declarations(body: &str) -> Result<String, String> {
-    let mut out = Vec::new();
-    let body = body.replace(COMMENT, " ");
-    for declaration in body.split(';') {
-        let declaration = declaration.trim_matches(is_css_whitespace);
-        if declaration.is_empty() {
-            continue;
+/// The declarations of a rule body that starts at `base` in the comment-free
+/// text; a comment inside it is a space (it ends a token). An empty
+/// declaration is only known to be dropped at the very end, so it's refused
+/// anywhere else.
+fn declarations(body: &str, comments: &[usize], base: usize) -> Result<String, String> {
+    let mut spaced = String::new();
+    for (i, c) in body.char_indices() {
+        if comments.contains(&(base + i)) {
+            spaced.push(' ');
         }
-        let unsupported = || format!("the declaration `{declaration}` in `<style webc:scoped>`");
+        spaced.push(c);
+    }
+    if comments.contains(&(base + body.len())) {
+        spaced.push(' ');
+    }
+    let parts: Vec<&str> = spaced.split(';').collect();
+    let mut out = Vec::new();
+    for (i, declaration) in parts.iter().enumerate() {
+        let declaration = declaration.trim_matches(is_css_whitespace);
+        let unsupported = || {
+            format!(
+                "the declaration `{}` in `<style webc:scoped>`",
+                show(declaration)
+            )
+        };
+        if declaration.is_empty() {
+            if i + 1 == parts.len() {
+                continue;
+            }
+            return Err("an empty declaration (`;;`) in `<style webc:scoped>`".to_string());
+        }
         let (property, value) = declaration.split_once(':').ok_or_else(unsupported)?;
         let property = property.trim_matches(is_css_whitespace);
         if property.is_empty() || property.starts_with("--") || !property.chars().all(is_ident_char)
@@ -427,7 +475,11 @@ mod tests {
         for css in ["a{b:x;;c:d}", "a{;b:c}", "a{b:c;;}", "a{b:c; ;d:e}", "a{;}"] {
             assert!(prefix_css(css, "w").is_err(), "{css}");
         }
-        for (css, out) in [("a{}", "a{}"), ("a{b:c;}", "a{b:c}"), ("a{ b:c ; }", "a{b:c}")] {
+        for (css, out) in [
+            ("a{}", "a{}"),
+            ("a{b:c;}", "a{b:c}"),
+            ("a{ b:c ; }", "a{b:c}"),
+        ] {
             assert_eq!(prefix_css(css, "w").unwrap(), format!(".w {out}"), "{css}");
         }
     }
