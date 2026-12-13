@@ -79,6 +79,10 @@ pub(crate) struct Calls {
     pub lines: Vec<(Arc<str>, bool)>,
     /// A call changed a value the worker kept.
     pub dropped: bool,
+    /// The first run rendered one page after another (see
+    /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
+    /// content and layouts together.
+    pub serial: bool,
 }
 
 pub(crate) enum Failure {
@@ -566,7 +570,11 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
-        named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        if calls.serial {
+            named.sort_by_cached_key(|&i| (page_major(&units[i].label), i));
+        } else {
+            named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        }
         named
     };
     if plain {
@@ -956,6 +964,22 @@ fn difference(r: &Record, got: &str) -> String {
 }
 
 /// A render's name as a message shows it: "in the content of src/a.njk".
+/// The place of a render in 11ty's order: the data of every page first (the
+/// labels' phases 1 to 4, by name), then each page's content and layouts
+/// together, the pages in the order of their names.
+fn page_major(label: &str) -> (u8, String, String) {
+    let Some((phase, rest)) = label.split_once(' ') else {
+        return (0, String::new(), label.to_string());
+    };
+    match phase {
+        "5" | "6" => {
+            let page = rest.split_once(' ').map_or(rest, |(_, page)| page);
+            (1, page.to_string(), phase.to_string())
+        }
+        _ => (0, phase.to_string(), rest.to_string()),
+    }
+}
+
 fn where_(label: &str) -> Option<String> {
     let (kind, rest) = label.split_once(' ')?;
     let page = |rest: &str| match rest.rsplit_once(' ') {

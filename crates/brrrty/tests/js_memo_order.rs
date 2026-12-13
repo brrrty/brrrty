@@ -106,14 +106,8 @@ export default function (eleventyConfig) {
                 "src/_includes/l.njk",
                 "L{{ 'x' | next }} {{ content | safe }}",
             ),
-            (
-                "src/a.njk",
-                "---\nlayout: l.njk\n---\nA{{ 'x' | next }}",
-            ),
-            (
-                "src/b.njk",
-                "---\nlayout: l.njk\n---\nB{{ 'x' | next }}",
-            ),
+            ("src/a.njk", "---\nlayout: l.njk\n---\nA{{ 'x' | next }}"),
+            ("src/b.njk", "---\nlayout: l.njk\n---\nB{{ 'x' | next }}"),
         ],
     );
     let o = build(t.path());
