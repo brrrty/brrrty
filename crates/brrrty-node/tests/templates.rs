@@ -320,6 +320,44 @@ fn the_replay_catches_state_between_renders_and_passes_a_cache() {
             &mut refuse_all,
         ));
     }
+    // The first run found it order-dependent: the build is asked to run
+    // again, rendering one page at a time.
+    match w.verify() {
+        JsResult::Failed(f) => assert!(f.again, "{f:?}"),
+        other => panic!("{other:?}"),
+    }
+    drop(w);
+    // Run again that way, in the order of the pages' names, it passes: it
+    // is 11ty's order.
+    let mut w = start(&t, &[]);
+    let count = load(&mut w, &t, "count.11ty.js");
+    ok(w.begin_calls());
+    for k in ["a", "b", "c"] {
+        let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
+        ok(w.render(
+            count.id,
+            &json(serde_json::json!({})),
+            None,
+            &[],
+            &mut refuse_all,
+        ));
+    }
+    ok(w.verify());
+    drop(w);
+    // Called in another order, it is refused.
+    let mut w = start(&t, &[]);
+    let count = load(&mut w, &t, "count.11ty.js");
+    ok(w.begin_calls());
+    for k in ["b", "a", "c"] {
+        let _unit = brrrty_js::functions::UnitGuard::enter(format!("content {k}"));
+        ok(w.render(
+            count.id,
+            &json(serde_json::json!({})),
+            None,
+            &[],
+            &mut refuse_all,
+        ));
+    }
     match w.verify() {
         JsResult::Refused(r) => assert!(r.impure, "{r:?}"),
         other => panic!("{other:?}"),
