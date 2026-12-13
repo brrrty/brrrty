@@ -593,6 +593,9 @@ struct Stats {
     received: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
+    /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
+    /// how many requests, and the wait.
+    by_kind: std::collections::BTreeMap<String, (u64, Duration)>,
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -882,6 +885,14 @@ impl Worker {
             s.received as f64 / 1e6,
             s.waited.as_secs_f64(),
         );
+        let mut kinds: Vec<_> = s.by_kind.iter().collect();
+        kinds.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (kind, (n, wait)) in kinds {
+            eprintln!(
+                "note:   {kind}: {n} requests, {:.3} s waiting on Node",
+                wait.as_secs_f64()
+            );
+        }
         // Wall time against CPU time says whether Node is busy (its one JavaScript thread
         // or the pool beneath it) or idle (waiting on files, timers, the network).
         if let Some(cpu) = node_cpu_secs(self.pid) {
@@ -1090,6 +1101,14 @@ impl Worker {
         } = done;
         self.slowest = self.slowest.max(waited);
         self.stats.waited += waited;
+        {
+            let mut ops: Vec<&str> = sent.iter().map(|r| r.op).collect();
+            ops.sort_unstable();
+            ops.dedup();
+            let e = self.stats.by_kind.entry(ops.join("+")).or_default();
+            e.0 += sent.len() as u64;
+            e.1 += waited;
+        }
         let mut results: Vec<JsResult<Decoded>> = Vec::with_capacity(frames.len());
         // A call in the group changed a value the worker kept: the ones
         // after it ran on what it left, which a replay doesn't have.
