@@ -835,6 +835,12 @@ function configRecorder() {
           return byDate.map((i) => items[i]);
         },
       };
+      if (process.env.BRRRTY_JS_TRACE) {
+        const first = (list) => list.slice(0, 10).map((i) => items[i]?.inputPath).join(" ");
+        process.stderr.write(`note: collection ${name} items: ${items.length}${trial ? " (trial)" : ""}, added order: ${first(items.map((_, i) => i))}\n`);
+        process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
+        process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
+      }
       return fn(api);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
