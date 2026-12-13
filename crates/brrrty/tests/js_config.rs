@@ -2690,7 +2690,7 @@ fn a_preprocessor_skips_a_page_and_changes_data_and_content() {
     // Both draft pages are skipped in a build, and not in the collection.
     assert!(!t.path().join("_site/draft").exists());
     assert!(!t.path().join("_site/plain").exists());
-    assert_eq!(read("_site/list/index.html"), "0");
+    assert_eq!(read("_site/index.html"), "0");
     // A string return replaces the content, `this.inputPath` is the page's.
     assert_eq!(
         read("_site/note/index.html"),
@@ -7622,5 +7622,68 @@ module.exports = function (c) {
     assert!(
         probe.lines().all(|l| l == "1"),
         "an error made after a refusal captured frames: {probe}"
+    );
+}
+
+/// A site's own code may freeze the collection items it is handed. 11ty's content is a getter on
+/// the item, so it still reads after the freeze; Brrrty fills the content in when the item's page
+/// has rendered, and a frozen item that couldn't be filled kept refusing the read: the page
+/// rendered again for ever (1.59 million refusals in ten minutes on a corpus site).
+#[test]
+fn an_njk_render_reading_frozen_items_gets_their_content() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/item{i}.md"),
+                format!("---\ntags: item\n---\nbody {i}\n"),
+            )
+        })
+        .collect();
+    files.push((
+        "eleventy.config.js".to_string(),
+        njk_stub_config(
+            r#"(data.collections.item ? (data.collections.item.forEach((p) => Object.freeze(p)), data.collections.item.map((p) => p.templateContent.trim()).join("|")) : src)"#,
+        ),
+    ));
+    files.push(("src/index.njk".to_string(), "{{ 1 }}".to_string()));
+    files.push((
+        "brrrty.config.rhai".to_string(),
+        "config.set_js_config(\"node\");\n".to_string(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run brrrty");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the build never ended: a frozen item's content is refused again and again");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success());
+    let want = (0..5)
+        .map(|i| format!("<p>body {i}</p>"))
+        .collect::<Vec<_>>()
+        .join("|");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        want
     );
 }
