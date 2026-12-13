@@ -42,18 +42,27 @@ use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_
 use crate::find::NodeInfo;
 use crate::wire::DynamicDef;
 
-/// How the first run loaded the data.
-pub(crate) struct Loads {
+/// What a replay's worker needs to start Node, known before the first run
+/// has loaded anything: its Node starts then, while the first run loads.
+pub(crate) struct Boot {
     pub node: NodeInfo,
     pub root: PathBuf,
     pub run_mode: RunMode,
+    /// Why the build's own worker walks, when Brrrty asked it to: the
+    /// replays' workers do the same.
+    pub walk: Option<String>,
+    /// When the build's own worker started, in milliseconds since the Unix epoch: a file
+    /// under the project newer than this was written by the build, so a replay can't see it.
+    pub began_ms: u128,
+}
+
+/// How the first run loaded the data.
+pub(crate) struct Loads {
+    pub root: PathBuf,
     pub loads: Vec<LoadRecord>,
     /// How many of `loads` loaded global data.
     pub global_end: usize,
     pub load_handles: u64,
-    /// Why the build's own worker walks, when Brrrty asked it to: the
-    /// replays' workers do the same.
-    pub walk: Option<String>,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
 }
@@ -70,6 +79,10 @@ pub(crate) struct Calls {
     pub lines: Vec<(Arc<str>, bool)>,
     /// A call changed a value the worker kept.
     pub dropped: bool,
+    /// The first run rendered one page after another (see
+    /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
+    /// content and layouts together.
+    pub serial: bool,
 }
 
 pub(crate) enum Failure {
@@ -92,6 +105,8 @@ fn heard(frame: Frame) -> Result<Frame, Failure> {
 }
 
 enum Msg {
+    /// How the first run loaded the data: always the first message.
+    Loads(Arc<Loads>),
     /// A value the first run defined.
     Line(Arc<str>),
     /// The first run is over: replay its calls.
@@ -122,7 +137,7 @@ impl Handle {
     /// Start a worker that loads the data again with the template and
     /// directory data modules in the reverse of the build's order
     /// (`reverse`) or rotated by one, then waits for the calls.
-    pub fn start(loads: Arc<Loads>, reverse: bool) -> Handle {
+    pub fn start(boot: Boot, reverse: bool) -> Handle {
         let (tx, rx) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
@@ -136,7 +151,7 @@ impl Handle {
                 let done = done.clone();
                 let (live, cancelled) = (live.clone(), cancelled.clone());
                 move || {
-                    let _ = done.send(work(&loads, reverse, rx, &live, &cancelled));
+                    let _ = done.send(work(&boot, reverse, rx, &live, &cancelled));
                 }
             });
         if let Err(e) = spawned {
@@ -150,6 +165,10 @@ impl Handle {
             live,
             cancelled,
         }
+    }
+
+    pub fn loads(&self, loads: Arc<Loads>) {
+        let _ = self.tx.send(Msg::Loads(loads));
     }
 
     pub fn line(&self, line: Arc<str>) {
@@ -190,13 +209,14 @@ fn send(w: &mut Worker, text: &str, feed: Option<&str>) -> Result<Frame, Failure
 
 fn failed(f: RuntimeFailure) -> Failure {
     if f.message.contains("longer than the first run allows") {
-        Failure::Differs(
-            format!(
-                "the replay check ran the JavaScript data again, and {}: the data or a function behaves differently when it runs again, so Brrrty can't check the pages' calls",
+        // Slow is not impure: nothing here shows a reply would differ.
+        Failure::Runtime(RuntimeFailure {
+            message: format!(
+                "the replay check gave up waiting: {}. The data or a function may only be slow when it runs again (a busy machine, work the first run did once), not impure: Brrrty can't tell which, so it couldn't check the pages' calls",
                 f.message
             ),
-            None,
-        )
+            ..f
+        })
     } else {
         Failure::Runtime(f)
     }
@@ -222,7 +242,7 @@ fn floor() -> Duration {
 }
 
 fn work(
-    loads: &Loads,
+    boot: &Boot,
     reverse: bool,
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
@@ -231,10 +251,15 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let mut w = Worker::start_as(&loads.node, &loads.root, loads.run_mode, Some(loads))
+    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
-    let out = work_with(&mut w, loads, reverse, rx, cancelled);
+    // Node is starting; the first run's loads arrive when it has made them.
+    let out = match rx.recv() {
+        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
+        // The build ended without the check.
+        _ => Ok(()),
+    };
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Nothing of it is needed any more: no waiting for Node to wind down.
@@ -281,6 +306,7 @@ fn work_with(
                     early = Err(Failure::Runtime(f));
                 }
             }
+            Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
                 early?;
                 return replay(w, &calls, reverse);
@@ -320,7 +346,15 @@ fn loads_reordered(
     };
     // A replay worker, handed no clock of its own: each load brings its own.
     send(w, r#"{"op":"feedClock","values":[]}"#, None)?;
-    let split = log.global_end.min(log.loads.len());
+    // The config, its argument and the setup before the first template or data file load run
+    // first, in the build's order, as they do before any module code in the build: a loader
+    // the config registers (`import "tsx/esm"`) must be in place when a template imports.
+    let first_load = log
+        .loads
+        .iter()
+        .position(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
+        .unwrap_or(log.loads.len());
+    let split = log.global_end.max(first_load).min(log.loads.len());
     for r in &log.loads[..split] {
         send(w, &r.text, Some(&feed(r)))?;
     }
@@ -398,6 +432,7 @@ fn loads_reordered(
 /// One render's requests, in order.
 struct Unit {
     label: Arc<str>,
+    page: Option<usize>,
     records: Vec<usize>,
     /// Handles of functions made by calls that its requests use before its
     /// own replies made them: another unit must have made them.
@@ -476,6 +511,7 @@ impl Calls {
             let u = *index.entry(r.unit).or_insert_with(|| {
                 units.push(Unit {
                     label: r.label.clone(),
+                    page: r.page,
                     records: Vec::new(),
                     needs: HashSet::new(),
                 });
@@ -536,7 +572,11 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
-        named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        if calls.serial {
+            named.sort_by_cached_key(|&i| (page_major(&units[i]), i));
+        } else {
+            named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
+        }
         named
     };
     if plain {
@@ -856,15 +896,17 @@ fn same_body(a: &str, b: &str) -> bool {
     };
     match (key(&x), key(&y)) {
         (Some(p), Some(q)) => p == q,
-        _ => false,
+        // A refusal is not order-dependent state: both runs refused, and the text names the
+        // function by the file each worker loaded it from, which differs per worker.
+        _ => x.get("refused").is_some() && y.get("refused").is_some(),
     }
 }
 
 /// The message for a reply that differs on the replay.
 fn difference(r: &Record, got: &str) -> String {
-    let shown = |body: &str| {
+    let full = |body: &str| {
         let j = parse(body);
-        let text = match (j.get("refused"), j.get("thrown"), j.get("ok")) {
+        match (j.get("refused"), j.get("thrown"), j.get("ok")) {
             (Some(why), _, _) => format!("refused: {}", why.as_str().unwrap_or("")),
             (_, Some(t), _) => format!(
                 "threw {}",
@@ -872,17 +914,45 @@ fn difference(r: &Record, got: &str) -> String {
             ),
             (_, _, Some(v)) => v.to_string(),
             _ => j.to_string(),
-        };
-        let mut t: String = text.chars().take(80).collect();
-        if text.chars().count() > 80 {
-            t.push('…');
         }
-        t
+    };
+    let (first, second) = (full(&r.body), full(got));
+    // Where the two first differ, in characters. A difference past the
+    // short prefix shown for each would otherwise read as two equal texts.
+    let at = first
+        .chars()
+        .zip(second.chars())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| first.chars().count().min(second.chars().count()));
+    let (first, second, near) = if at < 60 {
+        let cut = |t: &str| {
+            let mut s: String = t.chars().take(80).collect();
+            if t.chars().count() > 80 {
+                s.push('…');
+            }
+            s
+        };
+        (cut(&first), cut(&second), String::new())
+    } else {
+        let window = |t: &str| {
+            let from = at - 20;
+            let mut s: String = t.chars().skip(from).take(60).collect();
+            if t.chars().count() > from + 60 {
+                s.push('…');
+            }
+            format!("…{s}")
+        };
+        (
+            window(&first),
+            window(&second),
+            format!("; they first differ at character {}", at + 1),
+        )
     };
     let what = match r.op {
         "call" => "{fn}, which a template calls,",
         "pageCall" | "pageVars" => "{fn}, a computed or permalink function,",
         "render" => "a JavaScript template's render",
+        "renderString" => "a custom extension's compile",
         _ => "a function from JavaScript data",
     };
     let place = match where_(&r.label) {
@@ -890,10 +960,21 @@ fn difference(r: &Record, got: &str) -> String {
         None => String::new(),
     };
     format!(
-        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second): it shows state its module or the data share, which follows the order 11ty loads files and builds pages in, and that differs between 11ty and Brrrty",
-        shown(&r.body),
-        shown(got)
+        "{what}{place} gives a different result when the pages' calls, or the templates' and data files' module code, run in another order ({} the first time, {} the second{near}): the first call changed state the code keeps (a library that loads a language or plugin on first use, a counter, a registry), so the result follows 11ty's own page order, which differs between 11ty and Brrrty",
+        first, second
     )
+}
+
+/// The place of a render in 11ty's order: the data of every page first (the
+/// labels' phases 1 to 4, by name), then each page's content and layouts
+/// together, the pages in the build's order (not the order of their names).
+fn page_major(unit: &Unit) -> (u8, usize, String, String) {
+    let label = &unit.label;
+    let (phase, rest) = label.split_once(' ').unwrap_or(("", label));
+    match unit.page {
+        Some(page) => (1, page, String::new(), phase.to_string()),
+        None => (0, 0, phase.to_string(), rest.to_string()),
+    }
 }
 
 /// A render's name as a message shows it: "in the content of src/a.njk".
@@ -915,4 +996,54 @@ fn where_(label: &str) -> Option<String> {
         "6" => format!("in the layouts of {}", rest.strip_prefix("layout ")?),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod difference_tests {
+    use super::*;
+
+    fn record(body: &str) -> Record {
+        Record {
+            unit: 0,
+            label: Arc::from("5 content src/a.md"),
+            page: None,
+            op: "render",
+            handle: None,
+            text: "".into(),
+            body: body.into(),
+            clock: None,
+            made: false,
+            dynamic: Vec::new(),
+            names_made: false,
+            answers: Vec::new(),
+            one_way: false,
+            unchecked: false,
+            at: (0, 0),
+        }
+    }
+
+    #[test]
+    fn late_difference_shows_where_and_both_sides() {
+        let head = "x".repeat(300);
+        let a = format!(r#"{{"ok":"{head}AAAA tail"}}"#);
+        let b = format!(r#"{{"ok":"{head}BBBB tail"}}"#);
+        let msg = difference(&record(&a), &b);
+        assert!(msg.contains("first differ at character 302"), "{msg}");
+        assert!(msg.contains("AAAA tail"), "{msg}");
+        assert!(msg.contains("BBBB tail"), "{msg}");
+    }
+
+    #[test]
+    fn names_the_cause_class() {
+        let msg = difference(&record(r#"{"ok":"a"}"#), r#"{"ok":"b"}"#);
+        assert!(
+            msg.contains("first call changed state the code keeps"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("loads a language or plugin on first use"),
+            "{msg}"
+        );
+        assert!(msg.contains("11ty's own page order"), "{msg}");
+    }
 }

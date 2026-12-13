@@ -34,8 +34,10 @@ mod scan;
 pub mod serve_lock;
 mod survey;
 mod templates;
+pub mod trace;
 mod yaml;
 
+pub use brrrty_nunjucks::LexOptions;
 pub use build::{
     BuildReport, WrittenPage, build, content_hash, locale_message, locale_mismatch, survey,
     tz_problem,
@@ -48,7 +50,7 @@ pub use js::js_truthy;
 pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionPage, ConfigCollection,
     ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest, DataRunner, DateParsingFn,
-    EventsFn, FileReads, FilterEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter,
+    EventsFn, FileReads, FilterEngine, FormatEngine, FrontMatterExcerpt, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
     JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownFn,
@@ -56,7 +58,6 @@ pub use options::{
     SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
-pub use passthrough::copy_passthrough;
 pub use permalink::{Permalink, resolve_permalink};
 pub use problem::{Problem, Severity, codes};
 pub use serve_lock::{SERVE_LOCK_FILE, ServeLock, serve_lock_holder};

@@ -14,6 +14,7 @@ fn write(root: &Path, rel: &str, body: &str) {
 fn run(root: &Path, config: ConfigOptions) -> brrrty_core::BuildReport {
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("src"),
@@ -97,8 +98,8 @@ fn html_template_engine_webc_runs_html_pages_and_layouts() {
     let mut config = webc_formats();
     config.template_formats = None;
     config.template_engines = TemplateEngines {
-        markdown: None,
-        html: Some(TemplateLanguage::Webc),
+        markdown: brrrty_core::FormatEngine::Off,
+        html: brrrty_core::FormatEngine::Lang(TemplateLanguage::Webc),
     };
     let r = run(root, config);
     assert!(!r.has_errors(), "{:?}", r.problems);
@@ -147,6 +148,7 @@ fn the_components_folder_is_registered_not_written() {
     write(root, "index.webc", "<my-card>hi</my-card>\n");
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("."),
@@ -166,6 +168,7 @@ fn the_components_folder_is_registered_not_written() {
 fn run_in_root(root: &Path, config: ConfigOptions) -> brrrty_core::BuildReport {
     let opts = BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("."),
@@ -244,4 +247,46 @@ fn component_css_is_refused_not_dropped() {
     let p = r.problems.iter().find(|p| p.code == "webc-unsupported");
     let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
     assert!(p.message.contains("<style>"), "{}", p.message);
+}
+
+#[test]
+fn component_asset_refusal_names_the_component() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/_includes/components/my-a.webc",
+        "<p>a</p><style>.a{}</style>",
+    );
+    write(
+        root,
+        "src/index.webc",
+        "<my-a webc:import=\"_includes/components/my-a.webc\"></my-a>\n",
+    );
+    let r = run(root, webc_formats());
+    let p = r.problems.iter().find(|p| p.code == "webc-unsupported");
+    let p = p.unwrap_or_else(|| panic!("{:?}", r.problems));
+    assert!(p.message.contains("my-a.webc"), "{}", p.message);
+}
+
+#[test]
+fn markdown_template_engine_webc_runs_components_before_markdown() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "_components/x-hi.webc", "<b>hello</b>\n");
+    write(root, "src/a.md", "# Hi\n\n<x-hi></x-hi>\n");
+    write(root, "src/b.md", "# Plain\n\ntext\n");
+    let config = ConfigOptions {
+        template_engines: brrrty_core::TemplateEngines {
+            markdown: brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Webc),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let r = run(root, config);
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    let a = fs::read_to_string(root.join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<h1>Hi</h1>\n<p><b>hello</b></p>\n");
+    let b = fs::read_to_string(root.join("_site/b/index.html")).unwrap();
+    assert_eq!(b, "<h1>Plain</h1>\n<p>text</p>\n");
 }

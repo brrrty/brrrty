@@ -19,6 +19,7 @@ fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
             write_to: None,
+            configured_output: None,
             run_mode: Default::default(),
             root: root.to_path_buf(),
             input: PathBuf::from("src"),
@@ -323,4 +324,76 @@ fn nested_yaml_aliases_are_refused_without_hanging() {
     assert_eq!((errs[0].line, errs[0].column), (Some(7), Some(55)));
     assert_eq!(read(root, "fine/index.html"), "10x422221");
     assert_eq!(read(root, "other/index.html"), "<p>other</p>\n");
+}
+
+#[test]
+fn eleventy_version_is_the_installed_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "src/index.njk",
+        "{{ eleventy.generator }}|{{ eleventy.version }}",
+    );
+    write(
+        root,
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{"name":"@11ty/eleventy","version":"3.1.6"}"#,
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "index.html"), "Eleventy v3.1.6|3.1.6");
+}
+
+#[test]
+fn eleventy_version_falls_back_without_node_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "src/index.njk",
+        "{{ eleventy.generator }}|{{ eleventy.version }}",
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "index.html"), "Eleventy v3.1.8|3.1.8");
+}
+
+#[test]
+fn eleventy_generator_drops_the_prerelease_tag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "src/index.njk",
+        "{{ eleventy.generator }}|{{ eleventy.version }}",
+    );
+    write(
+        root,
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{"name":"@11ty/eleventy","version":"3.0.0-alpha.6"}"#,
+    );
+    let r = run(root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(root, "index.html"), "Eleventy v3.0.0|3.0.0");
+}
+
+#[test]
+fn eleventy_version_is_found_in_a_parent_node_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path();
+    write(
+        top,
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{"name":"@11ty/eleventy","version":"3.1.6"}"#,
+    );
+    let root = top.join("packages/site");
+    write(
+        &root,
+        "src/index.njk",
+        "{{ eleventy.generator }}|{{ eleventy.version }}",
+    );
+    let r = run(&root);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(read(&root, "index.html"), "Eleventy v3.1.6|3.1.6");
 }

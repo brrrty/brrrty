@@ -345,6 +345,18 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 impl Writer<'_> {
     /// Write `v`; what it holds, as [`GUARDED`] and [`DYNAMIC`].
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
+        if let Value::Url(_) = v {
+            // Only its `href` is known here: a function handed it would read a different object.
+            return Err(String::from(
+                "a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
+            ));
+        }
+        if let Value::Printable(_) = v {
+            // Only its text is known here: a function handed it would read a different object.
+            return Err(String::from(
+                "an object from JavaScript data that has a `toString()` can't be handed to a function, because only its text crosses",
+            ));
+        }
         if let Value::Map(entries) = v {
             // A Map is rebuilt by the worker from its entries, each
             // written as any other value is.
@@ -555,8 +567,24 @@ impl Writer<'_> {
             }
         };
         for (k, x) in o.iter() {
+            if k == brrrty_js::traps::UNPREPROCESSED {
+                continue;
+            }
             entry(out, k);
-            if is_trap(k, x) && !(top && brrrty_js::traps::CONTENT_KEYS.contains(&k.as_str())) {
+            if let (true, "template", Some(Value::String(raw))) = (
+                matches!(x, Value::Undefined),
+                k.as_str(),
+                o.get(brrrty_js::traps::UNPREPROCESSED)
+                    .or_else(|| o.get("rawInput")),
+            ) {
+                // An item's `template`: only `read()` is supported, which
+                // gives the raw source (see the worker's `$tpl`).
+                out.push_str("{\"$tpl\":");
+                string(out, raw);
+                out.push('}');
+            } else if is_trap(k, x)
+                && !(top && brrrty_js::traps::CONTENT_KEYS.contains(&k.as_str()))
+            {
                 trap(out, &trap_reason(k));
             } else {
                 flags |= self.value(x, place, out)?;
@@ -601,7 +629,12 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Function(h) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
-        Value::Array(_) | Value::Object(_) | Value::Map(_) => out.push_str("null"),
+        // Refused before it gets here (see `Writer::value`).
+        Value::Array(_)
+        | Value::Object(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Printable(_) => out.push_str("null"),
     }
 }
 

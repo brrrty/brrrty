@@ -143,6 +143,8 @@ const FIXTURES = [
   ['django', 'django', ['django', 'jinja2', 'njk']],
   ['ignore', 'ignore', ['gitignore']],
   ['scss', 'scss', ['scss']],
+  ['java', 'java', ['java']],
+  ['properties', 'properties', ['properties']],
 ];
 
 function fixtures(env, testsDir, outDir) {

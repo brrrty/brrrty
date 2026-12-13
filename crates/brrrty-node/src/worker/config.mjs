@@ -44,6 +44,7 @@ function withCallback(fn) {
       if (r && r.then) r.then(fn.length <= args.length ? resolve : () => {}, reject);
     });
   };
+  Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
   return Object.defineProperty(wrapped, "name", { value: fn.name });
 }
 
@@ -72,6 +73,21 @@ function configPlace() {
   return "the config";
 }
 
+// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
+let eleventyRenderFns;
+function eleventyRenderExports() {
+  if (!eleventyRenderFns) {
+    eleventyRenderFns = new Set();
+    try {
+      const m = requireHere("@11ty/eleventy");
+      for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
+        if (m && typeof m[k] === "function") eleventyRenderFns.add(m[k]);
+      }
+    } catch {}
+  }
+  return eleventyRenderFns;
+}
+
 // The Brrrty-native name of 11ty 3.1.8's built-in plugins (src/Plugins/IdAttributePlugin.js,
 // HtmlBasePlugin.js and InputPathToUrl.js), told by function name and the source each has; null for any other.
 function nativePlugin(fn) {
@@ -81,11 +97,17 @@ function nativePlugin(fn) {
   } catch {
     return null;
   }
+  // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
+  // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
+  if (eleventyRenderExports().has(fn)) return "render";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
-  if (fn.name === "TransformPlugin" && src.includes("the `pathToUrl` Transform") && src.includes("eleventy.contentMap")) return "inputpathtourl";
-  if (fn.name === "eleventyRenderPlugin" && src.includes("_renderStringShortcodeFn") && src.includes("tagNameFile")) return "render";
-  if (fn.name === "eleventyHtmlBasePlugin" && src.includes("addPathPrefixToFullUrl")) return "htmlbase";
+  // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
+  // path each plugin carries as `eleventyPackage` and a body signature hold in 3.x and 4.x.
+  const pkg = fn.eleventyPackage;
+  if (src.includes("the `pathToUrl` Transform") && /contentmap/i.test(src) && pkg === "@11ty/eleventy/inputpath-to-url-transform-plugin") return "inputpathtourl";
+  if (pkg === "@11ty/eleventy/render-plugin" && src.includes("_renderStringShortcodeFn") && src.includes("tagNameFile")) return "render";
+  if (pkg === "@11ty/eleventy/html-base-plugin" && src.includes("addPathPrefixToFullUrl")) return "htmlbase";
   if (fn.name === "eleventyI18nPlugin" && fn.eleventyPackage === "@11ty/eleventy/i18n-plugin" && src.includes("__locale_page_resolved")) return "i18n";
   return null;
 }
@@ -94,9 +116,16 @@ function nativePlugin(fn) {
 // `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
-  "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v), keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
+  "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
+
+// True when every key of HtmlBasePlugin's options holds the value the plugin defaults to under
+// the default `pathPrefix`; `runPlugins` checks that `pathPrefix` is `/`.
+function htmlBaseDefaults(options) {
+  if (typeof options !== "object" || Array.isArray(options)) return false;
+  return Object.entries(options).every(([k, v]) => (k === "baseHref" && v === "/") || (k === "extensions" && v === "html"));
+}
 
 function holdsFunction(v, seen = new Set()) {
   if (typeof v === "function") return true;
@@ -109,13 +138,48 @@ function holdsFunction(v, seen = new Set()) {
 // read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
+  const expanded = expandBraces(glob);
+  if (expanded.length > 1 || expanded[0] !== glob) {
+    const alts = expanded.map((g) => compileGlob1(glob, g));
+    return (inputPath) => alts.some((m) => m(inputPath));
+  }
+  return compileGlob1(glob, glob);
+}
+
+// `{a,b}` alternatives (not nested, no ranges, no `/` inside) as one plain glob each; mirrors
+// `expand_braces` in `brrrty-config/src/glob.rs`.
+function expandBraces(glob) {
+  const refuse = (why) => {
+    throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
+  };
+  let out = [""];
+  let rest = glob;
+  for (let open; (open = rest.indexOf("{")) >= 0; ) {
+    const before = rest.slice(0, open);
+    const after = rest.slice(open + 1);
+    const close = after.indexOf("}");
+    if (close < 0) refuse("has a `{` with no closing `}`");
+    const body = after.slice(0, close);
+    if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
+    const parts = body.split(",");
+    if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
+    if (parts.some((p) => p === "" || p.includes("/") || p.includes(".."))) refuse("has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support");
+    if (out.length * parts.length > 256) refuse("has too many brace alternatives");
+    out = out.flatMap((o) => parts.map((p) => o + before + p));
+    rest = after.slice(close + 1);
+  }
+  return out.map((o) => o + rest);
+}
+
+// One brace-free glob (`expanded`), named `glob` in messages.
+function compileGlob1(glob, expanded) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\` and literal ASCII text in globs, read from the project root. It doesn't support anything else yet`);
   };
-  if (glob === "." || glob === "..") refuse("names a folder, which matches no page");
-  if (glob.startsWith("/")) refuse("is absolute, which matches no page");
-  if (glob.startsWith("../")) refuse("starts with `../`, which matches no page");
-  const rest = glob.startsWith("./") ? glob.slice(2) : glob;
+  if (expanded === "." || expanded === "..") refuse("names a folder, which matches no page");
+  if (expanded.startsWith("/")) refuse("is absolute, which matches no page");
+  if (expanded.startsWith("../")) refuse("starts with `../`, which matches no page");
+  const rest = expanded.startsWith("./") ? expanded.slice(2) : expanded;
   if (rest === "") refuse("matches no page");
   let segments = [];
   for (const part of rest.split("/")) {
@@ -247,7 +311,7 @@ async function runPosthtml(html, context, entries) {
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
 // the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
-// gets undefined).
+// refuses that page).
 function markdownRunner(library, amendments, findHighlighter) {
   let lib;
   const make = () => {
@@ -269,9 +333,31 @@ function markdownRunner(library, amendments, findHighlighter) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, page) => {
+  return (source, page, dataKeys) => {
     lib ||= make();
-    return lib.render(source, { page });
+    // 11ty gives the library the page's whole data; Brrrty passes only `page`. A read of a key the
+    // page's data has (`dataKeys`) other than `page` would be undefined here (a silent mismatch),
+    // so the page is refused instead. A key the data doesn't have is undefined in 11ty too (a
+    // plugin's own state like `env.markdownItAnchor`, or `env.references`), so it reads the same.
+    const have = new Set(dataKeys);
+    have.delete("page");
+    const unread = new Set();
+    const env = new Proxy({ page }, {
+      get: (target, key, receiver) => {
+        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        return Reflect.get(target, key, receiver);
+      },
+      has: (target, key) => {
+        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        return key in target;
+      },
+    });
+    const html = lib.render(source, env);
+    if (unread.size > 0) {
+      const keys = [...unread].map((k) => `env.${k}`).join(", ");
+      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty doesn't pass yet (it passes only env.page)`);
+    }
+    return html;
   };
 }
 
@@ -397,7 +483,10 @@ function configRecorder() {
       queue.push({ fn, options, native });
       return;
     }
-    if (native && !(options && Object.keys(options).length > 0)) {
+    // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
+    // change nothing, so they are the same as none.
+    const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
+    if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
       queue.push({ fn, options, native });
       return;
@@ -405,14 +494,62 @@ function configRecorder() {
     if (options && options.immediate) return runPlugin(fn, options);
     queue.push({ fn, options });
   };
+  // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
+  // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
+  // `addPlugin` tells them apart by `nativePlugin`.
+  const BUNDLED = {
+    "@11ty/eleventy/html-base-plugin": "HtmlBasePlugin.js",
+    "@11ty/eleventy/render-plugin": "RenderPlugin.js",
+    "@11ty/eleventy/inputpath-to-url-plugin": "InputPathToUrl.js",
+    "@11ty/eleventy/i18n-plugin": "I18nPlugin.js",
+  };
+  const htmlBaseStandIn = function eleventyHtmlBasePlugin(c, options = {}) {
+    c.addFilter("addPathPrefixToFullUrl", (url) => url);
+    c.htmlTransformer.addUrlTransform(["html"], (url) => url, { priority: -1, options });
+  };
+  htmlBaseStandIn.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+  methods.resolvePlugin = (name) => {
+    const file = BUNDLED[name];
+    if (!file) throw new Error(`Invalid name "${name}" passed to resolvePlugin. Valid options: ${Object.keys(BUNDLED).join(", ")}`);
+    // Without 11ty's own file (not installed, or not loadable on this Node) the HTML base plugin
+    // is Brrrty's stand-in: `nativePlugin` knows it by name and source, and with options it runs
+    // and records `addUrlTransform` as unsupported, as the real one would.
+    const standIn = () => (name === "@11ty/eleventy/html-base-plugin" ? htmlBaseStandIn : notedAt(`resolvePlugin ("${name}")`));
+    let dir;
+    try {
+      dir = path.join(path.dirname(requireHere.resolve("@11ty/eleventy")), "Plugins");
+    } catch {
+      return standIn();
+    }
+    const target = path.join(dir, file);
+    const pick = (m) => (m && m.default ? m.default : m);
+    if (name.endsWith("i18n-plugin")) return import(pathToFileURL(target).href).then(pick);
+    try {
+      return pick(createRequire(target)(target));
+    } catch {
+      return standIn();
+    }
+  };
   // 11ty's `getFilter(name)`: the filter a config added (the last of that name), else
   // 11ty's own `slugify` (`@sindresorhus/slugify` with `decamelize: false`, as `@11ty/eleventy`
   // resolves it); undefined for any other name, as 11ty returns for an unknown filter.
   let builtInSlugify;
+  // What 11ty keeps in `universal.<map>`: only the engine-less methods (`addFilter`,
+  // `addShortcode`, `addPairedShortcode` and their async forms), the last of a name winning.
+  // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
+  const universal = (kind) => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === kind && f.engine === "all") out[f.name] = f.fn;
+    return out;
+  };
+  const javascriptFunctions = () => {
+    const out = Object.create(null);
+    for (const f of functions) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
+    return out;
+  };
   methods.getFilter = (name) => {
-    for (let i = functions.length - 1; i >= 0; i--) {
-      if (functions[i].kind === "filter" && functions[i].name === String(name)) return functions[i].fn;
-    }
+    const found = universal("filter")[name] || javascriptFunctions()[name];
+    if (found) return found;
     if (name !== "slugify") return;
     if (builtInSlugify === undefined) {
       let sluggish;
@@ -447,7 +584,13 @@ function configRecorder() {
   // site's own markdown-it needs the plugin's own `highlight(str, lang)`, which this finds by
   // running the installed plugin against a config that keeps only `addMarkdownHighlighter`.
   let highlighterSource;
+  // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
+  let markdownHighlighter;
+  methods.addMarkdownHighlighter = (fn) => {
+    markdownHighlighter = fn;
+  };
   const findHighlighter = () => {
+    if (markdownHighlighter) return markdownHighlighter;
     if (!highlighterSource) return undefined;
     let found;
     const stub = new Proxy({}, {
@@ -518,6 +661,9 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
+  const collectionsAdded = {};
+  methods.getCollections = () => collectionsAdded;
   methods.addCollection = (name, fn) => {
     if (typeof fn !== "function") {
       throw new Error(`Unable to add collection "${name}": the callback must be a function (\`addCollection\`)`);
@@ -526,9 +672,10 @@ function configRecorder() {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
     collectionNames.add(String(name));
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates) {
+    collectionsAdded[String(name)] = fn;
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
       const pick = (isSorted, keep, keepItem = () => true) => {
-        if (!isSorted && unordered) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };
@@ -567,14 +714,17 @@ function configRecorder() {
       }
       const entry = Object.assign({ key: extension, extension }, options);
       const name = String(extension).toLowerCase();
-      if (entry.key !== entry.extension) notedAt("addExtension (an alias, option `key`)");
+      // An alias of the JavaScript template format runs the file as `11ty.js` does (its
+      // `defaultRenderer`); an alias of any other format is not modelled.
+      const jsAlias = ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
+      if (entry.key !== entry.extension && !jsAlias) notedAt("addExtension (an alias, option `key`)");
       else if (["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"].includes(name)) notedAt(`addExtension ("${name}", a built-in format)`);
-      else if (typeof entry.compile !== "function") notedAt("addExtension (without `compile`)");
+      else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html") });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true) });
         const permalink = entry.compileOptions?.permalink;
-        for (const [key, why] of [["getData", entry.getData !== undefined && entry.getData !== false], ["read", entry.read === false], ["useLayouts", entry.useLayouts === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw"]]) {
+        for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }
       }
@@ -649,11 +799,14 @@ function configRecorder() {
   };
   // `setLiquidOptions`: Brrrty's Liquid already runs with 11ty's defaults (dynamicPartials and
   // strictFilters on), so those two set to `true` change nothing. `timezoneOffset` as a number
-  // is the date filters' default zone. Any other option, or either set otherwise, stays
+  // is the date filters' default zone. `cache` as a boolean only memoises parses, so it is a
+  // no-op. Any other option, or either set otherwise, stays
   // recorded as unsupported, naming the option.
   methods.setLiquidOptions = (options) => {
     for (const [k, v] of Object.entries(options || {})) {
       if ((k === "dynamicPartials" || k === "strictFilters") && v === true) continue;
+      // LiquidJS's `cache` only memoises parsed templates; output is the same either way.
+      if (k === "cache" && typeof v === "boolean") continue;
       if (k === "timezoneOffset" && typeof v === "number" && Number.isFinite(v)) {
         values.liquidTimezoneOffset = v;
         continue;
@@ -661,16 +814,37 @@ function configRecorder() {
       notedAt(`setLiquidOptions (option \`${k}\`)`);
     }
   };
+  // `setNunjucksEnvironmentOptions`: 11ty builds `new Environment(loader, { dev: true, ...options })`,
+  // and a later call replaces an earlier one. `trimBlocks`, `lstripBlocks` and `autoescape` as
+  // booleans are read in Rust; `dev: true` is what 11ty already sets. Any other option stays
+  // recorded as unsupported, naming the option.
+  methods.setNunjucksEnvironmentOptions = (options) => {
+    delete values.nunjucksTrimBlocks;
+    delete values.nunjucksLstripBlocks;
+    delete values.nunjucksAutoescape;
+    for (const [k, v] of Object.entries(options || {})) {
+      if (k === "trimBlocks" && typeof v === "boolean") values.nunjucksTrimBlocks = v;
+      else if (k === "lstripBlocks" && typeof v === "boolean") values.nunjucksLstripBlocks = v;
+      else if (k === "autoescape" && typeof v === "boolean") values.nunjucksAutoescape = v;
+      else if (k === "dev" && v === true) continue;
+      else notedAt(`setNunjucksEnvironmentOptions (option \`${k}\`)`);
+    }
+  };
   // 11ty 3 deep-merges data by default, as Brrrty's cascade does: `true` changes nothing.
   // `false` (or anything else) would change the merge, so it stays recorded as unsupported.
   methods.setDataDeepMerge = (v) => {
     if (v !== true) notedAt("setDataDeepMerge");
   };
+  // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
+  // 11ty stores `!!enabled`, so any value (or none) is valid.
+  methods.setUseGitIgnore = (v) => {
+    values.useGitIgnore = !!v;
+  };
   methods.setTemplateFormats = (formats) => {
     values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {
-    (values.templateFormatsAdded ||= []).push(formats);
+    (values.templateFormatsAdded ||= []).push(...[].concat(formats));
   };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
@@ -688,16 +862,64 @@ function configRecorder() {
     for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
     return out;
   };
+  // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
+  // name of the universal ones registered so far (a later registration of a name replaces an earlier one).
+  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+    methods[method] = () => ({ ...universal(kind) });
+  }
   methods.versionCheck = () => {};
   // `on(event, handler)` and `once`: the handlers of the two events a build emits around
   // writing (Eleventy.js `executeBuild`: `beforeBuild` and `eleventy.before` before, `afterBuild`
   // and `eleventy.after` after) are run by `runEvents`. Events 11ty only emits in watch and serve
   // mode never fire in a build. Any other event is recorded as unsupported, naming it.
   const handlers = new Map();
+  // 11ty 3.1.8 `Eleventy.init()` emits these once, in this order, after the config loaded.
+  const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
+  // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
+  // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
+  // Handlers keep these objects and read them later, while pages render. A member Brrrty
+  // doesn't model throws an Error naming it, whenever it is read, never a silent `undefined`.
+  // `then` (await) and `toJSON` (JSON.stringify) are protocol probes, not reads of a member:
+  // absent in 11ty too, so they stay `undefined`.
+  const modelled = (name, own) =>
+    new Proxy(own, {
+      get(t, key, recv) {
+        if (typeof key === "symbol" || key === "then" || key === "toJSON" || key in t) return Reflect.get(t, key, recv);
+        throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
+      },
+    });
+  const runInitEvents = async () => {
+    const templateConfig = modelled("eleventy.config event argument", {
+      userConfig: proxy,
+      get inputDir() { return directories.input; },
+      getPathPrefix: () => proxy.pathPrefix,
+    });
+    // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
+    // key, from 11ty's table of built-ins plus the `addExtension` entries (a key with no
+    // extension gives `[]`). The `11ty.js` format has three; the others are their own key.
+    const builtIns = { md: ["md"], html: ["html"], njk: ["njk"], liquid: ["liquid"], "11ty.js": ["11ty.js", "11ty.cjs", "11ty.mjs"] };
+    const extensionMap = modelled("eleventy.extensionmap event argument", {
+      getExtensionsFromKey: (key) => {
+        const k = String(key);
+        if (Object.hasOwn(builtIns, k)) return [...builtIns[k]];
+        const custom = [...customExtensions.values()].filter((e) => e.key === k).map((e) => String(e.extension));
+        return custom;
+      },
+    });
+    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
+    for (const event of INIT_EVENTS) {
+      for (const fn of handlers.get(event) || []) await fn.call(proxy, args[event]);
+      handlers.delete(event);
+    }
+  };
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
-    if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
+    if (INIT_EVENTS.includes(event)) {
+      // Emitted once by `runInitEvents`, right after the config loads.
+      if (!handlers.has(event)) handlers.set(event, []);
+      handlers.get(event).push(fn);
+    } else if (event === "beforeBuild" || event === "eleventy.before" || event === "afterBuild" || event === "eleventy.after") {
       // `serve` writes into a staging folder of its own and serves from it, not from the output
       // folder the handlers are told: refused by name until the two are one.
       if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
@@ -716,14 +938,7 @@ function configRecorder() {
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
-    const dirs = {
-      input: dirValue("input") ?? ".",
-      includes: dirValue("includes") ?? "_includes",
-      data: dirValue("data") ?? "_data",
-      output: dirValue("output") ?? "_site",
-      layouts: dirValue("layouts"),
-    };
-    const arg = { directories, inputDir: directories.input, dir: dirs, ...given };
+    const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     for (const name of names) {
       try {
         await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
@@ -809,6 +1024,8 @@ function configRecorder() {
       // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
       if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
+      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;
@@ -832,6 +1049,7 @@ function configRecorder() {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
     },
+    runInitEvents,
     async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
         const { fn, options, native } = queue[i];
@@ -865,7 +1083,7 @@ function configRecorder() {
             continue;
           }
         }
-        await runPlugin(fn, options);
+        await fromMacrotask(() => runPlugin(fn, options));
       }
     },
     async done(returned) {
@@ -878,7 +1096,7 @@ function configRecorder() {
       if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
-      if (markdownLibrary !== undefined || markdownAmendments.length > 0) {
+      if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
@@ -930,6 +1148,23 @@ function deepMerge(target, source) {
   return mergeItem(target, source);
 }
 
+// Calls `f` from a fresh macrotask. A call resumed after an `await` runs as a microtask, and
+// `deasync` (which plugins such as eleventy-plugin-shiki-twoslash use to wait on an async
+// setup) spins libuv from inside the call: promises can't settle in there while a microtask
+// drain is already running, so it would never finish. 11ty calls the config from a plain
+// stack too.
+function fromMacrotask(f) {
+  return new Promise((resolve, reject) => {
+    setImmediate(() => {
+      try {
+        resolve(f());
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
 async function loadConfig(file, cli) {
   let fn;
   let exported;
@@ -950,7 +1185,7 @@ async function loadConfig(file, cli) {
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);
-  let returned = await fn(rec.proxy);
+  let returned = await fromMacrotask(() => fn(rec.proxy));
   if (isPlain(exported)) {
     returned = deepMerge(returned || {}, exported);
   }
@@ -963,5 +1198,6 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
+  await rec.runInitEvents();
   return await rec.done(returned);
 }

@@ -85,7 +85,9 @@ fn set_key(v: &Value) -> Option<SetKey> {
         | Value::Object(_)
         | Value::Date(_)
         | Value::Map(_)
-        | Value::Function(_) => return None,
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_) => return None,
     })
 }
 

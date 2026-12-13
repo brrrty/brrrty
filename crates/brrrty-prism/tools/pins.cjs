@@ -15,7 +15,7 @@ const FENCES = [
   'json', 'ruby', 'python', 'markdown', 'jql', 'ini', 'html', 'css',
   'console', 'vim', 'liquid', 'c', 'xml', 'nginx', 'config', 'text', 'perl',
   'less', 'jsx', 'go', 'zsh', 'toml', 'terraform', 'rust', 'r', 'lua', 'js',
-  'fstab', 'sh', 'powershell', 'njk', 'gitignore', 'scss',
+  'fstab', 'sh', 'powershell', 'njk', 'gitignore', 'scss', 'java', 'properties',
 ];
 
 // Prism (`require("prismjs")`: core, markup, css, clike, javascript), the

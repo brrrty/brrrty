@@ -1,0 +1,4 @@
+<ul><li webc:for="item of items" @text="item"></li></ul>
+<ul><li webc:for="(item, i) of items" @text="item" :data-i="i"></li></ul>
+<dl><dt webc:for="(key, value, i) in obj" @text="key"></dt></dl>
+<row-item webc:for="entry of items" :label="entry"></row-item>

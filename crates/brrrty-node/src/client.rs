@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Decoded, FilterCall, Filters, Finished, FnHandle, JsError, JsResult, JsRuntime,
-    LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure, Settle,
-    TemplateId, This, Waited,
+    Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
+    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure,
+    Settle, TemplateId, This, Waited,
 };
 use serde_json::{Value as Json, json};
 
@@ -75,9 +75,6 @@ fn base_source() -> &'static str {
     });
     &SOURCE
 }
-
-/// The 11ty version the worker tells data files it is (`ELEVENTY_VERSION`).
-const ELEVENTY_VERSION: &str = "3.1.8";
 
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
@@ -203,6 +200,8 @@ pub(crate) struct Record {
     /// made outside one is a unit of its own.
     pub unit: u64,
     pub label: Arc<str>,
+    /// The page the render belongs to ([`brrrty_js::functions::Unit::page`]).
+    pub page: Option<usize>,
     pub op: &'static str,
     /// The function called, when the request calls one.
     pub handle: Option<u32>,
@@ -531,9 +530,8 @@ pub struct Worker {
     last_seq: u64,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
-    /// What the worker was started with, for the replay check.
-    node: NodeInfo,
-    run_mode: RunMode,
+    /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
+    guards: Vec<(Vec<(String, String)>, Value)>,
     /// Decode each reply's value. The replay check's workers don't: they
     /// compare replies as text.
     pub(crate) decode: Arc<AtomicBool>,
@@ -553,11 +551,19 @@ pub struct Worker {
     load_handles: u64,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
-    /// The replay check's two workers, started as soon as there is
-    /// something for them to check.
+    /// The replay check's two workers: their Node starts with this
+    /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// The replays have been sent how this worker loaded the data.
+    replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
     order_check: bool,
+    /// The build renders one page after another in input path order (see
+    /// [`brrrty_js::serial`]): the calls' order is 11ty's, so only the
+    /// replay in the order of the pages' names is run.
+    serial: bool,
+    /// Functions whose calls the replay check doesn't run again (see `skip_replay_of`).
+    replay_exempt: std::collections::HashSet<u32>,
     /// The longest a request took.
     slowest: Duration,
     /// How long a request may take before the worker is given up on (the
@@ -570,8 +576,6 @@ pub struct Worker {
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
     frozen: bool,
-    /// Why this worker was started walking, when Brrrty asked it to.
-    walk: Option<String>,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
 }
@@ -641,7 +645,7 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true)
     }
@@ -650,6 +654,12 @@ impl Worker {
     /// command line wins over the config for it.
     pub fn set_cli_dirs(&mut self, input: Option<String>, output: Option<String>) {
         self.cli_dirs = (input, output);
+    }
+
+    /// The replay check doesn't run calls of this function again: the site's markdown library's
+    /// render, which 11ty calls as one library, and not a function whose state the pages share.
+    pub fn skip_replay_of(&mut self, handle: u32) {
+        self.replay_exempt.insert(handle);
     }
 
     /// [`Worker::start`], with or without the replay check: without it
@@ -668,13 +678,13 @@ impl Worker {
         node: &NodeInfo,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Loads>,
+        replay: Option<&crate::replay::Boot>,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let walk = match replay {
-            Some(loads) => loads.walk.clone(),
+            Some(boot) => boot.walk.clone(),
             None => walk_roots().starting(root),
         };
         // Linux takes no single argument of 128 KiB or more, so Node reads
@@ -694,7 +704,7 @@ impl Worker {
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
-            .env("ELEVENTY_VERSION", ELEVENTY_VERSION)
+            .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
             .stdin(Stdio::piped());
         if let Some(why) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
@@ -702,8 +712,17 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
+        // When the build began: a replay hides files under the project newer than this.
+        let began_ms = match replay {
+            Some(boot) => boot.began_ms,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default(),
+        };
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
+            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -739,6 +758,20 @@ impl Worker {
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
+        // The replay check's Node starts now, while this one loads.
+        let replays = (replay.is_none() && order_check).then(|| {
+            let boot = || crate::replay::Boot {
+                node: node.clone(),
+                root: root.to_path_buf(),
+                run_mode,
+                walk: walk.clone(),
+                began_ms,
+            };
+            [
+                crate::replay::Handle::start(boot(), true),
+                crate::replay::Handle::start(boot(), false),
+            ]
+        });
         Ok(Worker {
             _source_dir: source_dir,
             mux,
@@ -759,8 +792,7 @@ impl Worker {
             last_fixed: false,
             last_seq: 0,
             table: Table::with_refs(refs),
-            node: node.clone(),
-            run_mode,
+            guards: Vec::new(),
             decode,
             load_log: Vec::new(),
             global_end: 0,
@@ -769,8 +801,11 @@ impl Worker {
             calls_begun: false,
             load_handles: 0,
             cli_dirs: (None, None),
-            replays: None,
+            replays,
+            replays_started: false,
             order_check,
+            serial: replay.is_none() && brrrty_js::serial::requested(root),
+            replay_exempt: std::collections::HashSet::new(),
             slowest: Duration::ZERO,
             deadline: None,
             last_template: None,
@@ -780,7 +815,6 @@ impl Worker {
                 ..Stats::default()
             },
             frozen: false,
-            walk,
             walks: None,
         })
     }
@@ -848,6 +882,11 @@ impl Worker {
             s.received as f64 / 1e6,
             s.waited.as_secs_f64(),
         );
+        // Wall time against CPU time says whether Node is busy (its one JavaScript thread
+        // or the pool beneath it) or idle (waiting on files, timers, the network).
+        if let Some(cpu) = node_cpu_secs(self.pid) {
+            eprintln!("note: Node has used {cpu:.2} s of CPU so far (all its threads)");
+        }
     }
 
     /// Node's process id.
@@ -967,7 +1006,7 @@ impl Worker {
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
-        if self.calls_begun && self.replays.is_none() && reqs.iter().any(|r| logged(r.op)) {
+        if self.calls_begun && !self.replays_started && reqs.iter().any(|r| logged(r.op)) {
             self.start_replays();
             handed = true;
         }
@@ -1122,7 +1161,11 @@ impl Worker {
                     body,
                     clock,
                 });
-            } else if logged(req.op) && !self.order_check {
+            } else if logged(req.op)
+                && (!self.order_check
+                    || (req.op == "call"
+                        && req.handle.is_some_and(|h| self.replay_exempt.contains(&h))))
+            {
                 // Nothing runs the calls again: nothing is kept of them.
                 let dropped = frame
                     .as_ref()
@@ -1130,9 +1173,9 @@ impl Worker {
                 self.dropped |= dropped;
                 unchecked |= dropped;
             } else if logged(req.op) {
-                let (unit, label) = match brrrty_js::functions::unit() {
-                    Some(u) => u,
-                    None => (u64::MAX - self.call_log.len() as u64, Arc::from("")),
+                let (unit, label, page) = match brrrty_js::functions::unit() {
+                    Some(u) => (u.id, u.label, u.page),
+                    None => (u64::MAX - self.call_log.len() as u64, Arc::from(""), None),
                 };
                 let dropped = frame
                     .as_ref()
@@ -1153,6 +1196,7 @@ impl Worker {
                     at,
                     unit,
                     label,
+                    page,
                     op: req.op,
                     handle: req.handle,
                     text: req.text.into_boxed_str(),
@@ -1244,6 +1288,35 @@ impl Worker {
         }
     }
 
+    /// The guard list a call names (the keys a function's `this` refuses to read) as a value.
+    /// The lists are static per kind of function, so each is one value the table holds:
+    /// defined for the worker once, and referred to after (see [`crate::wire`]).
+    fn guard_value(&mut self, keys: &[(&str, &str)]) -> Value {
+        let same = |g: &Vec<(String, String)>| {
+            g.len() == keys.len() && g.iter().zip(keys).all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+        };
+        if let Some((_, v)) = self.guards.iter().find(|(g, _)| same(g)) {
+            return v.clone();
+        }
+        let v = Value::Array(Arc::new(
+            keys.iter()
+                .map(|(k, w)| {
+                    Value::Array(Arc::new(vec![
+                        Value::String(k.to_string().into()),
+                        Value::String(w.to_string().into()),
+                    ]))
+                })
+                .collect(),
+        ));
+        self.guards.push((
+            keys.iter()
+                .map(|(k, w)| (k.to_string(), w.to_string()))
+                .collect(),
+            v.clone(),
+        ));
+        v
+    }
+
     /// The requests an operation makes, how its results are shaped, and
     /// the page it opens. `Err` when a value can't be handed over.
     fn op_requests(&mut self, op: Op<'_>) -> Result<Planned, String> {
@@ -1255,6 +1328,7 @@ impl Worker {
                 settle,
             } => {
                 let mut added = Added::default();
+                let mut guard: Option<&[(&str, &str)]> = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1262,6 +1336,14 @@ impl Worker {
                     f.0,
                     settle == Settle::Await
                 );
+                // What a SafeString the function returns becomes: Nunjucks keeps it safe,
+                // Liquid writes its text, any other caller refuses it.
+                let safe_string = match this {
+                    This::Nunjucks(_) => "keep",
+                    This::Guarded(..) => "text",
+                    This::Value(_) | This::Opaque(_) => "refuse",
+                };
+                let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -1270,18 +1352,7 @@ impl Worker {
                     This::Guarded(v, keys) => {
                         text.push_str(",\"this\":");
                         self.table.argument(v, false, &mut text, &mut added)?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in keys.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
-                        text.push(']');
+                        guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
                         let mut o = match n.base {
@@ -1302,20 +1373,10 @@ impl Worker {
                             &mut text,
                             &mut added,
                         )?;
-                        text.push_str(",\"guard\":[");
-                        for (i, (k, what)) in n.guard.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
-                            }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, what);
-                            text.push(']');
-                        }
+                        guard = Some(n.guard);
                         let _ = write!(
                             text,
-                            "],\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
+                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
                             n.filter,
                             n.vars.is_none()
                         );
@@ -1352,6 +1413,17 @@ impl Worker {
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
+                let safe = brrrty_js::functions::take_safe_args();
+                if !safe.is_empty() {
+                    text.push_str(",\"safe\":[");
+                    for (i, p) in safe.iter().enumerate() {
+                        if i > 0 {
+                            text.push(',');
+                        }
+                        let _ = write!(text, "{p}");
+                    }
+                    text.push(']');
+                }
                 // Whose template is calling: the worker finds that page's
                 // own data among the collections' items by it.
                 if let Some((page, number)) = brrrty_js::functions::own_page() {
@@ -1361,6 +1433,11 @@ impl Worker {
                         text.push_str(",\"ownAt\":");
                         crate::wire::number(&mut text, n);
                     }
+                }
+                if let Some(keys) = guard {
+                    let list = self.guard_value(keys);
+                    text.push_str(",\"guard\":");
+                    self.table.argument(&list, false, &mut text, &mut added)?;
                 }
                 text.push('}');
                 let req = Request {
@@ -1375,10 +1452,11 @@ impl Worker {
                 traps,
                 defaults,
                 f,
+                hook,
             } => {
                 let (page, open) = self.open_request(data, traps, defaults, false)?;
                 (
-                    vec![open, call_request(page, f, None), close_request(page)],
+                    vec![open, call_request(page, f, None, hook), close_request(page)],
                     Shape::Once,
                     None,
                     "a permalink function",
@@ -1407,7 +1485,10 @@ impl Worker {
                 let mut reqs = Vec::with_capacity(steps.len());
                 for step in steps {
                     match step {
-                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set)),
+                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set, None)),
+                        PageStep::Permalink(f, hook) => {
+                            reqs.push(call_request(page, *f, None, Some(*hook)));
+                        }
                         PageStep::Set(key, value) => {
                             let mut added = Added::default();
                             let mut text = String::with_capacity(128);
@@ -1452,6 +1533,42 @@ impl Worker {
                     ..Request::new("render", text)
                 };
                 (vec![req], Shape::List, None, "a JavaScript template")
+            }
+            Op::RenderString {
+                ext,
+                file,
+                content,
+                data,
+                traps,
+                permalink,
+            } => {
+                let mut added = Added::default();
+                let mut text = String::with_capacity(1024);
+                text.push_str("{\"op\":\"renderString\",\"ext\":");
+                crate::wire::string(&mut text, ext);
+                text.push_str(",\"path\":");
+                crate::wire::string(&mut text, &file.to_string_lossy());
+                match content {
+                    Contents::Text(content) => {
+                        text.push_str(",\"content\":");
+                        crate::wire::string(&mut text, content);
+                    }
+                    Contents::Undefined => {}
+                    Contents::False => text.push_str(",\"off\":true"),
+                }
+                text.push_str(",\"data\":");
+                self.table.page_data(data, true, &mut text, &mut added)?;
+                text.push_str(",\"traps\":");
+                pairs(&mut text, traps);
+                if permalink {
+                    text.push_str(",\"permalink\":true");
+                }
+                text.push('}');
+                let req = Request {
+                    added,
+                    ..Request::new("renderString", text)
+                };
+                (vec![req], Shape::List, None, "a custom extension's compile")
             }
         })
     }
@@ -1715,30 +1832,32 @@ impl Worker {
         if !self.order_check {
             return;
         }
+        if self.replays_started {
+            return;
+        }
+        self.replays_started = true;
+        let Some(replays) = &self.replays else {
+            return;
+        };
         let loads = Arc::new(crate::replay::Loads {
-            node: self.node.clone(),
             root: self.root.clone(),
-            run_mode: self.run_mode,
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
-            walk: self.walk.clone(),
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
-        let replays = [
-            crate::replay::Handle::start(loads.clone(), true),
-            crate::replay::Handle::start(loads, false),
-        ];
+        for r in replays {
+            r.loads(loads.clone());
+        }
         for (line, dynamic) in &self.table.lines {
             if !dynamic {
-                for r in &replays {
+                for r in replays {
                     r.line(line.clone());
                 }
             }
         }
-        self.replays = Some(replays);
     }
 
     /// The worker can't go on: say why, with Node's exit status when it
@@ -1858,12 +1977,24 @@ fn close_request(page: PageId) -> Request<'static> {
     }
 }
 
-fn call_request(page: PageId, f: FnHandle, set: Option<&str>) -> Request<'static> {
+fn call_request(
+    page: PageId,
+    f: FnHandle,
+    set: Option<&str>,
+    hook: Option<Hook<'_>>,
+) -> Request<'static> {
     let text = op_text("pageCall", |t| {
         let _ = write!(t, ",\"page\":{},\"handle\":{},\"set\":", page.0, f.0);
         match set {
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
+        }
+        if let Some(h) = hook {
+            t.push_str(",\"hook\":{\"ext\":");
+            crate::wire::string(t, h.ext);
+            t.push_str(",\"path\":");
+            crate::wire::string(t, &h.file.to_string_lossy());
+            t.push('}');
         }
     });
     Request {
@@ -2021,6 +2152,83 @@ impl JsRuntime for Worker {
         self.request(Request::new("frontMatter", text), &what)
     }
 
+    fn scope_open(&mut self, id: u64, data: &Value) -> JsResult<()> {
+        // The data goes the way a render's does: the page's own object in
+        // place, what it holds (the collections, shared by every page) as
+        // references the worker has seen; a guarded `collections` may cross.
+        let mut added = Added::default();
+        let mut text = String::with_capacity(1024);
+        let _ = write!(text, "{{\"op\":\"scopeOpen\",\"sid\":{id},\"data\":");
+        if let Err(why) = self.table.page_data(data, true, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        text.push('}');
+        self.earlier = None;
+        let req = Request {
+            added,
+            ..Request::new("scopeOpen", text)
+        };
+        unit(self.request(req, "a page's data"))
+    }
+
+    fn scope_close(&mut self, id: u64) -> JsResult<()> {
+        let text = op_text("scopeClose", |t| {
+            let _ = write!(t, ",\"sid\":{id}");
+        });
+        self.earlier = None;
+        unit(self.request(Request::new("scopeClose", text), "a page's data"))
+    }
+
+    fn eval_setup(&mut self, id: u64, key: &str, file: &str, code: &str) -> JsResult<Decoded> {
+        let mut text = String::with_capacity(256);
+        let _ = write!(text, "{{\"op\":\"evalSetup\",\"sid\":{id},\"key\":");
+        crate::wire::string(&mut text, key);
+        text.push_str(",\"file\":");
+        crate::wire::string(&mut text, file);
+        text.push_str(",\"code\":");
+        crate::wire::string(&mut text, code);
+        text.push('}');
+        self.earlier = None;
+        self.request(Request::new("evalSetup", text), "a webc:setup script")
+    }
+
+    fn eval_expression(
+        &mut self,
+        id: u64,
+        page_data: bool,
+        code: &str,
+        local: &Value,
+        under: &Value,
+        setup: Option<&str>,
+    ) -> JsResult<Decoded> {
+        let mut added = Added::default();
+        let mut text = String::with_capacity(256);
+        let _ = write!(
+            text,
+            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{page_data},\"code\":"
+        );
+        crate::wire::string(&mut text, code);
+        text.push_str(",\"scope\":");
+        if let Err(why) = self.table.argument(local, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        text.push_str(",\"under\":");
+        if let Err(why) = self.table.argument(under, false, &mut text, &mut added) {
+            return JsResult::Refused(Refusal::new(why));
+        }
+        if let Some(key) = setup {
+            text.push_str(",\"setup\":");
+            crate::wire::string(&mut text, key);
+        }
+        text.push('}');
+        self.earlier = None;
+        let req = Request {
+            added,
+            ..Request::new("evalExpr", text)
+        };
+        self.request(req, "an expression")
+    }
+
     /// The YAML front matter `text` of `file`, parsed by the config's `engines.yaml.parse`.
     fn front_matter_yaml(
         &mut self,
@@ -2167,7 +2375,7 @@ impl JsRuntime for Worker {
     }
 
     fn page_call(&mut self, page: PageId, f: FnHandle, set: Option<&str>) -> JsResult<Decoded> {
-        self.request(call_request(page, f, set), "a computed data function")
+        self.request(call_request(page, f, set, None), "a computed data function")
     }
 
     fn page_set(&mut self, page: PageId, key: &str, value: &Value) -> JsResult<()> {
@@ -2210,6 +2418,7 @@ impl JsRuntime for Worker {
             traps,
             defaults,
             f,
+            hook: None,
         };
         self.one(op, &mut no_filters())
     }
@@ -2270,6 +2479,7 @@ impl JsRuntime for Worker {
                         .iter()
                         .filter_map(|(at, w)| under(at).map(|a| (a, w.clone())))
                         .collect(),
+                    safe: false,
                 },
             ));
         }
@@ -2369,8 +2579,9 @@ impl JsRuntime for Worker {
         file: &Path,
         ext: &str,
         content: &str,
+        layout: bool,
     ) -> JsResult<LoadedTemplate> {
-        self.load_template_as(file, false, Some((ext, content)))
+        self.load_template_as(file, layout, Some((ext, content)))
     }
 
     fn render(
@@ -2386,6 +2597,27 @@ impl JsRuntime for Worker {
             data,
             first,
             traps,
+        };
+        self.one(op, filters)
+    }
+
+    fn render_string(
+        &mut self,
+        ext: &str,
+        file: &Path,
+        content: Contents<'_>,
+        data: &Value,
+        traps: &[(String, String)],
+        permalink: bool,
+        filters: &mut FilterCall<'_>,
+    ) -> JsResult<Decoded> {
+        let op = Op::RenderString {
+            ext,
+            file,
+            content,
+            data,
+            traps,
+            permalink,
         };
         self.one(op, filters)
     }
@@ -2429,15 +2661,24 @@ impl JsRuntime for Worker {
             dynamic: std::mem::take(&mut self.table.dynamic),
             lines: self.table.lines.clone(),
             dropped: self.dropped,
+            serial: self.serial,
         });
         if trace() {
             self.trace("the pages' calls ended");
         }
         let checking = Instant::now();
         let [a, b] = replays;
-        a.run(calls.clone());
-        b.run(calls);
-        let (a, b) = (a.finish(), b.finish());
+        // A serial build made the calls in 11ty's order: the replay in the
+        // reverse of it would only find what 11ty's own order hides.
+        let (a, b) = if self.serial {
+            drop(a);
+            b.run(calls);
+            (Ok(()), b.finish())
+        } else {
+            a.run(calls.clone());
+            b.run(calls);
+            (a.finish(), b.finish())
+        };
         if trace() {
             eprintln!(
                 "note: the replay check took {:.3} s after the build's own calls",
@@ -2446,7 +2687,22 @@ impl JsRuntime for Worker {
         }
         match a.and(b) {
             Ok(()) => JsResult::Ok(()),
+            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+                // 11ty renders in one order and Brrrty in whichever its
+                // threads reach: the build runs again one page at a time in
+                // 11ty's order, and what still differs then is refused.
+                brrrty_js::serial::request(&self.root);
+                let mut f = self.fail(
+                    "a function's result depends on the order of the pages' calls, so the pages are rendered one at a time in 11ty's order",
+                );
+                f.again = true;
+                self.failed = Some(f.clone());
+                JsResult::Failed(f)
+            }
             Err(crate::replay::Failure::Differs(why, handle)) => {
+                // A refusal ends the serial rendering: the next build tries
+                // the parallel one again.
+                brrrty_js::serial::clear(&self.root);
                 let named = handle
                     .and_then(|h| {
                         let text = op_text("describe", |t| {
@@ -2584,6 +2840,22 @@ impl WalkMemo {
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
 /// (`BRRRTY_JS_TRACE`, for whoever looks into a slow build).
+/// User and system clock ticks from a `/proc/<pid>/stat` line. The name field is in
+/// parentheses and may hold spaces, so the fields are counted from the last `)`.
+fn cpu_ticks_from_stat(stat: &str) -> Option<(u64, u64)> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state is field 3, utime and stime are 14 and 15.
+    let mut f = rest.split_whitespace().skip(11);
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// What the worker's process has used of the CPU, in seconds (Linux; 100 ticks a second).
+fn node_cpu_secs(pid: u32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (u, s) = cpu_ticks_from_stat(&stat)?;
+    Some((u + s) as f64 / 100.0)
+}
+
 fn trace() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("BRRRTY_JS_TRACE").is_some());
@@ -2926,6 +3198,8 @@ pub fn encode(v: &Value) -> Json {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }
         Value::Function(h) => json!({"$f": h.0}),
+        // Never handed to the worker: `wire::Writer` refuses it.
+        Value::Url(_) | Value::Printable(_) => json!({"$u": 1}),
     }
 }
 
@@ -3040,7 +3314,7 @@ mod skipped_definition {
         let call = |w: &mut Worker, handle: u32, arg: u32| {
             w.exchange(
                 &format!(
-                    r#"{{"op":"call","handle":{handle},"await":false,"this":{{"$u":1}},"args":[{{"$R":{arg}}}]}}"#
+                    r#"{{"op":"call","handle":{handle},"await":false,"safeString":"refuse","this":{{"$u":1}},"args":[{{"$R":{arg}}}]}}"#
                 ),
                 None,
                 "a call",
@@ -3074,5 +3348,80 @@ mod skipped_definition {
             "{}",
             shown.body
         );
+    }
+}
+
+#[cfg(test)]
+mod guard_once {
+    use super::*;
+    use brrrty_js::functions::NunjucksThis;
+
+    const GUARD: &[(&str, &str)] = &[
+        ("env", "the Nunjucks environment"),
+        ("blocks", "Nunjucks's template blocks"),
+        ("exported", "Nunjucks's exported names"),
+        ("lookup", "Nunjucks's variable lookup"),
+        ("setVariable", "Nunjucks's variable setter"),
+        ("addBlock", "Nunjucks's template blocks"),
+        ("getBlock", "Nunjucks's template blocks"),
+        ("getSuper", "Nunjucks's template blocks"),
+        ("addExport", "Nunjucks's exported names"),
+        ("getExported", "Nunjucks's exported names"),
+    ];
+
+    /// A lazy Nunjucks filter call, `this` guard and all, is no bigger on the wire than a
+    /// `Guarded` call with a two-entry guard (the size before #366), whatever the guard's
+    /// length: the worker is sent a guard list once and later calls name it.
+    #[test]
+    fn a_nunjucks_calls_request_does_not_repeat_the_guard_list() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut text = |this: This<'_>| {
+            let (reqs, ..) = w
+                .op_requests(Op::Call {
+                    f: FnHandle(0),
+                    this,
+                    args: &[Value::String("a".into())],
+                    settle: Settle::AsIs,
+                })
+                .expect("plans");
+            reqs[0].text.clone()
+        };
+        let nunjucks = |guard| NunjucksThis {
+            base: &base,
+            guard,
+            vars: None,
+            filter: true,
+        };
+        let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
+        text(This::Nunjucks(&nunjucks(GUARD)));
+        let later = text(This::Nunjucks(&nunjucks(GUARD)));
+        assert!(!later.contains("setVariable"), "{later}");
+        // The fixed extras: the guard id and `njk`.
+        assert!(
+            later.len() <= old_guarded + 100,
+            "{} vs {old_guarded}: {later}",
+            later.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cpu_time {
+    #[test]
+    fn stat_line_gives_user_and_system_ticks_even_with_spaces_in_the_name() {
+        let stat =
+            "123 (node (worker) x) S 1 123 123 0 -1 4194560 1000 0 0 0 250 70 0 0 20 0 11 0 5 1 2";
+        assert_eq!(super::cpu_ticks_from_stat(stat), Some((250, 70)));
+        assert_eq!(super::cpu_ticks_from_stat("garbage"), None);
     }
 }

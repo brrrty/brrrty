@@ -116,6 +116,35 @@ impl Spec {
         &self.key
     }
 
+    /// `pagination.before(items, data)`: the list to paginate.
+    fn run_before(
+        &self,
+        f: brrrty_js::FnHandle,
+        items: Vec<Value>,
+        data: &Data,
+    ) -> Result<Vec<Value>, Problem> {
+        use brrrty_js::functions::{Caller, Settle, This};
+        let Some(calls) = crate::data::js_calls() else {
+            return Err(Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "`pagination.before` is a function, and JavaScript data isn't running",
+            ));
+        };
+        let args = [
+            Value::Array(Arc::new(items)),
+            Value::Object(Arc::new(data.clone())),
+        ];
+        let this = This::Opaque("`this` in `pagination.before` (11ty's javascriptFunctions)");
+        match calls.call(f, this, &args, Settle::AsIs) {
+            Ok(Value::Array(list)) => Ok(list.as_ref().clone()),
+            Ok(other) => Err(invalid(format!(
+                "`pagination.before` must return a list, found {}",
+                shown(&other)
+            ))),
+            Err(why) => Err(Problem::error(codes::JS_DATA_FUNCTION, why)),
+        }
+    }
+
     /// The pages: their items from `data`, chunked.
     pub fn expand(&self, data: &Data) -> Result<Paging, Problem> {
         let target = get(data, &self.path);
@@ -150,6 +179,10 @@ impl Spec {
                 )));
             }
         };
+        // 11ty calls `before(items, data)` first, then reverses and filters.
+        if let Some(Value::Function(f)) = config.get("before") {
+            items = self.run_before(*f, items, data)?;
+        }
         if matches!(config.get("reverse"), Some(Value::Bool(true))) {
             items.reverse();
         }

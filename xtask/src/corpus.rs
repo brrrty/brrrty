@@ -40,7 +40,9 @@ use brrrty_compat::{AllowList, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, brrrty_build, pin_env, shim_path};
+use crate::clock::{
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, shim_path,
+};
 
 /// Label on every container and volume the harness makes, for cleanup.
 const LABEL: &str = "brrrty-corpus=1";
@@ -69,6 +71,62 @@ struct SiteEntry {
     /// records it and warns when the host's Node differs.
     #[serde(default)]
     node: Option<String>,
+    /// The site's folder inside the repo, for a monorepo (`packages/web`).
+    /// Packages install at the repo root; 11ty and Brrrty run from here.
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+impl SiteEntry {
+    /// `dir` as a relative path that stays inside the clone.
+    fn sub(&self) -> Result<PathBuf, String> {
+        let Some(dir) = self.dir.as_deref().filter(|d| !d.is_empty()) else {
+            return Ok(PathBuf::new());
+        };
+        let p = Path::new(dir);
+        let plain = p
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if plain {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!(
+                "dir {dir:?} for {} must be a relative path inside the repo",
+                self.repo
+            ))
+        }
+    }
+}
+
+/// How a site's packages get installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Installer {
+    /// npm, with a lockfile (`npm ci`).
+    NpmCi,
+    NpmInstall,
+    /// pnpm, when the repo root has `pnpm-lock.yaml` and no npm lockfile.
+    Pnpm,
+}
+
+impl Installer {
+    fn choose(root: &Path) -> Installer {
+        let has = |f: &str| root.join(f).is_file();
+        if has("package-lock.json") || has("npm-shrinkwrap.json") {
+            Installer::NpmCi
+        } else if has("pnpm-lock.yaml") {
+            Installer::Pnpm
+        } else {
+            Installer::NpmInstall
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Installer::NpmCi => "npm ci",
+            Installer::NpmInstall => "npm install",
+            Installer::Pnpm => "pnpm install",
+        }
+    }
 }
 
 /// Where the sites' JavaScript runs.
@@ -431,6 +489,11 @@ fn reference_flags(root: &Path) -> String {
     out
 }
 
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn build_ms(log: &Path) -> Vec<u64> {
     fs::read_to_string(log)
         .unwrap_or_default()
@@ -451,6 +514,53 @@ fn count_files(dir: &Path) -> usize {
             if p.is_dir() { count_files(&p) } else { 1 }
         })
         .sum()
+}
+
+/// The reference's files in the order 11ty wrote them (oldest first), one
+/// path per line. A page that depends on what earlier pages did in the same
+/// process (a lazily loaded highlighter language, say) follows this order.
+fn write_order(dir: &Path) -> String {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(std::time::SystemTime, String)>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else if let (Ok(m), Ok(rel)) = (
+                e.metadata().and_then(|m| m.modified()),
+                p.strip_prefix(root),
+            ) {
+                out.push((m, rel.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files);
+    files.sort();
+    files.iter().map(|(_, p)| format!("{p}\n")).collect()
+}
+
+/// Diagnostic: copy the reference pages whose path contains one of the
+/// comma-separated `patterns` (the `CORPUS_KEEP_REFERENCE` setting) into
+/// `dest`, so a run can show what 11ty wrote for a page Brrrty refuses.
+fn keep_reference(reference: &Path, dest: &Path, patterns: &str) {
+    let pats: Vec<&str> = patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pats.is_empty() {
+        return;
+    }
+    for rel in write_order(reference).lines() {
+        if pats.iter().any(|p| rel.contains(p)) {
+            let to = dest.join(rel);
+            if let Some(parent) = to.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(reference.join(rel), to);
+        }
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
@@ -632,6 +742,9 @@ struct Ctx<'a> {
     /// With `--runner native`: whether `unshare -rn` works, so 11ty builds
     /// run with no network.
     offline: bool,
+    /// Whether Brrrty's builds run with no network too (`unshare -rn` works),
+    /// as 11ty's do, so a site's JavaScript that fetches fails in both.
+    brrrty_offline: bool,
     /// With `--runner native`: the host's `node --version`.
     node: String,
 }
@@ -672,13 +785,9 @@ impl Ctx<'_> {
             c.args(["-c", script]);
             c
         };
-        c.env_clear()
-            .current_dir(dir)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        bare_env(&mut c);
+        c.current_dir(dir)
             .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-            .env("TZ", COMPAT_TZ)
-            .env("LC_ALL", COMPAT_LOCALE)
             // `unshare -r` maps the user to root, so the clone has another owner.
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "safe.directory")
@@ -764,6 +873,8 @@ struct Dirs {
     logs: PathBuf,
     /// The Docker volume holding the install.
     vol: String,
+    /// The site's folder inside the clone (empty when it is the root).
+    sub: PathBuf,
 }
 
 impl Dirs {
@@ -791,6 +902,13 @@ fn run_site(ctx: &mut Ctx, entry: &SiteEntry) -> SiteResult {
         work,
         outs: ctx.opts.output_dir.join(&slug),
         vol: docker_name("work", &slug),
+        sub: match entry.sub() {
+            Ok(p) => p,
+            Err(e) => {
+                r.clone = Some(failed(e));
+                return r;
+            }
+        },
     };
     for dir in [&d.logs, &d.outs] {
         if let Err(e) = fs::create_dir_all(dir) {
@@ -892,7 +1010,15 @@ fn clone_site(entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, deadline: Instant
 /// step with package.json fails `npm ci`; then `npm install` resolves it. An
 /// install script that fails (one that needs Python's pip, say) gets a
 /// second try without scripts. The log says which happened.
-fn install_script() -> String {
+fn install_script(installer: Installer) -> String {
+    if installer == Installer::Pnpm {
+        // corepack fetches the pnpm the repo's `packageManager` names.
+        return
+            "pn() { if command -v pnpm >/dev/null 2>&1; then pnpm \"$@\"; else corepack pnpm \"$@\"; fi; }; \
+             inst() { pn install --frozen-lockfile \"$@\" || { echo 'CI_FAILED'; rm -rf node_modules; pn install \"$@\"; }; }; \
+             inst || { echo 'SCRIPTS_FAILED'; rm -rf node_modules; inst --ignore-scripts; }"
+        .to_string();
+    }
     format!(
         "inst() {{ if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then \
            npm ci {NPM_FLAGS} \"$@\" || {{ echo 'CI_FAILED'; rm -rf node_modules; npm install {NPM_FLAGS} \"$@\"; }}; \
@@ -902,7 +1028,7 @@ fn install_script() -> String {
 }
 
 /// Records how the install went, from its log.
-fn record_install(r: &mut SiteResult, lock: bool, log: &Path, step: Step) -> bool {
+fn record_install(r: &mut SiteResult, installer: Installer, log: &Path, step: Step) -> bool {
     let ok = keep_going(r, "install", &step);
     let log = fs::read_to_string(log).unwrap_or_default();
     // Only the last attempt counts: the one after any retry without scripts.
@@ -910,8 +1036,14 @@ fn record_install(r: &mut SiteResult, lock: bool, log: &Path, step: Step) -> boo
         Some((_, last)) => (true, last),
         None => (false, log.as_str()),
     };
-    if lock && last.contains("CI_FAILED") {
-        r.installer = Some("npm install (npm ci failed)".into());
+    if installer != Installer::NpmInstall && last.contains("CI_FAILED") {
+        r.installer = Some(
+            match installer {
+                Installer::Pnpm => "pnpm install (frozen lockfile failed)",
+                _ => "npm install (npm ci failed)",
+            }
+            .into(),
+        );
     }
     if retried {
         let base = r.installer.take().unwrap_or_default();
@@ -929,7 +1061,7 @@ fn docker_reference(
     ctx: &mut Ctx,
     r: &mut SiteResult,
     d: &Dirs,
-    lock: bool,
+    installer: Installer,
     deadline: Instant,
 ) -> Option<bool> {
     let image = node_image(&d.clone);
@@ -950,7 +1082,7 @@ fn docker_reference(
     let name = docker_name("install", &r.slug);
     let install = format!(
         "set -e; cp -a /src/. /work/; cd /work; {}",
-        install_script()
+        install_script(installer)
     );
     let mut c = docker_run(&name, true);
     c.args(["--mount", &mount(&d.clone, "/src", true)])
@@ -958,7 +1090,7 @@ fn docker_reference(
         .args(["-w", "/work", &image, "sh", "-c", &install]);
     let log = d.logs.join("install.log");
     let step = run(&mut c, left(deadline), Some(&name), &log);
-    if !record_install(r, lock, &log, step) {
+    if !record_install(r, installer, &log, step) {
         return None;
     }
 
@@ -969,9 +1101,10 @@ fn docker_reference(
     let _ = fs::remove_dir_all(&reference);
     let tarball = d.work.join("ref.tar");
     let _ = fs::remove_file(&tarball);
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
+    let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
     let script = format!(
-        "{TIMED}; {ELEVENTY}; cd /work; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
+        "{TIMED}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
          timed node --require /shim/freeze-time.cjs \"$B\" --quiet{flags} --output=/tmp/_ref || exit $?; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
@@ -1028,7 +1161,7 @@ fn native_reference(
     ctx: &mut Ctx,
     r: &mut SiteResult,
     d: &Dirs,
-    lock: bool,
+    installer: Installer,
     deadline: Instant,
 ) -> Option<bool> {
     r.node_image = Some(format!("host node {}", ctx.node));
@@ -1052,10 +1185,10 @@ fn native_reference(
         r.install = Some(failed(e));
         return None;
     }
-    let mut c = ctx.native(&install_script(), &build, false);
+    let mut c = ctx.native(&install_script(installer), &build, false);
     let log = d.logs.join("install.log");
     let step = run(&mut c, left(deadline), None, &log);
-    if !record_install(r, lock, &log, step) {
+    if !record_install(r, installer, &log, step) {
         return None;
     }
 
@@ -1063,12 +1196,12 @@ fn native_reference(
     // allows it.
     let reference = d.outs.join("_ref");
     let _ = fs::remove_dir_all(&reference);
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
     let script = format!(
         "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
          timed node --require \"$SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
-    let mut c = ctx.native(&script, &build, true);
+    let mut c = ctx.native(&script, &build.join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
         .env("SHIM", shim_path(ctx.root))
         .env("REF_OUT", &reference);
@@ -1087,10 +1220,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     if !clone_site(entry, r, d, deadline) {
         return;
     }
-    let lock = ["package-lock.json", "npm-shrinkwrap.json"]
-        .iter()
-        .any(|f| d.clone.join(f).is_file());
-    r.installer = Some(if lock { "npm ci" } else { "npm install" }.to_string());
+    let installer = Installer::choose(&d.clone);
+    r.installer = Some(installer.label().to_string());
 
     // 2 and 3. Install, then build the reference with 11ty.
     let native = ctx.runner == Runner::Native;
@@ -1103,10 +1234,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             }
             .into(),
         );
-        native_reference(ctx, r, d, lock, deadline)
+        native_reference(ctx, r, d, installer, deadline)
     } else {
         r.runner = Some("docker".into());
-        docker_reference(ctx, r, d, lock, deadline)
+        docker_reference(ctx, r, d, installer, deadline)
     };
     let Some(ref_ok) = ref_ok else { return };
     let reference = d.outs.join("_ref");
@@ -1116,6 +1247,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         .filter(|s| !s.is_empty());
     if ref_ok {
         r.reference_files = Some(count_files(&reference));
+        let _ = fs::write(d.logs.join("reference-order.txt"), write_order(&reference));
+        if let Ok(pats) = std::env::var("CORPUS_KEEP_REFERENCE") {
+            keep_reference(&reference, &d.logs.join("reference-pages"), &pats);
+        }
     }
     if r.timed_out.is_some() {
         return;
@@ -1124,30 +1259,44 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // 4. A host copy for Brrrty. Natively it gets the installed
     // `node_modules` too: Brrrty runs JS data files in Node, and their
     // imports (luxon, zod, ...) must resolve as they do for 11ty.
-    let host = d.work.join("host");
-    let _ = fs::remove_dir_all(&host);
+    let host_root = d.work.join("host");
+    let host = host_root.join(&d.sub);
+    let _ = fs::remove_dir_all(&host_root);
     let copied = Command::new("cp")
         .arg("-R")
         .arg(&d.clone)
-        .arg(&host)
+        .arg(&host_root)
         .status()
         .is_ok_and(|s| s.success());
     if !copied {
         r.init = Some(failed(format!(
             "cannot copy the clone to {}",
-            host.display()
+            host_root.display()
         )));
         return;
     }
     if native {
         let nm = d.build().join("node_modules");
         if nm.is_dir() {
-            let _ = Command::new("cp").arg("-a").arg(&nm).arg(&host).status();
+            let _ = Command::new("cp")
+                .arg("-a")
+                .arg(&nm)
+                .arg(&host_root)
+                .status();
+        }
+        // A monorepo's site has its own `node_modules` of links into the root's.
+        let site_nm = d.build().join(&d.sub).join("node_modules");
+        if !d.sub.as_os_str().is_empty() && site_nm.is_dir() {
+            let _ = Command::new("cp")
+                .arg("-a")
+                .arg(&site_nm)
+                .arg(&host)
+                .status();
         }
     } else if config_mentions_node_modules(&host)
         && let Some(image) = r.node_image.clone()
     {
-        copy_node_modules(&image, d, &host, &r.slug, left(deadline));
+        copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
     let mut c = Command::new(&ctx.brrrty);
@@ -1159,10 +1308,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         r.init_todos = parse_todos(&cfg);
     }
 
-    let mut c = Command::new(&ctx.brrrty);
-    pin_env(&mut c)
-        .args(["doctor", "--json"])
-        .current_dir(&host);
+    let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
+    c.args(["doctor", "--json"]).current_dir(&host);
     let log = d.logs.join("doctor.json");
     let step = run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"));
     match parse_doctor(&fs::read_to_string(&log).unwrap_or_default()) {
@@ -1181,7 +1328,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let actual = d.outs.join("_brrrty");
     let _ = fs::remove_dir_all(&actual);
     let _ = fs::create_dir_all(&actual);
-    let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+    let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
     c.args(["build", "--quiet", "--output"])
         .arg(&actual)
         .current_dir(&host);
@@ -1202,14 +1349,14 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     }
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
-    let flags = reference_flags(&d.clone);
+    let flags = reference_flags(&d.clone.join(&d.sub));
     let loop_11ty = |input: &str, shim: &str| {
         format!(
-            "{TIMED}; {ELEVENTY}; {input}for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+            "{TIMED}; {input}{ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
         )
     };
     if native {
-        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build(), true);
+        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build().join(&d.sub), true);
         c.env("SHIM", shim_path(ctx.root))
             .env("T", d.outs.join("_time11ty"));
         let log = d.logs.join("time-eleventy.log");
@@ -1221,6 +1368,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     } else {
         let image = r.node_image.clone().unwrap_or_default();
         let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
         let name = docker_name("time11ty", &r.slug);
         let mut c = docker_run(&name, false);
         c.args(["--mount", &volume(&d.vol, "/work", false)])
@@ -1232,7 +1380,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                 &image,
                 "sh",
                 "-c",
-                &loop_11ty("cd /work; ", "/shim/freeze-time.cjs"),
+                &loop_11ty(&format!("cd {site}; "), "/shim/freeze-time.cjs"),
             ]);
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), Some(&name), &log);
@@ -1260,7 +1408,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build(&ctx.brrrty, ctx.root);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .current_dir(&host);
@@ -1277,6 +1425,21 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             break;
         }
         t.brrrty_host_ms.push((step.secs * 1000.0).round() as u64);
+    }
+    // One more build, not timed, with the phase trace on: the log says where the time went.
+    if !t.brrrty_host_ms.is_empty() {
+        let _ = fs::remove_dir_all(&tmp);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        c.args(["build", "--quiet", "--output"])
+            .arg(&tmp)
+            .env("BRRRTY_JS_TRACE", "1")
+            .current_dir(&host);
+        run(
+            &mut c,
+            left(deadline),
+            None,
+            &d.logs.join("time-brrrty-trace.log"),
+        );
     }
     let _ = fs::remove_dir_all(&tmp);
     r.timing = Some(t);
@@ -1539,6 +1702,7 @@ pub fn run_corpus(root: &Path, opts: Options) -> Result<bool, String> {
         pulled: Vec::new(),
         runner,
         offline,
+        brrrty_offline: unshare_works(),
         node,
     };
     let order: Vec<String> = list.site.iter().map(|s| slug(&s.repo)).collect();
@@ -1607,6 +1771,58 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_reference_copies_only_matching_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (refd, out) = (dir.path().join("ref"), dir.path().join("out"));
+        fs::create_dir_all(refd.join("blog/post-a")).unwrap();
+        fs::write(refd.join("blog/post-a/index.html"), "A").unwrap();
+        fs::write(refd.join("index.html"), "home").unwrap();
+        keep_reference(&refd, &out, "post-a, nothing-here");
+        assert_eq!(
+            fs::read_to_string(out.join("blog/post-a/index.html")).unwrap(),
+            "A"
+        );
+        assert!(!out.join("index.html").exists());
+        keep_reference(&refd, &dir.path().join("none"), "");
+        assert!(!dir.path().join("none").exists());
+    }
+
+    #[test]
+    fn write_order_lists_files_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("brrrty-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let t = std::time::SystemTime::UNIX_EPOCH;
+        for (name, secs) in [("b.html", 20), ("sub/a.html", 10), ("c.html", 30)] {
+            let f = fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(t + std::time::Duration::from_secs(secs))
+                .unwrap();
+        }
+        assert_eq!(write_order(&dir), "sub/a.html\nb.html\nc.html\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn site_dir_and_pnpm_are_chosen() {
+        let list: SiteList = toml::from_str(
+            "[[site]]\nrepo = \"o/a\"\ndir = \"packages/web\"\n[[site]]\nrepo = \"o/b\"\ndir = \"../x\"\n[[site]]\nrepo = \"o/c\"\n",
+        )
+        .unwrap();
+        assert_eq!(list.site[0].sub().unwrap(), Path::new("packages/web"));
+        assert!(list.site[1].sub().is_err());
+        assert_eq!(list.site[2].sub().unwrap(), Path::new(""));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(Installer::choose(root), Installer::NpmInstall);
+        fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(Installer::choose(root), Installer::Pnpm);
+        assert!(install_script(Installer::Pnpm).contains("pn install --frozen-lockfile"));
+        fs::write(root.join("package-lock.json"), "{}").unwrap();
+        assert_eq!(Installer::choose(root), Installer::NpmCi);
+    }
 
     #[test]
     fn reference_flags_come_from_the_build_script() {

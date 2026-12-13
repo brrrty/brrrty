@@ -20,7 +20,7 @@ What isn't there yet:
 
 - `.11ty.js` templates and JavaScript data files without a `.rhai` port, unless `config.set_js_data("node")` runs them in your own Node.
 - Shortcodes, and plugins other than `rss` and `syntaxhighlight`.
-- 11ty's `getCollectionItem`, `getPreviousCollectionItem`, `getNextCollectionItem`, `getCollectionItemIndex`, `inputPathToUrl` and `renderTransforms` filters.
+- 11ty's `getCollectionItem`, `getPreviousCollectionItem`, `getNextCollectionItem`, `getCollectionItemIndex` and `inputPathToUrl` filters.
 - `dir.data` other than `_data`, and `dir.includes` or `dir.layouts` outside the input folder.
 - Passthrough copy with a glob.
 - `addWatchTarget`, `setServerOptions` and `serverPassthroughCopyBehavior`.

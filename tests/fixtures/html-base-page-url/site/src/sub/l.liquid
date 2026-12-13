@@ -1,0 +1,6 @@
+---
+permalink: /sub/l.txt
+---
+a={{ "b/" | htmlBaseUrl: "https://ex.org/" }}
+b={{ "../up/" | htmlBaseUrl: "https://ex.org/" }}
+t={{ '<a href="c/">x</a>' | transformWithHtmlBase: "https://ex.org/" }}

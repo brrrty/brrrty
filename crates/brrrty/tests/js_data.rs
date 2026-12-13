@@ -770,7 +770,7 @@ fn written(t: &tempfile::TempDir, rel: &str) -> Option<String> {
 }
 
 #[test]
-fn a_function_that_keeps_state_writes_nothing_and_names_its_line() {
+fn a_counter_across_pages_builds_in_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -784,18 +784,16 @@ fn a_function_that_keeps_state_writes_nothing_and_names_its_line() {
         ("src/b.njk", "{{ ids.next() }}"),
         ("src/c.njk", "plain"),
     ]);
+    // 11ty renders a, b, c in input path order: the counter gives 1 and 2.
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    let out = text(&o);
-    assert!(out.contains("js-data-impure"), "{out}");
-    assert!(out.contains("`next`"), "{out}");
-    assert!(out.contains("src/_data/ids.js:3:"), "{out}");
-    // Any page may hold a result from it: nothing is written.
-    assert_eq!(written(&t, "c/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("1"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("2"));
+    assert_eq!(written(&t, "c/index.html").as_deref(), Some("plain"));
 }
 
 #[test]
-fn a_function_that_remembers_earlier_calls_is_caught_across_pages() {
+fn a_function_that_remembers_earlier_calls_follows_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -811,10 +809,9 @@ fn a_function_that_remembers_earlier_calls_is_caught_across_pages() {
         ("src/b.njk", "{{ seen.mark(\"x\") }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
-    assert_eq!(written(&t, "a/index.html"), None);
-    assert_eq!(written(&t, "b/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("new"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("again"));
 }
 
 #[test]
@@ -1101,7 +1098,7 @@ fn same_every_run(files: &[(&str, &str)], runs: usize) -> (Output, tempfile::Tem
 }
 
 #[test]
-fn a_registry_shared_between_calls_is_refused_every_time() {
+fn a_registry_shared_between_calls_builds_as_11ty_does_every_time() {
     if !has_node() {
         return;
     }
@@ -1118,17 +1115,21 @@ fn a_registry_shared_between_calls_is_refused_every_time() {
     let mut files: Vec<(&str, &str)> = vec![("brrrty.config.rhai", ON), ("src/_data/reg.js", reg)];
     files.extend(pages.iter().map(|(a, b)| (a.as_str(), b.as_str())));
     let (o, t) = same_every_run(&files, 10);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
-    assert_eq!(written(&t, "p1/index.html"), None);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 1..=4 {
+        assert_eq!(
+            written(&t, &format!("p{i}/index.html")).as_deref(),
+            Some(format!("p{i}:{i}").as_str())
+        );
+    }
 }
 
 #[test]
-fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
+fn a_flag_one_page_sets_and_another_reads_builds_in_11tys_page_order() {
     if !has_node() {
         return;
     }
-    let (o, _t) = same_every_run(
+    let (o, t) = same_every_run(
         &[
             ("brrrty.config.rhai", ON),
             (
@@ -1141,8 +1142,9 @@ fn a_flag_one_page_sets_and_another_reads_is_refused_every_time() {
         ],
         10,
     );
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    // 11ty renders a before b, so b reads the flag a set.
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("true"));
 }
 
 #[test]
@@ -1205,6 +1207,27 @@ fn a_computed_value_from_the_clock_builds_every_time() {
         let p = written(&t, "p3/index.html").unwrap();
         assert!(p.ends_with("|36|true|true"), "{p}");
     }
+}
+
+#[test]
+fn process_hrtime_in_a_data_file_does_not_overflow_the_stack() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/t.js",
+            "module.exports = () => {\n  const a = process.hrtime();\n  const d = process.hrtime(a);\n  const b = process.hrtime.bigint();\n  return { ok: Array.isArray(d), b: typeof b };\n};\n",
+        ),
+        (
+            "src/index.njk",
+            "---\npermalink: /x/\n---\n{{ t.ok }}{{ t.b }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "x/index.html").as_deref(), Some("truebigint"));
 }
 
 #[test]
@@ -1300,7 +1323,7 @@ fn a_function_that_changes_a_data_files_own_list_is_refused() {
 }
 
 #[test]
-fn state_a_function_keeps_to_itself_and_returns_later_is_caught() {
+fn state_a_function_keeps_to_itself_and_returns_later_follows_page_order() {
     if !has_node() {
         return;
     }
@@ -1317,15 +1340,12 @@ fn state_a_function_keeps_to_itself_and_returns_later_is_caught() {
         ],
         5,
     );
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    let out = text(&o);
-    assert!(out.contains("js-data-impure"), "{out}");
-    // Named as a reader would: no internal labels.
-    assert!(out.contains("in the content of src/"), "{out}");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&_t, "b/index.html").as_deref(), Some("[a]"));
 }
 
 #[test]
-fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
+fn a_helper_that_resets_and_counts_within_each_page_builds_every_time() {
     if !has_node() {
         return;
     }
@@ -1348,9 +1368,14 @@ fn a_helper_that_resets_and_counts_within_each_page_is_refused_every_time() {
         })
         .collect();
     files.extend(pages.iter().map(|(a, b)| (a.as_str(), b.as_str())));
-    let (o, _t) = same_every_run(&files, 10);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    let (o, t) = same_every_run(&files, 10);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..40 {
+        assert_eq!(
+            written(&t, &format!("n{i}/index.html")).as_deref(),
+            Some("123")
+        );
+    }
 }
 
 #[test]
@@ -1380,6 +1405,14 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         "{}",
         text(&o)
     );
+    // A request that is only slow is not shown as impure data.
+    assert!(!text(&o).contains("js-data-impure"), "{}", text(&o));
+    assert!(
+        !text(&o).contains("behaves differently when it runs again"),
+        "{}",
+        text(&o)
+    );
+    assert!(text(&o).contains("may only be slow"), "{}", text(&o));
 }
 
 #[test]
@@ -1871,11 +1904,11 @@ fn a_slow_data_file_loads_again_in_the_replay_check() {
 
 /// The replay check's orders are made from the order Node ran the calls
 /// in, which is not the order the render threads took their replies in.
-/// Two pages that call a counter are refused every time, whichever
+/// Two pages that call a counter are built the same every time, whichever
 /// thread was first to its reply: built 200 times, with more pages than
 /// threads so that the replies race.
 #[test]
-fn a_counter_is_refused_every_time_however_the_threads_race() {
+fn a_counter_builds_the_same_every_time_however_the_threads_race() {
     if !has_node() {
         return;
     }
@@ -1902,7 +1935,10 @@ fn a_counter_is_refused_every_time_however_the_threads_race() {
                     let t = site(&files);
                     let o = build(t.path(), &[], &[]);
                     let out = text(&o);
-                    if o.status.code() != Some(1) || !out.contains("js-data-impure") {
+                    if !o.status.success()
+                        || written(&t, "a/index.html").as_deref() != Some("1")
+                        || written(&t, "b/index.html").as_deref() != Some("2")
+                    {
                         passed.lock().unwrap().push(format!(
                             "a={:?} b={:?}\n{out}",
                             written(&t, "a/index.html"),
@@ -1916,7 +1952,7 @@ fn a_counter_is_refused_every_time_however_the_threads_race() {
     let passed = passed.into_inner().unwrap();
     assert!(
         passed.is_empty(),
-        "{} of 200 builds were not refused; the first:\n{}",
+        "{} of 200 builds were not 1 and 2; the first:\n{}",
         passed.len(),
         passed[0]
     );
@@ -1952,12 +1988,14 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
     };
     let one_and_two = [Some("1".to_string()), Some("2".to_string())];
 
-    // Checked, as always: refused.
+    // Checked, as always: the check finds the counter depends on the
+    // order, the pages are built one at a time in 11ty's order, and the
+    // check passes there.
     let t = with_config(ON);
     let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(!text(&o).contains(skipped), "{}", text(&o));
+    assert_eq!(pages(&t), one_and_two);
 
     // The flag.
     let t = with_config(ON);
@@ -1984,11 +2022,9 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
             .output()
             .expect("run brrrty doctor");
         let out = text(&o);
-        assert!(
-            out.contains("gives a different result when the pages' calls"),
-            "{out}"
-        );
         assert!(!out.contains(skipped), "{out}");
+        assert!(!out.contains("js-data-impure"), "{out}");
+        assert!(out.contains("All 2 pages will build"), "{out}");
     }
 }
 /// Requests go to Node ahead of its replies, a shared value's definition
@@ -2054,7 +2090,7 @@ fn a_definition_written_before_brrrty_hears_of_a_change_is_not_a_protocol_error(
 /// shows the difference: the build is refused whatever order its threads
 /// took.
 #[test]
-fn a_result_two_orders_agree_on_is_refused_by_the_third_every_time() {
+fn a_result_two_orders_agree_on_is_built_as_11ty_does_every_time() {
     if !has_node() {
         return;
     }
@@ -2076,9 +2112,12 @@ fn a_result_two_orders_agree_on_is_refused_by_the_third_every_time() {
     for run in 0..30 {
         let o = build(t.path(), &[], &[]);
         let out = text(&o);
-        assert_eq!(o.status.code(), Some(1), "run {run}: {out}");
-        assert!(out.contains("js-data-impure"), "{out}");
-        assert!(!t.path().join("_site").exists());
+        assert_eq!(o.status.code(), Some(0), "run {run}: {out}");
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/x/index.html")).unwrap(),
+            "BX",
+            "run {run}: {out}"
+        );
     }
 }
 
@@ -2976,4 +3015,363 @@ fn pagination_items_hold_the_computed_values_pages_get_after_the_collections() {
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(written(&t, "list/index.html").as_deref(), Some("[2][2]"));
+}
+
+/// 11ty copies a plain object each time its data merge meets one, and passes
+/// lists, Maps and frozen objects as they are: `===` and `uniq` see that.
+#[test]
+fn an_object_reached_by_two_paths_keeps_its_identity_only_where_11ty_shares_it() {
+    if !has_node() {
+        return;
+    }
+    let cmp = |a: &str, b: &str| format!("{{% if d.{a} == d.{b} %}}yes{{% else %}}no{{% endif %}}");
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const o = { t: \"b\" };\nconst p = { t: \"p\" };\nconst f = Object.freeze({ t: \"f\" });\n\
+             module.exports = { r: o, same: [o, o], a: p, b: p, fa: f, fb: f };",
+        ),
+        (
+            "src/o.liquid",
+            "{% if d.same[0] == d.r %}yes{% else %}no{% endif %}|{{ d.same | uniq | size }}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.same[0] === d.r %}yes{% else %}no{% endif %}|{{ d.same | length }}",
+        ),
+        (
+            "src/c.liquid",
+            &[
+                cmp("same[0]", "same[1]"),
+                cmp("same[0]", "r"),
+                cmp("a", "b"),
+                cmp("fa", "fb"),
+            ]
+            .join("|"),
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join(f)).unwrap();
+    assert_eq!(read("_site/o/index.html"), "no|1");
+    assert_eq!(read("_site/n/index.html"), "no|2");
+    assert_eq!(read("_site/c/index.html"), "yes|no|no|yes");
+}
+
+#[test]
+fn a_yaml_computed_template_string_reads_the_collections_after_they_are_built() {
+    let t = site(&[
+        ("src/a.md", "---\ntags: post\n---\nhi"),
+        (
+            "src/i.njk",
+            "---\neleventyComputed:\n  title: \"{{ collections.post[collections.post.length - 1].url }}\"\n  shout: \"{{ title }}!\"\n---\n{{ title }}|{{ shout }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "i/index.html").as_deref(), Some("/a/|/a/!"));
+}
+
+#[test]
+fn a_class_instance_with_its_own_to_string_prints_as_that_text() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "<style>{{ styles | safe }}</style>"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{color:red}</style>"
+    );
+}
+
+#[test]
+fn a_class_instance_read_as_an_object_still_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/styles.js",
+            "class Result { constructor(css) { this.css = css; } toString() { return this.css; } }\n\
+             module.exports = async () => new Result(\"a{color:red}\");",
+        ),
+        ("src/index.njk", "{{ styles.css }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("only print as its text"), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_with_a_symbol_to_primitive_is_refused_not_printed_by_to_string() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class P { [Symbol.toPrimitive]() { return \"prim\"; } toString() { return \"ts\"; } }\n\
+             module.exports = { p: new P() };",
+        ),
+        ("src/index.liquid", "{{ d.p }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_whose_to_string_changes_between_calls_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "let n = 0;\n\
+             class C { toString() { n += 1; return \"call\" + n; } }\n\
+             module.exports = { c: new C() };",
+        ),
+        ("src/index.njk", "{{ d.c }}{{ d.c }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { toString() { return \"r\"; } }\n\
+             module.exports = { r: new R() };",
+        ),
+        (
+            "src/index.11tydata.js",
+            "module.exports = { eleventyComputed: { t: (data) => String(data.d.r) } };",
+        ),
+        ("src/index.njk", "{{ t }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(
+        out.contains("an object from JavaScript data that has a `toString()`"),
+        "{out}"
+    );
+    assert!(!out.contains("Brrrty a URL"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+const R_CLASS: &str = "class R { constructor() { this.css = \"a\"; this.n = 2; } toString() { return \"TXT\"; } }\n\
+                       module.exports = { r: new R() };";
+
+fn class_instance_page_is_refused(page: &str, source: &str, says: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (page, source),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains(says), "{out}");
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
+#[test]
+fn a_class_instance_looped_over_with_two_names_in_nunjucks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% for k, v in d.r %}{{ k }}={{ v }};{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_looped_over_in_liquid_is_refused() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% for x in d.r %}[{{ x }}]{% endfor %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_in_a_tablerow_or_comparison_is_refused_in_words_that_fit_it() {
+    if !has_node() {
+        return;
+    }
+    class_instance_page_is_refused(
+        "src/index.liquid",
+        "{% tablerow x in d.r %}{{ x }}{% endtablerow %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+    class_instance_page_is_refused(
+        "src/index.njk",
+        "{% if d.r == \"TXT\" %}yes{% endif %}",
+        "an object from JavaScript data that has a `toString()`",
+    );
+}
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.njk",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}{% if d.r === d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yesyes"));
+}
+
+#[test]
+fn a_class_instance_compared_with_itself_is_equal_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/d.js", R_CLASS),
+        (
+            "src/index.liquid",
+            "{% if d.r == d.r %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("yes"));
+}
+
+/// 11ty passes a class instance as it is, never copying it, so every path to
+/// one instance is the same object.
+#[test]
+fn a_class_instance_reached_by_two_paths_is_one_object() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "class R { constructor(t) { this.t = t; } toString() { return this.t; } }\n\
+             const a = new R(\"A\");\nmodule.exports = { a, list: [a, new R(\"A\")] };",
+        ),
+        (
+            "src/l.liquid",
+            "{% if d.list[0] == d.a %}yes{% else %}no{% endif %}|{% if d.list[1] == d.a %}yes{% else %}no{% endif %}",
+        ),
+        (
+            "src/n.njk",
+            "{% if d.list[0] === d.a %}yes{% else %}no{% endif %}|{% if d.list[1] === d.a %}yes{% else %}no{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(written(&t, "l/index.html").as_deref(), Some("yes|no"));
+    assert_eq!(written(&t, "n/index.html").as_deref(), Some("yes|no"));
+}
+
+#[test]
+fn a_function_eleventy_computed_date_sets_date() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "export const date = (data) => data.page.fileSlug === \"a\" ? new Date(\"2024-01-02\") : data.date;\n",
+        ),
+        (
+            "src/a.md",
+            "---\n---\nhi {{ date | date: \"%Y\" }}x{{ page.date | date: \"%Y\" }}",
+        ),
+        (
+            "src/b.md",
+            "---\ndate: 2020-05-06\n---\nbye {{ date | date: \"%Y\" }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    // 11ty dates `page.date` before it runs computed data, so only `date` changes.
+    let a = written(&t, "a/index.html").unwrap();
+    assert!(a.contains("hi 2024x"), "{a}");
+    assert!(!a.contains("x2024"), "{a}");
+    assert!(written(&t, "b/index.html").unwrap().contains("bye 2020"));
+}
+
+/// A site that needs both reruns, the walk (a sloppy file strict mode
+/// would stop) and the serial one (a counter two pages share): the build
+/// and `brrrty doctor` both get to the end, and doctor says the pages
+/// build, not that the worker failed.
+#[test]
+fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let files = [
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/s.js",
+            "module.exports = { next() { sloppy = 5; return sloppy; } };",
+        ),
+        (
+            "src/_data/ids.js",
+            "let n = 0;\nmodule.exports = { next: () => ++n };\n",
+        ),
+        ("src/a.njk", "{{ ids.next() }}{{ s.next() }}"),
+        ("src/b.njk", "{{ ids.next() }}{{ s.next() }}"),
+    ];
+    let t = site(&files);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let mut both = [written(&t, "a/index.html"), written(&t, "b/index.html")];
+    both.sort();
+    assert_eq!(both, [Some("15".to_string()), Some("25".to_string())]);
+
+    let t = site(&files);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["doctor", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty doctor");
+    let out = text(&o);
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(!out.contains("rendered one at a time"), "{out}");
+    assert!(out.contains("All 2 pages will build"), "{out}");
 }

@@ -72,17 +72,22 @@ pub fn apply(
     order_check: bool,
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
-    let Some(file) = CONFIG_FILES
-        .iter()
-        .map(|f| root.join(f))
-        .find(|f| f.is_file())
+    // The config 11ty reads: the build script's `--config`, else the first default name.
+    let named = brrrty_config::eleventy_cli::current_config(root);
+    let Some(file) = named
+        .as_deref()
+        .map(|n| root.join(n))
+        .filter(|f| f.is_file())
     else {
-        config.problems.push(
-            Problem::warning(
-                codes::CONFIG_UNSUPPORTED,
-                "config.set_js_config(\"node\") is on, but there is no 11ty config file here",
+        config.unported = Some(
+            Problem::error(
+                codes::CONFIG_TODO,
+                "config.set_js_config(\"node\") is on, but there is no 11ty config file to run",
             )
-            .with_help(format!("looked for {}", CONFIG_FILES.join(", "))),
+            .with_help(format!(
+                "looked for the file package.json's build script names with `--config`, else {}; the parts of the config that `brrrty init` left to Node run nowhere, so every page is refused",
+                CONFIG_FILES.join(", ")
+            )),
         );
         return Ok(());
     };
@@ -168,6 +173,11 @@ pub fn apply(
     ignores.retain(|i| !config.ignores.contains(i));
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
+
+    if let Some(Value::Bool(on)) = val("useGitIgnore") {
+        // The Rhai config's call comes after, so it wins.
+        config.use_gitignore.get_or_insert(*on);
+    }
 
     let bundle_options = val("bundleOptions");
     for name in strings(val("bundles")) {
@@ -277,8 +287,17 @@ pub fn apply(
             };
             let bad = |why: String| vec![problem(why, Some(&shown), None)];
             match (name.as_str(), text(get(p, "kind")).as_deref()) {
-                ("rss", Some("feed")) => {
-                    let feed = brrrty_config::feed_js(&opts).map_err(bad)?;
+                ("rss", kind) => {
+                    use brrrty_core::plugins::rss::RssVersion;
+                    let version = text(get(p, "version"))
+                        .and_then(|v| RssVersion::from_version(&v))
+                        .unwrap_or_default();
+                    config.rss_version = version;
+                    if kind != Some("feed") {
+                        config.rss_filters = true;
+                        continue;
+                    }
+                    let feed = brrrty_config::feed_js(&opts, version).map_err(bad)?;
                     match config
                         .feeds
                         .iter()
@@ -299,7 +318,6 @@ pub fn apply(
                     }
                     config.feeds.push(feed);
                 }
-                ("rss", _) => config.rss_filters = true,
                 ("syntaxhighlight", _) => {
                     if js_highlight {
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
@@ -311,6 +329,11 @@ pub fn apply(
                 _ => {}
             }
         }
+    }
+    // The site's own markdown-it is highlighted only by the JS config's `addPlugin`: a
+    // highlighter that only the Rhai file set can't reach it.
+    if let Some(md) = config.js_markdown.as_mut() {
+        md.rhai_highlight_unused = config.syntax_highlight.is_some() && !js_highlight;
     }
     // A package Brrrty's own version doesn't cover (an untested version, an option it doesn't
     // read, a second call) runs as JS: say so.
@@ -380,25 +403,33 @@ pub fn apply(
                 Some(brrrty_core::CustomExtension {
                     name: text(get(e, "name"))?,
                     output: text(get(e, "output"))?,
+                    permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
+                    use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                 })
             })
             .collect(),
         _ => Vec::new(),
     };
-    let custom_names: Vec<String> = custom.iter().map(|c| c.name.clone()).collect();
     config.custom_extensions = custom;
     config.data_extensions = match val("dataExtensions") {
         Some(Value::Array(a)) => a.iter().filter_map(|e| text(Some(e))).collect(),
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    config.nunjucks_lex = brrrty_core::LexOptions {
+        trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
+        lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),
+    };
+    config.nunjucks_autoescape = match val("nunjucksAutoescape") {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) | None => None,
+    };
     config.liquid_timezone_offset = match val("liquidTimezoneOffset") {
         Some(Value::Number(n)) => Some(*n),
         _ => None,
     };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
-        brrrty_config::normalize_template_formats_with(what, strings(Some(v)), &custom_names)
-            .map_err(fmt_err)
+        brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };
     if !config.template_formats_set {
         let set = match val("templateFormats") {
@@ -441,10 +472,20 @@ pub fn apply(
             let Some(e) = js_returned.and_then(|r| get(r, key)) else {
                 continue;
             };
+            let mut custom: Option<usize> = None;
             let lang = match e {
                 Value::Bool(false) => None,
                 Value::String(n) => match brrrty_core::TemplateLanguage::from_name(n) {
                     Some(l) => Some(l),
+                    // An engine the config added with `addExtension` runs the page's source.
+                    None if let Some(i) = config
+                        .custom_extensions
+                        .iter()
+                        .position(|c| c.name.eq_ignore_ascii_case(n)) =>
+                    {
+                        custom = Some(i);
+                        None
+                    }
                     None => {
                         return Err(vec![problem(
                             format!(
@@ -463,10 +504,15 @@ pub fn apply(
                     )]);
                 }
             };
+            let chosen = match (lang, custom) {
+                (Some(l), _) => brrrty_core::FormatEngine::Lang(l),
+                (None, Some(i)) => brrrty_core::FormatEngine::Custom(i),
+                (None, None) => brrrty_core::FormatEngine::Off,
+            };
             if slot == 0 {
-                config.template_engines.markdown = lang;
+                config.template_engines.markdown = chosen;
             } else {
-                config.template_engines.html = lang;
+                config.template_engines.html = chosen;
             }
         }
     }
@@ -609,6 +655,15 @@ pub fn apply(
     config
         .problems
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
+    if let Some(Value::Array(fns)) = get(v, "functions") {
+        for f in fns.iter() {
+            if let (Some("markdownRunner"), Some(Value::Function(h))) =
+                (text(get(f, "kind")).as_deref(), get(f, "fn"))
+            {
+                worker.skip_replay_of(h.0);
+            }
+        }
+    }
     config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
         std::sync::Mutex::new(Some(Box::new(worker))),
     )));
@@ -745,15 +800,12 @@ fn add_filters(
             Some("collection") => {
                 if let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn"))
                 {
-                    if name.is_empty()
-                        || name == "all"
-                        || (name.starts_with('[') && name.ends_with(']'))
-                    {
+                    if name.is_empty() || (name.starts_with('[') && name.ends_with(']')) {
                         config.problems.push(
                             Problem::error(
                                 codes::CONFIG_INVALID,
                                 format!(
-                                    "addCollection(\"{name}\", ...): 11ty uses this name itself, or never reads it as a collection; pick another name"
+                                    "addCollection(\"{name}\", ...): 11ty never reads this name as a collection; pick another name"
                                 ),
                             )
                             .with_path(shown.to_path_buf()),
@@ -805,8 +857,15 @@ fn add_filters(
             Some("nunjucks") => FilterEngine::Nunjucks,
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
+            Some("javascript") => {
+                config.js_this.push((name, h.0));
+                continue;
+            }
             _ => continue,
         };
+        if engine == FilterEngine::All {
+            config.js_this.push((name.clone(), h.0));
+        }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
@@ -834,20 +893,23 @@ fn add_filters(
                 };
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
+                let safe_args = fctx.safe.clone();
                 let result = match nunjucks {
                     Some(filter) => {
                         let call = |vars: Option<&brrrty_js::TemplateVars>| {
-                            caller.call(
-                                h,
-                                This::Nunjucks(&brrrty_js::functions::NunjucksThis {
-                                    base: &this,
-                                    guard,
-                                    vars,
-                                    filter,
-                                }),
-                                all,
-                                settle,
-                            )
+                            brrrty_js::functions::with_safe_args(safe_args.clone(), || {
+                                caller.call(
+                                    h,
+                                    This::Nunjucks(&brrrty_js::functions::NunjucksThis {
+                                        base: &this,
+                                        guard,
+                                        vars,
+                                        filter,
+                                    }),
+                                    all,
+                                    settle,
+                                )
+                            })
                         };
                         let build = || {
                             fctx.vars
@@ -873,6 +935,11 @@ fn add_filters(
                     None => caller.call(h, This::Guarded(&this, guard), all, settle),
                 };
                 stats.record(started.elapsed());
+                let safe = brrrty_js::functions::take_safe_result();
+                // Only Nunjucks keeps a `SafeString` safe; Liquid writes its text.
+                if safe && nunjucks.is_some() {
+                    fctx.returns_safe();
+                }
                 result.map_err(|why| {
                     format!(
                         "{}the {what} `{n}` (from {shown}) failed: {why}",
@@ -918,8 +985,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name: name.clone(),
                     engine: FilterEngine::Nunjucks,
-                    universal: false,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }
@@ -935,8 +1000,6 @@ fn add_filters(
                 None => config.js_filters.push(JsConfigFilter {
                     name,
                     engine: FilterEngine::Liquid,
-                    universal: engine == FilterEngine::All,
-                    handle: h.0,
                     run: as_filter(run),
                 }),
             }
@@ -973,6 +1036,7 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
+            rhai_highlight_unused: false,
         });
     }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
@@ -1018,7 +1082,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run = move |input: &brrrty_core::CollectionInput| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1082,6 +1146,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     unordered,
                     by_date,
                     Value::Bool(input.tied_dates),
+                    Value::Bool(trial),
                 ],
                 Settle::Await,
             )
@@ -1096,7 +1161,58 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 failed(why)
             })
     };
+    // When the order 11ty added the pages in is unknown, a callback whose result is the
+    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
+    // first, and keep the refusal for a result that differs (ties, no sort).
+    #[allow(clippy::result_large_err)]
+    let run = move |input: &brrrty_core::CollectionInput| {
+        // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
+        // dates (the worker does that), so only the callback's own result decides.
+        if input.unordered.is_some()
+            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
+            && same_result(&a, &b)
+        {
+            return Ok(a);
+        }
+        run_once(input, false)
+    };
     std::sync::Arc::new(run)
+}
+
+/// `input` with its templates added in the opposite order. The pages of one template are
+/// always added together and in order (11ty), so they keep their order.
+fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, p) in input.pages.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g) if input.pages[g.start].input_path == p.input_path => g.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    let order: Vec<usize> = groups.iter().rev().flat_map(|g| g.clone()).collect();
+    let mut new_pos = vec![0; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_pos[old] = new;
+    }
+    let map = |v: &[usize]| v.iter().map(|&i| new_pos[i]).collect::<Vec<_>>();
+    brrrty_core::CollectionInput {
+        pages: order.iter().map(|&i| input.pages[i].clone()).collect(),
+        sorted: map(&input.sorted),
+        by_date: map(&input.by_date),
+        ..input.clone()
+    }
+}
+
+/// Whether two results of a collection callback are the same list of the same pages.
+fn same_result(a: &Value, b: &Value) -> bool {
+    if let (Value::Array(x), Value::Array(y)) = (a, b) {
+        return x.len() == y.len()
+            && x.iter()
+                .zip(y.iter())
+                .all(|(p, q)| p.strict_equals(q) || p == q);
+    }
+
+    a == b
 }
 
 /// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
@@ -1214,7 +1330,7 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>| {
+    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
         let fail = |why: String| {
             format!(
                 "{}{why} (markdown-it from {shown})",
@@ -1227,6 +1343,9 @@ fn markdown_run(
         let args = [
             Value::String(source.into()),
             page.cloned().unwrap_or(Value::Undefined),
+            Value::Array(std::sync::Arc::new(
+                keys.iter().map(|k| Value::String((*k).into())).collect(),
+            )),
         ];
         let started = std::time::Instant::now();
         let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);

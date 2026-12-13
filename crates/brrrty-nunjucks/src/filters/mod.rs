@@ -134,9 +134,15 @@ pub(crate) fn run(
 ) -> R<Val> {
     brrrty_js::functions::check_filter_args_with(
         name,
-        args.iter().filter_map(|a| match a {
-            Val::V(v) => Some(v),
-            _ => None,
+        args.iter().filter_map(|a| {
+            // `safe` writes `String(x)` unescaped, which is the printed text.
+            let safe_url = name == "safe"
+                && matches!(filter, Filter::Builtin(_))
+                && matches!(a, Val::V(Value::Url(_) | Value::Printable(_)));
+            match a {
+                Val::V(v) if !safe_url => Some(v),
+                _ => None,
+            }
         }),
         // Checked against nunjucks 3.2.4: an empty Map's `first`, `list`
         // and `join` give what `runtime.fromIterator` makes of it.
@@ -246,6 +252,11 @@ fn run_user(
             }
         }
         return Ok(Val::safe(out.to_js_string_in(ops.tz)));
+    }
+    if env.did_return_safe()
+        && let Value::String(s) = &out
+    {
+        return Ok(Val::safe(s.to_string()));
     }
     if env.did_return_input() && env.input_safe {
         // `return input`: the `SafeString` itself.

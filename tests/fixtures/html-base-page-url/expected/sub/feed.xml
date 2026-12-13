@@ -1,0 +1,12 @@
+a=https://ex.org/sub/b/
+b=https://ex.org/up/
+c=https://ex.org/sub/q#h
+d=https://ex.org/abs/
+e=https://other.org/x
+f=https://ex.org/sub/b/
+g=https://ex.org/sub/b/
+h=https://ex.org/other/page/b/
+i=https://ex.org/sub/mac/
+inc=https://ex.org/sub/inc/
+
+t=<a href="https://ex.org/sub/c/">x</a><img src="https://ex.org/i.png"><a href="https://ex.org/r/">y</a>

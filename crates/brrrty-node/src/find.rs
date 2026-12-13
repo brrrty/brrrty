@@ -71,7 +71,32 @@ impl std::fmt::Display for NodeMissing {
 
 /// Find Node: `env_override` (the value of `BRRRTY_NODE`) when set, else
 /// `node` on `PATH`.
+///
+/// The probe starts a Node of its own (about 50 ms), and a build asks more
+/// than once (the config, the data files), so an answer is kept for the
+/// rest of the process. Only a working Node is kept: a failure is asked
+/// again.
 pub fn find_node(env_override: Option<&OsStr>) -> Result<NodeInfo, NodeMissing> {
+    static FOUND: std::sync::Mutex<Vec<(OsString, NodeInfo)>> = std::sync::Mutex::new(Vec::new());
+    let key: OsString = match env_override {
+        Some(p) if !p.is_empty() => p.to_os_string(),
+        _ => OsString::new(),
+    };
+    let kept = FOUND
+        .lock()
+        .ok()
+        .and_then(|f| f.iter().find(|(k, _)| *k == key).map(|(_, n)| n.clone()));
+    if let Some(n) = kept {
+        return Ok(n);
+    }
+    let found = probe_node(env_override)?;
+    if let Ok(mut f) = FOUND.lock() {
+        f.push((key, found.clone()));
+    }
+    Ok(found)
+}
+
+fn probe_node(env_override: Option<&OsStr>) -> Result<NodeInfo, NodeMissing> {
     let (program, tried): (OsString, Vec<String>) = match env_override {
         Some(p) if !p.is_empty() => (
             p.to_os_string(),

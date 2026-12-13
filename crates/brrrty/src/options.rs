@@ -85,6 +85,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
             .clone()
             .or_else(|| dir.input.map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from(".")),
+        configured_output: dir.output.clone().map(PathBuf::from),
         output: flags
             .output
             .clone()

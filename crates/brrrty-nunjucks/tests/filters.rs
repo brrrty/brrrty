@@ -123,6 +123,7 @@ fn engine() -> Engine {
     let mut engine = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     engine.register_eleventy_filters();
     engine

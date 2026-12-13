@@ -138,12 +138,12 @@ fn an_option_brrrty_does_not_model_is_refused_not_ignored() {
     }
     let config = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addTemplateFormats("txt2");
-  eleventyConfig.addExtension("txt2", { compile: () => () => "x", useLayouts: false });
+  eleventyConfig.addExtension("txt2", { compile: () => () => "x", read: false });
 };
 "#;
     let t = site(&[("eleventy.config.js", config), ("src/a.txt2", "a")]);
     let o = build(t.path());
-    assert!(text(&o).contains("useLayouts"), "{}", text(&o));
+    assert!(text(&o).contains("read"), "{}", text(&o));
 }
 
 fn txt2(compile: &str, extra: &str) -> String {
@@ -278,4 +278,580 @@ fn page_output_file_extension_follows_the_extensions_output_file_extension() {
     let list = fs::read_to_string(t.path().join("_site/list/index.html")).unwrap();
     assert!(list.contains("/main.css css\n"), "{list}");
     assert!(list.contains("/list/ html\n"), "{list}");
+}
+
+const GETDATA_CONFIG: &str = r#"const parse = (s) => Object.fromEntries(s.trim().split("\n").map((l) => l.split(": ")));
+module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("yaml");
+  eleventyConfig.addExtension("yaml", {
+    key: "yaml",
+    compile: async (inputContent) => { const d = parse(inputContent); return async () => d.bio || ""; },
+    getData: async (inputPath) => parse(await require("fs/promises").readFile(inputPath, "utf-8")),
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+
+#[test]
+fn a_getdata_function_gives_the_file_its_data_before_the_permalink() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", GETDATA_CONFIG),
+        (
+            "src/a.yaml",
+            "github: some-user\nbio: hello\npermalink: people/some-user/index.html\n",
+        ),
+        (
+            "src/b.yaml",
+            "github: other-one\nbio: bye\npermalink: people/other-one/index.html\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("people/some-user/index.html")).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("people/other-one/index.html")).unwrap(),
+        "bye"
+    );
+}
+
+#[test]
+fn getdata_true_reads_the_data_of_the_instance_the_entry_makes() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (eleventyConfig) => {
+  eleventyConfig.addTemplateFormats("txt2");
+  eleventyConfig.addExtension("txt2", {
+    getData: true,
+    getInstanceFromInputPath: async (inputPath) => ({ data: async () => ({ title: "from " + require("path").basename(inputPath), permalink: "out/x.html" }) }),
+    compile: () => (data) => `<${data.title}>`,
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/p.txt2", "ignored")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out/x.html")).unwrap(),
+        "<from p.txt2>"
+    );
+}
+
+#[test]
+fn a_computed_permalink_and_value_render_through_the_extensions_compile() {
+    if !has_node() {
+        return;
+    }
+    // 11ty renders an `eleventyComputed` string with the page's own engine: the extension's
+    // `compile(string, inputPath)`, then the function it makes with the page's data.
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    compile: (s) => async (data) => (s === "x" ? "t=" + data.t : "/out/b.html"),
+    getData: async () => ({ github: "Some-One" }),
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let dir = r#"{"eleventyComputed":{"permalink":"/people/{{ github | slugify }}/index.html","t":"{{ github }}"}}"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/u/u.json", dir),
+        ("src/u/a.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out/b.html")).unwrap(),
+        "t=/out/b.html"
+    );
+    assert!(!t.path().join("_site/people").exists());
+}
+
+#[test]
+fn getdata_overrides_a_front_matter_key() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    compile: () => (data) => `${data.title}/${data.other}`,
+    getData: async () => ({ title: "from getData" }),
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/p.yml2",
+            "---\ntitle: from front matter\nother: kept\npermalink: out.html\n---\nx",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.html")).unwrap(),
+        "from getData/kept"
+    );
+}
+
+#[test]
+fn getdata_as_a_list_of_keys_merges_those_keys_of_the_instance() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {
+    getData: ["meta", "data"],
+    getInstanceFromInputPath: async () => ({ meta: { a: 1 }, data: async () => ({ b: 2 }), ignored: { c: 3 } }),
+    compile: () => (data) => `${data.a}${data.b}${data.c}`,
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/p.yml2", "---\npermalink: out.html\n---\nx"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.html")).unwrap(),
+        "12undefined"
+    );
+}
+
+#[test]
+fn computed_strings_of_an_extension_page_run_in_the_order_its_compile_reads() {
+    if !has_node() {
+        return;
+    }
+    // 11ty finds what a computed string reads by running the extension's `compile` on marker data,
+    // so `a` waits for `b` even though neither string is a template.
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: (s) => async (d) => s === "A" ? "a<" + d.b + ">" : s === "B" ? "b!" : "body:" + d.a });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/u/u.json", r#"{"eleventyComputed":{"a":"A","b":"B"}}"#),
+        ("src/u/a.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:a<b!>"
+    );
+}
+
+fn computed_site(compile_a: &str, u_json: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", {{ compile: (s) => async (d) => {compile_a} }});
+  return {{ dir: {{ input: "src", output: "_site" }} }};
+}};
+"#
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/u/u.json", u_json),
+        ("src/u/a.yml2", "x"),
+    ])
+}
+
+#[test]
+fn the_marker_pass_of_an_extension_reads_page_url_as_a_marker() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8: `page.url` is a marker on the data, so `a` still waits for `b`.
+    let t = computed_site(
+        r#"s === "A" ? "a<" + (d.page.url ? "" : "") + d.b + ">" : s === "B" ? "b!" : "body:" + d.a"#,
+        r#"{"eleventyComputed":{"a":"A","b":"B"}}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:a<b!>"
+    );
+}
+
+#[test]
+fn the_marker_pass_of_an_extension_has_none_of_the_pages_own_data() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8: `d.t` is undefined on the marker data, the run throws, and no read is found.
+    let t = computed_site(
+        r#"s === "A" ? d.t.x + "<" + d.b + ">" : s === "B" ? "b!" : "body:" + d.a"#,
+        r#"{"eleventyComputed":{"a":"A","b":"B"},"t":{"x":"T"}}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/u/a/index.html")).unwrap(),
+        "body:T<undefined>"
+    );
+}
+
+#[test]
+fn a_list_in_eleventy_computed_of_an_extension_page_is_refused_naming_the_key() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_site(
+        r#""body:" + JSON.stringify(d.a)"#,
+        r#"{"eleventyComputed":{"a":["A"]}}"#,
+    );
+    let o = build(t.path());
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("`eleventyComputed` key `a` is a list"),
+        "{}",
+        text(&o)
+    );
+}
+
+const KEY_ALIAS_CONFIG: &str = r#"module.exports = function (c) {
+  c.addTemplateFormats("x.mjs");
+  c.addExtension("x.mjs", {
+    key: "11ty.js",
+    compile: function () {
+      return async function (data) {
+        const content = await this.defaultRenderer(data);
+        return "<p>" + content + "</p>";
+      };
+    },
+  });
+};
+"#;
+
+#[test]
+fn a_key_alias_of_11ty_js_runs_the_file_as_a_js_template_and_wraps_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", KEY_ALIAS_CONFIG),
+        (
+            "src/a.x.mjs",
+            "export default function () { return \"plain\"; }\n",
+        ),
+        (
+            "src/_includes/post.x.mjs",
+            "export default function (data) { return \"L:\" + data.content; }\n",
+        ),
+        (
+            "src/index.x.mjs",
+            "export const data = { layout: \"post.x.mjs\", t: \"T\" };\nexport function render(data) { return \"hello \" + data.t; }\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "<p>plain</p>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<p>L:<p>hello T</p></p>"
+    );
+}
+
+/// Several aliased pages with module code that reads the clock, and a shared aliased layout:
+/// the replay check loads them in another order and must see the same data.
+#[test]
+fn aliased_pages_and_layouts_pass_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = vec![
+        ("eleventy.config.js".into(), KEY_ALIAS_CONFIG.into()),
+        (
+            "src/_includes/post.x.mjs".into(),
+            "const t = Date.now();\nexport const data = { shared: t > 0 };\nexport default function (data) { return \"L:\" + data.content; }\n".into(),
+        ),
+    ];
+    for n in ["a", "b", "c", "d"] {
+        files.push((
+            format!("src/{n}.x.mjs"),
+            format!("const t = Date.now();\nexport const data = {{ n: \"{n}\", ok: t > 0 }};\nexport function render(d) {{ return \"{n}\" + d.n; }}\n"),
+        ));
+        files.push((
+            format!("src/m{n}.md"),
+            "---\nlayout: post.x.mjs\n---\nhi\n".into(),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(
+        o.status.success() && !out.contains("js-data-impure"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>aa</p>"
+    );
+}
+
+#[test]
+fn an_aliased_layout_reading_this_page_is_refused_like_a_js_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", KEY_ALIAS_CONFIG),
+        (
+            "src/_includes/post.x.mjs",
+            "export default function (data) { return this.page.url + data.content; }\n",
+        ),
+        ("src/a.md", "---\nlayout: post.x.mjs\n---\nA\n"),
+        ("src/b.md", "---\nlayout: post.x.mjs\n---\nB\n"),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("reads `this.page` in a JavaScript layout"),
+        "{out}"
+    );
+}
+
+/// The config registers a module loader (as `import "tsx/esm"` does) that the aliased files
+/// need: the replay check's worker loads the config before it runs any template's module code.
+#[test]
+fn aliased_files_that_need_a_loader_the_config_registers_pass_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "reg.mjs",
+            "import { register } from \"node:module\";\nregister(\"./hooks.mjs\", import.meta.url);\n",
+        ),
+        (
+            "hooks.mjs",
+            "export async function load(url, context, next) {\n  if (url.split(\"?\")[0].endsWith(\".jsx\")) {\n    const r = await next(url, { ...context, format: \"module\" });\n    return { ...r, format: \"module\" };\n  }\n  return next(url, context);\n}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import \"./reg.mjs\";\nexport default function (c) {\n  c.addTemplateFormats(\"11ty.jsx\");\n  c.addExtension(\"11ty.jsx\", { key: \"11ty.js\", compile() { return async function (d) { return \"<p>\" + await this.defaultRenderer(d) + \"</p>\"; }; } });\n  return { dir: { input: \"src\", includes: \"_includes\" } };\n}\n",
+        ),
+        (
+            "src/_includes/layout.11ty.jsx",
+            "export default function (d) { return \"L:\" + d.content; }\n",
+        ),
+        (
+            "src/a.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"a\"; }\n",
+        ),
+        (
+            "src/b.11ty.jsx",
+            "export const data = { layout: \"layout.11ty.jsx\" };\nexport default function () { return \"b\"; }\n",
+        ),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(
+        o.status.success() && !out.contains("js-data-impure"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>L:<p>a</p></p>"
+    );
+}
+
+// brrrty#543: a template language a plugin supplies (Pug and the like) that reverses a shared
+// collection in place got the generic js-data-impure text, not the "sort a copy" one.
+#[test]
+fn an_extension_render_that_reverses_a_collection_in_place_names_the_cause() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("yml2");
+  c.addExtension("yml2", { compile: () => async (d) => d.collections.posts.reverse().map((p) => p.data.title).join(",") });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/posts/a.md", "---\ntags: posts\ntitle: A\n---\na"),
+        ("src/posts/b.md", "---\ntags: posts\ntitle: B\n---\nb"),
+        ("src/one.yml2", "x"),
+        ("src/two.yml2", "x"),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+    assert!(out.contains("[...list].sort()"), "{out}");
+}
+
+fn layout_site(option: &str) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => () => s.toUpperCase() }});\n}};\n"
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.scss", "---\nlayout: l.njk\n---\nabc"),
+        ("src/_includes/l.njk", "<b>{{ content }}</b>"),
+    ])
+}
+
+#[test]
+fn use_layouts_false_writes_the_compiled_content_with_no_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_site("useLayouts: false,");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
+}
+
+#[test]
+fn use_layouts_true_or_absent_still_wraps_in_the_layout() {
+    if !has_node() {
+        return;
+    }
+    for option in ["useLayouts: true,", ""] {
+        let t = layout_site(option);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+            "<b>ABC</b>",
+            "{option}"
+        );
+    }
+}
+
+fn layout_data_site(option: &str, layout: &str, layout_file: &str) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", {{ outputFileExtension: \"css\", {option} compile: (s) => (data) => s.toUpperCase() + \"|\" + (data.title || \"none\") }});\n}};\n"
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        ("src/a.scss", &format!("---\nlayout: {layout}\n---\nabc")),
+        ("src/_includes/l.njk", layout_file),
+    ])
+}
+
+#[test]
+fn use_layouts_false_does_not_merge_layout_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_data_site(
+        "useLayouts: false,",
+        "l.njk",
+        "---\ntitle: fromlayout\n---\n<b>{{ content }}</b>",
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC|none"
+    );
+}
+
+#[test]
+fn use_layouts_false_builds_a_page_whose_layout_does_not_exist() {
+    if !has_node() {
+        return;
+    }
+    let t = layout_data_site("useLayouts: false,", "nope.njk", "x");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC|none"
+    );
+}
+
+#[test]
+fn use_layouts_follows_javascript_truthiness_like_11ty() {
+    if !has_node() {
+        return;
+    }
+    for (option, wrapped) in [
+        ("useLayouts: 0,", false),
+        ("useLayouts: \"\",", false),
+        ("useLayouts: null,", true),
+    ] {
+        let t = layout_site(option);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        let want = if wrapped { "<b>ABC</b>" } else { "ABC" };
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+            want,
+            "{option}"
+        );
+    }
+}
+
+fn computed_layout_site(layout: &str, layout_file: &str) -> tempfile::TempDir {
+    let config = "module.exports = function (c) {\n  c.addTemplateFormats(\"scss\");\n  c.addExtension(\"scss\", { outputFileExtension: \"css\", useLayouts: false, compile: (s) => () => s.toUpperCase() });\n};\n";
+    let data =
+        format!("module.exports = {{ eleventyComputed: {{ layout: () => \"{layout}\" }} }};\n");
+    site(&[
+        ("eleventy.config.js", config),
+        ("src/a.scss", "abc"),
+        ("src/src.11tydata.js", &data),
+        ("src/_includes/l.njk", layout_file),
+    ])
+}
+
+#[test]
+fn use_layouts_false_ignores_a_computed_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_layout_site("l.njk", "<b>{{ content }}</b>");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
+}
+
+#[test]
+fn use_layouts_false_builds_a_page_whose_computed_layout_does_not_exist() {
+    if !has_node() {
+        return;
+    }
+    let t = computed_layout_site("nope.njk", "x");
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.css")).unwrap(),
+        "ABC"
+    );
 }

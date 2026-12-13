@@ -252,6 +252,27 @@ fn input_outside_the_root_builds_without_crashing() {
     assert!(!root.join("_site/drafts").exists());
 }
 
+/// 11ty reads `.gitignore` by default: a file it lists is not built, with or
+/// without a Rhai config that doesn't call `set_use_gitignore`.
+#[test]
+fn gitignore_ignores_files_by_default() {
+    for config in [None, Some("#{ dir: #{ input: \"src\" } }")] {
+        let mut files = vec![
+            (".gitignore", "src/ignored.md\n"),
+            ("src/index.md", "hi\n"),
+            ("src/ignored.md", "there\n"),
+        ];
+        if let Some(c) = config {
+            files.push(("brrrty.config.rhai", c));
+        }
+        let dir = site(&files);
+        let out = run_in(dir.path(), &["build", "--input", "src"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert!(dir.path().join("_site/index.html").exists());
+        assert!(!dir.path().join("_site/ignored/index.html").exists());
+    }
+}
+
 /// Eleventy's `slug` and `slugify` stringify a `Date` as JavaScript does,
 /// in the local zone and with the zone's name, and `url` throws on one.
 /// node with `@11ty/eleventy/src/Filters/{Slug,Slugify,Url}.js` on
@@ -754,6 +775,102 @@ fn template_formats_with_html_build_html_files() {
     assert!(!d.path().join("dist/note.html").exists());
 }
 
+/// An extension in `templateFormats` that is no template language is copied through as is.
+#[test]
+fn a_non_template_extension_in_template_formats_is_copied() {
+    let d = formats_site(
+        "config.set_template_formats([\"md\", \"jpg\"]);\n#{ dir: #{ input: \"src\", output: \"dist\" } }\n",
+    );
+    std::fs::write(d.path().join("src/pic.jpg"), "JPGDATA").unwrap();
+    std::fs::create_dir_all(d.path().join("src/img")).unwrap();
+    std::fs::write(d.path().join("src/img/B.JPG"), "UP").unwrap();
+    let o = run_in(d.path(), &["build", "--quiet"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(d.path().join("dist/note.html").exists());
+    assert_eq!(
+        std::fs::read(d.path().join("dist/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert_eq!(
+        std::fs::read(d.path().join("dist/img/B.JPG")).unwrap(),
+        b"UP"
+    );
+    assert!(!d.path().join("dist/index.html").exists());
+}
+
+/// A plugin-only extension listed in `templateFormats` (no `addExtension`) is copied as is, as
+/// 11ty does; an unlisted one still gets the plugin-only warning.
+#[test]
+fn a_listed_plugin_only_extension_is_copied_and_an_unlisted_one_warned() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(
+        root.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"pug\"]);\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/index.md"), "# hi").unwrap();
+    std::fs::write(root.join("src/a.pug"), "PUGDATA").unwrap();
+    std::fs::write(root.join("src/b.hbs"), "x").unwrap();
+    let o = run_in(root, &["build", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(root.join("_site/a.pug")).unwrap(), b"PUGDATA");
+    let err = stderr(&o);
+    assert!(!err.contains("`.pug`"), "{err}");
+    assert!(err.contains("`.hbs`"), "{err}");
+}
+
+/// The copy lands at the input-relative path when the input folder lies outside the project.
+#[test]
+fn a_copied_extension_works_with_an_input_outside_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "../real"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+}
+
+/// The copy lands at the input-relative path when the input folder is a symlink.
+#[cfg(unix)]
+#[test]
+fn a_copied_extension_works_with_a_symlinked_input() {
+    let d = tempfile::tempdir().unwrap();
+    let proj = d.path().join("proj");
+    let real = d.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink("../real", proj.join("src")).unwrap();
+    std::fs::write(
+        proj.join("brrrty.config.rhai"),
+        "config.set_template_formats([\"md\", \"jpg\"]);\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("index.md"), "# hi").unwrap();
+    std::fs::write(real.join("pic.jpg"), "JPGDATA").unwrap();
+    let o = run_in(&proj, &["build", "--quiet", "--input", "src"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(proj.join("_site/index.html").exists());
+    assert_eq!(
+        std::fs::read(proj.join("_site/pic.jpg")).unwrap(),
+        b"JPGDATA"
+    );
+    assert!(!proj.join("_site/src").exists());
+}
+
 /// `set_template_formats` replaces the list; `add_template_formats` adds to it.
 #[test]
 fn add_template_formats_is_additive() {
@@ -1065,5 +1182,171 @@ fn rhai_template_formats_accept_webc() {
             "<b>hi</b>"
         );
         assert!(!d.path().join("_site/_components").exists());
+    }
+}
+
+/// WebC expressions run in the build's Node even when the site has no JS config or data file:
+/// `--js-data node` alone is enough (#311). With JS data off they are refused, naming the
+/// expression kind and the component.
+#[test]
+fn webc_expressions_run_with_js_data_on_and_no_js_files() {
+    let d = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        ),
+        ("_components/x-h.webc", "<h1 @text=\"$data.title\"></h1>"),
+        ("index.webc", "---\ntitle: Hi\n---\n<x-h></x-h>"),
+    ]);
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("_site/index.html")).unwrap(),
+        "<h1>Hi</h1>"
+    );
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "off"]);
+    assert!(!o.status.success());
+    let text = format!("{}{}", stdout(&o), stderr(&o));
+    assert!(
+        text.contains("x-h.webc") && text.contains("--js-data node"),
+        "{text}"
+    );
+}
+
+/// A WebC layout with expressions runs with `--js-data node` too, though no page or component
+/// is WebC: the runtime starts for any build where WebC is on (#311).
+#[test]
+fn webc_layout_expressions_run_with_js_data_on() {
+    let d = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        ),
+        (
+            "_includes/base.webc",
+            "<html><title @text=\"title\"></title><body @html=\"content\"></body></html>",
+        ),
+        ("index.md", "---\nlayout: base.webc\ntitle: Hi\n---\nbody"),
+    ]);
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let html = std::fs::read_to_string(d.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("<title>Hi</title>"), "{html}");
+}
+
+/// With JS data on but no Node, the refusal says Node is missing, not to turn the flag on.
+#[test]
+fn webc_expressions_without_node_say_node_is_missing() {
+    let d = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        ),
+        ("_components/x-h.webc", "<h1 @text=\"$data.title\"></h1>"),
+        ("index.webc", "---\ntitle: Hi\n---\n<x-h></x-h>"),
+    ]);
+    watch::started();
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .args(["build", "--quiet", "--js-data", "node"])
+        .current_dir(d.path())
+        .env("PATH", d.path())
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let text = format!("{}{}", stdout(&o), stderr(&o));
+    assert!(text.contains("Node not found"), "{text}");
+    assert!(!text.contains("or `config.set_js_data"), "{text}");
+}
+
+/// A `.webc` layout renders with no `webc` in the template formats, and its expressions run
+/// with `--js-data node`: the runtime does not depend on a list of what renders WebC (#311).
+#[test]
+fn webc_layout_expressions_run_without_webc_in_the_formats() {
+    let d = site(&[
+        (
+            "_includes/base.webc",
+            "<html><title @text=\"title\"></title><body @html=\"content\"></body></html>",
+        ),
+        ("index.md", "---\nlayout: base.webc\ntitle: Hi\n---\nbody"),
+    ]);
+    let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let html = std::fs::read_to_string(d.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("<title>Hi</title>"), "{html}");
+}
+
+/// Refusals that aren't about a missing runtime don't tell you to turn JS data on, which it is.
+#[test]
+fn webc_other_refusals_do_not_ask_for_js_data() {
+    for (name, files) in [
+        (
+            "scoped",
+            [
+                (
+                    "_components/x-s.webc",
+                    "<p>x</p><style webc:scoped>p{}</style>",
+                ),
+                ("index.webc", "<x-s></x-s>"),
+            ],
+        ),
+        (
+            "bundled text",
+            [
+                ("_components/x-s.webc", "<p>x</p>"),
+                (
+                    "index.webc",
+                    "---\ntitle: Hi\n---\n<style @text=\"title\"></style>",
+                ),
+            ],
+        ),
+    ] {
+        let mut all = vec![(
+            "brrrty.config.rhai",
+            "config.add_template_formats(\"webc\");\n",
+        )];
+        all.extend(files);
+        let d = site(&all);
+        let o = run_in(d.path(), &["build", "--quiet", "--js-data", "node"]);
+        assert!(!o.status.success(), "{name}");
+        let text = format!("{}{}", stdout(&o), stderr(&o));
+        assert!(text.contains("not supported yet"), "{name}: {text}");
+        assert!(!text.contains("--js-data"), "{name}: {text}");
+    }
+}
+
+// 11ty's own `renderTransforms` filter (defaultConfig.js) is there for every template, not only
+// inside the RSS plugin's feeds: a site's own feed template calls it on each entry (#330).
+#[test]
+fn a_feed_template_of_the_sites_own_can_call_render_transforms() {
+    let dir = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n#{ dir: #{ input: \"src\" } }\n",
+        ),
+        (
+            "src/posts/a.md",
+            "---\ntags: post\ndate: 2024-01-15\n---\nSee [about](/about/).\n",
+        ),
+        (
+            "src/feed.njk",
+            "---\npermalink: /feed.xml\neleventyExcludeFromCollections: true\n---\n{%- for post in collections.post %}{{ post.content | renderTransforms(post.data.page, 'https://example.com/blog/') }}{% endfor %}",
+        ),
+        (
+            "src/feed.liquid",
+            "---\npermalink: /liquid.xml\neleventyExcludeFromCollections: true\n---\n{%- for post in collections.post %}{{ post.content | renderTransforms: post.data.page, 'https://example.com/blog/' }}{% endfor %}",
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for name in ["feed.xml", "liquid.xml"] {
+        // Nunjucks escapes a filter's output; Liquid doesn't.
+        let feed = std::fs::read_to_string(dir.path().join("_site").join(name))
+            .unwrap()
+            .replace("&quot;", "\"");
+        assert!(
+            feed.contains("href=\"https://example.com/about/\""),
+            "{name}: {feed}"
+        );
     }
 }

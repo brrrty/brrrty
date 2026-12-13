@@ -32,6 +32,53 @@ pub(crate) struct Langs<'a> {
     pub nunjucks_highlight: bool,
     /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
     pub webc: &'a brrrty_webc::Webc,
+    /// What to tell a page whose WebC expressions can't run: how to get a
+    /// JavaScript runtime (data is off), or why there is none (no Node).
+    pub webc_runtime_help: String,
+}
+
+/// Runs a WebC component's expressions in the build's JavaScript runtime.
+struct CallsEval {
+    calls: Arc<crate::data::JsCalls>,
+}
+
+impl brrrty_webc::Evaluator for CallsEval {
+    fn session(&self, data: &Value) -> Result<Box<dyn brrrty_webc::Session + '_>, String> {
+        let id = self.calls.open_page(data)?;
+        Ok(Box::new(CallsSession {
+            calls: &self.calls,
+            id,
+        }))
+    }
+}
+
+/// One page render's expressions; dropping it forgets the page's data.
+struct CallsSession<'a> {
+    calls: &'a crate::data::JsCalls,
+    id: u64,
+}
+
+impl brrrty_webc::Session for CallsSession<'_> {
+    fn eval(&self, code: &str, scope: &brrrty_webc::ExprScope<'_>) -> Result<Value, String> {
+        self.calls.eval_expression(
+            self.id,
+            scope.page_data,
+            code,
+            scope.local,
+            scope.under,
+            scope.setup,
+        )
+    }
+
+    fn setup(&self, key: &str, file: &str, code: &str) -> Result<(), String> {
+        self.calls.eval_setup(self.id, key, file, code)
+    }
+}
+
+impl Drop for CallsSession<'_> {
+    fn drop(&mut self) {
+        self.calls.close_page(self.id);
+    }
 }
 
 /// A template ready to render.
@@ -207,8 +254,15 @@ impl Langs<'_> {
                 // 11ty's plugin compiles pages and layouts with no slots: a layout's
                 // `<slot>` shows its fallback, and `content` is read with `@raw`/`@html`
                 // (refused by the engine for now).
-                let _ = data;
-                let r = crate::contain::catch(|| self.webc.render(&w.source, w.path.as_deref()));
+                // Expressions run in the JavaScript runtime the build started
+                // for the config and data; with none, they are refused.
+                let evaluator = crate::data::js_calls().map(|calls| CallsEval { calls });
+                let r = crate::contain::catch(|| {
+                    let page = evaluator
+                        .as_ref()
+                        .map(|evaluator| brrrty_webc::PageScope { data, evaluator });
+                    self.webc.render(&w.source, w.path.as_deref(), page)
+                });
                 match r {
                     Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
                         // 11ty puts these in the page's bundles; Brrrty doesn't yet,
@@ -216,7 +270,11 @@ impl Langs<'_> {
                         error: brrrty_webc::WebcError::Unsupported {
                             construct: "`<style>`/`<script>` bundling into page bundles"
                                 .to_string(),
-                            location: format!(" in {}", w.name),
+                            location: if r.asset_sources.is_empty() {
+                                format!(" in {}", w.name)
+                            } else {
+                                format!(" in {} (from {})", w.name, r.asset_sources.join(", "))
+                            },
                         },
                         template: w.name.clone(),
                     }),
@@ -292,23 +350,36 @@ impl Langs<'_> {
         let p = match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
-            TplError::Webc { error, .. } => webc_problem(error, path, page),
+            TplError::Webc { error, .. } => {
+                webc_problem(error, path, page, &self.webc_runtime_help)
+            }
         };
         highlight_tag_problem(p, self.nunjucks_highlight)
     }
 }
 
 /// A WebC error as a problem in `path`. WebC errors have no line.
-fn webc_problem(e: &brrrty_webc::WebcError, path: PathBuf, page: Option<&Path>) -> Problem {
+fn webc_problem(
+    e: &brrrty_webc::WebcError,
+    path: PathBuf,
+    page: Option<&Path>,
+    runtime_help: &str,
+) -> Problem {
     let code = match e {
-        brrrty_webc::WebcError::Unsupported { .. } => codes::WEBC_UNSUPPORTED,
+        brrrty_webc::WebcError::Unsupported { .. } | brrrty_webc::WebcError::NoRuntime { .. } => {
+            codes::WEBC_UNSUPPORTED
+        }
         _ => codes::WEBC_RENDER,
     };
     let message = match page {
         Some(page) if page != path => format!("{e} while rendering {}", page.display()),
         _ => e.to_string(),
     };
-    Problem::error(code, message).with_path(path)
+    let p = Problem::error(code, message).with_path(path);
+    match e {
+        brrrty_webc::WebcError::NoRuntime { .. } => p.with_help(runtime_help.to_string()),
+        _ => p,
+    }
 }
 
 /// A Nunjucks error as a problem in `path`, whose text starts after

@@ -26,6 +26,15 @@ pub enum Value {
     /// Templates can call it; any other use of it is a trap (see
     /// [`crate::functions`]).
     Function(FnHandle),
+    /// A `URL` a JavaScript function returned, as its `href`. Printing it writes the `href`, as
+    /// `String(url)` does; any other use (a property, a filter, a comparison) is a trap, because
+    /// the object's other parts don't cross.
+    Url(Arc<str>),
+    /// An instance of a class of the site's own, from JavaScript data, as its `toString()` text.
+    /// Printing it (and joining it) writes the text, as 11ty does; every other use (a property, a
+    /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
+    /// is not a `Url`: a URL has no keys of its own, an instance does.
+    Printable(Arc<str>),
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
@@ -51,6 +60,11 @@ impl Value {
             (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
             (Value::Date(a), Value::Date(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => a == b,
+            // One JavaScript object: the same allocation. Two instances with equal text are two
+            // objects.
+            (Value::Url(a), Value::Url(b)) | (Value::Printable(a), Value::Printable(b)) => {
+                Arc::ptr_eq(a, b)
+            }
             (
                 Value::Undefined
                 | Value::Null
@@ -61,7 +75,9 @@ impl Value {
                 | Value::Object(_)
                 | Value::Map(_)
                 | Value::Date(_)
-                | Value::Function(_),
+                | Value::Function(_)
+                | Value::Url(_)
+                | Value::Printable(_),
                 _,
             ) => false,
         }
@@ -101,7 +117,9 @@ impl Value {
             | Value::Object(_)
             | Value::Date(_)
             | Value::Map(_)
-            | Value::Function(_) => true,
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_) => true,
         }
     }
 
@@ -138,6 +156,8 @@ impl Value {
                 crate::functions::used_as_value("prints");
                 String::new()
             }
+            // `String(url)` is its `href`: the one use of a URL that crosses exactly.
+            Value::Url(href) | Value::Printable(href) => href.to_string(),
         }
     }
 
@@ -157,6 +177,14 @@ impl Value {
             Value::Date(d) => d.timestamp_millis() as f64,
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
+                f64::NAN
+            }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a number from");
+                f64::NAN
+            }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a number from");
                 f64::NAN
             }
         }
@@ -206,6 +234,14 @@ impl Value {
                 crate::functions::used_as_value("reads a property of");
                 Value::Undefined
             }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a property of");
+                Value::Undefined
+            }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a property of");
+                Value::Undefined
+            }
             _ => Value::Undefined,
         }
     }
@@ -217,9 +253,25 @@ impl Value {
             crate::functions::used_as_value("uses as a key");
             return Value::Undefined;
         }
+        if matches!(i, Value::Url(_)) {
+            crate::functions::used_url("uses as a key");
+            return Value::Undefined;
+        }
+        if matches!(i, Value::Printable(_)) {
+            crate::functions::used_printable("uses as a key");
+            return Value::Undefined;
+        }
         match self {
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a property of");
+                Value::Undefined
+            }
+            Value::Url(_) => {
+                crate::functions::used_url("reads a property of");
+                Value::Undefined
+            }
+            Value::Printable(_) => {
+                crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
             Value::Array(a) => match i {
@@ -284,6 +336,29 @@ mod tests {
     }
     fn date() -> Value {
         Value::Date(DateTime::parse_from_rfc3339("1970-01-01T00:00:00+00:00").unwrap())
+    }
+
+    #[test]
+    fn strict_equals_is_reflexive_for_every_variant() {
+        let all = [
+            Value::Undefined,
+            Value::Null,
+            Value::Bool(true),
+            Value::Number(1.0),
+            s("a"),
+            arr(vec![]),
+            obj(&[]),
+            date(),
+            Value::Map(Arc::new(vec![])),
+            Value::Function(FnHandle(1)),
+            Value::Url("https://x/".into()),
+            Value::Printable("t".into()),
+        ];
+        for v in &all {
+            assert!(v.strict_equals(&v.clone()), "{v:?} is not equal to itself");
+        }
+        // Two instances with the same text are still two objects.
+        assert!(!Value::Printable("t".into()).strict_equals(&Value::Printable("t".into())));
     }
 
     #[test]

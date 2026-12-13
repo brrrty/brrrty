@@ -142,3 +142,25 @@ fn a_non_numeric_timezone_offset_is_still_refused() {
         text(&o)
     );
 }
+
+#[test]
+fn cache_option_is_an_accepted_no_op() {
+    if !has_node() {
+        return;
+    }
+    for v in ["true", "false"] {
+        let t = site(
+            &format!(
+                "module.exports = function (c) {{ c.setLiquidOptions({{ cache: {v} }}); }};\n"
+            ),
+            "{{ 'a' | upcase }}\n",
+        );
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        assert!(!text(&o).contains("config-todo"), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+            "A\n"
+        );
+    }
+}

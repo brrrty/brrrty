@@ -96,6 +96,7 @@ pub struct FilterEnv {
     /// Which of the arguments are `SafeString`s, by position.
     pub args_safe: Vec<bool>,
     returned_input: Cell<bool>,
+    returned_safe: Cell<bool>,
 }
 
 impl FilterEnv {
@@ -109,7 +110,19 @@ impl FilterEnv {
             input_safe: false,
             args_safe: Vec::new(),
             returned_input: Cell::new(false),
+            returned_safe: Cell::new(false),
         }
+    }
+
+    /// A filter calls this when what it returns is the text of a Nunjucks `SafeString`,
+    /// which Nunjucks doesn't escape.
+    pub fn returns_safe(&self) {
+        self.returned_safe.set(true);
+    }
+
+    /// Whether the filter called [`FilterEnv::returns_safe`].
+    pub fn did_return_safe(&self) -> bool {
+        self.returned_safe.get()
     }
 
     /// Whether any of the input and the arguments is a `SafeString`.

@@ -8,6 +8,11 @@
 //   Date           {"$d": <ms since 1970>}
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
+//   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
+//   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
+//   class instance {"$printable": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use refused)
+//   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
+//                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -101,6 +106,35 @@ function unseen(v, isArray) {
   return [...hidden, ...known];
 }
 
+// The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
+// `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
+// can print it as 11ty does; every other use of it is refused, as its parts don't cross.
+function classInstanceText(v) {
+  try {
+    // Every class on the chain is JavaScript code: a subclass of a built-in (a `String`, an
+    // `Array`, an `Error`) keeps its parts and its writing rules (a SafeString stays unescaped),
+    // which don't cross.
+    let proto = Object.getPrototypeOf(v);
+    if (!proto || proto === Object.prototype) return undefined;
+    for (; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      const ctor = ownDescriptor(proto, "constructor");
+      if (!ctor || typeof ctor.value !== "function" || Function.prototype.toString.call(ctor.value).includes("[native code]")) return undefined;
+    }
+    if (proto !== Object.prototype) return undefined;
+    const fn = v.toString;
+    if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
+    if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
+    // Each engine prints it its own way (LiquidJS with `String(v)`, which runs `Symbol.toPrimitive`
+    // first; Nunjucks with `toString()` on every print): refuse unless all of them agree.
+    const text = fn.call(v);
+    if (typeof text !== "string" || !wellFormed(text)) return undefined;
+    if (String(v) !== text || v.toString() !== text) return undefined;
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
 function pathText(path) {
   return toWellFormed(pathTextRaw(path));
 }
@@ -131,6 +165,10 @@ let unwrapHook = (v) => v;
 // all); the worker sets it.
 let refHook = () => -1;
 
+// The lists and objects the worker forgot when a call changed data (see `dropPersistent`):
+// one a function kept and returns later is no longer the object Brrrty holds.
+const forgotten = new WeakSet();
+
 // The getters `trapKey` made, and the keys a trap of Brrrty's own may
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
@@ -151,6 +189,28 @@ function encodeValue(value, register) {
   const stack = [];
   const stackPaths = [];
   const path = [];
+  // Each list, object, Map and class instance finished so far gets an index (what Brrrty's
+  // decoder counts). One that 11ty passes by reference is also kept in
+  // `seen`, so a second by-reference path to it gets `{ $i }`: Brrrty decodes
+  // one value, not two copies (`===` and `uniq` see identity).
+  const seen = new Map();
+  const kept = [];
+  let finished = 0;
+
+  function done(v, wire, byReference) {
+    const id = finished++;
+    if (byReference) {
+      seen.set(v, { id });
+      kept.push(v);
+    }
+    return wire;
+  }
+
+  // Forget what was finished after the first `count` values.
+  function rewind(count) {
+    while (kept.length && seen.get(kept[kept.length - 1]).id >= count) seen.delete(kept.pop());
+    finished = count;
+  }
 
   function encodeString(s) {
     return wellFormed(s) ? s : { $x: "a string with a lone surrogate" };
@@ -186,6 +246,11 @@ function encodeValue(value, register) {
     // A proxy can answer reads its own properties don't hold.
     if (utilTypes.isProxy(v)) {
       encodedLive = true;
+      if (stack.some((x) => forgotten.has(x))) {
+        return {
+          $x: "a Proxy (an item an earlier call changed and kept: Brrrty can't hand a changed item back, so change a copy of it instead)",
+        };
+      }
       return { $x: "a Proxy" };
     }
     const rid = refHook(v);
@@ -196,6 +261,14 @@ function encodeValue(value, register) {
       return { $x: `a circular reference to ${pathText(stackPaths[at])}` };
     }
     const proto = Object.getPrototypeOf(v);
+    // Whether 11ty passes this occurrence as it is (a list, a Map, a frozen
+    // object, or anything inside one of those) or copies it into a new `{}`.
+    // Decided once, here: only a by-reference occurrence is recorded in `seen`
+    // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
+    const plainObject = proto === Object.prototype || proto === null;
+    const byReference = !plainObject || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    const again = byReference ? seen.get(v) : undefined;
+    if (again) return { $i: again.id };
     if (proto === Date.prototype) {
       const extra = Object.keys(v);
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
@@ -217,7 +290,7 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return { $m: entries };
+      return done(v, { $m: entries }, true);
     }
     if (stack.length >= MAX_DEPTH) {
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
@@ -242,10 +315,9 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return out;
+      return done(v, out, true);
     }
-    if (proto === Object.prototype || proto === null) {
-      const byReference = shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    if (plainObject) {
       if (byReference) {
         const hidden = unseen(v, false);
         if (hidden.length) return { $x: `an object with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
@@ -266,7 +338,11 @@ function encodeValue(value, register) {
             encodedLive = true;
             // 11ty reads a getter as many times as it copies the data, so
             // one that changes between reads has no single value.
+            // Each read is encoded from the same start, so the two agree on
+            // which values they have seen.
+            const beforeCount = finished;
             const first = enc(v[key], byReference);
+            rewind(beforeCount);
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
@@ -280,8 +356,11 @@ function encodeValue(value, register) {
       }
       stack.pop();
       stackPaths.pop();
-      return { $o: entries };
+      return done(v, { $o: entries }, byReference);
     }
+    const text = classInstanceText(v);
+    // 11ty passes an instance as it is, so a second path to it is the same object.
+    if (text !== undefined) return done(v, { $printable: text }, true);
     return { $x: describeObject(v) };
   }
 

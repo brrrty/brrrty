@@ -134,7 +134,7 @@ fn a_render_that_sorts_its_data_in_place_is_refused() {
 }
 
 #[test]
-fn state_kept_between_renders_is_caught_by_the_replay() {
+fn state_kept_between_renders_follows_11tys_page_order() {
     if !has_node() {
         return;
     }
@@ -145,11 +145,14 @@ fn state_kept_between_renders_is_caught_by_the_replay() {
             "let n = 0;\nmodule.exports = class { data() { return { pagination: { data: 'items', size: 1 }, items: [1, 2, 3, 4], permalink: (d) => `/c/${d.pagination.pageNumber}/` }; } render() { n += 1; return String(n); } };\n",
         ),
     ]);
+    // Built one page at a time in 11ty's order, the counter gives 1 to 4.
     let o = build(t.path(), &[]);
     let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("js-data-impure"), "{out}");
-    assert!(!t.path().join("_site/c/0/index.html").exists(), "{out}");
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    for i in 0..4 {
+        let page = fs::read_to_string(t.path().join(format!("_site/c/{i}/index.html")));
+        assert_eq!(page.as_deref().ok(), Some(&*(i + 1).to_string()), "{out}");
+    }
 }
 
 #[test]
@@ -1193,6 +1196,66 @@ fn transform_with_html_base_is_a_no_op_for_the_default_base() {
     assert_eq!(read(t.path(), "t/index.html"), "<a href=\"x\">y</a>");
 }
 
+/// With a full-URL base, `transformWithHtmlBase` rewrites the URLs in the
+/// HTML it is given (the stock base-blog feed templates do this; Nunjucks
+/// autoescapes the result, hence `&quot;`).
+#[test]
+fn transform_with_html_base_rewrites_urls_against_a_full_url_base() {
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "src/post.md",
+            "---\ntitle: Hello\ntags: posts\ndate: 2026-01-02\n---\nSee [the about page](/about/) and ![pic](/img/a.png).\n",
+        ),
+        (
+            "src/feed.njk",
+            "---\npermalink: /feed.xml\n---\n{%- for post in collections.posts %}{% set u %}{{ post.url | htmlBaseUrl(\"https://example.com\") }}{% endset %}{{ post.templateContent | transformWithHtmlBase(u, post.url) }}{%- endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = read(t.path(), "feed.xml");
+    assert!(
+        out.contains("href=&quot;https://example.com/about/&quot;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("src=&quot;https://example.com/img/a.png&quot;"),
+        "{out}"
+    );
+}
+
+/// `htmlBaseUrl` and `transformWithHtmlBase` of a relative URL resolve it
+/// against the calling page's url (11ty's `this.page.url`) when no page url
+/// argument is given.
+#[test]
+fn html_base_filters_use_the_current_page_url_for_relative_urls() {
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "src/sub/f.njk",
+            "---\npermalink: /sub/feed.xml\n---\n{{ \"b/\" | htmlBaseUrl(\"https://ex.org/\") }}|{{ '<a href=\"c/\">x</a>' | transformWithHtmlBase(\"https://ex.org/\") | safe }}",
+        ),
+        (
+            "src/sub/l.liquid",
+            "---\npermalink: /sub/l.txt\n---\n{{ \"b/\" | htmlBaseUrl: \"https://ex.org/\" }}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "sub/l.txt"), "https://ex.org/sub/b/");
+    assert_eq!(
+        read(t.path(), "sub/feed.xml"),
+        "https://ex.org/sub/b/|<a href=\"https://ex.org/sub/c/\">x</a>"
+    );
+}
+
 /// 11ty adds the `inputPathToUrl` filter to every site: a source file's
 /// path becomes that template's URL, with its `?query` and `#hash` kept,
 /// found from the input folder or relative to the page calling it.
@@ -1472,4 +1535,105 @@ fn collection_item_filters_work_from_a_javascript_template() {
     let o = build(t.path(), &[]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(read(t.path(), "b/index.html"), "[/a/|/c/|1]");
+}
+
+/// A config collection may call `getAll()` when two JavaScript data files make
+/// the add order unknown, as long as its result is the same under any order of
+/// the pages: here a sort by date with no ties.
+fn get_all_sorted_site(dates: [&str; 3]) -> tempfile::TempDir {
+    let page =
+        |title: &str, date: &str| format!("---\ntitle: {title}\ndate: {date}\n---\n{title}\n");
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.addCollection(\"everything\", (api) => api.getAll().filter((i) => i.data.title).sort((x, y) => y.date - x.date));\n};\n",
+        ),
+        (
+            "src/a/a.11tydata.js",
+            "module.exports = { tags: [\"x\"] };\n",
+        ),
+        (
+            "src/b/b.11tydata.js",
+            "module.exports = { tags: [\"y\"] };\n",
+        ),
+        ("src/a/one.md", &page("A1", dates[0])),
+        ("src/b/two.md", &page("B1", dates[1])),
+        (
+            "src/index.njk",
+            &format!(
+                "---\ntitle: Home\ndate: {}\n---\n{{% for p in collections.everything %}}{{{{ p.data.title }}}}\n{{% endfor %}}",
+                dates[2]
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn get_all_is_allowed_when_the_callback_sorts_to_one_order() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nB1\nA1\n", "{out}");
+}
+
+#[test]
+fn get_all_is_still_refused_when_the_sort_has_tied_dates() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-01-01", "2024-03-01"]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+}
+
+#[test]
+fn get_all_is_allowed_when_a_page_the_callback_drops_ties_a_date() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    fs::create_dir_all(t.path().join("src/c")).unwrap();
+    fs::write(
+        t.path().join("src/c/other.md"),
+        "---\ndate: 2024-01-01\n---\nother\n",
+    )
+    .unwrap();
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nB1\nA1\n", "{out}");
+}
+
+#[test]
+fn get_all_is_allowed_when_one_paginated_template_has_pages_with_the_same_date() {
+    if !has_node() {
+        return;
+    }
+    let t = get_all_sorted_site(["2024-01-01", "2024-02-01", "2024-03-01"]);
+    fs::create_dir_all(t.path().join("src/c")).unwrap();
+    fs::write(
+        t.path().join("src/c/pages.njk"),
+        "---\npagination:\n  data: list\n  size: 1\n  alias: item\n  addAllPagesToCollections: true\npermalink: \"c/{{ item }}/\"\neleventyComputed:\n  title: \"P{{ item }}\"\ndate: 2024-02-15\nlist: [p1, p2]\n---\n{{ item }}\n",
+    )
+    .unwrap();
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "Home\nPp1\nPp2\nB1\nA1\n", "{out}");
 }

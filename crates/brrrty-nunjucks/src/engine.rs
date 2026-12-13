@@ -17,6 +17,8 @@ pub struct EngineOptions {
     pub timezone: Tz,
     /// Nunjucks's `autoescape`, which 11ty leaves on.
     pub autoescape: bool,
+    /// Nunjucks's `trimBlocks` and `lstripBlocks`, which 11ty leaves off.
+    pub lex: crate::LexOptions,
 }
 
 impl Default for EngineOptions {
@@ -24,6 +26,7 @@ impl Default for EngineOptions {
         EngineOptions {
             timezone: Tz::Local,
             autoescape: true,
+            lex: crate::LexOptions::default(),
         }
     }
 }
@@ -178,7 +181,7 @@ impl Engine {
 
     /// Parses `source` as [`crate::parse`] does, with this engine's shortcodes as tags.
     pub fn parse(&self, name: &str, source: &str) -> Result<crate::Template, NunjucksError> {
-        crate::parse_with(name, source, &self.shortcodes)
+        crate::parse_with(name, source, &self.shortcodes, self.options.lex)
     }
 
     /// Parses and compiles `source`. `name` names the template in errors.
@@ -209,7 +212,7 @@ impl Engine {
         path: Option<&str>,
         source: &str,
     ) -> Result<Arc<Program>, NunjucksError> {
-        let t = crate::parse_with(name, source, &self.shortcodes)?;
+        let t = crate::parse_with(name, source, &self.shortcodes, self.options.lex)?;
         let program = crate::compile::compile(name, path, &t.nodes).map_err(|e| e.named(name))?;
         Ok(Arc::new(program))
     }

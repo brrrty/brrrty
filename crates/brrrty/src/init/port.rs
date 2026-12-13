@@ -36,6 +36,12 @@ const PORTING: &str = "https://github.com/brrrty/brrrty/blob/main/crates/brrrty-
 const SYNTAX_HIGHLIGHT: &str = "@11ty/eleventy-plugin-syntaxhighlight";
 const RSS: &str = "@11ty/eleventy-plugin-rss";
 
+/// Whether `m` is the package that exports 11ty's built-in plugins: `@11ty/eleventy`,
+/// or `@awesome.me/buildawesome`, its new name.
+fn is_core_package(m: &str) -> bool {
+    m == "@11ty/eleventy" || m == "@awesome.me/buildawesome"
+}
+
 /// The TODO for a declaration whose uses weren't all ported or quoted.
 const DECLARED: &str = "port this code along with the code that uses it";
 /// The TODO for code a call runs in its arguments, which Brrrty doesn't port.
@@ -60,6 +66,7 @@ const JS_RUNS: &[&str] = &[
     "addBundle",
     "ignores",
     "setTemplateFormats",
+    "setUseGitIgnore",
     "addTemplateFormats",
     "addPlugin",
     "on",
@@ -3577,11 +3584,29 @@ impl<'o, 'l> Reader<'o, 'l> {
                         self.todo(
                             a,
                             b,
-                            "port these template formats to config.set_template_formats or config.add_template_formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
+                            "port these template formats to config.set_template_formats or config.add_template_formats; use bare names like \"md\" or \"jpg\", without a leading dot",
                             format!("{DOCS}#what-the-script-returns"),
                         );
                         false
                     }
+                }
+            }
+            "setUseGitIgnore" => {
+                if let [one] = args
+                    && let Some(Lit::Bool(on)) = self.lit(scope, *one)
+                {
+                    self.out
+                        .items
+                        .push(Item::Rhai(format!("config.set_use_gitignore({on});")));
+                    true
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "port this to config.set_use_gitignore(true) or config.set_use_gitignore(false)",
+                        format!("{DOCS}#the-config-object"),
+                    );
+                    false
                 }
             }
             "setDataDeepMerge" => {
@@ -3858,7 +3883,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             // 11ty's HTML `<base>` plugin: with Brrrty's `pathPrefix` (`/`) it
             // adds two filters and changes no page. Its options would.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy"
+                if is_core_package(&m)
                     && (e == "HtmlBasePlugin" || e == "EleventyHtmlBasePlugin") =>
             {
                 if options.as_deref() != Some(&[]) {
@@ -3876,7 +3901,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                 return true;
             }
             // 11ty's heading `id` plugin: default options only.
-            Some(Binding::Export(m, e)) if m == "@11ty/eleventy" && e == "IdAttributePlugin" => {
+            Some(Binding::Export(m, e)) if is_core_package(&m) && e == "IdAttributePlugin" => {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
                         a,
@@ -3893,8 +3918,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             }
             // 11ty's `renderTemplate`, `renderFile` and `renderContent`: default options only.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy"
-                    && (e == "RenderPlugin" || e == "EleventyRenderPlugin") =>
+                if is_core_package(&m) && (e == "RenderPlugin" || e == "EleventyRenderPlugin") =>
             {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
@@ -3912,7 +3936,7 @@ impl<'o, 'l> Reader<'o, 'l> {
             }
             // 11ty's source-file link plugin: default options only.
             Some(Binding::Export(m, e))
-                if m == "@11ty/eleventy" && e == "InputPathToUrlTransformPlugin" =>
+                if is_core_package(&m) && e == "InputPathToUrlTransformPlugin" =>
             {
                 if options.as_deref() != Some(&[]) {
                     self.todo(
@@ -4063,7 +4087,7 @@ impl<'o, 'l> Reader<'o, 'l> {
     /// A TODO for a setting the config returns; in js mode, the JS config applies it.
     fn returned_todo(&mut self, a: usize, b: usize, why: &str, link: String) {
         let refused = why.starts_with("Brrrty doesn't support this setting yet")
-            || why.starts_with("Brrrty runs Liquid or Nunjucks here");
+            || why.starts_with("Brrrty runs Liquid, Nunjucks or WebC here");
         if self.out.site.js && !refused {
             self.js_note(a, b);
         } else {
@@ -4116,7 +4140,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                     };
                     let at = Some(self.src(x, y));
                     match self.lit(scope, p.value) {
-                        Some(Lit::Str(e)) if e == "liquid" || e == "njk" => {
+                        Some(Lit::Str(e)) if matches!(e.as_str(), "liquid" | "njk" | "webc") => {
                             self.out.settings.push(Setting {
                                 key,
                                 value: js::rhai_string(&e),
@@ -4133,7 +4157,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                         _ => self.returned_todo(
                             x,
                             y,
-                            "Brrrty runs Liquid or Nunjucks here, or nothing (false)",
+                            "Brrrty runs Liquid, Nunjucks or WebC here, or nothing (false)",
                             link.clone(),
                         ),
                     }
@@ -4155,7 +4179,7 @@ impl<'o, 'l> Reader<'o, 'l> {
                     None => self.returned_todo(
                         x,
                         y,
-                        "port these template formats; Brrrty builds liquid, md, njk, html, webc and 11ty.js",
+                        "port these template formats; use bare names like \"md\" or \"jpg\", without a leading dot",
                         link.clone(),
                     ),
                 },
@@ -4166,8 +4190,8 @@ impl<'o, 'l> Reader<'o, 'l> {
 }
 
 /// The template format names in a literal: a list of names, or one string
-/// of names separated by commas. `None` when it isn't one, or names a format
-/// Brrrty doesn't build.
+/// of names separated by commas. `None` when it isn't one, or a name is
+/// refused by `normalize_template_formats` (a leading dot).
 fn template_format_names(l: &Lit) -> Option<Vec<String>> {
     let raw: Vec<String> = match l {
         // An empty string means "not set" in 11ty; leave it for the user.
@@ -4182,20 +4206,9 @@ fn template_format_names(l: &Lit) -> Option<Vec<String>> {
             .collect::<Option<_>>()?,
         _ => return None,
     };
-    let names: Vec<String> = raw
-        .iter()
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .collect();
-    names
-        .iter()
-        .all(|n| {
-            matches!(
-                n.as_str(),
-                "liquid" | "md" | "njk" | "html" | "webc" | "11ty.js" | "11ty.cjs" | "11ty.mjs"
-            )
-        })
-        .then_some(names)
+    // One rule with the build: any bare name is fine (a name that is no
+    // template language is a copy extension); `.jpg` is refused.
+    brrrty_config::normalize_template_formats("templateFormats", raw).ok()
 }
 
 /// Names as a Rhai array of strings.
@@ -4602,6 +4615,20 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn ports_webc_as_a_template_engine() {
+        let src = "module.exports = function (eleventyConfig) {\n  return {\n    dir: { input: \"src\" },\n    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n  };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(
+            t.contains(
+                "    markdownTemplateEngine: \"webc\",\n    htmlTemplateEngine: \"webc\",\n"
+            ),
+            "{t}"
+        );
+        assert_eq!(p.todos, 0, "{t}");
+    }
+
+    #[test]
     fn ports_a_passthrough_glob_with_a_target() {
         let src = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addPassthroughCopy({ "src/posts/**/*.png": "img" });
@@ -4669,6 +4696,29 @@ module.exports = function (eleventyConfig) {
         let p = port(src, "eleventy.config.js");
         assert!(p.text.contains("TODO(brrrty)"), "{}", p.text);
         assert!(!p.text.contains("add_plugin(\"htmlbase\""), "{}", p.text);
+    }
+
+    #[test]
+    fn ports_the_built_in_plugins_from_the_build_awesome_package() {
+        for (name, want) in [
+            ("HtmlBasePlugin", "htmlbase"),
+            ("EleventyHtmlBasePlugin", "htmlbase"),
+            ("RenderPlugin", "render"),
+            ("EleventyRenderPlugin", "render"),
+            ("IdAttributePlugin", "idattribute"),
+            ("InputPathToUrlTransformPlugin", "inputpathtourl"),
+        ] {
+            let src = format!(
+                "import {{ {name} }} from \"@awesome.me/buildawesome\";\nexport default function (eleventyConfig) {{\n\televentyConfig.addPlugin({name});\n}}\n"
+            );
+            let p = port(&src, "eleventy.config.js");
+            assert!(
+                p.text.contains(&format!("config.add_plugin(\"{want}\");")),
+                "{name}\n{}",
+                p.text
+            );
+            assert!(!p.text.contains("TODO(brrrty)"), "{name}\n{}", p.text);
+        }
     }
 
     #[test]

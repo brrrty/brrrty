@@ -1,0 +1,7 @@
+<p webc:if="title">yes</p>
+<p webc:else>no</p>
+<p webc:if="nothing">a</p>
+<p webc:elseif="empty">b</p>
+<p webc:elseif="user">c</p>
+<p webc:else>d</p>
+<section webc:if="user"><b @text="user.name"></b></section>

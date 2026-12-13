@@ -69,6 +69,9 @@ pub(crate) struct Plan {
     computed_permalink: bool,
     /// The order, when no entry is a function.
     order: Option<Vec<usize>>,
+    /// The page is of a custom extension (`addExtension`), whose `compile` renders every string
+    /// (11ty's `Custom.needsCompilation` is always true): its name and the page's file.
+    extension: Option<(String, std::path::PathBuf)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,7 +95,16 @@ pub(crate) struct Applied {
 pub(crate) struct AfterCollections {
     path: Vec<String>,
     key: String,
-    f: brrrty_js::FnHandle,
+    what: Late,
+}
+
+/// What a deferred entry is.
+#[derive(Debug, Clone)]
+enum Late {
+    Function(brrrty_js::FnHandle),
+    /// A template string (or a list or map of them), rendered with the
+    /// page's data once it has the collections.
+    Template(Arc<Plan>, Value),
 }
 
 impl AfterCollections {
@@ -102,55 +114,95 @@ impl AfterCollections {
     }
 }
 
-/// Run the functions a page's computed data deferred, in order, on its data
-/// with the collections in it, and set each result.
+/// Run the entries a page's computed data deferred, in order, on its data
+/// with the collections in it, and set each result. Gives back what the
+/// renders read as undefined, for the caller's `missing_data_problem` check.
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
     traps: &[(String, String)],
+    langs: &Langs<'_>,
     shown: &Path,
-) -> Result<(), Problem> {
+) -> Result<BTreeSet<String>, Problem> {
+    let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
-        return Ok(());
+        return Ok(undefined);
     }
-    let calls = super::js_calls().ok_or_else(|| {
-        Problem::error(
-            codes::JS_DATA_FUNCTION,
-            "this page's computed data has functions, and JavaScript data isn't running",
-        )
-        .with_path(shown)
-    })?;
-    let (mut page, _) = calls.page_with_vars(
-        &Value::Object(Arc::new(data.clone())),
-        traps,
-        &[],
-        &[],
-        shown,
-    )?;
-    let run: Vec<(brrrty_js::FnHandle, Option<&str>)> = deferred
-        .iter()
-        .map(|d| (d.f, Some(d.key.as_str())))
-        .collect();
-    let values = page.run(&run).map_err(|(which, e)| match which {
-        Some(n) => Problem {
-            message: format!("{} (computing `{}`)", e.message, deferred[n].key),
-            ..e
-        },
-        None => e,
-    })?;
-    for (d, value) in deferred.iter().zip(values) {
-        set_path(data, &d.path, value).map_err(|why| {
-            unsupported(
-                format!("computed key `{}` can't be set: {why}", d.key),
-                format!(
-                    "Compute the whole `{}` value instead, or set it in front matter.",
-                    d.path[0]
-                ),
+    let calls = if deferred.iter().any(|d| matches!(d.what, Late::Function(_))) {
+        Some(super::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's computed data has functions, and JavaScript data isn't running",
             )
             .with_path(shown)
+        })?)
+    } else {
+        None
+    };
+    let mut page: Option<super::JsPage<'_>> = None;
+    let mut at = 0;
+    while at < deferred.len() {
+        let d = &deferred[at];
+        let set = |data: &mut Data, d: &AfterCollections, value: Value| {
+            set_path(data, &d.path, value).map_err(|why| {
+                unsupported(
+                    format!("computed key `{}` can't be set: {why}", d.key),
+                    format!(
+                        "Compute the whole `{}` value instead, or set it in front matter.",
+                        d.path[0]
+                    ),
+                )
+                .with_path(shown)
+            })
+        };
+        if let Late::Template(plan, value) = &d.what {
+            let out = plan.render(value, &d.key, langs, shown, data, &mut undefined, traps)?;
+            set(data, d, out.clone())?;
+            if let Some(p) = page.as_mut() {
+                p.set(&d.key, &out);
+            }
+            at += 1;
+            continue;
+        }
+        // This function and the ones right after it, in one round trip.
+        let mut run: Vec<(brrrty_js::FnHandle, Option<&str>)> = Vec::new();
+        let from = at;
+        while let Some(AfterCollections {
+            what: Late::Function(f),
+            key,
+            ..
+        }) = deferred.get(at)
+        {
+            run.push((*f, Some(key.as_str())));
+            at += 1;
+        }
+        if page.is_none() {
+            let calls = calls.as_ref().expect("has functions");
+            let (p, _) = calls.page_with_vars(
+                &Value::Object(Arc::new(data.clone())),
+                traps,
+                &[],
+                &[],
+                shown,
+            )?;
+            page = Some(p);
+        }
+        let p = page.as_mut().expect("just made");
+        let values = p.run(&run).map_err(|(which, e)| match which {
+            Some(n) => Problem {
+                message: format!("{} (computing `{}`)", e.message, deferred[from + n].key),
+                ..e
+            },
+            None => e,
         })?;
+        for (d, value) in deferred[from..at].iter().zip(values) {
+            set(data, d, value)?;
+        }
     }
-    page.finish()
+    if let Some(p) = page {
+        p.finish()?;
+    }
+    Ok(undefined)
 }
 
 /// Roots that decide where a page goes or which collections it is in: a
@@ -178,7 +230,16 @@ impl Plan {
     /// The plan for the merged `eleventyComputed` of a page, or `None` when
     /// there is nothing to compute (11ty ignores a value that isn't a plain
     /// object).
-    pub fn new(data: &Data, engine: DataEngine) -> Result<Option<Plan>, Problem> {
+    ///
+    /// `extension` is the custom extension (`addExtension`) of the page and its file: its
+    /// `compile` renders every string, and what a string reads is found by running it on
+    /// marker data, as 11ty does (`ComputedDataTemplateString.findVarsUsed`).
+    pub fn new(
+        data: &Data,
+        engine: DataEngine,
+        extension: Option<(String, std::path::PathBuf)>,
+        shown: &Path,
+    ) -> Result<Option<Plan>, Problem> {
         let Some(Value::Object(computed)) = data.get("eleventyComputed") else {
             return Ok(None);
         };
@@ -217,6 +278,7 @@ impl Plan {
         );
 
         let names: Vec<String> = leaves.iter().map(|l| l.path.join(".")).collect();
+        let marked = extension.as_ref().map(|_| marker_data(&leaves, &names));
         let mut reads = Vec::with_capacity(leaves.len());
         for (leaf, name) in leaves.iter().zip(&names) {
             if leaf.page.is_some() {
@@ -229,6 +291,16 @@ impl Plan {
                     continue;
                 }
                 Value::String(s) => vec![s.as_ref()],
+                Value::Array(_) if extension.is_some() => {
+                    // 11ty runs a list as one unit and finds no reads in it, then compiles the
+                    // marker output; Brrrty doesn't copy that.
+                    return Err(unsupported(
+                        format!(
+                            "`eleventyComputed` key `{name}` is a list on a page of a custom extension, which isn't supported yet"
+                        ),
+                        format!("Compute `{name}` as a string or a function."),
+                    ));
+                }
                 Value::Array(items) => items
                     .iter()
                     .filter_map(|v| match v {
@@ -240,9 +312,13 @@ impl Plan {
             };
             let mut symbols = Vec::new();
             for s in strings {
-                symbols.extend(symbols_of(engine, s, name)?);
+                match (&extension, &marked) {
+                    (Some((ext, file)), Some(marked)) => {
+                        symbols.extend(marker_reads(ext, file, s, marked, &names, shown))
+                    }
+                    _ => symbols.extend(symbols_of(engine, s, name)?),
+                }
             }
-            check_collections(name, &symbols)?;
             reads.push(Some(symbols));
         }
         let mut plan = Plan {
@@ -251,6 +327,7 @@ impl Plan {
             reads,
             computed_permalink,
             order: None,
+            extension,
         };
         if plan.reads.iter().all(Option::is_some) {
             let reads: Vec<Vec<String>> = plan.reads.iter().flatten().cloned().collect();
@@ -300,20 +377,15 @@ impl Plan {
                 )
                 .with_path(shown));
             }
-            let Value::Function(f) = &leaf.value else {
-                return Err(Problem::error(
-                    codes::DATA_UNSUPPORTED,
-                    format!(
-                        "computed value `{}` reads a value that reads `collections`, which Brrrty supports only between functions",
-                        names[i]
-                    ),
-                )
-                .with_path(shown));
+            let what = match &leaf.value {
+                Value::Function(f) => Late::Function(*f),
+                // value-wildcard-ok: a function runs in JS; every other value is a template tree rendered as is
+                other => Late::Template(Arc::new(self.clone()), other.clone()),
             };
             out.push(AfterCollections {
                 path: leaf.path.clone(),
                 key: names[i].clone(),
-                f: *f,
+                what,
             });
         }
         let now = order.into_iter().filter(|i| !later.contains(i)).collect();
@@ -397,9 +469,15 @@ impl Plan {
             None
         };
         let mut page = None;
-        let mut deferred = Vec::new();
+        let deferred;
         let order = match &calls {
-            None => self.order.clone().unwrap_or_default(),
+            None => {
+                let order = self.order.clone().unwrap_or_default();
+                let reads: Vec<Vec<String>> = self.reads.iter().flatten().cloned().collect();
+                let (now, later) = self.split_deferred(order, &reads, shown)?;
+                deferred = later;
+                now
+            }
             Some(calls) => {
                 let keys: Vec<String> = self.leaves.iter().map(|l| l.path.join(".")).collect();
                 // The page's data and what each function reads of it, in
@@ -491,7 +569,15 @@ impl Plan {
                     }
                 }
             } else {
-                self.render(&step.value, &key, langs, shown, &data, undefined)?
+                self.render(
+                    &step.value,
+                    &key,
+                    langs,
+                    shown,
+                    &data,
+                    undefined,
+                    locator.traps,
+                )?
             };
             if matches!(step.value, Value::Array(_))
                 && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
@@ -556,6 +642,7 @@ impl Plan {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         value: &Value,
@@ -564,8 +651,21 @@ impl Plan {
         shown: &Path,
         data: &IndexMap<String, Value>,
         undefined: &mut BTreeSet<String>,
+        traps: &[(String, String)],
     ) -> Result<Value, Problem> {
         match value {
+            Value::String(s) if self.extension.is_some() => {
+                let (ext, file) = self.extension.as_ref().expect("checked");
+                let calls = super::js_calls().ok_or_else(|| {
+                    Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        "this page's computed values are rendered by its extension's `compile`, and JavaScript data isn't running",
+                    )
+                    .with_path(shown)
+                })?;
+                let scope = Value::Object(Arc::new(data.clone()));
+                calls.render_string(ext, file, s, &scope, traps, shown)
+            }
             Value::String(s) => {
                 // 11ty skips the engine when there is nothing to compile.
                 let name = format!("eleventyComputed.{key}");
@@ -595,7 +695,7 @@ impl Plan {
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    out.push(self.render(item, key, langs, shown, data, undefined)?);
+                    out.push(self.render(item, key, langs, shown, data, undefined, traps)?);
                 }
                 Ok(Value::Array(Arc::new(out)))
             }
@@ -604,7 +704,7 @@ impl Plan {
                 for (k, v) in Value::js_entries(o) {
                     out.insert(
                         k.clone(),
-                        self.render(v, key, langs, shown, data, undefined)?,
+                        self.render(v, key, langs, shown, data, undefined, traps)?,
                     );
                 }
                 Ok(Value::Object(Arc::new(out)))
@@ -612,26 +712,6 @@ impl Plan {
             other => Ok(other.clone()),
         }
     }
-}
-
-/// A computed value that reads `collections` is refused: 11ty runs it
-/// after the collections are made, which Brrrty doesn't follow yet.
-fn check_collections(name: &str, reads: &[String]) -> Result<(), Problem> {
-    if reads
-        .iter()
-        .any(|r| r == "collections" || r.starts_with("collections."))
-    {
-        return Err(Problem::error(
-            codes::DATA_UNSUPPORTED,
-            format!(
-                "computed value `{name}` reads `collections`, which Brrrty doesn't support in computed data yet"
-            ),
-        )
-        .with_help(
-            "Read `collections` in the template itself, for example `{% assign posts = collections.post %}`.",
-        ));
-    }
-    Ok(())
 }
 
 /// `lodash.get(data, path)`, or `None` where it gives `undefined`.
@@ -734,6 +814,55 @@ fn reorder_along(root: &mut Data, path: &[String]) {
     {
         reorder_along(Arc::make_mut(o), rest);
     }
+}
+
+const MARK_OPEN: &str = "(((11ty(((";
+const MARK_CLOSE: &str = ")))11ty)))";
+
+/// The data 11ty runs a computed string on to find what it reads: nothing of the page's own
+/// data, only a marker naming each entry, `page.url` and `page.outputPath` included
+/// (`ComputedDataTemplateString.getProxyData`).
+fn marker_data(leaves: &[Leaf], names: &[String]) -> Data {
+    let mut marked = Data::new();
+    for (leaf, name) in leaves.iter().zip(names) {
+        let marker = Value::String(format!("{MARK_OPEN}{name}{MARK_CLOSE}").into());
+        let _ = set_path(&mut marked, &leaf.path, marker);
+    }
+    marked
+}
+
+/// The entries a custom extension's `compile` of `s` reads: it runs on `marked` data, and the
+/// markers in its output name them. A run that fails or gives no string finds none (11ty's
+/// `findVarsUsed` swallows the error).
+fn marker_reads(
+    ext: &str,
+    file: &Path,
+    s: &str,
+    marked: &Data,
+    names: &[String],
+    shown: &Path,
+) -> Vec<String> {
+    let Some(calls) = super::js_calls() else {
+        return Vec::new();
+    };
+    let scope = Value::Object(Arc::new(marked.clone()));
+    let Ok(Value::String(out)) = calls.render_string(ext, file, s, &scope, &[], shown) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut rest: &str = &out;
+    while let Some(i) = rest.find(MARK_OPEN) {
+        rest = &rest[i + MARK_OPEN.len()..];
+        let Some(j) = rest.find(MARK_CLOSE) else {
+            break;
+        };
+        let name = &rest[..j];
+        if names.iter().any(|n| n == name) && !found.iter().any(|f| f == name) {
+            found.push(name.to_string());
+        }
+        rest = &rest[j + MARK_CLOSE.len()..];
+    }
+    found
 }
 
 /// The names a computed value `s` (the entry `name`) reads, as 11ty's

@@ -13,7 +13,7 @@ use brrrty_js::traps;
 use brrrty_js::{Tz, Value};
 use indexmap::IndexMap;
 
-use super::{FeedKind, FeedSort, FeedTemplate, base};
+use super::{FeedKind, FeedSort, FeedTemplate, RssVersion, base};
 
 const RSS: &str = r##"<?xml version="1.0" encoding="utf-8"?>
 {STYLESHEET}<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:base="{{ metadata.base | addPathPrefixToFullUrl }}" xmlns:atom="http://www.w3.org/2005/Atom">
@@ -107,14 +107,95 @@ const JSON: &str = r##"{
   ]
 }"##;
 
+// Version 2.0.4's templates: no script, icon, logo or summary, no `eleventyFeedHasUrl`, and
+// only `reverse`.
+const RSS_V2: &str = r##"<?xml version="1.0" encoding="utf-8"?>
+{STYLESHEET}<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:base="{{ metadata.base | addPathPrefixToFullUrl }}" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>{{ metadata.title }}</title>
+    <link>{{ metadata.base | addPathPrefixToFullUrl }}</link>
+    <atom:link href="{{ permalink | htmlBaseUrl(metadata.base) }}" rel="self" type="application/rss+xml" />
+    <description>{{ metadata.subtitle }}</description>
+    <language>{{ metadata.language or page.lang }}</language>
+    {%- for post in collections.{NAME} | reverse | eleventyFeedHead({LIMIT}) %}
+    {%- set absolutePostUrl = post.url | htmlBaseUrl(metadata.base) %}
+    <item>
+      <title>{{ post.data.title }}</title>
+      <link>{{ absolutePostUrl }}</link>
+      <description>{{ post.content | renderTransforms(post.data.page, metadata.base) }}</description>
+      <pubDate>{{ post.date | dateToRfc822 }}</pubDate>
+      <dc:creator>{{ metadata.author.name }}</dc:creator>
+      <guid>{{ absolutePostUrl }}</guid>
+    </item>
+    {%- endfor %}
+  </channel>
+</rss>"##;
+const ATOM_V2: &str = r##"<?xml version="1.0" encoding="utf-8"?>
+{STYLESHEET}<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="{{ metadata.language or page.lang }}">
+  <title>{{ metadata.title }}</title>
+  <subtitle>{{ metadata.subtitle }}</subtitle>
+  <link href="{{ permalink | htmlBaseUrl(metadata.base) }}" rel="self" />
+  <link href="{{ metadata.base | addPathPrefixToFullUrl }}" />
+  <updated>{{ collections['{NAME}'] | getNewestCollectionItemDate | dateToRfc3339 }}</updated>
+  <id>{{ metadata.base | addPathPrefixToFullUrl }}</id>
+  <author>
+    <name>{{ metadata.author.name }}</name>
+    {%- if metadata.author.email %}
+    <email>{{ metadata.author.email }}</email>
+    {%- endif %}
+  </author>
+  {%- for post in collections['{NAME}'] | reverse | eleventyFeedHead({LIMIT}) %}
+  {%- set absolutePostUrl %}{{ post.url | htmlBaseUrl(metadata.base) }}{% endset %}
+  <entry>
+    <title>{{ post.data.title }}</title>
+    <link href="{{ absolutePostUrl }}" />
+    <updated>{{ post.date | dateToRfc3339 }}</updated>
+    <id>{{ absolutePostUrl }}</id>
+    <content type="html">{{ post.content | renderTransforms(post.data.page, metadata.base) }}</content>
+  </entry>
+  {%- endfor %}
+</feed>"##;
+const JSON_V2: &str = r##"{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "{{ metadata.title }}",
+  "language": "{{ metadata.language or page.lang }}",
+  "home_page_url": "{{ metadata.base | addPathPrefixToFullUrl }}",
+  "feed_url": "{{ permalink | htmlBaseUrl(metadata.base) }}",
+  "description": "{{ metadata.description }}",
+  "authors": [
+    {
+      "name": "{{ metadata.author.name }}"{% if metadata.author.email %},
+      "url": "mailto:{{ metadata.author.email }}"
+      {%- endif %}
+    }
+  ],
+  "items": [
+    {%- for post in collections['{NAME}'] | reverse | eleventyFeedHead({LIMIT}) %}
+    {%- set absolutePostUrl %}{{ post.url | htmlBaseUrl(metadata.base) }}{% endset %}
+    {
+      "id": "{{ absolutePostUrl }}",
+      "url": "{{ absolutePostUrl }}",
+      "title": "{{ post.data.title }}",
+      "content_html": {% if post.content %}{{ post.content | renderTransforms(post.data.page, metadata.base) | dump | safe }}{% else %}""{% endif %},
+      "date_published": "{{ post.date | dateToRfc3339 }}"
+    }
+    {% if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
+}"##;
+
 /// The template text `getFeedContent` writes.
 pub(crate) fn source(t: &FeedTemplate) -> String {
-    let text = match t.kind {
-        FeedKind::Rss => RSS,
-        FeedKind::Atom => ATOM,
-        FeedKind::Json => JSON,
+    let v2 = t.version == RssVersion::V2;
+    let text = match (t.kind, v2) {
+        (FeedKind::Rss, false) => RSS,
+        (FeedKind::Atom, false) => ATOM,
+        (FeedKind::Json, false) => JSON,
+        (FeedKind::Rss, true) => RSS_V2,
+        (FeedKind::Atom, true) => ATOM_V2,
+        (FeedKind::Json, true) => JSON_V2,
     };
-    let sort = match t.sort {
+    let sort = match if v2 { FeedSort::Auto } else { t.sort } {
         FeedSort::Auto => " | reverse".to_string(),
         FeedSort::Ascending => " | eleventyFeedSortByDate(\"ascending\")".to_string(),
         FeedSort::Descending => " | eleventyFeedSortByDate(\"descending\")".to_string(),
@@ -127,6 +208,7 @@ pub(crate) fn source(t: &FeedTemplate) -> String {
     let script = t
         .script
         .as_ref()
+        .filter(|_| !v2)
         .map(|s| format!("<script src=\"{s}\" xmlns=\"http://www.w3.org/1999/xhtml\"></script>"))
         .unwrap_or_default();
     text.replace("{STYLESHEET}", &stylesheet)
@@ -260,6 +342,34 @@ pub(crate) fn date_to_rfc822_in(tz: Tz, ms: f64) -> Result<String, String> {
     ))
 }
 
+/// Version 2's `dateToRfc822`: `hour12: false` and `timeZoneName: 'short'`, like
+/// `Mon, 01 Jan 2024 18:00:00 CST`. The plugin cuts an offset name (`GMT+1`) at the `+` and
+/// turns `UTC` into `GMT`, so the zone ends in its US abbreviation or in `GMT`, on every
+/// machine.
+pub(crate) fn date_to_rfc822_v2_in(tz: Tz, ms: f64) -> Result<String, String> {
+    let Some(f) = brrrty_js::tz::fields(tz, ms) else {
+        return Err("RangeError: Invalid time value".into());
+    };
+    if !(1..=9999).contains(&f.year) {
+        return Err(format!(
+            "dateToRfc822 of a date in the year {}, which Brrrty doesn't print yet",
+            f.year
+        ));
+    }
+    let east = (-f.offset_west * 60.0).round() as i64;
+    Ok(format!(
+        "{}, {:02} {} {} {:02}:{:02}:{:02} {}",
+        DAYS[f.weekday as usize],
+        f.day,
+        MONTHS[f.month0 as usize],
+        f.year,
+        f.hour,
+        f.minute,
+        f.second,
+        brrrty_js::tz::rfc822_zone_word(tz, east, ms)
+    ))
+}
+
 /// `new Date()`, frozen by `SOURCE_DATE_EPOCH`.
 pub(crate) fn now_ms() -> f64 {
     match brrrty_js::clock::source_date_epoch() {
@@ -286,6 +396,14 @@ pub(crate) fn newest_date(items: &[Value]) -> Result<f64, String> {
         max = max.max(ms);
     }
     Ok(max)
+}
+
+/// Version 2's templates loop over the whole collection.
+fn all_items(collection: &Value, name: &str) -> Result<Vec<Value>, String> {
+    if let Value::Array(a) = collection {
+        return Ok(a.as_ref().clone());
+    }
+    has_url(collection, name)
 }
 
 /// `eleventyFeedHasUrl`: the items with a truthy `url`.
@@ -341,8 +459,13 @@ fn head(items: Vec<Value>, n: i64) -> Vec<Value> {
 
 /// The entries the `{% for %}` loops over.
 fn entries(t: &FeedTemplate, collection: &Value) -> Result<Vec<Value>, String> {
-    let mut items = has_url(collection, &t.collection)?;
-    match t.sort {
+    let v2 = t.version == RssVersion::V2;
+    let mut items = if v2 {
+        all_items(collection, &t.collection)?
+    } else {
+        has_url(collection, &t.collection)?
+    };
+    match if v2 { FeedSort::Auto } else { t.sort } {
         FeedSort::Auto => items.reverse(),
         FeedSort::Ascending => sort_by_date(&mut items, true)?,
         FeedSort::Descending => sort_by_date(&mut items, false)?,
@@ -519,22 +642,39 @@ fn render_inner(
         .as_ref()
         .map(|s| format!("<script src=\"{s}\" xmlns=\"http://www.w3.org/1999/xhtml\"></script>"))
         .unwrap_or_default();
+    let v2 = t.version == RssVersion::V2;
+    // Version 2's templates have no `script` line at all.
+    let script_atom = if v2 {
+        String::new()
+    } else {
+        format!("\n  {script}")
+    };
+    let script_rss = if v2 {
+        String::new()
+    } else {
+        format!("\n    {script}")
+    };
     let mut s = String::new();
     match t.kind {
         FeedKind::Atom => {
-            let updated = date_to_rfc3339(newest_date(&has_url(&collection, &t.collection)?)?)?;
+            let newest = if v2 {
+                all_items(&collection, &t.collection)?
+            } else {
+                has_url(&collection, &t.collection)?
+            };
+            let updated = date_to_rfc3339(newest_date(&newest)?)?;
             s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
             s.push_str(&stylesheet);
             s.push_str(&format!(
-                "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"{language}\">\n  {script}\n  <title>{}</title>\n  <subtitle>{}</subtitle>\n  <link href=\"{self_url}\" rel=\"self\" />\n  <link href=\"{home}\" />\n  <updated>{}</updated>\n  <id>{home}</id>",
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"{language}\">{script_atom}\n  <title>{}</title>\n  <subtitle>{}</subtitle>\n  <link href=\"{self_url}\" rel=\"self\" />\n  <link href=\"{home}\" />\n  <updated>{}</updated>\n  <id>{home}</id>",
                 out(&m("title")),
                 out(&m("subtitle")),
                 escape(&updated),
             ));
-            if m("icon").js_truthy() {
+            if !v2 && m("icon").js_truthy() {
                 s.push_str(&format!("\n  <icon>{}</icon>", out(&m("icon"))));
             }
-            if m("logo").js_truthy() {
+            if !v2 && m("logo").js_truthy() {
                 s.push_str(&format!("\n  <logo>{}</logo>", out(&m("logo"))));
             }
             s.push_str(&format!(
@@ -559,7 +699,7 @@ fn render_inner(
                     out(&member(&data, "title")),
                     escape(&date)
                 ));
-                if member(&data, "summary").js_truthy() {
+                if !v2 && member(&data, "summary").js_truthy() {
                     s.push_str(&format!(
                         "\n    <summary>{}</summary>",
                         out(&member(&data, "summary"))
@@ -576,11 +716,11 @@ fn render_inner(
             s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
             s.push_str(&stylesheet);
             s.push_str(&format!(
-                "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"{home}\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>\n    {script}\n    <title>{}</title>\n    <link>{home}</link>\n    <atom:link href=\"{self_url}\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>{}</description>\n    <language>{language}</language>",
+                "<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:base=\"{home}\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>{script_rss}\n    <title>{}</title>\n    <link>{home}</link>\n    <atom:link href=\"{self_url}\" rel=\"self\" type=\"application/rss+xml\" />\n    <description>{}</description>\n    <language>{language}</language>",
                 out(&m("title")),
                 out(&m("subtitle")),
             ));
-            if m("icon").js_truthy() {
+            if !v2 && m("icon").js_truthy() {
                 s.push_str(&format!("<image>{}</image>", out(&m("icon"))));
             }
             for post in &posts {
@@ -590,10 +730,16 @@ fn render_inner(
                     "\n    <item>\n      <title>{}</title>\n      <link>{link}</link>",
                     out(&member(&data, "title"))
                 ));
-                if member(&data, "summary").js_truthy() {
+                if !v2 && member(&data, "summary").js_truthy() {
                     s.push_str(&format!(
                         "<description>{}</description>\n      <content:encoded>{}</content:encoded>",
                         out(&member(&data, "summary")),
+                        escape(&content(post)?)
+                    ));
+                } else if v2 {
+                    // Version 2's template has no `{%- if -%}` to trim the lines around.
+                    s.push_str(&format!(
+                        "\n      <description>{}</description>\n      ",
                         escape(&content(post)?)
                     ));
                 } else {
@@ -602,7 +748,12 @@ fn render_inner(
                         escape(&content(post)?)
                     ));
                 }
-                let date = date_to_rfc822(date_ms(&member(post, "date"), "a post's `date`")?)?;
+                let ms = date_ms(&member(post, "date"), "a post's `date`")?;
+                let date = if v2 {
+                    date_to_rfc822_v2_in(Tz::Local, ms)?
+                } else {
+                    date_to_rfc822(ms)?
+                };
                 s.push_str(&format!(
                     "<pubDate>{}</pubDate>\n      <dc:creator>{}</dc:creator>\n      <guid>{link}</guid>\n    </item>",
                     escape(&date),
@@ -615,7 +766,11 @@ fn render_inner(
             s.push_str(&format!(
                 "{{\n  \"version\": \"https://jsonfeed.org/version/1.1\",\n  \"title\": \"{}\",\n  \"language\": \"{language}\",\n  \"home_page_url\": \"{home}\",\n  \"feed_url\": \"{self_url}\",\n  \"description\": \"{}\",\n  \"authors\": [\n    {{\n      \"name\": \"{}\"",
                 out(&m("title")),
-                out(&or(m("description"), m("subtitle"))),
+                if v2 {
+                    out(&m("description"))
+                } else {
+                    out(&or(m("description"), m("subtitle")))
+                },
                 out(&member(&author, "name")),
             ));
             if member(&author, "email").js_truthy() {
@@ -653,15 +808,32 @@ fn render_inner(
 
 // ---- The filters for every template language ----
 
+use brrrty_liquid::FilterCtx;
+
 type Res = Result<Value, String>;
 
 fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).cloned().unwrap_or(Value::Undefined)
 }
 
+/// The page url override (argument 2), else the calling page's url, as 11ty's
+/// `pageUrlOverride || this.page?.url`.
+fn page_url(args: &[Value], ctx: &FilterCtx) -> Option<String> {
+    match arg(args, 1) {
+        Value::String(s) if !s.is_empty() => return Some(s.to_string()),
+        Value::Undefined | Value::Null | Value::String(_) => {}
+        other if !other.js_truthy() => {}
+        other => return Some(other.to_js_string()),
+    }
+    match ctx.page.as_ref()?.get("url") {
+        Value::String(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    }
+}
+
 /// `htmlBaseUrl(url, baseOverride, pageUrlOverride)` with the default
 /// base `/` (11ty's `pathPrefix`).
-fn html_base_url(input: &Value, args: &[Value]) -> Res {
+fn html_base_url(input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
     let base = if base.js_truthy() {
         base.to_js_string()
@@ -679,13 +851,10 @@ fn html_base_url(input: &Value, args: &[Value]) -> Res {
             "htmlBaseUrl with a base that isn't a full URL isn't supported by Brrrty yet".into(),
         );
     }
-    let page_url = match arg(args, 1) {
-        Value::String(s) if !s.is_empty() => Some(s.to_string()),
-        _ => None,
-    };
+    let page_url = page_url(args, ctx);
     if page_url.is_none() && !base::is_valid_url(url) && !url.starts_with('/') {
         return Err(
-            "htmlBaseUrl of a relative URL needs the page's URL, which Brrrty can't give a filter yet; pass `page.url` as the third argument".into(),
+            "htmlBaseUrl of a relative URL needs the page's URL, and there is no page here; pass `page.url` as the third argument".into(),
         );
     }
     Ok(Value::String(
@@ -694,19 +863,36 @@ fn html_base_url(input: &Value, args: &[Value]) -> Res {
 }
 
 /// `transformWithHtmlBase(content, baseOverride, pageUrlOverride)`: with the
-/// default base `/` it returns `content` unchanged; any other base rewrites
-/// URLs in the HTML, which Brrrty refuses rather than approximates.
-fn transform_with_html_base(input: &Value, args: &[Value]) -> Res {
+/// default base `/` it returns `content` unchanged; with a full-URL base it
+/// rewrites the URLs in the HTML like 11ty's HtmlBase plugin.
+fn transform_with_html_base(input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
-    if base.js_truthy() && base.to_js_string() != "/" {
+    if !base.js_truthy() || base.to_js_string() == "/" {
+        return Ok(input.clone());
+    }
+    let base = base.to_js_string();
+    if !base::is_valid_url(&base) {
         return Err(
-            "transformWithHtmlBase with a base other than `/` isn't supported by Brrrty yet".into(),
+            "transformWithHtmlBase with a base that isn't a full URL isn't supported by Brrrty yet"
+                .into(),
         );
     }
-    Ok(input.clone())
+    let page_url = page_url(args, ctx);
+    let html = input.to_js_string();
+    let mut tree = super::posthtml::parse(&html)?;
+    super::urls::transform(&mut tree, &mut |u, _, _| {
+        let u = u.trim_matches(super::posthtml::js_space);
+        if page_url.is_none() && !base::is_valid_url(u) && !u.starts_with('/') {
+            return Err("transformWithHtmlBase of a relative URL needs the page's URL, and there is no page here; pass `page.url` as the third argument".into());
+        }
+        base::transform_url(u, &base, page_url.as_deref())
+    })?;
+    Ok(Value::String(
+        super::posthtml::render(&tree, super::posthtml::Closing::Default).into(),
+    ))
 }
 
-fn add_path_prefix_to_full_url(input: &Value, _args: &[Value]) -> Res {
+fn add_path_prefix_to_full_url(input: &Value, _args: &[Value], _ctx: &FilterCtx) -> Res {
     let url = input.to_js_string();
     Ok(Value::String(
         base::add_path_prefix_to_url(&url, None)
@@ -715,13 +901,13 @@ fn add_path_prefix_to_full_url(input: &Value, _args: &[Value]) -> Res {
     ))
 }
 
-fn feed_has_url(input: &Value, _args: &[Value]) -> Res {
+fn feed_has_url(input: &Value, _args: &[Value], _ctx: &FilterCtx) -> Res {
     Ok(Value::Array(Arc::new(has_url(input, "?").map_err(
         |_| "TypeError: array.filter is not a function".to_string(),
     )?)))
 }
 
-fn feed_sort_by_date(input: &Value, args: &[Value]) -> Res {
+fn feed_sort_by_date(input: &Value, args: &[Value], _ctx: &FilterCtx) -> Res {
     let Value::Array(a) = input else {
         return Err("TypeError: array is not iterable".into());
     };
@@ -731,7 +917,7 @@ fn feed_sort_by_date(input: &Value, args: &[Value]) -> Res {
     Ok(Value::Array(Arc::new(items)))
 }
 
-fn feed_head(input: &Value, args: &[Value]) -> Res {
+fn feed_head(input: &Value, args: &[Value], _ctx: &FilterCtx) -> Res {
     let n = arg(args, 0);
     if !n.js_truthy() {
         return Ok(input.clone());
@@ -748,27 +934,29 @@ fn feed_head(input: &Value, args: &[Value]) -> Res {
     Ok(Value::Array(Arc::new(head((**a).clone(), n as i64))))
 }
 
-fn wrap(f: fn(&Value, &[Value]) -> Res) -> brrrty_liquid::ArgsFilterFn {
-    Arc::new(move |input, args, _ctx| f(input, args))
-}
-
 /// The HTML `<base>` plugin's two filters, without the RSS plugin's.
 pub(crate) fn html_base_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     vec![
-        ("addPathPrefixToFullUrl", wrap(add_path_prefix_to_full_url)),
-        ("htmlBaseUrl", wrap(html_base_url)),
-        ("transformWithHtmlBase", wrap(transform_with_html_base)),
+        (
+            "addPathPrefixToFullUrl",
+            Arc::new(add_path_prefix_to_full_url),
+        ),
+        ("htmlBaseUrl", Arc::new(html_base_url)),
+        ("transformWithHtmlBase", Arc::new(transform_with_html_base)),
     ]
 }
 
 pub(crate) fn universal_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     vec![
-        ("addPathPrefixToFullUrl", wrap(add_path_prefix_to_full_url)),
-        ("htmlBaseUrl", wrap(html_base_url)),
-        ("transformWithHtmlBase", wrap(transform_with_html_base)),
-        ("eleventyFeedHasUrl", wrap(feed_has_url)),
-        ("eleventyFeedSortByDate", wrap(feed_sort_by_date)),
-        ("eleventyFeedHead", wrap(feed_head)),
+        (
+            "addPathPrefixToFullUrl",
+            Arc::new(add_path_prefix_to_full_url),
+        ),
+        ("htmlBaseUrl", Arc::new(html_base_url)),
+        ("transformWithHtmlBase", Arc::new(transform_with_html_base)),
+        ("eleventyFeedHasUrl", Arc::new(feed_has_url)),
+        ("eleventyFeedSortByDate", Arc::new(feed_sort_by_date)),
+        ("eleventyFeedHead", Arc::new(feed_head)),
     ]
 }
 

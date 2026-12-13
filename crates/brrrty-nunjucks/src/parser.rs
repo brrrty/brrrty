@@ -16,7 +16,7 @@ use crate::ast::{
     SetValue, Span, Switch, Text, UnaryOp,
 };
 use crate::error::{ErrorKind, Fail};
-use crate::lexer::{Kind, Lexer, Token};
+use crate::lexer::{Kind, LexOptions, Lexer, Token};
 
 /// The deepest tags or expressions may nest.
 pub(crate) const MAX_DEPTH: usize = 256;
@@ -64,10 +64,10 @@ fn leaf(expr: Expr) -> P {
     P { expr, height: 1 }
 }
 
-pub(crate) fn parse(source: &str, shortcodes: &Shortcodes) -> Res<Vec<Node>> {
+pub(crate) fn parse(source: &str, shortcodes: &Shortcodes, lex: LexOptions) -> Res<Vec<Node>> {
     let mut parser = Parser {
         shortcodes,
-        tokens: Lexer::new(source),
+        tokens: Lexer::new(source, lex),
         peeked: None,
         break_on_blocks: None,
         drop_leading_whitespace: false,

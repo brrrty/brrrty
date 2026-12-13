@@ -1,0 +1,1 @@
+<b webc:for="(i, c) in word" @text="c" :data-i="i"></b>

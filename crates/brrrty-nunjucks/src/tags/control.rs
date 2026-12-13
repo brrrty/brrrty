@@ -123,6 +123,10 @@ impl Renderer<'_> {
                     .map(|(k, v)| Val::arr(vec![Val::V(k.clone()), Val::V(v.clone())]))
                     .collect(),
             )),
+            Val::V(Value::Printable(_)) => {
+                brrrty_js::functions::used_printable("loops over");
+                Ok(Val::arr(Vec::new()))
+            }
             Val::Func(_) => Err(jsops::unsupported("Brrrty doesn't loop over a function")),
             Val::Re(_) => Err(jsops::unsupported(
                 "Brrrty doesn't loop over a regular expression",

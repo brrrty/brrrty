@@ -133,6 +133,7 @@ fn check(json: &str) {
     let engine = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     let mut failures = Vec::new();
     let mut refused_seen = Vec::new();

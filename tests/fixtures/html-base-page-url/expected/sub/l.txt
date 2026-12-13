@@ -1,0 +1,3 @@
+a=https://ex.org/sub/b/
+b=https://ex.org/up/
+t=<a href="https://ex.org/sub/c/">x</a>

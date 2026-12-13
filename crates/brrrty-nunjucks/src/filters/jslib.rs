@@ -352,6 +352,14 @@ fn json_value(
     match v {
         // JSON.stringify leaves functions out, as it does undefined.
         Val::V(Value::Undefined | Value::Function(_)) | Val::Func(_) => Ok(false),
+        Val::V(Value::Url(_)) => {
+            brrrty_js::functions::used_url("serializes");
+            Ok(false)
+        }
+        Val::V(Value::Printable(_)) => {
+            brrrty_js::functions::used_printable("serializes");
+            Ok(false)
+        }
         // No own enumerable properties: `lastIndex` isn't enumerable.
         Val::Re(_) => {
             out.push_str("{}");

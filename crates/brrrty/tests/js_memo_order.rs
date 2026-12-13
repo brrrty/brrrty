@@ -1,0 +1,147 @@
+//! A filter that memoizes by its input depends on the order pages call it.
+//! 11ty renders in input path order, so Brrrty reproduces that order for a
+//! build the first run found order-dependent, and refuses only what still
+//! differs when the calls are replayed.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+fn site(config: &str, pages: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let mut files = vec![
+        ("eleventy.config.js", config),
+        ("package.json", r#"{"type":"module"}"#),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+    ];
+    files.extend_from_slice(pages);
+    for (rel, body) in files {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+fn build(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+const MEMO: &str = r#"const cache = new Map();
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("memoTags", (tags = []) => {
+    const key = [...tags].sort().join("|");
+    if (cache.has(key)) return cache.get(key);
+    const out = tags.filter((t) => t !== "x");
+    cache.set(key, out);
+    return out;
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+
+#[test]
+fn a_memoizing_filter_gives_the_first_callers_result_in_input_order() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        MEMO,
+        &[
+            (
+                "src/one.njk",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+            (
+                "src/two.njk",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+        ],
+    );
+    for _ in 0..3 {
+        let _ = fs::remove_dir_all(t.path().join("_site"));
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        let two = fs::read_to_string(t.path().join("_site/two/index.html")).unwrap();
+        assert_eq!(two.trim(), "b,a", "{}", text(&o));
+    }
+}
+
+#[test]
+fn a_counter_called_in_a_page_and_its_layout_still_refuses() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"let n = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("next", () => ++n);
+  return { dir: { input: "src" } };
+}
+"#,
+        &[
+            (
+                "src/_includes/l.njk",
+                "L{{ 'x' | next }} {{ content | safe }}",
+            ),
+            ("src/a.njk", "---\nlayout: l.njk\n---\nA{{ 'x' | next }}"),
+            ("src/b.njk", "---\nlayout: l.njk\n---\nB{{ 'x' | next }}"),
+        ],
+    );
+    let o = build(t.path());
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+}
+
+/// Pages of one paginated template come in the build's order, not the order
+/// of their names: page 10 renders after page 2.
+fn paginated(n: usize) -> String {
+    let mut items = Vec::new();
+    for i in 0..12 {
+        items.push(match i {
+            2 => "[b, a, x]".to_string(),
+            i if i == n => "[a, x, b]".to_string(),
+            _ => "[c]".to_string(),
+        });
+    }
+    format!(
+        "---\npagination:\n  data: items\n  size: 1\npermalink: \"p/{{{{ pagination.pageNumber }}}}/\"\nitems: [{}]\n---\n{{{{ pagination.items[0] | memoTags | join(\",\") }}}}",
+        items.join(", ")
+    )
+}
+
+#[test]
+fn a_memoizing_filter_over_paginated_pages_follows_page_number_not_name() {
+    if !has_node() {
+        return;
+    }
+    for n in [8, 10] {
+        let t = site(MEMO, &[("src/list.njk", &paginated(n))]);
+        let o = build(t.path());
+        assert!(o.status.success(), "N={n}: {}", text(&o));
+        let last = fs::read_to_string(t.path().join(format!("_site/p/{}/index.html", n))).unwrap();
+        assert_eq!(last.trim(), "b,a", "N={n}: {}", text(&o));
+    }
+}

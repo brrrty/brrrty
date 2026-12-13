@@ -10,6 +10,7 @@ fn opts(root: &Path) -> BuildOptions {
 fn opts_with_passthrough(root: &Path, pt: &[&str]) -> BuildOptions {
     BuildOptions {
         write_to: None,
+        configured_output: None,
         run_mode: Default::default(),
         root: root.to_path_buf(),
         input: PathBuf::from("src"),

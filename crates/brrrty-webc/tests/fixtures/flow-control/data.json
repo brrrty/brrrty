@@ -1,0 +1,10 @@
+{
+  "title": "A & B",
+  "markup": "<b>hi</b> & <i>x</i>",
+  "url": "/a?b=1&c=2",
+  "cls": "y x",
+  "nothing": false,
+  "sub": "s",
+  "empty": "",
+  "user": { "name": "Ann" }
+}

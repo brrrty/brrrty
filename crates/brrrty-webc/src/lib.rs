@@ -10,10 +10,11 @@
 //! `@11ty/eleventy-plugin-webc` (`webc:bucket`, `webc:keep`, `webc:nobundle`):
 //! [`Webc::render`] returns the code next to the HTML.
 //!
-//! Everything that needs JavaScript (`@text`, `@html`, `@raw`, `@attributes`,
-//! `:attr`, `webc:if`, `webc:elseif`, `webc:else`, `webc:for`, `webc:setup`)
-//! or a CSS rewriter (`webc:type`, `webc:scoped`) returns
-//! [`WebcError::Unsupported`] naming the construct.
+//! Expressions (`@text`, `@html`, `@raw`, `@attributes`, `:attr`, `webc:if`, `webc:elseif`,
+//! `webc:else`, `webc:for`, and a component's `<script webc:setup>`) run
+//! through the [`Evaluator`] a render is given with the page's data; without
+//! one they return [`WebcError::Unsupported`] naming the construct, as do
+//! the CSS rewriter's `webc:type` and `webc:scoped`.
 
 mod assets;
 mod dom;
@@ -26,15 +27,66 @@ use std::path::{Path, PathBuf};
 
 pub use render::{Rendered, Webc};
 
+use brrrty_js::Value;
+
+/// Evaluates the JavaScript expressions in a component (`@text`, `:attr`,
+/// `webc:if`, `webc:for`). A render opens one [`Session`] with the page's
+/// data, so the data crosses to the evaluator once per page, not once per
+/// expression.
+pub trait Evaluator {
+    /// Start evaluating for a page with `data`. `Err` is why it can't.
+    fn session(&self, data: &Value) -> Result<Box<dyn Session + '_>, String>;
+}
+
+/// One page render's evaluator. Dropping it releases the page's data.
+pub trait Session {
+    /// `code`, over `scope` and the page's data. `Err` is why it can't (a
+    /// refusal, or a throw).
+    fn eval(&self, code: &str, scope: &ExprScope<'_>) -> Result<Value, String>;
+
+    /// Run the `<script webc:setup>` `code` of the component `key` (read
+    /// from `file`): what it declares at the top level is the component's
+    /// data from then on (`ExprScope::setup`). It reads the page's data.
+    fn setup(&self, key: &str, file: &str, code: &str) -> Result<(), String>;
+}
+
+/// What an expression reads, from the highest priority down: the keys of
+/// `local` (the component's props, the host's attributes), what the
+/// component's `webc:setup` declared, the keys of `under` (the `webc:for`
+/// item), then the page's data (its keys too when `page_data` is set;
+/// `$data` is always the page's data).
+pub struct ExprScope<'a> {
+    pub page_data: bool,
+    pub local: &'a Value,
+    pub under: &'a Value,
+    /// The component key given to [`Session::setup`].
+    pub setup: Option<&'a str>,
+}
+
+/// What a page gives its components to read: its data, and the evaluator
+/// that runs their expressions against it.
+#[derive(Clone, Copy)]
+pub struct PageScope<'a> {
+    pub data: &'a Value,
+    pub evaluator: &'a dyn Evaluator,
+}
+
 /// Why a WebC render failed.
 #[derive(Debug, thiserror::Error)]
 pub enum WebcError {
     /// A WebC feature Brrrty doesn't render yet.
-    #[error(
-        "WebC {construct} is not supported yet{location}: Brrrty renders static components only, with no JavaScript evaluation"
-    )]
+    #[error("WebC {construct} is not supported yet{location}")]
     Unsupported {
-        /// The construct, e.g. "`@text`" or "`<style>` bundling".
+        /// The construct, e.g. "`webc:scoped`" or "`<style>` bundling".
+        construct: String,
+        /// ` in <file>`, or empty when the source has no file.
+        location: String,
+    },
+    /// An expression, with no JavaScript runtime to run it in. The caller
+    /// says how to get one (see `Webc::render`'s `page`).
+    #[error("WebC {construct} needs a JavaScript runtime{location}")]
+    NoRuntime {
+        /// The construct, e.g. "`@text`".
         construct: String,
         /// ` in <file>`, or empty when the source has no file.
         location: String,

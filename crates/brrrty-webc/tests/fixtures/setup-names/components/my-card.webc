@@ -1,0 +1,14 @@
+<script webc:setup>
+if (true) { var inBlock = "block"; }
+let unset;
+const { a, b: [c], d: e } = { a: "A", b: ["C"], d: "E" };
+const [x, [y]] = ["X", ["Y"]];
+function shout(s) { return s.toUpperCase() + "!"; }
+const greeting = shout(title);
+class Klass {}
+</script>
+<i @text="inBlock"></i>
+<i webc:for="unset of ['loop']" @text="unset"></i>
+<i @text="a"></i><i @text="c"></i><i @text="e"></i>
+<i @text="x"></i><i @text="y"></i>
+<i @text="greeting"></i><i @text="typeof Klass"></i>

@@ -1,0 +1,5 @@
+<script webc:setup>
+const gone = "g";
+return;
+</script>
+<i @text="typeof gone"></i>

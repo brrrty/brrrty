@@ -201,6 +201,7 @@ fn run_case(case: &Case) -> Outcome {
     let mut engine = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
     engine.register_eleventy_filters();
     let mut data: serde_json::Value =
@@ -471,6 +472,7 @@ fn run_upstream(case: &UpstreamCase) -> Upstream {
     let mut engine = Engine::new(EngineOptions {
         timezone: Tz::Utc,
         autoescape: case.autoescape.unwrap_or(true),
+        lex: Default::default(),
     });
     engine.register_eleventy_filters();
     let data: serde_json::Value = serde_json::from_str(&case.data).unwrap();

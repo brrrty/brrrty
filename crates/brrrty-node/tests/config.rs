@@ -365,10 +365,12 @@ function eleventyHtmlBasePlugin(c, options = {}) {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
   c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
 }
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 function TransformPlugin(c, options = {}) {
   c.on("eleventy.contentMap", () => {});
   c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
 }
+TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
 function Other(c) {
   c.htmlTransformer.addPosthtmlPlugin("html", () => {});
 }
@@ -400,6 +402,56 @@ module.exports = (c) => {
     assert_eq!(list(get(&d.value, "functions")).len(), 3);
 }
 
+/// `addPlugin(HtmlBasePlugin, opts())` with options that spell out the plugin's defaults
+/// (`baseHref: "/"`, `extensions: "html"`, computed by a helper) is the same plugin as with
+/// none, so it is native; any other `baseHref` or option still runs the real plugin.
+#[test]
+fn html_base_with_default_valued_options_is_native() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+const helper = { opts: () => ({ baseHref: "/", extensions: "html" }), other: () => ({ baseHref: "/x/" }) };
+module.exports = (c) => {
+  c.addPlugin(eleventyHtmlBasePlugin, helper.opts());
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+
+    // A different `baseHref` changes the URLs: the real plugin runs and is refused.
+    let t = site(&[(
+        "eleventy.config.js",
+        &cfg.replace("helper.opts()", "helper.other()"),
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
+}
+
 /// HtmlBasePlugin is native only under the default `pathPrefix` (`/`): with another, the
 /// real plugin runs and its `addUrlTransform` call is recorded, so the build refuses.
 #[test]
@@ -409,6 +461,7 @@ fn html_base_is_native_only_for_the_default_path_prefix() {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
   c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
 }
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 module.exports = (c) => {
   c.addPlugin(eleventyHtmlBasePlugin);
   return { pathPrefix: "/blog/" };
@@ -487,7 +540,11 @@ fn js_glob_matcher_agrees_with_the_picomatch_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = fs::read_to_string(root.join("src/worker/config.mjs")).unwrap();
     let start = src.find("function compileGlob(").expect("compileGlob");
-    let end = start + src[start..].find("\n}\n").expect("end of compileGlob") + 3;
+    let last = start
+        + src[start..]
+            .find("function compileGlob1(")
+            .expect("compileGlob1");
+    let end = last + src[last..].find("\n}\n").expect("end of compileGlob1") + 3;
     let rows = fs::read_to_string(root.join("../brrrty-config/src/glob_rows.tsv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let script = format!(
@@ -544,4 +601,236 @@ module.exports = (c) => {
         .map(|u| get(u, "method"))
         .collect();
     assert_eq!(methods, vec![&s("on(eleventy.contentMap)")]);
+}
+
+/// `eleventyConfig.resolvePlugin(name)` returns 11ty's own bundled plugin, so a plugin that
+/// adds it (the RSS plugin does) is recorded by name, not refused.
+#[test]
+fn resolve_plugin_returns_the_built_in_plugin() {
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","main":"src/Eleventy.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/Eleventy.js",
+            "module.exports = {};",
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/Plugins/HtmlBasePlugin.js",
+            r#"module.exports = function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+};
+module.exports.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports.default = module.exports;"#,
+        ),
+        (
+            "eleventy.config.js",
+            r#"module.exports = (c) => {
+  c.addPlugin(c.resolvePlugin("@11ty/eleventy/html-base-plugin"));
+  let threw = "";
+  try { c.resolvePlugin("nope"); } catch (e) { threw = e.message; }
+  c.addGlobalData("threw", threw);
+  return {};
+};
+"#,
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+}
+
+/// The issue's repro: no `@11ty/eleventy` installed, a plugin still resolves the HTML base plugin.
+#[test]
+fn resolve_plugin_without_eleventy_installed() {
+    let Some(node) = node() else { return };
+    let t = site(&[
+        (
+            "node_modules/my-plugin/package.json",
+            r#"{"name":"my-plugin","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/my-plugin/index.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(c.resolvePlugin("@11ty/eleventy/html-base-plugin"), {});
+  c.addFilter("x", (s) => s);
+};"#,
+        ),
+        (
+            "eleventy.config.js",
+            r#"const p = require("my-plugin");
+module.exports = (c) => { c.addPlugin(p); return {}; };"#,
+        ),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("htmlbase")]
+    );
+}
+
+/// Build Awesome (11ty 4.x) renamed the built-in plugin functions (`RenderPlugin`,
+/// `HtmlBasePlugin`) and the events they hook (`buildawesome.contentmap`). They are still the
+/// built-ins, told by the `eleventyPackage` they carry and their body, not by version-specific
+/// names, so they register natively and none of their code runs as config.
+#[test]
+fn built_in_plugins_renamed_in_4x_are_recorded_natively() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function RenderPlugin(c, options = {}) {
+  async function _renderStringShortcodeFn() {}
+  const opts = { tagName: "renderTemplate", tagNameFile: "renderFile" };
+  c.on("buildawesome.config", () => {});
+  c.on("buildawesome.extensionmap", () => {});
+  c.addNunjucksTag(opts.tagName, () => ({}));
+}
+RenderPlugin.eleventyPackage = "@11ty/eleventy/render-plugin";
+function HtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+}
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+function TransformPlugin(c, options = {}) {
+  c.on("buildawesome.contentmap", () => {});
+  c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
+}
+TransformPlugin.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
+module.exports = (c) => {
+  c.addPlugin(RenderPlugin);
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(TransformPlugin);
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("render"), s("htmlbase"), s("inputpathtourl")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
+/// 11ty 2.x has no `eleventyPackage` on its plugins: `EleventyRenderPlugin` is told by being the
+/// `@11ty/eleventy` package's own export, even when added from inside another plugin.
+#[test]
+fn render_plugin_export_of_eleventy_is_native_from_a_nested_plugin() {
+    let Some(node) = node() else { return };
+    let pkg = r#"function R(c){ c.addLiquidTag("renderTemplate", function(){return {parse(){}, *render(){return ""}}}); c.addNunjucksTag("renderTemplate", function(){}); } module.exports={EleventyRenderPlugin:R};"#;
+    let cfg = r#"const { EleventyRenderPlugin } = require('@11ty/eleventy');
+const inner = (c) => { c.addPlugin(EleventyRenderPlugin); };
+module.exports = (c) => { c.addPlugin(inner); return {}; };
+"#;
+    let t = site(&[
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("render")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
+/// 11ty 3.1.8 and 4.x give the input-path-to-URL transform the package
+/// `@11ty/eleventy/inputpath-to-url-transform-plugin`; it is told by that, not by its function name.
+#[test]
+fn input_path_to_url_transform_is_told_by_its_real_package() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function PathToUrlTransform(c, options = {}) {
+  c.on("buildawesome.contentmap", () => {});
+  c.htmlTransformer.addUrlTransform("html", () => { throw new Error("Internal error: contentMap not available for the `pathToUrl` Transform."); });
+}
+PathToUrlTransform.eleventyPackage = "@11ty/eleventy/inputpath-to-url-transform-plugin";
+module.exports = (c) => {
+  c.addPlugin(PathToUrlTransform);
+  return {};
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("inputpathtourl")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
+/// `deasync` (used by plugins such as eleventy-plugin-shiki-twoslash to wait on an async
+/// setup) spins libuv from inside the call, which only finishes promises when the call is
+/// not itself running as a microtask. So the config function and the plugins it adds must
+/// start from a fresh macrotask, not from the continuation of an `await`.
+#[test]
+fn the_config_and_its_plugins_run_from_a_macrotask_so_deasync_can_spin_the_loop() {
+    let Some(node) = node() else { return };
+    let t = site(&[(
+        "eleventy.config.js",
+        r#"const fromMacrotask = () => /processImmediate|listOnTimeout|processTimers/.test(new Error().stack);
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addGlobalData("inConfig", fromMacrotask());
+  eleventyConfig.addPlugin((c) => { c.addGlobalData("inPlugin", fromMacrotask()); });
+  return {};
+};
+"#,
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let data = get(get(&d.value, "values"), "globalData");
+    assert_eq!(get(data, "inConfig"), &Value::Bool(true));
+    assert_eq!(get(data, "inPlugin"), &Value::Bool(true));
 }

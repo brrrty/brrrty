@@ -23,6 +23,17 @@ pub const COMPAT_TZ: &str = "America/Chicago";
 /// en-US's.
 pub const COMPAT_LOCALE: &str = "en_US.UTF-8";
 
+/// A bare environment for a corpus build, shared by the 11ty reference and
+/// Brrrty so the two sides cannot drift: nothing from the runner (tokens,
+/// `GITHUB_*`, `CI`) reaches the site's JavaScript. Only what is needed to
+/// find tools stays: `PATH` and `HOME`.
+pub fn bare_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default());
+    pin_env(cmd)
+}
+
 /// Pins the zone and locale on a compat build's command.
 pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
     cmd.env("TZ", COMPAT_TZ).env("LC_ALL", COMPAT_LOCALE)
@@ -32,10 +43,40 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 /// pinned. The Node worker that runs config JS inherits `NODE_OPTIONS`, so
 /// the preloaded shim freezes its clock the way 11ty's is.
 pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new(brrrty);
-    pin_env(&mut c)
-        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+    brrrty_build_in(brrrty, root, false)
+}
+
+/// `brrrty_build`, and with `offline` inside a network namespace with no
+/// network (`unshare -rn`), where 11ty's reference builds run. A site's own
+/// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
+/// then fails as it does for 11ty, rather than succeeding and differing.
+pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+    let mut c = brrrty_in(brrrty, offline);
+    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
         .env("NODE_OPTIONS", node_options(root));
+    c
+}
+
+/// A `brrrty doctor` run: the same network as the builds. Doctor runs the site's
+/// JavaScript too, so online it would fetch remote images into `.cache` (and write image
+/// files), and the offline build after it would read them, rewriting tags 11ty kept.
+pub fn brrrty_doctor_in(brrrty: &Path, offline: bool) -> std::process::Command {
+    brrrty_in(brrrty, offline)
+}
+
+fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {
+    let mut c = if offline {
+        let mut c = std::process::Command::new("unshare");
+        c.arg("-rn").arg(brrrty);
+        c
+    } else {
+        std::process::Command::new(brrrty)
+    };
+    bare_env(&mut c);
+    // Where Brrrty finds node, when the caller set it.
+    if let Some(node) = std::env::var_os("BRRRTY_NODE") {
+        c.env("BRRRTY_NODE", node);
+    }
     c
 }
 
@@ -70,6 +111,62 @@ mod tests {
         let opts = node_options(root);
         assert!(envs.contains(&("NODE_OPTIONS".as_ref(), Some(opts.as_ref()))));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
+    }
+
+    #[test]
+    fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
+        let root = Path::new("/repo");
+        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), root, true);
+        assert_eq!(cmd.get_program(), "unshare");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-rn", "/bin/brrrty"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
+        let online = brrrty_build_in(Path::new("/bin/brrrty"), root, false);
+        assert_eq!(online.get_program(), "/bin/brrrty");
+    }
+
+    #[test]
+    fn offline_doctor_runs_in_a_network_namespace_so_it_leaves_no_fetch_cache() {
+        // `brrrty doctor` runs the site's JavaScript, so eleventy-img fetches remote images
+        // and writes `.cache`; the offline build then reads it and rewrites tags 11ty kept.
+        let cmd = brrrty_doctor_in(Path::new("/bin/brrrty"), true);
+        assert_eq!(cmd.get_program(), "unshare");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-rn", "/bin/brrrty"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("TZ".as_ref(), Some(COMPAT_TZ.as_ref()))));
+        let online = brrrty_doctor_in(Path::new("/bin/brrrty"), false);
+        assert_eq!(online.get_program(), "/bin/brrrty");
+    }
+
+    #[test]
+    fn brrrty_commands_carry_no_runner_variables() {
+        use std::os::unix::fs::PermissionsExt;
+        // A stand-in for `brrrty` that prints the environment it was given.
+        let dir = std::env::temp_dir().join(format!("xtask-bare-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("brrrty");
+        std::fs::write(&stub, "#!/bin/sh\nenv\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: only this test touches these names, and they are removed again.
+        unsafe { std::env::set_var("GITHUB_REPOSITORY", "o/corpus") };
+        unsafe { std::env::set_var("ACTIONS_RUNTIME_TOKEN", "secret") };
+        let root = Path::new("/repo");
+        for mut cmd in [
+            brrrty_build_in(&stub, root, false),
+            brrrty_doctor_in(&stub, false),
+        ] {
+            let out = cmd.output().unwrap();
+            let env = String::from_utf8_lossy(&out.stdout);
+            assert!(!env.contains("GITHUB_"), "{env}");
+            assert!(!env.contains("ACTIONS_"), "{env}");
+            assert!(env.contains("TZ=America/Chicago"), "{env}");
+            assert!(env.contains("PATH="), "{env}");
+        }
+        unsafe { std::env::remove_var("GITHUB_REPOSITORY") };
+        unsafe { std::env::remove_var("ACTIONS_RUNTIME_TOKEN") };
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

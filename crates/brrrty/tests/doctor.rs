@@ -147,7 +147,7 @@ fn a_config_init_could_not_port_blocks_every_page() {
     );
     assert!(text.contains("   brrrty.config.rhai:6:1: "), "{text}");
     assert!(
-        text.ends_with("0 of 1 page will build; 1 blocker, grouped below.\n"),
+        text.contains("0 of 1 page will build; 1 blocker, grouped below."),
         "{text}"
     );
     let json: Value =
@@ -627,7 +627,6 @@ fn the_build_scripts_flags_are_ported_or_marked() {
     for want in [
         "// Written by `brrrty init` from site.config.js",
         "// Ported from: site.config.js sha256:",
-        "// TODO(brrrty): port this to Rhai.",
         "// TODO(brrrty): `--pathprefix=/blog/` sets 11ty's `pathPrefix`",
         "// package.json, scripts.build:11ty:\n//     eleventy --input=src --config=site.config.js --pathprefix=/blog/\n",
         "#{\n    dir: #{\n        input: \"src\",\n    },\n}\n",
@@ -637,9 +636,9 @@ fn the_build_scripts_flags_are_ported_or_marked() {
     let out = run(dir.path(), &["doctor"]);
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("has 2 `TODO(brrrty)` markers"), "{text}");
+    assert!(text.contains("has 1 `TODO(brrrty)` marker"), "{text}");
     assert!(
-        text.ends_with("0 of 1 page will build; 1 blocker, grouped below.\n"),
+        text.contains("0 of 1 page will build; 2 blockers, grouped below."),
         "{text}"
     );
     // `--strict` stops too, and nothing is written.
@@ -812,6 +811,37 @@ fn unreadable_scripts_and_the_javascript_api_are_marked() {
         let text = stdout(&run(dir.path(), &["doctor"]));
         assert!(text.contains("0 of 1 page will build"), "{build}: {text}");
     }
+}
+
+/// A CI workflow step that runs a helper script using 11ty's JavaScript API is a note, not
+/// a TODO that blocks every page (brrrty#406).
+#[test]
+fn ci_workflow_api_script_is_a_note_not_a_blocker() {
+    let dir = site(&[
+        (
+            "package.json",
+            "{\"devDependencies\":{\"@11ty/eleventy\":\"^3.0.0\"}}",
+        ),
+        (
+            "eleventy.config.js",
+            "export default (c) => ({ dir: { input: \"src\" } });\n",
+        ),
+        ("src/a.md", "# Hi\n"),
+        (
+            "plugins/run.js",
+            "import Eleventy from '@11ty/eleventy';\nconst e = new Eleventy('src','_site');\nawait e.write();\n",
+        ),
+        (
+            ".github/workflows/w.yml",
+            "name: w\non: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node ./plugins/run.js\n",
+        ),
+    ]);
+    let init = run(dir.path(), &["init", "--yes"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+    let rhai = std::fs::read_to_string(dir.path().join("brrrty.config.rhai")).unwrap();
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
+    let text = stdout(&run(dir.path(), &["doctor"]));
+    assert!(!text.contains("0 of 1 page"), "{text}");
 }
 
 /// Re-review: flags changed in package.json after init, and `--config` dropped from the

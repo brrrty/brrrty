@@ -1,0 +1,15 @@
+---
+permalink: /sub/feed.xml
+---
+{% macro m(u) %}{{ u | htmlBaseUrl("https://ex.org/") }}{% endmacro -%}
+a={{ "b/" | htmlBaseUrl("https://ex.org/") }}
+b={{ "../up/" | htmlBaseUrl("https://ex.org/") }}
+c={{ "./q?x=1#h" | htmlBaseUrl("https://ex.org/") }}
+d={{ "/abs/" | htmlBaseUrl("https://ex.org/") }}
+e={{ "https://other.org/x" | htmlBaseUrl("https://ex.org/") }}
+f={{ "b/" | htmlBaseUrl("https://ex.org/blog/") }}
+g={{ "b/" | htmlBaseUrl("https://ex.org/", "") }}
+h={{ "b/" | htmlBaseUrl("https://ex.org/", "/other/page/") }}
+i={{ m("mac/") }}
+{% include "part.njk" %}
+t={{ '<a href="c/">x</a><img src="../i.png"><a href="/r/">y</a>' | transformWithHtmlBase("https://ex.org/") | safe }}

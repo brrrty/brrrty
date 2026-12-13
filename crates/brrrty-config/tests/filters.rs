@@ -1826,8 +1826,9 @@ fn render_njk(cfg: &SiteConfig, tpl: &str, json: &str) -> Result<String, String>
     let mut e = Engine::new(EngineOptions {
         timezone: brrrty_nunjucks::Tz::Utc,
         autoescape: true,
+        lex: Default::default(),
     });
-    brrrty_core::register_nunjucks_filters(&mut e, &[], &cfg.filters, false, false, None);
+    brrrty_core::register_nunjucks_filters(&mut e, &[], &cfg.filters, None, false, None);
     let t = e.compile("t.njk", tpl).map_err(|e| e.to_string())?;
     e.render(&t, &data(json), &NoIncludes)
         .map_err(|e| e.to_string())

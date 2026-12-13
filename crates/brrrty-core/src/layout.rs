@@ -25,7 +25,7 @@ use brrrty_js::Value;
 
 use crate::data::{json_text, key_line};
 use crate::frontmatter::{Data, split_front_matter_js};
-use crate::options::TemplateEngines;
+use crate::options::{FormatEngine, TemplateEngines};
 use crate::problem::{Problem, codes};
 use crate::render::body_line;
 use crate::templates::{Compiled, Lang, Langs};
@@ -107,6 +107,9 @@ pub(crate) struct Layouts<'a> {
     js: Option<JsLayouts>,
     /// `---js` front matter evaluated beforehand, by canonical path.
     front_js: crate::frontmatter::FrontJs,
+    /// The names of the custom extensions (`addExtension`): a layout of one runs in Node, as a
+    /// JavaScript layout does.
+    custom: Vec<String>,
 }
 
 /// JavaScript layouts loaded in Node, by canonical path: each instance's id
@@ -144,7 +147,21 @@ impl<'a> Layouts<'a> {
             excerpt: None,
             js: None,
             front_js: Default::default(),
+            custom: Vec::new(),
         }
+    }
+
+    /// Keep the custom extensions (`addExtension`) the config added.
+    pub fn set_custom_extensions(&mut self, custom: Vec<String>) {
+        self.custom = custom;
+    }
+
+    /// Whether `name` is a file of a custom extension.
+    pub fn is_custom(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.custom
+            .iter()
+            .any(|c| name.len() > c.len() + 1 && name.ends_with(&format!(".{c}")))
     }
 
     /// Applies the front matter excerpt option to layouts.
@@ -168,7 +185,10 @@ impl<'a> Layouts<'a> {
                     Ok(t) if t.is_dir() => stack.push(path),
                     Ok(_) => {
                         let name = e.file_name();
-                        if crate::page::without_js_extension(&name.to_string_lossy()).is_some() {
+                        let name = name.to_string_lossy();
+                        if crate::page::without_js_extension(&name).is_some()
+                            || self.is_custom(&name)
+                        {
                             out.push(path);
                         }
                     }
@@ -428,12 +448,33 @@ impl<'a> Layouts<'a> {
         } else if lower.ends_with(".webc") {
             Language::Template(Some(Lang::Webc))
         } else if lower.ends_with(".html") {
-            Language::Template(self.config.html)
+            match self.config.html {
+                FormatEngine::Lang(l) => Language::Template(Some(l)),
+                FormatEngine::Off => Language::Template(None),
+                FormatEngine::Custom(_) => {
+                    return Err(file(
+                        codes::LAYOUT_UNSUPPORTED,
+                        "an HTML layout runs through the custom `htmlTemplateEngine`, which Brrrty only runs on HTML pages' own text".to_string(),
+                        "Write the layout as .liquid, .njk or .md.",
+                    ));
+                }
+            }
         } else if lower.ends_with(".md") {
-            Language::Markdown(self.config.markdown)
+            match self.config.markdown {
+                FormatEngine::Lang(l) => Language::Markdown(Some(l)),
+                FormatEngine::Off => Language::Markdown(None),
+                FormatEngine::Custom(_) => {
+                    return Err(file(
+                        codes::LAYOUT_UNSUPPORTED,
+                        "a Markdown layout runs through the custom `markdownTemplateEngine`, which Brrrty only runs on Markdown pages' own text".to_string(),
+                        "Write the layout as .liquid, .njk or .html.",
+                    ));
+                }
+            }
         } else if [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
             .iter()
             .any(|x| lower.ends_with(x))
+            || self.is_custom(&lower)
         {
             return match self.js.as_ref().and_then(|js| js.get(&real)) {
                 Some(Ok((id, data))) => Ok(Arc::new(LayoutFile {

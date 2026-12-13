@@ -1,0 +1,5 @@
+# htmlBaseUrl and transformWithHtmlBase with a relative URL and no page url
+# argument resolve it against the calling page's url (11ty's `this.page.url`),
+# in Nunjucks (also from an include and a macro) and Liquid (#501). 11ty gets
+# the filters from @11ty/eleventy-plugin-rss 3.1.0 (eleventy.config.js),
+# Brrrty from its RSS plugin with no feed (brrrty.config.rhai).
