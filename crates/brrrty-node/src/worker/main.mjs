@@ -996,8 +996,15 @@ function noteWrite() {
   W().wrote = true;
 }
 
+// How many reads of the site's data one call of a site's filter on a Nunjucks environment may
+// make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
+// 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
+// count follows the function and its arguments, not the clock, so a replay refuses the same calls.
+const readMeter = { n: 0, max: Infinity, over: null };
+
 const membrane = {
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -1164,6 +1171,7 @@ function dataOfItem(v) {
 const ownHandler = {
   __proto__: null,
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);

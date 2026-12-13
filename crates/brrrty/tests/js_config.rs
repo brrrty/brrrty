@@ -7515,7 +7515,7 @@ class Environment {
 module.exports = { Environment, Template };"#;
 
 /// A site's own filter that reads more of the site's data in one call than the limit (here 50
-/// reads; a call gets two million) is refused, naming the filter and the limit, instead of the
+/// reads; a call gets 200,000) is refused, naming the filter and the limit, instead of the
 /// build running on for the hour that a filter going over a thousand-page collection on every page
 /// takes through Brrrty's layer around the site's data. The refusal is the same for every page
 /// that calls it, so the replay check agrees with it.
@@ -7532,8 +7532,14 @@ fn an_njk_library_refuses_a_site_filter_that_reads_too_much() {
             )
         })
         .collect();
-    files.push(("src/_includes/l.njk".into(), "LAYOUT {{slow}} {{content}}".into()));
-    files.push(("node_modules/nunjucks/index.js".into(), NUNJUCKS_CALLS_SLOW.into()));
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT {{slow}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_CALLS_SLOW.into(),
+    ));
     files.push((
         "eleventy.config.js".into(),
         r#"const nj = require("nunjucks");
@@ -7543,7 +7549,7 @@ module.exports = function (c) {
   c.addFilter("slow", (items) => { let n = 0; for (const i of items) n += i.a; return n; });
   return { dir: { input: "src" } };
 };"#
-            .into(),
+        .into(),
     ));
     let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
     all.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));

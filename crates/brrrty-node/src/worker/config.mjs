@@ -384,10 +384,27 @@ function njkRunner(env, functions, values) {
   let ready = false;
   let host = null;
   const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
-  const augment = (fn) =>
+  // A site's own filter reads the site's data through the layer that watches what it reads and
+  // writes, which is slow on a filter that goes over a whole big collection on every page (a
+  // navigation plugin's breadcrumbs: an hour on a thousand pages, where 11ty takes seconds). A
+  // single call that reads more than this many properties is refused, naming the filter and the
+  // count, rather than the build running on for an hour.
+  const readsMax = Number(process.env.BRRRTY_JS_FILTER_READS_MAX) || 200000;
+  const augment = (fn, name) =>
     function (...args) {
       const ctx = this && this.ctx;
-      return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
+      const [was, wasMax, wasOver] = [readMeter.n, readMeter.max, readMeter.over];
+      readMeter.n = 0;
+      readMeter.max = readsMax;
+      readMeter.over = () =>
+        refuse(
+          `calls the filter \`${name}\`, which reads more than ${readsMax.toLocaleString("en-US")} properties of the site's data in one call; 11ty does that in milliseconds, but Brrrty runs a site's own filters through a layer that watches what they read, which costs about a microsecond a read (so at least ${(readsMax / 1e6).toFixed(1)} s a call and every page that calls it pays that), so a filter like that on every page of a big site makes the build far slower than 11ty. Brrrty refuses the pages that call it`,
+        );
+      try {
+        return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
+      } finally {
+        [readMeter.n, readMeter.max, readMeter.over] = [was + readMeter.n, wasMax, wasOver];
+      }
     };
   const hostFilter = (name) => {
     if (host === null) host = filterFunctions();
@@ -412,9 +429,9 @@ function njkRunner(env, functions, values) {
       }
       if (f.kind !== "filter") continue;
       if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
-      env.addFilter(f.name, augment(f.fn));
+      env.addFilter(f.name, augment(f.fn, f.name));
     }
-    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value) : value);
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value, name) : value);
     const getFilter = env.getFilter.bind(env);
     env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
   };
