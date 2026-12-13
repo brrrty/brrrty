@@ -2690,7 +2690,7 @@ fn a_preprocessor_skips_a_page_and_changes_data_and_content() {
     // Both draft pages are skipped in a build, and not in the collection.
     assert!(!t.path().join("_site/draft").exists());
     assert!(!t.path().join("_site/plain").exists());
-    assert_eq!(read("_site/index.html"), "0");
+    assert_eq!(read("_site/list/index.html"), "0");
     // A string return replaces the content, `this.inputPath` is the page's.
     assert_eq!(
         read("_site/note/index.html"),
