@@ -7567,3 +7567,60 @@ module.exports = function (c) {
     assert!(!s.contains("11ty stops the build"), "{s}");
     assert!(!s.contains("js-data-impure"), "{s}");
 }
+
+const NUNJUCKS_PROBES_STACK: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    try {
+      return String(ctx.collections.all[0].templateContent) + this.src;
+    } catch (e) {
+      require("fs").appendFileSync(require("path").join(__dirname, "..", "..", "probe.txt"), new Error("probe").stack.split("\n").length + "\n");
+      throw e;
+    }
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A refused read inside an njk render is thrown through nunjucks, which builds a pretty-printed
+/// stack for it; a site whose pages each list others' content has thousands of them. Once a
+/// call is refused its errors' stacks are never read, so none is captured: an error made after
+/// the refusal in the same tick has no frames.
+#[test]
+fn a_refused_read_in_an_njk_render_captures_no_stacks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("src/a.njk", "---\nlayout: l.njk\n---\na"),
+        ("src/b.njk", "---\nlayout: l.njk\n---\nb"),
+        ("src/_includes/l.njk", "L {{content}}"),
+        ("node_modules/nunjucks/index.js", NUNJUCKS_PROBES_STACK),
+        (
+            "eleventy.config.js",
+            r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  return { dir: { input: "src" } };
+};"#,
+        ),
+    ]);
+    let _ = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .output()
+        .expect("run brrrty");
+    let probe = std::fs::read_to_string(t.path().join("probe.txt")).unwrap_or_default();
+    assert!(!probe.is_empty(), "the render never read the trapped key");
+    assert!(
+        probe.lines().all(|l| l == "1"),
+        "an error made after a refusal captured frames: {probe}"
+    );
+}
