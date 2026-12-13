@@ -168,7 +168,7 @@ impl Run<'_, '_> {
             i,
         );
         let draws = crate::random::PageGuard::enter(
-            self.pages[i].job.shown.display(),
+            self.pages[i].job.shown,
             format!("content {}", self.pages[i].label()),
         );
         let guard = traps::install(self.live.clone());
