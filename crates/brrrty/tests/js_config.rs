@@ -7156,19 +7156,18 @@ fn add_markdown_highlighter_from_a_plugin_highlights_fences() {
     assert!(html.contains("<pre class=\"hl js\">LET A = 1;"), "{html}");
 }
 
-/// A collection function that changes the items it was given and keeps them
-/// (a memo), and a second one that returns the kept items: the worker forgot
-/// the first call's items, so the refusal names that, not a bare Proxy.
+/// A collection function that keeps the items it was given (a memo) and changes them in a
+/// later call: the change would land on nothing Brrrty holds, so the refusal names that.
 #[test]
-fn js_collection_returning_kept_changed_items_names_the_cause() {
+fn js_collection_changing_items_an_earlier_call_kept_names_the_cause() {
     if !has_node() {
         return;
     }
     let config = r#"let cache;
-const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md"));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("first", (c) => all(c));
-  eleventyConfig.addCollection("second", (c) => all(c).filter(() => true));
+  eleventyConfig.addCollection("second", (c) => all(c).map((p) => { p.data.extra = 1; return p; }));
   return { dir: { input: "src" } };
 };
 "#;
@@ -7187,8 +7186,35 @@ module.exports = function (eleventyConfig) {
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("collection `second` failed"), "{out}");
+    assert!(out.contains("an item an earlier call kept"), "{out}");
+}
+
+/// Changing a property of an item other than a key of its `data` can't reach the pages.
+#[test]
+fn js_collection_changing_an_item_property_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("first", (c) => c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/p/1.md", "---\npermalink: false\n---\n"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
     assert!(
-        out.contains("an item an earlier call changed and kept"),
+        out.contains("changes `extra` of an item it was given"),
         "{out}"
     );
 }
@@ -7724,7 +7750,6 @@ fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeate
     );
 }
 
-
 /// The prev/next idiom: a collection callback links neighbours by writing onto the items
 /// it was given, then returns them reversed. Expected from 11ty's semantics: the links are
 /// set in date order, then the list is reversed.
@@ -7768,6 +7793,78 @@ fn a_collection_may_write_prev_and_next_onto_its_items() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "Two:One|One:|",
+        "{out}"
+    );
+}
+
+const PREV_NEXT_CONFIG: &str = r#"module.exports = function (c) {
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*.njk");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// In 11ty the write lands on the page's own `data` too: a page that reads its own
+/// `prevPost` sees it, and so does a page that reads it through its neighbour.
+#[test]
+fn a_collection_write_to_an_item_is_on_the_page_itself() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", PREV_NEXT_CONFIG),
+            (
+                "src/snippets/one.njk",
+                "---\ntitle: One\ndate: 2024-01-01\n---\nprev={{ prevPost.data.title }} next={{ nextPost.data.title }} back={{ nextPost.data.prevPost.data.title }}",
+            ),
+            (
+                "src/snippets/two.njk",
+                "---\ntitle: Two\ndate: 2024-01-02\n---\nprev={{ prevPost.data.title }} next={{ nextPost.data.title }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(
+        read("_site/snippets/one/index.html"),
+        "prev= next=Two back=One"
+    );
+    assert_eq!(read("_site/snippets/two/index.html"), "prev=One next=");
+}
+
+/// The links go on for ever in 11ty; Brrrty follows them three deep and refuses a page that
+/// reads further, rather than write a wrong page.
+#[test]
+fn a_collection_link_read_too_deep_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", PREV_NEXT_CONFIG),
+            (
+                "src/snippets/one.njk",
+                "---\ntitle: One\ndate: 2024-01-01\n---\n{{ nextPost.data.prevPost.data.nextPost.data.prevPost.data.nextPost.data.prevPost.data.title }}",
+            ),
+            (
+                "src/snippets/two.njk",
+                "---\ntitle: Two\ndate: 2024-01-02\n---\nok",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("links deep"), "{out}");
+    assert!(
+        !t.path().join("_site/snippets/one/index.html").exists(),
         "{out}"
     );
 }

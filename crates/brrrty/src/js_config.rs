@@ -1149,7 +1149,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .as_ref()
             .map_or(Value::Undefined, |w| Value::String(w.as_str().into()));
         let this = Value::Undefined;
-        caller
+        let given = caller
             .call(
                 h,
                 This::Value(&this),
@@ -1173,7 +1173,31 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     )
                     .replace("; 11ty stops the whole build here", "");
                 failed(why)
-            })
+            })?;
+        // The worker answers `[result, writes]`, a write being `[item, key, value]`.
+        let Value::Array(pair) = &given else {
+            return Err(failed("the collection gave no result".to_string()));
+        };
+        let result = pair.first().cloned().unwrap_or(Value::Undefined);
+        let mut writes = Vec::new();
+        if let Some(Value::Array(list)) = pair.get(1) {
+            for w in list.iter() {
+                if let Value::Array(w) = w
+                    && let (Some(Value::Number(i)), Some(Value::String(k)), Some(v)) =
+                        (w.first(), w.get(1), w.get(2))
+                {
+                    writes.push(brrrty_core::ItemWrite {
+                        page: *i as usize,
+                        key: k.to_string(),
+                        value: v.clone(),
+                    });
+                }
+            }
+        }
+        Ok(brrrty_core::CollectionOutput {
+            value: result,
+            writes,
+        })
     };
     // When the order 11ty added the pages in is unknown, a callback whose result is the
     // same under two opposite orders (a total sort) doesn't depend on it: run it that way
@@ -1184,7 +1208,8 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // dates (the worker does that), so only the callback's own result decides.
         if input.unordered.is_some()
             && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
-            && same_result(&a, &b)
+            && same_result(&a.value, &b.value)
+            && same_writes(&a, &b)
         {
             return Ok(a);
         }
@@ -1215,6 +1240,15 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
         by_date: map(&input.by_date),
         ..input.clone()
     }
+}
+
+/// Whether two runs of a callback wrote the same keys.
+fn same_writes(a: &brrrty_core::CollectionOutput, b: &brrrty_core::CollectionOutput) -> bool {
+    a.writes.len() == b.writes.len()
+        && a.writes
+            .iter()
+            .zip(&b.writes)
+            .all(|(x, y)| x.page == y.page && x.key == y.key)
 }
 
 /// Whether two results of a collection callback are the same list of the same pages.

@@ -783,6 +783,20 @@ impl ItemsWithheld {
         }
     }
 
+    /// Register the `data` of an item a collection wrote to as lacking `keys`.
+    fn add_data(&mut self, data: &Arc<IndexMap<String, Value>>, keys: &[String], limit: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        traps::withhold(traps::object_id(data), keys.into());
+        self.held.push(data.clone());
+        for k in keys {
+            if limit.contains(k) {
+                self.reasons.entry(k.clone()).or_insert(Withheld::LinkLimit);
+            }
+        }
+    }
+
     /// Register one item's `data` as lacking `withheld`.
     fn add_item(&mut self, item: &Value, withheld: &[(String, Withheld)]) {
         if withheld.is_empty() {
@@ -832,6 +846,9 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
+    /// A neighbour link a collection wrote onto its items, followed past the depth Brrrty
+    /// makes them to.
+    LinkLimit,
 }
 
 impl Withheld {
@@ -848,6 +865,9 @@ impl Withheld {
                 brrrty_js::runtime::path_text(at)
             ),
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
+            Withheld::LinkLimit => format!(
+                "reads `{key}` of a page that a collection linked to another page's `data` more than three links deep, which Brrrty doesn't follow"
+            ),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
             ),
@@ -886,7 +906,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections => continue,
+                Withheld::AfterCollections | Withheld::LinkLimit => continue,
             });
         }
         Ok(())
@@ -2688,12 +2708,23 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    let mut too_deep: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::LinkLimit => too_deep.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if !too_deep.is_empty() {
+        return Some(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "this page reads {} of a page more than three links deep: a collection wrote them onto its pages as links to each other (prev and next), and Brrrty follows those three links deep",
+                names(&too_deep)
+            ),
+        ));
     }
     if failed.is_empty() {
         return Some(
@@ -4016,6 +4047,7 @@ fn build_once(
         .iter()
         .map(|e| e.membership.pagination.clone())
         .collect();
+    let mut links = collections::Links::default();
     if gap.is_none() {
         let built = collections::build(
             entries,
@@ -4085,6 +4117,24 @@ fn build_once(
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
         }
+        // The items a collection wrote to are made again with what it wrote.
+        if !built.links.swaps.is_empty() {
+            let mut items = lock(&shared.items_withheld);
+            for (data, keys) in &built.links.traps {
+                items.add_data(data, keys, &built.links.limit_keys);
+            }
+            drop(items);
+            for list in slot_items.iter_mut() {
+                for it in list.iter_mut() {
+                    if let Value::Object(o) = it
+                        && let Some(new) = built.links.swaps.get(&traps::object_id(o))
+                    {
+                        *it = new.clone();
+                    }
+                }
+            }
+        }
+        links = built.links;
         let clean = built.failed.is_empty() && built.skipped.is_empty();
         // A config collection that failed is reported once, where the
         // config says.
@@ -4205,6 +4255,23 @@ fn build_once(
             page_items.push(slot_items[i].get(n).cloned());
         }
         prepared.extend(pages);
+    }
+    // What the config's collections wrote onto their items is on the pages' own data as well,
+    // and every holder of an item has its latest version.
+    if !links.swaps.is_empty() {
+        let mut seen = collections::SwapMemo::default();
+        for (p, item) in prepared.iter_mut().zip(&page_items) {
+            for v in p.data.values_mut() {
+                if let Some(new) = collections::swap_items(v, &links.swaps, &mut seen) {
+                    *v = new;
+                }
+            }
+            if let Some(Value::Object(o)) = item {
+                for (k, v) in links.written(traps::object_id(o)) {
+                    p.data.insert(k, v);
+                }
+            }
+        }
     }
     // The registered `collections` object makes a read of a name that isn't
     // a tag a trap when the site's config may add collections.
@@ -5052,7 +5119,10 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
+            Withheld::JsValue { .. }
+            | Withheld::Failed
+            | Withheld::AfterCollections
+            | Withheld::LinkLimit => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
