@@ -936,7 +936,7 @@ function configRecorder() {
         }
       }
       finished = true;
-      for (const [i, c] of copies) if (writes.some((w) => w[0] === i)) keptWritten.push(c);
+      for (const c of copies.values()) keptWritten.push(c);
       for (const c of copies.values()) Object.freeze(c);
       return [result, writes];
     };

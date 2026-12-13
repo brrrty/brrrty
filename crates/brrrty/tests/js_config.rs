@@ -7949,6 +7949,40 @@ module.exports = function (c) {
     assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
 }
 
+/// The memo shape without any write: a later collection that reads items an earlier
+/// collection kept in a module-level memo is refused too, since the earlier call's items are
+/// copies and a sort between the two collections would not reach both as it does in 11ty.
+#[test]
+fn js_collection_refuses_a_memo_of_items_shared_by_two_collections() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const photos = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("first", (col) => photos(col));
+  c.addCollection("second", (col) => [...photos(col)].sort((a, b) => b.date - a.date));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/x.njk",
+                "{% for p in collections.second %}{{ p.data.title }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("an item an earlier call"), "{out}");
+    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
+}
+
 /// A later callback that sorts, in place, the array an earlier one returned (a memo shared by
 /// two collections) is refused: 11ty applies the sort to both, Brrrty can't.
 #[test]
