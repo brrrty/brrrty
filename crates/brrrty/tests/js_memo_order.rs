@@ -114,3 +114,34 @@ export default function (eleventyConfig) {
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
 }
+
+/// Pages of one paginated template come in the build's order, not the order
+/// of their names: page 10 renders after page 2.
+fn paginated(n: usize) -> String {
+    let mut items = Vec::new();
+    for i in 0..12 {
+        items.push(match i {
+            2 => "[b, a, x]".to_string(),
+            i if i == n => "[a, x, b]".to_string(),
+            _ => "[c]".to_string(),
+        });
+    }
+    format!(
+        "---\npagination:\n  data: items\n  size: 1\npermalink: \"p/{{{{ pagination.pageNumber }}}}/\"\nitems: [{}]\n---\n{{{{ pagination.items[0] | memoTags | join(\",\") }}}}",
+        items.join(", ")
+    )
+}
+
+#[test]
+fn a_memoizing_filter_over_paginated_pages_follows_page_number_not_name() {
+    if !has_node() {
+        return;
+    }
+    for n in [8, 10] {
+        let t = site(MEMO, &[("src/list.njk", &paginated(n))]);
+        let o = build(t.path());
+        assert!(o.status.success(), "N={n}: {}", text(&o));
+        let last = fs::read_to_string(t.path().join(format!("_site/p/{}/index.html", n))).unwrap();
+        assert_eq!(last.trim(), "b,a", "N={n}: {}", text(&o));
+    }
+}
