@@ -7158,3 +7158,34 @@ module.exports = function (eleventyConfig) {
         "{out}"
     );
 }
+
+/// `BRRRTY_JS_TRACE` splits the wait on Node by the kind of request, so a slow site's log says
+/// which kind to go after.
+#[test]
+fn the_js_trace_splits_the_wait_on_node_by_request_kind() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"up\", (s) => String(s).toUpperCase()); return {}; };\n",
+        ),
+        ("index.njk", "{{ 'x' | up }}\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("note:   ")
+            && l.contains(" requests, ")
+            && l.contains("s waiting on Node")),
+        "{out}"
+    );
+}
