@@ -588,6 +588,8 @@ pub struct Worker {
 #[derive(Default)]
 struct Stats {
     started: Option<Instant>,
+    /// When `BRRRTY_JS_TRACE` last printed a progress line.
+    last_trace: Option<Instant>,
     requests: u64,
     /// Bytes of requests, and of definitions.
     sent: u64,
@@ -1751,6 +1753,16 @@ impl Worker {
         self.stats.sent += line.len() as u64;
         self.stats.received += frame.body.len() as u64;
         self.stats.waited += took;
+        // A build that never ends still says where its time goes.
+        if trace()
+            && self
+                .stats
+                .last_trace
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.stats.last_trace = Some(Instant::now());
+            self.trace("progress");
+        }
         if frame.id != id {
             let head = frame.head.clone();
             return Err(self.fail(&format!("a reply out of order: {head}")));
