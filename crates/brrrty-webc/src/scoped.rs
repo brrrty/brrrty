@@ -413,4 +413,29 @@ mod tests {
             assert!(prefix_css(css, "w").is_err(), "{css:?}");
         }
     }
+
+    #[test]
+    fn a_literal_control_character_is_not_a_comment() {
+        // U+0001 used to mark comment positions; it is ordinary input.
+        for css in ["a{b:x\u{1}y}", "a{b:x\u{1}}", "\u{1}a{b:c}"] {
+            assert!(prefix_css(css, "w").is_err(), "{css:?}");
+        }
+    }
+
+    #[test]
+    fn empty_declarations_are_refused_unless_trailing() {
+        for css in ["a{b:x;;c:d}", "a{;b:c}", "a{b:c;;}", "a{b:c; ;d:e}", "a{;}"] {
+            assert!(prefix_css(css, "w").is_err(), "{css}");
+        }
+        for (css, out) in [("a{}", "a{}"), ("a{b:c;}", "a{b:c}"), ("a{ b:c ; }", "a{b:c}")] {
+            assert_eq!(prefix_css(css, "w").unwrap(), format!(".w {out}"), "{css}");
+        }
+    }
+
+    #[test]
+    fn refusals_escape_non_printing_characters() {
+        let err = prefix_css("a{b:1px\u{b}solid}", "w").unwrap_err();
+        assert!(err.contains("\\u{b}"), "{err}");
+        assert!(!err.contains('\u{b}'), "{err:?}");
+    }
 }
