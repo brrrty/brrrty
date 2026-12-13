@@ -168,7 +168,7 @@ impl Run<'_, '_> {
             i,
         );
         let draws = crate::random::PageGuard::enter(
-            self.pages[i].job.shown,
+            self.pages[i].job.shown.display(),
             format!("content {}", self.pages[i].label()),
         );
         let guard = traps::install(self.live.clone());
@@ -234,6 +234,19 @@ impl Run<'_, '_> {
             seen.sort_unstable();
             if count == 0 && seen == again {
                 stuck = Some(pending[0]);
+                if crate::trace::enabled() {
+                    let labels: Vec<String> = pending
+                        .iter()
+                        .take(5)
+                        .map(|&j| self.pages[j].label().to_string())
+                        .collect();
+                    eprintln!(
+                        "brrrty: stuck: {} read {} items that stay not handed over, first: {}",
+                        self.pages[i].job.shown.display(),
+                        pending.len(),
+                        labels.join(" ")
+                    );
+                }
             } else {
                 waits.count[i] = count;
                 *before = pending;
