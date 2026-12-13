@@ -3933,11 +3933,15 @@ fn build_once(
         None
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let templates: Vec<Templ> =
-        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel))
-            .into_iter()
-            .filter_map(|i| by_index[i].take())
-            .collect();
+    let entry_indexes =
+        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
+    if crate::trace::enabled() {
+        crate::order::trace_keys(&order_inputs, &entry_indexes);
+    }
+    let templates: Vec<Templ> = entry_indexes
+        .into_iter()
+        .filter_map(|i| by_index[i].take())
+        .collect();
     let config_names: HashSet<String> = opts
         .config
         .collections

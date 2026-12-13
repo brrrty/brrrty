@@ -160,6 +160,49 @@ pub(crate) fn entry_order(
     dated.into_iter().chain(undated).collect()
 }
 
+/// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
+/// order inputs (data files, layout, dated, language, added last), with how
+/// many templates have it and where the first and last of them landed in
+/// the order, then the inputs of the first ten templates added.
+pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
+    type Key = (usize, Option<String>, bool, bool, String);
+    let key = |t: &OrderTemplate| -> Key {
+        (
+            t.data_files,
+            t.layout.clone(),
+            t.dated,
+            t.added_last,
+            language(&t.rel),
+        )
+    };
+    let mut groups: Vec<(Key, usize, usize, usize)> = Vec::new();
+    for (pos, &i) in order.iter().enumerate() {
+        let k = key(&templates[i]);
+        match groups.iter_mut().find(|g| g.0 == k) {
+            Some(g) => {
+                g.1 += 1;
+                g.3 = pos;
+            }
+            None => groups.push((k, 1, pos, pos)),
+        }
+    }
+    for ((files, layout, dated, last, lang), n, first, end) in &groups {
+        eprintln!(
+            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} language={lang}: {n} templates, first at {first}, last at {end}"
+        );
+    }
+    for &i in order.iter().take(10) {
+        let t = &templates[i];
+        eprintln!(
+            "brrrty: order entry: {} data_files={} layout={:?} dated={}",
+            t.rel.display(),
+            t.data_files,
+            t.layout,
+            t.dated
+        );
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Shared {
     Engine(usize),
