@@ -517,6 +517,13 @@ impl Locator<'_> {
         };
         match calls.default_permalink(ext, file, content, &scope, self.traps, self.shown)? {
             Value::Undefined => Ok(current.cloned()),
+            // 11ty takes the result as the permalink itself: `{}` has no `build`, so nothing is
+            // written; `""` has no link, which 11ty crashes on.
+            Value::Object(o) if o.is_empty() => Ok(Some(Value::Bool(false))),
+            Value::String(s) if s.is_empty() => Err(empty_permalink(
+                "the extension's permalink result",
+                self.rel,
+            )),
             v @ (Value::String(_) | Value::Bool(_) | Value::Object(_)) => Ok(Some(v)),
             other @ (Value::Null
             | Value::Number(_)
