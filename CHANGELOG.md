@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.99 - 2026-12-14
+
+- Directory and template data files in a format added with `addDataExtension` (for example `index.11tydata.yaml` next to a page, or `posts/posts.yaml`) are now read with the config's parser and merged like other local data files. Before, Brrrty only read them in the data folder and refused these pages. When an added format and a built-in one set the same key, the winner follows 11ty's order: `.11tydata.<added>` beats `.json`, and the format registered last wins (#676, #679).
+
 ## 0.2.98 - 2026-12-14
 
 - HtmlBasePlugin now works under a `pathPrefix` other than `/`. Root-relative URLs in HTML pages get the prefix (`href`, `src`, `srcset` and the rest, as in 11ty), and `htmlBaseUrl`, `transformWithHtmlBase` and `addPathPrefixToFullUrl` use it. Before, a site with a `pathPrefix` and this plugin was refused. A `baseHref` that isn't the `pathPrefix` is still refused (#675, #677).
