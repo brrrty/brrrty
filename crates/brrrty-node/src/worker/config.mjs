@@ -1200,24 +1200,27 @@ function configRecorder() {
     };
   };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
-  // The members the proxy models: `get` and `has` both read this, so `key in eleventyConfig`
-  // always agrees with `eleventyConfig[key]` (a plugin checks `"getFilter" in eleventyConfig`).
-  // Any other string key still answers `get` with a recording no-op, but is not `in`, as in 11ty.
-  const NAMED_MEMBERS = new Set(["benchmarkManager", "ignores", "htmlTransformer", "watchIgnores", "templateFormatsAdded"]);
-  const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || NAMED_MEMBERS.has(key) || CONFIG_PROPS.has(key));
+  // The members the proxy models: `get` and `has` both read these tables, so `key in
+  // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
+  // `"getFilter" in eleventyConfig`). Any other string key still answers `get` with a recording
+  // no-op, but is not `in`, as in 11ty.
+  const named = {
+    benchmarkManager: () => benchmark,
+    ignores: () => ignores,
+    htmlTransformer: () => htmlTransformer,
+    // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
+    watchIgnores: () => watchIgnores,
+    // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+    templateFormatsAdded: () => values.templateFormatsAdded || [],
+  };
+  const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || Object.hasOwn(named, key) || CONFIG_PROPS.has(key));
   const proxy = new Proxy(target, {
     has: (_t, key) => modelsKey(key),
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
-      if (key === "benchmarkManager") return benchmark;
+      if (Object.hasOwn(named, key)) return named[key]();
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
-      if (key === "ignores") return ignores;
-      if (key === "htmlTransformer") return htmlTransformer;
-      // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
-      if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
-      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
-      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;

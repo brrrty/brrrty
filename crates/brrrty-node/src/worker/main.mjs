@@ -4530,6 +4530,7 @@ async function handle(req) {
     }
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
+      hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
