@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.98 - 2026-12-14
+
+- HtmlBasePlugin now works under a `pathPrefix` other than `/`. Root-relative URLs in HTML pages get the prefix (`href`, `src`, `srcset` and the rest, as in 11ty), and `htmlBaseUrl`, `transformWithHtmlBase` and `addPathPrefixToFullUrl` use it. Before, a site with a `pathPrefix` and this plugin was refused. A `baseHref` that isn't the `pathPrefix` is still refused (#675, #677).
+
 ## 0.2.97 - 2026-12-14
 
 - `date.toLocaleDateString("ar-EG")` in Nunjucks (no options) now renders like Node: Arabic-Indic digits with a right-to-left mark after the day and the month, for example `٥‏/٣‏/٢٠٢٤`. It was refused before. `ar-EG` with options is still refused (#672, #673).
