@@ -200,9 +200,12 @@ pub fn set_collection_lists(collections: &IndexMap<String, Value>) {
     if let Ok(mut v) = COLLECTION_LISTS.write() {
         *v = collections
             .values()
-            .filter_map(|c| match c {
-                Value::Array(l) => Some(Arc::as_ptr(l) as usize),
-                _ => None,
+            .filter_map(|c| {
+                if let Value::Array(l) = c {
+                    Some(Arc::as_ptr(l) as usize)
+                } else {
+                    None
+                }
             })
             .collect();
         v.sort_unstable();
