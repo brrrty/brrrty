@@ -410,9 +410,9 @@ pub(crate) fn local_data_files(input: &Path, input_rel: &Path, rel: &Path) -> Ve
     local_data_files_with(input, input_rel, rel, &[])
 }
 
-/// The data files of the formats `addDataExtension` added (`<name>.11tydata.<ext>` and
-/// `<name>.<ext>`), found where [`local_data_files`] looks.
-pub(crate) fn local_data_files_in(
+/// [`local_data_files`], plus the data files of the formats `addDataExtension` added
+/// (`<name>.11tydata.<ext>` and `<name>.<ext>`), found in the same places.
+pub(crate) fn local_data_files_custom(
     input: &Path,
     input_rel: &Path,
     rel: &Path,
@@ -423,12 +423,6 @@ pub(crate) fn local_data_files_in(
         .flat_map(|e| [format!(".11tydata.{e}"), format!(".{e}")])
         .collect();
     local_data_files_with(input, input_rel, rel, &extra)
-        .into_iter()
-        .filter(|p| {
-            let name = p.to_string_lossy();
-            extra.iter().any(|s| name.ends_with(s.as_str()))
-        })
-        .collect()
 }
 
 fn local_data_files_with(
