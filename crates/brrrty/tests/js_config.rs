@@ -3334,6 +3334,37 @@ fn config_filter_reads_template_content_of_collection_items() {
     assert_eq!(b, "/p1/,/p2/");
 }
 
+/// An item first handed to the worker under a config collection is reached
+/// by a page through `collections.all`, another root: its content still
+/// arrives, so the page builds.
+#[test]
+fn config_filter_reads_content_of_an_item_reached_through_a_second_root() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("mine", (api) => api.getAll());
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            (
+                "src/a.njk",
+                "---\neleventyExcludeFromCollections: true\n---\n{{ collections.all | contents | safe }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>one</p>\n");
+}
+
 /// Two pages read item content through a function, each in its own request:
 /// both build, whichever reply comes back first.
 #[test]
@@ -5271,32 +5302,82 @@ fn a_rhai_highlighter_with_a_js_markdown_library_and_no_js_plugin_refuses_pages(
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// The HTML `<base>` plugin under a `pathPrefix` other than `/`: it is native, with no
+/// `config-todo` from its `addUrlTransform` call, and puts the prefix on the root-relative URLs
+/// of every HTML page (not on relative, full or protocol-relative ones).
 #[test]
-fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
+fn html_base_plugin_under_a_path_prefix_rewrites_root_relative_urls() {
     if !has_node() {
         return;
     }
-    let cfg = |prefix: &str| {
-        site(&[
-            (
-                "brrrty.config.rhai",
-                "config.set_js_config(\"node\");\nconfig.add_plugin(\"htmlbase\");\n",
-            ),
-            (
-                "eleventy.config.js",
-                &format!(
-                    "module.exports = function () {{ return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }}; }};\n"
-                ),
-            ),
-            ("src/index.njk", "<a href=\"{{ \"/x/\" | url }}\">x</a>"),
-        ])
-    };
-    let t = cfg("/sub/");
-    let o = run(t.path(), "build", &[]);
-    let out = text(&o);
-    assert!(!o.status.success(), "{out}");
-    assert!(out.contains("pathPrefix"), "{out}");
-    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<a href=\"/x/\">a</a><img src=\"/i.png\" srcset=\"/a.png 1x, /b.png 2x\"><a href=\"y/\">r</a><a href=\"https://example.com/z\">f</a><a href=\"//cdn.example.org/s.js\">p</a><a href=\"#top\">h</a><p>{{ \"/q/\" | htmlBaseUrl }}</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("config-todo"), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    for want in [
+        "<a href=\"/blog/x/\">a</a>",
+        "src=\"/blog/i.png\"",
+        "srcset=\"/blog/a.png 1x, /blog/b.png 2x\"",
+        "<a href=\"y/\">r</a>",
+        "<a href=\"https://example.com/z\">f</a>",
+        "<a href=\"//cdn.example.org/s.js\">p</a>",
+        "<a href=\"#top\">h</a>",
+        "<p>/blog/q/</p>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
+}
+
+/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) is in place before the
+/// HTML `<base>` callback runs, so it carries the prefix like a bundle without a selector.
+#[test]
+fn html_base_path_prefix_covers_a_delayed_bundles_file_url() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addBundle("css", { toFileDirectory: "bundle", bundleHtmlContentFromSelector: "style" });
+  c.addBundle("js", { toFileDirectory: "bundle" });
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\"><script src=\"{% getBundleFileUrl \"js\" %}\"></script>{% js %}alert(1){% endjs %}<style>p{color:red}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("href=\"/blog/bundle/"), "{html}");
+    assert!(html.contains("src=\"/blog/bundle/"), "{html}");
 }
 
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
@@ -6319,6 +6400,57 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
     );
     assert!(t.path().join("_site/keep/k.css").exists());
     assert!(t.path().join("_site/built/f.css").exists());
+}
+
+fn empty_result_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content,
+    compileOptions: { permalink: (contents, inputPath) => inputPath.includes("obj") ? {} : "" },
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// A hook result of `{}` is a permalink object with no `build`: 11ty writes nothing.
+#[test]
+fn extension_permalink_function_returning_an_empty_object_writes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/obj.foo", "a{}")]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/obj.css").exists(), "{}", text(&o));
+}
+
+/// A hook result of `""` is an empty permalink: 11ty crashes, Brrrty names the page.
+#[test]
+fn extension_permalink_function_returning_an_empty_string_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/empty.foo", "b{}")]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("empty.foo") && out.contains("empty string"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/empty.css").exists(), "{out}");
 }
 
 /// A falsy `permalink` (`false`, `""`) is "no permalink" to 11ty's `_getLink`: the extension's
@@ -8003,38 +8135,110 @@ module.exports = function (c) {
     assert_eq!(page.trim(), "AB", "{out}");
 }
 
-/// A later callback that sorts, in place, the array an earlier one returned (a memo shared by
-/// two collections) is refused: 11ty applies the sort to both, Brrrty can't.
+/// In 11ty a collection that sorts in place the array an earlier collection returned
+/// changes that earlier collection too. Brrrty takes each result when its callback
+/// returns, so it refuses, naming both collections, rather than write the old order.
 #[test]
-fn js_collection_refuses_an_in_place_sort_of_an_earlier_result() {
+fn js_collection_sorting_an_earlier_collections_array_in_place_is_refused() {
     if !has_node() {
         return;
     }
     let config = r#"let memo;
-const photos = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
+const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
 module.exports = function (c) {
-  c.addCollection("first", (col) => photos(col));
-  c.addCollection("second", (col) => photos(col).sort((a, b) => b.date - a.date).filter(() => true));
+  c.addCollection("a", (col) => get(col));
+  c.addCollection("b", (col) => get(col).sort((x, _y) => (x.data.title === "B" ? -1 : 1)).filter(() => true));
   return { dir: { input: "src" } };
 };
 "#;
-    let (t, o) = build_with(
+    let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\n---\n{t}\n");
+    let (_t, o) = build_with(
         &[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
-            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
-            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            ("src/p/A.md", &page("A", "2024-01-01")),
+            ("src/p/B.md", &page("B", "2024-01-02")),
+            ("src/p/C.md", &page("C", "2024-01-03")),
             (
-                "src/x.njk",
-                "{% for p in collections.second %}{{ p.data.title }},{% endfor %}",
+                "src/index.njk",
+                "a:{% for p in collections.a %}{{ p.data.title }}{% endfor %}",
             ),
         ],
         &[],
     );
     let out = text(&o);
+    assert!(!o.status.success(), "{out}");
     assert!(
-        out.contains("changes in place a list an earlier call returned"),
+        out.contains("collection `b`")
+            && out.contains("in place")
+            && out.contains("collection `a`"),
         "{out}"
     );
-    assert!(!t.path().join("_site/x/index.html").exists(), "{out}");
+}
+
+/// In 11ty a filter that sorts a shared collection in place changes it for every page
+/// rendered after it. Brrrty refuses the page that calls the filter, so a later page that
+/// reads the collection must be refused too, naming the filter and the collection, not
+/// written with the old order. A later page that reads another collection is unaffected.
+#[test]
+fn a_page_after_one_whose_filter_sorts_a_collection_in_place_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let memo;
+  c.addCollection("uniq", (col) => (memo ??= col.getFilteredByGlob("src/p/*.md")).filter(() => true));
+  c.addCollection("other", (col) => col.getFilteredByGlob("src/p/*.md").filter(() => true));
+  c.addFilter("by_date", (list) => list.sort((a, b) => b.data.rank - a.data.rank));
+  return { dir: { input: "src" } };
+};
+"#;
+    let item = |n: u32| format!("---\ntitle: T{n}\nrank: {n}\n---\nx\n");
+    let reads = |name: &str, f: &str, link: &str| {
+        format!(
+            "---\npermalink: {link}.txt\n---\n{{% for i in collections.{name}{f} %}}{{{{ i.data.title }}}},{{% endfor %}}"
+        )
+    };
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/p1.md", &item(1)),
+            ("src/p/p2.md", &item(2)),
+            ("src/p/p3.md", &item(3)),
+            ("src/a.njk", &reads("uniq", "", "a")),
+            ("src/b.njk", &reads("uniq", " | by_date", "b")),
+            ("src/c.njk", &reads("other", "", "c")),
+            ("src/y.njk", &reads("uniq", "", "y")),
+            ("src/z.njk", &reads("uniq", "", "z")),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    let site = t.path().join("_site");
+    // Before the sort, 11ty's page sees the old order.
+    assert_eq!(
+        fs::read_to_string(site.join("a.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    // Another collection is not what the sort changed.
+    assert_eq!(
+        fs::read_to_string(site.join("c.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    for name in ["y", "z"] {
+        match fs::read_to_string(site.join(format!("{name}.txt"))) {
+            Ok(got) => assert_eq!(got, "T3,T2,T1,", "{name}: {out}"),
+            Err(_) => {
+                let line = out
+                    .lines()
+                    .find(|l| l.contains(&format!("src/{name}.njk")))
+                    .unwrap_or_else(|| panic!("no refusal for {name}: {out}"));
+                assert!(
+                    line.contains("by_date") && line.contains("`uniq`"),
+                    "{name}: {out}"
+                );
+            }
+        }
+    }
 }

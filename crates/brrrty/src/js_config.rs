@@ -524,12 +524,11 @@ pub fn apply(
             if k == "pathPrefix" {
                 match v {
                     Value::String(s) if s.is_empty() || &**s == "/" => {}
-                    // The `url` filter applies it. What else reads it (the HTML `<base>`
-                    // plugin, feeds, i18n) is refused with it. 11ty's `inputPathToUrl`
+                    // The `url` filter and the HTML `<base>` plugin apply it. What else reads it (
+                    // feeds, i18n) is refused with it. 11ty's `inputPathToUrl`
                     // filter and transform return `page.url`, which has no prefix.
                     Value::String(s) => {
                         let users = [
-                            (config.html_base, "the HTML base plugin"),
                             (
                                 config.rss_filters || !config.feeds.is_empty(),
                                 "the RSS plugin",
@@ -901,6 +900,8 @@ fn add_filters(
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
                 let safe_args = fctx.safe.clone();
+                let _calling =
+                    brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match nunjucks {
                     Some(filter) => {
                         let call = |vars: Option<&brrrty_js::TemplateVars>| {

@@ -120,11 +120,11 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
 
-// True when every key of HtmlBasePlugin's options holds the value the plugin defaults to under
-// the default `pathPrefix`; `runPlugins` checks that `pathPrefix` is `/`.
+// True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
+// the `pathPrefix`: `runPlugins` checks it).
 function htmlBaseDefaults(options) {
   if (typeof options !== "object" || Array.isArray(options)) return false;
-  return Object.entries(options).every(([k, v]) => (k === "baseHref" && v === "/") || (k === "extensions" && v === "html"));
+  return Object.entries(options).every(([k, v]) => (k === "baseHref" && typeof v === "string") || (k === "extensions" && v === "html"));
 }
 
 function holdsFunction(v, seen = new Set()) {
@@ -799,7 +799,11 @@ function configRecorder() {
   const collectionNames = new Set();
   const entries = new WeakMap();
   let inCall = 0;
-  let returnedArrays = 0;
+  // The array each collection last returned, with its order then: 11ty hands every reader the
+  // same array, so a later callback that sorts one in place changes the earlier collection too.
+  // Brrrty takes each result when its callback returns, so it refuses that rather than write
+  // the old order.
+  const returnedArrays = new Map();
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -903,18 +907,22 @@ function configRecorder() {
       let result;
       try {
         result = await fn(api);
+        const check = (value) => {
+          for (const [other, seen] of returnedArrays) {
+            if (other === String(name)) continue;
+            const now = seen.array;
+            if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
+              throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+            }
+          }
+          if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
+          else returnedArrays.delete(String(name));
+          return value;
+        };
+        check(result);
       } catch (e) {
         inCall--;
-        // A later call that changes, in place, an array an earlier call returned (a memo
-        // sorted by another collection): 11ty shares that array, Brrrty can't.
-        if (e instanceof TypeError && /read.only|not extensible|Cannot (add|delete|assign)/.test(e.message) && returnedArrays > 0) {
-          throw new Error("the function changes in place a list an earlier call returned and kept, which 11ty shares with that collection and Brrrty can't follow; change a copy of it instead (`[...list].sort(...)`)");
-        }
         throw e;
-      }
-      if (Array.isArray(result)) {
-        Object.freeze(result);
-        returnedArrays++;
       }
       // What the callback changed on its copies: a key of `data` that is new or holds another
       // value is a write; anything else it changed on an item (a removed key, another property)
@@ -1303,9 +1311,10 @@ function configRecorder() {
           runI18n(fn, options);
           continue;
         }
-        // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
-        // its `addUrlTransform` call is recorded and the build refuses, as before.
-        if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
+        // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+        // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
+        const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+        if (native && !otherBase) {
           (values.nativePlugins ||= []).push(native);
           (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
           continue;

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.100 - 2026-12-14
+
+- A regular expression in a template with `\-` outside a character class (for example `r/([0-9][0-9]\-)/g` in Nunjucks) now matches a literal hyphen, as in JavaScript. It was refused before. With the `u` flag it is still refused, as JavaScript rejects it there too (#681, #683).
+
+## 0.2.99 - 2026-12-14
+
+- Directory and template data files in a format added with `addDataExtension` (for example `index.11tydata.yaml` next to a page, or `posts/posts.yaml`) are now read with the config's parser and merged like other local data files. Before, Brrrty only read them in the data folder and refused these pages. When an added format and a built-in one set the same key, the winner follows 11ty's order: `.11tydata.<added>` beats `.json`, and the format registered last wins (#676, #679).
+
+## 0.2.98 - 2026-12-14
+
+- HtmlBasePlugin now works under a `pathPrefix` other than `/`. Root-relative URLs in HTML pages get the prefix (`href`, `src`, `srcset` and the rest, as in 11ty), and `htmlBaseUrl`, `transformWithHtmlBase` and `addPathPrefixToFullUrl` use it. Before, a site with a `pathPrefix` and this plugin was refused. A `baseHref` that isn't the `pathPrefix` is still refused (#675, #677).
+
+## 0.2.97 - 2026-12-14
+
+- `date.toLocaleDateString("ar-EG")` in Nunjucks (no options) now renders like Node: Arabic-Indic digits with a right-to-left mark after the day and the month, for example `٥‏/٣‏/٢٠٢٤`. It was refused before. `ar-EG` with options is still refused (#672, #673).
+
+## 0.2.96 - 2026-12-13
+
+- When a filter or shortcode sorts or changes a collection's list in place, Brrrty refuses the page that calls it, as before. Now it also refuses every later page that reads that collection, naming the function and the collection. In 11ty those pages show the changed list; before, Brrrty wrote them with the old order and no error. Pages that read other collections are written as before (#663, #669).
+
+## 0.2.95 - 2026-12-13
+
+- A config collection that sorts, reverses or splices in place an array an earlier collection returned is now refused with an error naming both collections. In 11ty both collections share that array, so the earlier one changes too; Brrrty wrote its old order with no error (#661, #667).
+
+## 0.2.94 - 2026-12-13
+
+- A custom extension's `compileOptions.permalink` function that returns `{}` for a page with no permalink now writes nothing, as in 11ty (an object with no `build`). One that returns `""` now stops the build with an error naming the page, where 11ty crashes. Before, Brrrty wrote the default path for both (#644, #664).
+
 ## 0.2.93 - 2026-12-13
 
 - `eleventyConfig.setLibrary("njk", env)` with a site's own `nunjucks.Environment` is now supported, as in 11ty. It was refused before. Pages, layouts, permalinks and `eleventyComputed` strings render through that environment: its loader resolves `{% include %}`/`{% extends %}`, and its options (`trimBlocks`, `lstripBlocks`, `autoescape`) and globals apply. The config's filters and function globals are added to it with 11ty's `this` (`page`, `eleventy`, `ctx`), and so are 11ty's own filters (`url`, `slug`, `slugify`, the collection item filters), which run inside Node. Nunjucks shortcodes, paired shortcodes and async filters on that environment are refused with a clear error. A site filter that reads more than 200,000 properties of the site's data in one call is refused and named (#548, #549).

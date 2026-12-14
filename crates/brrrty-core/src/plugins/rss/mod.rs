@@ -124,10 +124,9 @@ impl FeedOptions {
 }
 
 /// The filters `addPlugin(EleventyHtmlBasePlugin)` adds: `htmlBaseUrl` and
-/// `addPathPrefixToFullUrl`. With 11ty's default `pathPrefix` (`/`) the
-/// plugin rewrites no URL in a page, so these are all it does.
-pub fn html_base_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
-    feed::html_base_filters()
+/// `addPathPrefixToFullUrl`, and `transformWithHtmlBase`, for a config whose `pathPrefix` is `prefix`.
+pub fn html_base_filters(prefix: &str) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+    feed::html_base_filters(prefix)
 }
 
 /// The filters the plugin, and the HTML `<base>` plugin it adds, register

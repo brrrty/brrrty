@@ -119,6 +119,28 @@ pub fn take_safe_args() -> Vec<usize> {
 thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
     static UNIT: RefCell<Option<Unit>> = const { RefCell::new(None) };
+    static CALLING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// How the config's function a call on this thread runs is named (`the
+/// filter \`by_date\``), while a [`CallingGuard`] is alive.
+pub fn calling() -> Option<String> {
+    CALLING.with(|c| c.borrow().clone())
+}
+
+/// Names the function whose call this thread is making, until it drops.
+pub struct CallingGuard(Option<String>);
+
+impl CallingGuard {
+    pub fn enter(label: String) -> CallingGuard {
+        CallingGuard(CALLING.with(|c| c.borrow_mut().replace(label)))
+    }
+}
+
+impl Drop for CallingGuard {
+    fn drop(&mut self) {
+        CALLING.with(|c| *c.borrow_mut() = self.0.take());
+    }
 }
 
 /// How two calls of one expression name the value one makes and the other takes (`a | f | g`):
