@@ -524,10 +524,10 @@ impl Bundles {
         self.replace(url, html, last, true, false)
     }
 
-    /// For a feed's entry, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
+    /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
     /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
     /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder.
-    pub fn finish_entry_files(&self, url: &str, html: String) -> Result<String, String> {
+    pub fn finish_files(&self, url: &str, html: String) -> Result<String, String> {
         self.replace(url, html, true, true, true)
     }
 

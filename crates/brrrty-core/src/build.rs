@@ -5998,37 +5998,28 @@ pub(crate) fn run_transforms(
             TransformFail::new(code, why)
         })?;
     }
-    // The HTML `<base>` plugin's URL callback runs last (priority -2), for a feed's entry.
-    if let Some((base, page_url)) = base.filter(|_| is_html) {
+    // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
+    // the feed's base, and under a `pathPrefix` other than `/` for every page with the prefix.
+    let html_base = match base {
+        Some((base, page_url)) => Some((base, "/", page_url)),
+        None => config
+            .path_prefix
+            .as_deref()
+            .filter(|p| config.html_base && *p != "/")
+            .map(|p| (p, p, None)),
+    };
+    if let Some((base, prefix, page_url)) = html_base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-        let entry_url = page_string("url");
+        let page_url_own = page_string("url");
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
             let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
             // A delayed bundle's file URL isn't in yet: it goes in before this callback.
             let u = match bundles.filter(|b| b.has_placeholder(u)) {
-                Some(b) => b.finish_entry_files(&entry_url, u.to_string())?,
+                Some(b) => b.finish_files(&page_url_own, u.to_string())?,
                 None => u.to_string(),
             };
-            crate::plugins::rss::base::transform_url(&u, base, page_url)
-        })
-        .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-        html = crate::plugins::rss::posthtml::render(
-            &tree,
-            crate::plugins::rss::posthtml::Closing::Default,
-        );
-    }
-    // Under a `pathPrefix` other than `/`, the same plugin's URL callback is on for every page.
-    if base.is_none()
-        && is_html
-        && config.html_base
-        && let Some(prefix) = config.path_prefix.as_deref().filter(|p| *p != "/")
-    {
-        let mut tree = crate::plugins::rss::posthtml::parse(&html)
-            .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-        crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
-            let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
-            crate::plugins::rss::base::transform_url_with(u, prefix, prefix, None)
+            crate::plugins::rss::base::transform_url_with(&u, base, prefix, page_url)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(
