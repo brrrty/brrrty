@@ -1513,10 +1513,14 @@ impl Worker {
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
-                        .flat_map(|a| match a {
-                            Value::Array(l) => brrrty_js::traps::collections_of(l),
-                            _ => Vec::new(),
+                        .filter_map(|a| {
+                            if let Value::Array(l) = a {
+                                Some(l)
+                            } else {
+                                None
+                            }
                         })
+                        .flat_map(brrrty_js::traps::collections_of)
                         .collect(),
                     ..Request::new("call", text)
                 };
