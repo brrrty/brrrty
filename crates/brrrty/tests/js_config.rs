@@ -879,6 +879,35 @@ fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
     );
 }
 
+/// A Nunjucks config filter's `this` has `getFilter(name)`, which gives 11ty's own filters
+/// (eleventy-navigation's `eleventyNavigationToHtml` finds `url` this way) (brrrty#689).
+#[test]
+fn nunjucks_filter_this_get_filter_gives_the_url_filter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("viaGetFilter", function (p) {
+    if (!("getFilter" in this)) throw new Error("no getFilter on this");
+    return this.getFilter("url")(p) + "|" + typeof this.getFilter("nope");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ \"/a/\" | viaGetFilter }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/a/|undefined"
+    );
+}
+
 /// An async Nunjucks filter reads `this.ctx` like a sync one (brrrty#367).
 #[test]
 fn an_async_nunjucks_filter_gets_this_ctx() {
