@@ -879,32 +879,65 @@ fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
     );
 }
 
-/// A Nunjucks config filter's `this` has `getFilter(name)`, which gives 11ty's own filters
-/// (eleventy-navigation's `eleventyNavigationToHtml` finds `url` this way) (brrrty#689).
+/// A filter's own `this` has no `getFilter` in 11ty (Nunjucks or Liquid), so a filter that
+/// branches on `"getFilter" in this` takes the same branch as in 11ty (brrrty#689).
 #[test]
-fn nunjucks_filter_this_get_filter_gives_the_url_filter() {
+fn a_nunjucks_filters_this_has_no_get_filter() {
     if !has_node() {
         return;
     }
     let config = r#"module.exports = function (c) {
-  c.addFilter("viaGetFilter", function (p) {
-    if (!("getFilter" in this)) throw new Error("no getFilter on this");
-    return this.getFilter("url")(p) + "|" + typeof this.getFilter("nope");
-  });
+  c.addFilter("probe", function () { return String("getFilter" in this); });
   return { dir: { input: "src" } };
 };
 "#;
     let (t, o) = build_with(
         &[
             ("eleventy.config.js", config),
-            ("src/index.njk", "{{ \"/a/\" | viaGetFilter }}"),
+            ("src/index.njk", "{{ 1 | probe }}"),
         ],
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "/a/|undefined"
+        "false"
+    );
+}
+
+/// `@11ty/eleventy-navigation` calls its filter with `eleventyConfig` as `this`, and checks
+/// `"getFilter" in eleventyConfig`; `getFilter("url")` is 11ty's url filter (brrrty#689).
+#[test]
+fn the_config_object_has_get_filter_and_gives_the_url_filter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const helper = function (p) {
+    if (!("getFilter" in this) || !("addFilter" in this)) throw new Error("no getFilter in config");
+    return this.getFilter("url")(p) + "|" + typeof this.getFilter("nope") + "|" + ("nope" in this);
+  };
+  c.addFilter("viaConfig", function (p) { return c.getFilter("url")(p); });
+  c.addFilter("viaCall", function (p) { return helper.call(c, p); });
+  return { dir: { input: "src" }, pathPrefix: "/pre/" };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/index.njk",
+                "{{ \"/a/\" | viaConfig }} {{ \"/b/\" | viaCall }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/pre/index.html"))
+            .or_else(|_| fs::read_to_string(t.path().join("_site/index.html")))
+            .unwrap(),
+        "/pre/a/ /pre/b/|undefined|false"
     );
 }
 
