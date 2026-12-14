@@ -503,10 +503,10 @@ module.exports = (c) => {
         JsResult::Ok(d) => d,
         other => panic!("{other:?}"),
     };
-    match get(&d.value, "values") {
-        Value::Object(o) => assert!(o.get("nativePlugins").is_some(), "{o:?}"),
-        other => panic!("{other:?}"),
-    }
+    let Value::Object(o) = get(&d.value, "values") else {
+        panic!("values is not an object");
+    };
+    assert!(o.get("nativePlugins").is_some(), "{o:?}");
     assert!(list(get(&d.value, "unsupported")).is_empty());
 }
 
