@@ -408,6 +408,8 @@ struct Sent {
     /// dynamic definitions it needs.
     made: bool,
     dynamic: Vec<u32>,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -621,6 +623,8 @@ struct Request<'a> {
     path: Option<&'a Path>,
     /// Nothing comes back from it (`pageClose`).
     one_way: bool,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 impl<'a> Request<'a> {
@@ -632,6 +636,7 @@ impl<'a> Request<'a> {
             handle: None,
             path: None,
             one_way: false,
+            on_collection: Vec::new(),
         }
     }
 }
@@ -1081,6 +1086,7 @@ impl Worker {
                     one_way: req.one_way,
                     made: req.added.made,
                     dynamic: req.added.dynamic,
+                    on_collection: req.on_collection,
                     text: req.text,
                 });
             }
@@ -1147,6 +1153,7 @@ impl Worker {
         let mut frames = frames.into_iter();
         let mut asked = asked.into_iter();
         for req in sent {
+            let on_collection = req.on_collection;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -1268,7 +1275,20 @@ impl Worker {
             let Some(frame) = frame else {
                 continue;
             };
+            let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
+            if !on_collection.is_empty()
+                && frame_dropped
+                && let JsResult::Refused(Refusal { why, .. }) = &r
+                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+            {
+                brrrty_js::traps::note_shared_write(
+                    page,
+                    why,
+                    on_collection,
+                    brrrty_js::functions::calling(),
+                );
+            }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
             if failed {
@@ -1491,6 +1511,17 @@ impl Worker {
                 let req = Request {
                     added,
                     handle: Some(f.0),
+                    on_collection: args
+                        .iter()
+                        .filter_map(|a| {
+                            if let Value::Array(l) = a {
+                                Some(l)
+                            } else {
+                                None
+                            }
+                        })
+                        .flat_map(brrrty_js::traps::collections_of)
+                        .collect(),
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")

@@ -901,6 +901,8 @@ fn add_filters(
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
                 let safe_args = fctx.safe.clone();
+                let _calling =
+                    brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match nunjucks {
                     Some(filter) => {
                         let call = |vars: Option<&brrrty_js::TemplateVars>| {

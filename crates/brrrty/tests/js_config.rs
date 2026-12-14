@@ -7845,3 +7845,71 @@ module.exports = function (c) {
         "{out}"
     );
 }
+
+/// In 11ty a filter that sorts a shared collection in place changes it for every page
+/// rendered after it. Brrrty refuses the page that calls the filter, so a later page that
+/// reads the collection must be refused too, naming the filter and the collection, not
+/// written with the old order. A later page that reads another collection is unaffected.
+#[test]
+fn a_page_after_one_whose_filter_sorts_a_collection_in_place_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let memo;
+  c.addCollection("uniq", (col) => (memo ??= col.getFilteredByGlob("src/p/*.md")).filter(() => true));
+  c.addCollection("other", (col) => col.getFilteredByGlob("src/p/*.md").filter(() => true));
+  c.addFilter("by_date", (list) => list.sort((a, b) => b.data.rank - a.data.rank));
+  return { dir: { input: "src" } };
+};
+"#;
+    let item = |n: u32| format!("---\ntitle: T{n}\nrank: {n}\n---\nx\n");
+    let reads = |name: &str, f: &str, link: &str| {
+        format!(
+            "---\npermalink: {link}.txt\n---\n{{% for i in collections.{name}{f} %}}{{{{ i.data.title }}}},{{% endfor %}}"
+        )
+    };
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/p1.md", &item(1)),
+            ("src/p/p2.md", &item(2)),
+            ("src/p/p3.md", &item(3)),
+            ("src/a.njk", &reads("uniq", "", "a")),
+            ("src/b.njk", &reads("uniq", " | by_date", "b")),
+            ("src/c.njk", &reads("other", "", "c")),
+            ("src/y.njk", &reads("uniq", "", "y")),
+            ("src/z.njk", &reads("uniq", "", "z")),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    let site = t.path().join("_site");
+    // Before the sort, 11ty's page sees the old order.
+    assert_eq!(
+        fs::read_to_string(site.join("a.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    // Another collection is not what the sort changed.
+    assert_eq!(
+        fs::read_to_string(site.join("c.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    for name in ["y", "z"] {
+        match fs::read_to_string(site.join(format!("{name}.txt"))) {
+            Ok(got) => assert_eq!(got, "T3,T2,T1,", "{name}: {out}"),
+            Err(_) => {
+                let line = out
+                    .lines()
+                    .find(|l| l.contains(&format!("src/{name}.njk")))
+                    .unwrap_or_else(|| panic!("no refusal for {name}: {out}"));
+                assert!(
+                    line.contains("by_date") && line.contains("`uniq`"),
+                    "{name}: {out}"
+                );
+            }
+        }
+    }
+}
