@@ -5029,17 +5029,11 @@ fn build_once(
         Some(_) => crate::passthrough::PassthroughResult {
             copied: 0,
             unchanged: 0,
-            overridden: HashSet::new(),
             files: Vec::new(),
             problems: Vec::new(),
         },
         None => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
     };
-    // A passthrough file that replaced a page means that page was not really written.
-    report.written = report.written.saturating_sub(pt.overridden.len());
-    report
-        .pages
-        .retain(|p| !pt.overridden.contains(&out.join(&p.output)));
     report.passthrough = pt.files;
     if let Some(b) = &bundles {
         report.bundle_files = b.files();
