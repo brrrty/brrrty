@@ -251,7 +251,7 @@ fn template_output_wins_over_passthrough_copy_of_same_path() {
 }
 
 #[test]
-fn passthrough_overrides_page_with_warning() {
+fn passthrough_copy_is_skipped_for_template_with_warning() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();
     write(
@@ -270,7 +270,20 @@ fn passthrough_overrides_page_with_warning() {
         .find(|p| p.code == codes::PASSTHROUGH_OVERRIDES_PAGE)
         .unwrap();
     assert!(matches!(p.severity, Severity::Warning));
-    assert!(p.message.contains("src/robots.md") && p.message.contains("robots.txt"));
+    assert_eq!(
+        p.message,
+        format!(
+            "passthrough file {} is not copied: template {} writes the same output path",
+            root.join("robots.txt").display(),
+            "src/robots.md"
+        )
+    );
+    assert_eq!(
+        p.help.as_deref(),
+        Some(
+            "11ty writes both and which one ends up in the output depends on timing. Brrrty always keeps the rendered template, which is what 11ty gives when the template takes longer to render. Move the file out of the passthrough folder if you meant it to be copied as is."
+        )
+    );
     assert_eq!(p.path.as_deref(), Some(Path::new("src/robots.md")));
     assert_eq!(read(root.join("_site/robots.txt")), "<p>page</p>\n");
     assert!(!r.has_errors(), "{:?}", r.problems);

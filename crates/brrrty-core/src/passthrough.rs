@@ -35,10 +35,9 @@ struct Copier<'a> {
     problems: Vec<Problem>,
 }
 
-/// Copies every `opts.passthrough` entry into the output folder. Passthrough files may override
-/// any destination in `pages`
-/// (absolute output path -> template input path): the file wins and a
-/// `passthrough-overrides-page` warning is reported.
+/// Copies every `opts.passthrough` entry into the output folder. A passthrough file whose
+/// destination is in `pages` (absolute output path -> template input path) is not copied: the
+/// rendered template stays and a `passthrough-overrides-page` warning is reported.
 ///
 /// `copies` are the files `templateFormats` copies by extension, relative to the input folder
 /// as discovery found them; each goes to the same path in the output.
@@ -540,7 +539,9 @@ fn copy_file(
             return done;
         }
     };
-    // 11ty keeps the rendered template when a passthrough file lands on its path.
+    // 11ty writes both at once and the last to finish wins, so the result varies by version and
+    // timing. Brrrty always keeps the rendered template, which is what 11ty gives when the
+    // template is slower to render (layouts, transforms).
     if let Some(page) = pages.get(dest) {
         // The same bytes on the same path is not worth a warning.
         let identical = matches!(
@@ -559,7 +560,7 @@ fn copy_file(
                 )
                 .with_path(page)
                 .with_help(
-                    "11ty keeps the rendered template. Move the file out of the passthrough folder if you meant it to be copied as is.",
+                    "11ty writes both and which one ends up in the output depends on timing. Brrrty always keeps the rendered template, which is what 11ty gives when the template takes longer to render. Move the file out of the passthrough folder if you meant it to be copied as is.",
                 ),
             );
         }
