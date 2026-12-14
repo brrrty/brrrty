@@ -160,14 +160,43 @@ fn a_parser_that_throws_is_a_problem_naming_the_file() {
 }
 
 #[test]
-fn a_directory_data_file_of_the_extension_is_refused_not_ignored() {
+fn directory_and_template_data_files_of_the_extension_are_read() {
     if !has_node() {
         return;
     }
     let t = site(&[
         (
             "eleventy.config.js",
-            "module.exports = function (c) { c.addDataExtension('yaml', () => ({ name: 'dir' })); };\n",
+            "module.exports = function (c) { c.addDataExtension('yaml', s => ({ note: s.split(':')[1].trim() })); };\n",
+        ),
+        ("src/post/post.11tydata.yaml", "x: dir"),
+        ("src/post/index.11tydata.yaml", "x: tmpl"),
+        ("src/post/index.njk", "note={{ note }}\n"),
+        ("src/post/other.njk", "note={{ note }}\n"),
+    ]);
+    let o = build(t.path());
+    let all = text(&o);
+    assert!(o.status.success(), "{all}");
+    // `index.11tydata.yaml` is the template's own file and wins over the directory's.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/post/index.html")).unwrap(),
+        "note=tmpl\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/post/other/index.html")).unwrap(),
+        "note=dir\n"
+    );
+}
+
+#[test]
+fn a_directory_data_file_of_the_extension_that_throws_names_the_file() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', () => { throw new Error('boom'); }); };\n",
         ),
         ("src/posts/posts.11tydata.yaml", "x"),
         ("src/posts/a.njk", PAGE),
@@ -176,7 +205,7 @@ fn a_directory_data_file_of_the_extension_is_refused_not_ignored() {
     let all = text(&o);
     assert!(!o.status.success(), "{all}");
     assert!(
-        all.contains("posts.11tydata.yaml") && all.contains("addDataExtension"),
+        all.contains("posts.11tydata.yaml") && all.contains("boom"),
         "{all}"
     );
 }
