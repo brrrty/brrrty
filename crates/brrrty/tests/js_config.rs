@@ -6321,6 +6321,57 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
     assert!(t.path().join("_site/built/f.css").exists());
 }
 
+fn empty_result_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content,
+    compileOptions: { permalink: (contents, inputPath) => inputPath.includes("obj") ? {} : "" },
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// A hook result of `{}` is a permalink object with no `build`: 11ty writes nothing.
+#[test]
+fn extension_permalink_function_returning_an_empty_object_writes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/obj.foo", "a{}")]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/obj.css").exists(), "{}", text(&o));
+}
+
+/// A hook result of `""` is an empty permalink: 11ty crashes, Brrrty names the page.
+#[test]
+fn extension_permalink_function_returning_an_empty_string_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/empty.foo", "b{}")]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("empty.foo") && out.contains("empty string"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/empty.css").exists(), "{out}");
+}
+
 /// A falsy `permalink` (`false`, `""`) is "no permalink" to 11ty's `_getLink`: the extension's
 /// `compileOptions.permalink` is called (with `false` for `false`, `undefined` for `""`) and a
 /// string it returns is the permalink as it is, not run through `compile`.
