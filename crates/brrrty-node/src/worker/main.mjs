@@ -3624,6 +3624,13 @@ function readsCtx(fn) {
   }
   return r;
 }
+// `eleventyConfig.getFilter(name)` for a filter the config didn't add: 11ty's own and Brrrty's
+// built-ins (the same table a JavaScript template's `this` has), or undefined as 11ty answers for none.
+let hostFilters = null;
+function getFilterOf(name) {
+  if (hostFilters === null) hostFilters = filterFunctions();
+  return Object.hasOwn(hostFilters, name) ? hostFilters[name] : undefined;
+}
 function nunjucksThis(target, set, njk) {
   const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
@@ -4523,6 +4530,7 @@ async function handle(req) {
     }
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
+      hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
