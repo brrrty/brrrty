@@ -31,6 +31,29 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty keeps what a transform returns as it is, writes a Buffer as its bytes, and hands the next
+// transform that Buffer. Brrrty passes text between transforms, so a Buffer result becomes its
+// UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
+// transform called on exactly that text for the same output gets a Buffer again.
+let bufferResult = null;
+function bufferTransform(fn) {
+  return function (content, outputPath) {
+    const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
+    bufferResult = null;
+    const done = (r) => {
+      if (!Buffer.isBuffer(r)) return r;
+      const text = r.toString("utf8");
+      if (!Buffer.from(text, "utf8").equals(r)) {
+        throw new Error("it returned a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
+      }
+      bufferResult = { path: outputPath, text };
+      return text;
+    };
+    const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);
+    return r && typeof r.then === "function" ? r.then(done) : done(r);
+  };
+}
+
 // 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its
 // last argument, and Nunjucks waits for that callback whatever the filter
 // returns. Wrap it as a promise-returning function. A rejected promise from the
@@ -591,7 +614,7 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn: method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      functions.push({ kind, name: String(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
