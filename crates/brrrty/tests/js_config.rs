@@ -1193,6 +1193,64 @@ fn transforms_run_in_order_on_every_output() {
     assert!(!t.path().join("_site/off").exists());
 }
 
+// 11ty's `TransformsUtil.runAll` keeps whatever a transform returns, and `Template.write`
+// writes a Buffer as its bytes; the next transform gets the Buffer as its content.
+#[test]
+fn a_transform_returning_a_buffer_writes_its_bytes_and_the_next_transform_gets_a_buffer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addTransform("buf", function (content) {
+    return this.page.outputPath.endsWith(".html") ? Buffer.from(content) : content;
+  });
+  c.addTransform("kind", function (content) {
+    return this.page.outputPath.endsWith(".html") ? (Buffer.isBuffer(content) ? content.toString() + "|buffer" : content + "|string") : content;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[("eleventy.config.js", config), ("src/index.html", "hi")],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi|buffer"
+    );
+}
+
+// 11ty writes a Buffer's bytes whatever they are; text can't hold invalid UTF-8, so Brrrty
+// refuses it as its own refusal, not as the site's function throwing.
+#[test]
+fn a_transform_returning_a_non_utf8_buffer_is_refused_naming_the_buffer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addTransform("bad", function (content) {
+    return this.page.outputPath.endsWith(".html") ? Buffer.from([0xff, 0x61]) : content;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[("eleventy.config.js", config), ("src/index.html", "hi")],
+        &[],
+    );
+    let s = text(&o);
+    assert!(
+        s.contains("`bad`") && s.contains("Buffer") && s.contains("isn't valid UTF-8"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("threw") && !s.contains("11ty stops") && !s.contains("brrrty-worker"),
+        "{s}"
+    );
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
 #[test]
 fn a_throwing_transform_refuses_its_page_naming_the_transform() {
     if !has_node() {
