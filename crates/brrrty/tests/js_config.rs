@@ -7805,3 +7805,43 @@ fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeate
         "{out}"
     );
 }
+
+/// In 11ty a collection that sorts in place the array an earlier collection returned
+/// changes that earlier collection too. Brrrty takes each result when its callback
+/// returns, so it refuses, naming both collections, rather than write the old order.
+#[test]
+fn js_collection_sorting_an_earlier_collections_array_in_place_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("a", (col) => get(col));
+  c.addCollection("b", (col) => get(col).sort((x, _y) => (x.data.title === "B" ? -1 : 1)).filter(() => true));
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\n---\n{t}\n");
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &page("A", "2024-01-01")),
+            ("src/p/B.md", &page("B", "2024-01-02")),
+            ("src/p/C.md", &page("C", "2024-01-03")),
+            (
+                "src/index.njk",
+                "a:{% for p in collections.a %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("collection `b`")
+            && out.contains("in place")
+            && out.contains("collection `a`"),
+        "{out}"
+    );
+}
