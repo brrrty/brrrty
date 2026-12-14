@@ -383,11 +383,15 @@ const ELEVENTY_JS_FUNCTIONS: &[&str] = &[
 
 /// The filters 11ty's plugins add for every template language: the RSS
 /// plugin's, or the HTML `<base>` plugin's two alone.
-fn plugin_filters(rss: bool, html_base: bool) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+fn plugin_filters(
+    rss: bool,
+    html_base: bool,
+    prefix: &str,
+) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     if rss {
         crate::plugins::rss::universal_filters()
     } else if html_base {
-        crate::plugins::rss::html_base_filters()
+        crate::plugins::rss::html_base_filters(prefix)
     } else {
         Vec::new()
     }
@@ -456,7 +460,7 @@ fn js_filters(
         .into_iter()
         .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
         .chain(
-            plugin_filters(rss, html_base)
+            plugin_filters(rss, html_base, path_prefix.unwrap_or("/"))
                 .into_iter()
                 .map(|(n, f)| (n.to_string(), f)),
         );
@@ -3321,7 +3325,9 @@ fn build_once(
         }
     }
     if opts.config.html_base && !rss {
-        for (name, f) in crate::plugins::rss::html_base_filters() {
+        for (name, f) in crate::plugins::rss::html_base_filters(
+            opts.config.path_prefix.as_deref().unwrap_or("/"),
+        ) {
             engine.register_args_filter(name, f);
         }
     }
@@ -3472,9 +3478,13 @@ fn build_once(
             .iter()
             .map(|(n, _)| n.clone())
             .chain(opts.config.filters.iter().map(|f| f.name.clone()));
-        let plugin = plugin_filters(rss, opts.config.html_base)
-            .into_iter()
-            .map(|(n, _)| n.to_string());
+        let plugin = plugin_filters(
+            rss,
+            opts.config.html_base,
+            opts.config.path_prefix.as_deref().unwrap_or("/"),
+        )
+        .into_iter()
+        .map(|(n, _)| n.to_string());
         // The names come from the same list the table is built from, so a
         // filter in the table is always on `this`.
         let i18n = i18n_own.iter().map(|(n, _)| n.clone());
@@ -3498,10 +3508,14 @@ fn build_once(
     js.filters = Some((js_names, js_filter_fns.clone()));
     // A filter of the same name added in Rhai or by a plugin replaces the
     // config's, as in the template engines.
-    let plugin_names: Vec<&str> = plugin_filters(rss, opts.config.html_base)
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let plugin_names: Vec<&str> = plugin_filters(
+        rss,
+        opts.config.html_base,
+        opts.config.path_prefix.as_deref().unwrap_or("/"),
+    )
+    .into_iter()
+    .map(|(n, _)| n)
+    .collect();
     // One map, the last registration of a name winning, whatever kind it was.
     let mut node_filters: Vec<(String, u32)> = Vec::new();
     for (name, handle) in &opts.config.js_this {
@@ -5997,6 +6011,24 @@ pub(crate) fn run_transforms(
                 None => u.to_string(),
             };
             crate::plugins::rss::base::transform_url(&u, base, page_url)
+        })
+        .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        html = crate::plugins::rss::posthtml::render(
+            &tree,
+            crate::plugins::rss::posthtml::Closing::Default,
+        );
+    }
+    // Under a `pathPrefix` other than `/`, the same plugin's URL callback is on for every page.
+    if base.is_none()
+        && is_html
+        && config.html_base
+        && let Some(prefix) = config.path_prefix.as_deref().filter(|p| *p != "/")
+    {
+        let mut tree = crate::plugins::rss::posthtml::parse(&html)
+            .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
+        crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
+            let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
+            crate::plugins::rss::base::transform_url_with(u, prefix, prefix, None)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(

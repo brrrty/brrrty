@@ -120,11 +120,11 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
 
-// True when every key of HtmlBasePlugin's options holds the value the plugin defaults to under
-// the default `pathPrefix`; `runPlugins` checks that `pathPrefix` is `/`.
+// True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
+// the `pathPrefix`: `runPlugins` checks it).
 function htmlBaseDefaults(options) {
   if (typeof options !== "object" || Array.isArray(options)) return false;
-  return Object.entries(options).every(([k, v]) => (k === "baseHref" && v === "/") || (k === "extensions" && v === "html"));
+  return Object.entries(options).every(([k, v]) => (k === "baseHref" && typeof v === "string") || (k === "extensions" && v === "html"));
 }
 
 function holdsFunction(v, seen = new Set()) {
@@ -1217,9 +1217,10 @@ function configRecorder() {
           runI18n(fn, options);
           continue;
         }
-        // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
-        // its `addUrlTransform` call is recorded and the build refuses, as before.
-        if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
+        // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+        // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
+        const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+        if (native && !otherBase) {
           (values.nativePlugins ||= []).push(native);
           (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
           continue;
