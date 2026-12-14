@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.95 - 2026-12-13
+
+- A config collection that sorts, reverses or splices in place an array an earlier collection returned is now refused with an error naming both collections. In 11ty both collections share that array, so the earlier one changes too; Brrrty wrote its old order with no error (#661, #667).
+
 ## 0.2.94 - 2026-12-13
 
 - A custom extension's `compileOptions.permalink` function that returns `{}` for a page with no permalink now writes nothing, as in 11ty (an object with no `build`). One that returns `""` now stops the build with an error naming the page, where 11ty crashes. Before, Brrrty wrote the default path for both (#644, #664).
