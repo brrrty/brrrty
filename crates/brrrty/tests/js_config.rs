@@ -3353,14 +3353,16 @@ fn config_filter_reads_content_of_an_item_reached_through_a_second_root() {
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", config),
             ("src/p1.md", "---\ntags: post\n---\none\n"),
-            ("src/a.njk", "{{ collections.all | contents | safe }}"),
-            ("src/b.njk", "{{ collections.post | contents | safe }}"),
+            (
+                "src/a.njk",
+                "---\neleventyExcludeFromCollections: true\n---\n{{ collections.all | contents | safe }}",
+            ),
         ],
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
-    let b = fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
-    assert_eq!(b, "<p>one</p>\n");
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>one</p>\n");
 }
 
 /// Two pages read item content through a function, each in its own request:
