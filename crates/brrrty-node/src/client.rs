@@ -408,6 +408,8 @@ struct Sent {
     /// dynamic definitions it needs.
     made: bool,
     dynamic: Vec<u32>,
+    /// A call handed a list of the collections.
+    on_collection: bool,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -621,6 +623,8 @@ struct Request<'a> {
     path: Option<&'a Path>,
     /// Nothing comes back from it (`pageClose`).
     one_way: bool,
+    /// A call handed a list of the collections.
+    on_collection: bool,
 }
 
 impl<'a> Request<'a> {
@@ -632,6 +636,7 @@ impl<'a> Request<'a> {
             handle: None,
             path: None,
             one_way: false,
+            on_collection: false,
         }
     }
 }
@@ -1081,6 +1086,7 @@ impl Worker {
                     one_way: req.one_way,
                     made: req.added.made,
                     dynamic: req.added.dynamic,
+                    on_collection: req.on_collection,
                     text: req.text,
                 });
             }
@@ -1147,6 +1153,7 @@ impl Worker {
         let mut frames = frames.into_iter();
         let mut asked = asked.into_iter();
         for req in sent {
+            let on_collection = req.on_collection;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -1268,7 +1275,15 @@ impl Worker {
             let Some(frame) = frame else {
                 continue;
             };
+            let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
+            if on_collection
+                && frame_dropped
+                && let JsResult::Refused(Refusal { why, .. }) = &r
+                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+            {
+                brrrty_js::traps::note_shared_write(page, why);
+            }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
             if failed {
@@ -1491,6 +1506,9 @@ impl Worker {
                 let req = Request {
                     added,
                     handle: Some(f.0),
+                    on_collection: args.iter().any(
+                        |a| matches!(a, Value::Array(l) if brrrty_js::traps::is_collection_list(l)),
+                    ),
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
@@ -1864,11 +1882,6 @@ impl Worker {
             self.table.forget();
         }
         if let Some(r) = reply.get("refused") {
-            if reply.get("dropShared").is_some()
-                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
-            {
-                brrrty_js::traps::note_shared_write(page, r.as_str().unwrap_or(""));
-            }
             return JsResult::Refused(Refusal {
                 why: r.as_str().unwrap_or("").to_string(),
                 impure: reply.get("impure").and_then(Json::as_bool) == Some(true),

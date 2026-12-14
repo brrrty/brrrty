@@ -4154,6 +4154,7 @@ fn build_once(
             }
         }
         if clean {
+            brrrty_js::traps::set_collection_lists(&built.collections);
             collections_value = Some(built.collections);
         } else {
             gap = Some(Gap {

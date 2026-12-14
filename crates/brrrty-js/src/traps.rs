@@ -187,6 +187,33 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = SHARED_WRITES.lock() {
         v.clear();
     }
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        v.clear();
+    }
+}
+
+static COLLECTION_LISTS: RwLock<Vec<usize>> = RwLock::new(Vec::new());
+
+/// Register the lists of the `collections` object, so a call handed one
+/// is known to work on a collection (see [`is_collection_list`]).
+pub fn set_collection_lists(collections: &IndexMap<String, Value>) {
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        *v = collections
+            .values()
+            .filter_map(|c| match c {
+                Value::Array(l) => Some(Arc::as_ptr(l) as usize),
+                _ => None,
+            })
+            .collect();
+        v.sort_unstable();
+    }
+}
+
+/// Whether `list` is one of the collections' own lists, not a copy.
+pub fn is_collection_list(list: &Arc<Vec<Value>>) -> bool {
+    COLLECTION_LISTS
+        .read()
+        .is_ok_and(|v| v.binary_search(&(Arc::as_ptr(list) as usize)).is_ok())
 }
 
 /// Register an object: reading a property it doesn't have is a trap.
