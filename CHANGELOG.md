@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.97 - 2026-12-14
+
+- `date.toLocaleDateString("ar-EG")` in Nunjucks (no options) now renders like Node: Arabic-Indic digits with a right-to-left mark after the day and the month, for example `٥‏/٣‏/٢٠٢٤`. It was refused before. `ar-EG` with options is still refused (#672, #673).
+
 ## 0.2.96 - 2026-12-13
 
 - When a filter or shortcode sorts or changes a collection's list in place, Brrrty refuses the page that calls it, as before. Now it also refuses every later page that reads that collection, naming the function and the collection. In 11ty those pages show the changed list; before, Brrrty wrote them with the old order and no error. Pages that read other collections are written as before (#663, #669).
