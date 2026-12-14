@@ -704,7 +704,7 @@ function configRecorder() {
   methods.getFilter = (name) => {
     const found = universal("filter")[name] || javascriptFunctions()[name];
     if (found) return found;
-    if (name !== "slugify") return;
+    if (name !== "slugify") return getFilterOf(name);
     if (builtInSlugify === undefined) {
       let sluggish;
       try {
@@ -1200,7 +1200,13 @@ function configRecorder() {
     };
   };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
+  // The members the proxy models: `get` and `has` both read this, so `key in eleventyConfig`
+  // always agrees with `eleventyConfig[key]` (a plugin checks `"getFilter" in eleventyConfig`).
+  // Any other string key still answers `get` with a recording no-op, but is not `in`, as in 11ty.
+  const NAMED_MEMBERS = new Set(["benchmarkManager", "ignores", "htmlTransformer", "watchIgnores", "templateFormatsAdded"]);
+  const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || NAMED_MEMBERS.has(key) || CONFIG_PROPS.has(key));
   const proxy = new Proxy(target, {
+    has: (_t, key) => modelsKey(key),
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
       if (key === "benchmarkManager") return benchmark;
