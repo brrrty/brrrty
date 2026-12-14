@@ -37,14 +37,14 @@ const CONFIG_FUNCTIONS = {
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
 function bufferTransform(fn) {
-  return function (content, outputPath) {
+  const wrapped = function (content, outputPath) {
     const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
     bufferResult = null;
     const done = (r) => {
       if (!Buffer.isBuffer(r)) return r;
       const text = r.toString("utf8");
       if (!Buffer.from(text, "utf8").equals(r)) {
-        throw new Error("it returned a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
+        throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
       }
       bufferResult = { path: outputPath, text };
       return text;
@@ -52,6 +52,9 @@ function bufferTransform(fn) {
     const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);
     return r && typeof r.then === "function" ? r.then(done) : done(r);
   };
+  // A refusal names the function the user wrote, not this wrapper.
+  Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
+  return wrapped;
 }
 
 // 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its

@@ -1244,7 +1244,10 @@ fn a_transform_returning_a_non_utf8_buffer_is_refused_naming_the_buffer() {
         s.contains("`bad`") && s.contains("Buffer") && s.contains("isn't valid UTF-8"),
         "{s}"
     );
-    assert!(!s.contains("threw") && !s.contains("11ty stops") && !s.contains("brrrty-worker"), "{s}");
+    assert!(
+        !s.contains("threw") && !s.contains("11ty stops") && !s.contains("brrrty-worker"),
+        "{s}"
+    );
     assert!(!t.path().join("_site/index.html").exists());
 }
 
