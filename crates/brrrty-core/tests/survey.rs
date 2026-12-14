@@ -105,7 +105,7 @@ fn a_dry_run_writes_nothing() {
 }
 
 #[test]
-fn a_dry_run_counts_pages_a_passthrough_file_replaces() {
+fn a_dry_run_counts_pages_a_passthrough_file_would_not_replace() {
     let dir = masked_site();
     write(dir.path(), "static/plain/index.html", "copied");
     let mut o = opts(dir.path());
@@ -115,7 +115,7 @@ fn a_dry_run_counts_pages_a_passthrough_file_replaces() {
     }];
     let dry = survey(&o, &MarkdownIt::new(), true);
     let real = build(&o, &MarkdownIt::new());
-    assert_eq!(real.written, 0);
+    assert_eq!(real.written, 1);
     assert_eq!(dry.written, real.written);
 }
 

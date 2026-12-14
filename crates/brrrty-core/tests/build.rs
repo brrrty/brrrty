@@ -272,9 +272,9 @@ fn passthrough_overrides_page_with_warning() {
     assert!(matches!(p.severity, Severity::Warning));
     assert!(p.message.contains("src/robots.md") && p.message.contains("robots.txt"));
     assert_eq!(p.path.as_deref(), Some(Path::new("src/robots.md")));
-    assert_eq!(read(root.join("_site/robots.txt")), "passthrough");
+    assert_eq!(read(root.join("_site/robots.txt")), "<p>page</p>\n");
     assert!(!r.has_errors(), "{:?}", r.problems);
-    assert_eq!((r.written, r.copied), (0, 1));
+    assert_eq!((r.written, r.copied), (1, 0));
 }
 
 #[test]
@@ -305,8 +305,8 @@ fn duplicate_passthrough_entries_count_once_and_warn_once() {
     let o = opts_with_passthrough(root, &["src/games", "src/games", "src/games/a.html"]);
     let r = build(&o, &MarkdownIt::new());
     assert!(!r.has_errors(), "{:?}", r.problems);
-    // games/index.html is overwritten by its identical passthrough copy, so that page is not "written".
-    assert_eq!((r.written, r.copied), (1, 2));
+    // games/index.html is a page, so its passthrough copy is skipped; a.html is copied.
+    assert_eq!((r.written, r.copied), (2, 1));
     let warnings = r
         .problems
         .iter()
@@ -335,10 +335,10 @@ fn overriding_passthrough_with_different_bytes_warns_once_per_page() {
         .filter(|p| p.code == codes::PASSTHROUGH_OVERRIDES_PAGE)
         .count();
     assert_eq!(warnings, 1, "{:?}", r.problems);
-    assert_eq!(read(root.join("_site/games/b.txt")), "different");
-    // Three pages render; games/b.txt is replaced by the copy. Copied: a.html, b.md, b.txt.
-    assert_eq!(r.written, 2);
-    assert_eq!(r.copied, 3);
+    assert_eq!(read(root.join("_site/games/b.txt")), "<h1>b</h1>\n");
+    // Three pages render and keep their output; copied: a.html, b.md.
+    assert_eq!(r.written, 3);
+    assert_eq!(r.copied, 2);
 }
 
 #[test]
@@ -353,8 +353,8 @@ fn repeated_overriding_entry_does_not_underflow_written() {
     write(root, "src/games/b.txt", "different");
     let o = opts_with_passthrough(root, &["src/games", "src/games"]);
     let r = build(&o, &MarkdownIt::new());
-    assert_eq!(r.written, 0);
-    assert_eq!(r.copied, 2);
+    assert_eq!(r.written, 1);
+    assert_eq!(r.copied, 1);
     assert_eq!(
         r.problems
             .iter()
