@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.103 - 2026-12-14
+
+- A filter or shortcode that calls a helper with `eleventyConfig` as `this` (as `@11ty/eleventy-navigation` does for `eleventyNavigationToHtml`) now finds 11ty's `url` filter. `"getFilter" in eleventyConfig` is now true, and `eleventyConfig.getFilter("url")` returns 11ty's url filter at render time. Before, the plugin failed with `Could not find a url filter`. `key in eleventyConfig` now agrees with `eleventyConfig[key]` for every member Brrrty models, and a filter's own `this` has no `getFilter`, as in 11ty (#689, #694).
+
 ## 0.2.102 - 2026-12-14
 
 - When a passthrough copy and a template write the same output path, Brrrty now keeps the rendered template instead of the raw copy. 11ty writes both and the result depends on timing; keeping the template matches what 11ty gives on real sites, where the template is slower to render. The `passthrough-overrides-page` warning now says the copy was skipped (#581, #691).
