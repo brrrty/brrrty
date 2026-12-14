@@ -941,6 +941,35 @@ fn the_config_object_has_get_filter_and_gives_the_url_filter() {
     );
 }
 
+/// A config that calls `getFilter("url")` while it loads (before the template setup) must not
+/// leave later render-time calls answering `undefined` (brrrty#689).
+#[test]
+fn get_filter_called_at_config_time_does_not_stale_the_render_time_answer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const early = c.getFilter("url");
+  c.addFilter("viaConfig", function (p) { return c.getFilter("url")(p); });
+  return { dir: { input: "src" }, pathPrefix: "/pre/" };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ \"/a/\" | viaConfig }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/pre/index.html"))
+            .or_else(|_| fs::read_to_string(t.path().join("_site/index.html")))
+            .unwrap(),
+        "/pre/a/"
+    );
+}
+
 /// An async Nunjucks filter reads `this.ctx` like a sync one (brrrty#367).
 #[test]
 fn an_async_nunjucks_filter_gets_this_ctx() {
