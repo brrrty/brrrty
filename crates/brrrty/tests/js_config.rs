@@ -5346,6 +5346,40 @@ module.exports = function (c) {
     }
 }
 
+/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) is in place before the
+/// HTML `<base>` callback runs, so it carries the prefix like a bundle without a selector.
+#[test]
+fn html_base_path_prefix_covers_a_delayed_bundles_file_url() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addBundle("css", { toFileDirectory: "bundle", bundleHtmlContentFromSelector: "style" });
+  c.addBundle("js", { toFileDirectory: "bundle" });
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\"><script src=\"{% getBundleFileUrl \"js\" %}\"></script>{% js %}alert(1){% endjs %}<style>p{color:red}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("href=\"/blog/bundle/"), "{html}");
+    assert!(html.contains("src=\"/blog/bundle/"), "{html}");
+}
+
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
 /// carries no `pathPrefix`: a returned prefix doesn't change it and doesn't refuse the pages.
 #[test]
