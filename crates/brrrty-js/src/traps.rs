@@ -109,6 +109,13 @@ pub trait ContentSource: Send + Sync {
     /// The content of the item whose [`object_id`] is `item`, or `None` when
     /// `item` is not an item this source knows.
     fn content(&self, item: usize) -> Option<Content>;
+
+    /// The items whose content became ready, in the order it did, from the
+    /// `from`th on (`from` counts items this source has reported before).
+    /// A source that can't say gives none.
+    fn ready_since(&self, _from: usize) -> Vec<usize> {
+        Vec::new()
+    }
 }
 
 thread_local! {
@@ -351,6 +358,16 @@ pub fn has_source() -> bool {
 /// read.
 pub fn peek_content(id: usize) -> Option<Content> {
     SOURCE.with(|s| s.borrow().as_ref().and_then(|src| src.content(id)))
+}
+
+/// The items whose content the installed source made ready, from the
+/// `from`th on (see [`ContentSource::ready_since`]).
+pub fn ready_since(from: usize) -> Vec<usize> {
+    SOURCE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |src| src.ready_since(from))
+    })
 }
 
 /// A function read the content of the item at `id`, in the worker.
