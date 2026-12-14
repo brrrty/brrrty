@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.101 - 2026-12-14
+
+- A config transform that returns a Buffer (as `@minify-html/node` does) now works: the page gets the Buffer's bytes, and the next transform gets a Buffer, as in 11ty. It was refused before. A Buffer that isn't valid UTF-8 is still refused, with a message that says so (#682, #686).
+
 ## 0.2.100 - 2026-12-14
 
 - A regular expression in a template with `\-` outside a character class (for example `r/([0-9][0-9]\-)/g` in Nunjucks) now matches a literal hyphen, as in JavaScript. It was refused before. With the `u` flag it is still refused, as JavaScript rejects it there too (#681, #683).
