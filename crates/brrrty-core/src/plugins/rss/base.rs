@@ -1,7 +1,6 @@
 //! 11ty 3.1.8's HTML `<base>` plugin (`Plugins/HtmlBasePlugin.js`), which
 //! the RSS plugin adds: turning a URL into a full one with a base, and the
-//! `htmlBaseUrl` and `addPathPrefixToFullUrl` filters. 11ty's
-//! `pathPrefix` is always `/` in Brrrty.
+//! `htmlBaseUrl` and `addPathPrefixToFullUrl` filters.
 //!
 //! URLs are parsed with the `url` crate, which follows the same WHATWG URL
 //! standard as Node's `URL`.
@@ -62,6 +61,16 @@ pub fn join_url_parts(path: &str) -> String {
 /// `addPathPrefixToUrl(url, "/", base)`: `new URL(url, base)` with its path
 /// joined to the prefix. `Err` where JavaScript throws.
 pub fn add_path_prefix_to_url(url: &str, base: Option<&str>) -> Result<String, String> {
+    add_path_prefix_to_url_with(url, "/", base)
+}
+
+/// `addPathPrefixToUrl(url, pathPrefix, base)`: as above, with the config's `pathPrefix`
+/// joined to the path (an empty one is left out, as in 11ty).
+pub fn add_path_prefix_to_url_with(
+    url: &str,
+    prefix: &str,
+    base: Option<&str>,
+) -> Result<String, String> {
     let mut u = match base {
         Some(base) => {
             let b = Url::parse(base).map_err(|_| format!("Invalid URL: {base}"))?;
@@ -72,7 +81,11 @@ pub fn add_path_prefix_to_url(url: &str, base: Option<&str>) -> Result<String, S
     // Only a URL with a path that starts with `/` (http, https and the
     // like) can be given one here; for others JavaScript does nothing.
     if !u.cannot_be_a_base() {
-        let joined = join_url_parts(u.path());
+        let joined = if prefix.is_empty() {
+            join_url_parts(u.path())
+        } else {
+            join_url_parts(&format!("{prefix}/{}", u.path()))
+        };
         u.set_path(&joined);
     }
     Ok(u.to_string())
@@ -82,8 +95,22 @@ pub fn add_path_prefix_to_url(url: &str, base: Option<&str>) -> Result<String, S
 /// that is a full URL (the only kind the feeds accept). `Err` where 11ty
 /// throws.
 pub fn transform_url(url: &str, base: &str, page_url: Option<&str>) -> Result<String, String> {
+    transform_url_with(url, base, "/", page_url)
+}
+
+/// `transformUrl(url, base, { pathPrefix, pageUrl })`. A `base` that is not a full URL
+/// (the config's own `pathPrefix`, say) goes through the `url` filter.
+pub fn transform_url_with(
+    url: &str,
+    base: &str,
+    prefix: &str,
+    page_url: Option<&str>,
+) -> Result<String, String> {
     if is_valid_url(url) {
         return Ok(url.to_string());
+    }
+    if !is_valid_url(base) {
+        return Ok(brrrty_js::url_with_prefix(url, base));
     }
     let mut url = url.to_string();
     if let Some(page) = page_url.filter(|p| !p.is_empty())
@@ -105,7 +132,7 @@ pub fn transform_url(url: &str, base: &str, page_url: Option<&str>) -> Result<St
             url.pop();
         }
     }
-    add_path_prefix_to_url(&url, Some(base))
+    add_path_prefix_to_url_with(&url, prefix, Some(base))
 }
 
 #[cfg(test)]

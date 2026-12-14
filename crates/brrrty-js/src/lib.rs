@@ -19,7 +19,7 @@ mod zones;
 pub use collate::{CollationRefusal, js_locale_compare};
 pub use eleventy::{
     FilterEnv, FilterFn, FilterImpl, REFUSAL_PREFIX, TemplateVars, VarsSource, console_format,
-    eleventy_filters, eleventy_filters_with, slugify, url_filter_for,
+    eleventy_filters, eleventy_filters_with, slugify, url_filter_for, url_with_prefix,
 };
 pub use loader::{LoadError, Loader};
 pub use number::{

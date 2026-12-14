@@ -831,14 +831,14 @@ fn page_url(args: &[Value], ctx: &FilterCtx) -> Option<String> {
     }
 }
 
-/// `htmlBaseUrl(url, baseOverride, pageUrlOverride)` with the default
-/// base `/` (11ty's `pathPrefix`).
-fn html_base_url(input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
+/// `htmlBaseUrl(url, baseOverride, pageUrlOverride)`, whose default base is the config's
+/// `pathPrefix`.
+fn html_base_url(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
     let base = if base.js_truthy() {
         base.to_js_string()
     } else {
-        "/".to_string()
+        prefix.to_string()
     };
     if base == "/" {
         return Ok(input.clone());
@@ -846,56 +846,57 @@ fn html_base_url(input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let Value::String(url) = input else {
         return Err("htmlBaseUrl: Brrrty only takes a string URL here".into());
     };
-    if !base::is_valid_url(&base) {
-        return Err(
-            "htmlBaseUrl with a base that isn't a full URL isn't supported by Brrrty yet".into(),
-        );
-    }
     let page_url = page_url(args, ctx);
-    if page_url.is_none() && !base::is_valid_url(url) && !url.starts_with('/') {
+    if base::is_valid_url(&base)
+        && page_url.is_none()
+        && !base::is_valid_url(url)
+        && !url.starts_with('/')
+    {
         return Err(
             "htmlBaseUrl of a relative URL needs the page's URL, and there is no page here; pass `page.url` as the third argument".into(),
         );
     }
     Ok(Value::String(
-        base::transform_url(url, &base, page_url.as_deref())?.into(),
+        base::transform_url_with(url, &base, prefix, page_url.as_deref())?.into(),
     ))
 }
 
 /// `transformWithHtmlBase(content, baseOverride, pageUrlOverride)`: with the
-/// default base `/` it returns `content` unchanged; with a full-URL base it
+/// default base `/` it returns `content` unchanged; otherwise it
 /// rewrites the URLs in the HTML like 11ty's HtmlBase plugin.
-fn transform_with_html_base(input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
+fn transform_with_html_base(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
-    if !base.js_truthy() || base.to_js_string() == "/" {
+    let base = if base.js_truthy() {
+        base.to_js_string()
+    } else {
+        prefix.to_string()
+    };
+    if base == "/" {
         return Ok(input.clone());
-    }
-    let base = base.to_js_string();
-    if !base::is_valid_url(&base) {
-        return Err(
-            "transformWithHtmlBase with a base that isn't a full URL isn't supported by Brrrty yet"
-                .into(),
-        );
     }
     let page_url = page_url(args, ctx);
     let html = input.to_js_string();
     let mut tree = super::posthtml::parse(&html)?;
     super::urls::transform(&mut tree, &mut |u, _, _| {
         let u = u.trim_matches(super::posthtml::js_space);
-        if page_url.is_none() && !base::is_valid_url(u) && !u.starts_with('/') {
+        if base::is_valid_url(&base)
+            && page_url.is_none()
+            && !base::is_valid_url(u)
+            && !u.starts_with('/')
+        {
             return Err("transformWithHtmlBase of a relative URL needs the page's URL, and there is no page here; pass `page.url` as the third argument".into());
         }
-        base::transform_url(u, &base, page_url.as_deref())
+        base::transform_url_with(u, &base, prefix, page_url.as_deref())
     })?;
     Ok(Value::String(
         super::posthtml::render(&tree, super::posthtml::Closing::Default).into(),
     ))
 }
 
-fn add_path_prefix_to_full_url(input: &Value, _args: &[Value], _ctx: &FilterCtx) -> Res {
+fn add_path_prefix_to_full_url(prefix: &str, input: &Value) -> Res {
     let url = input.to_js_string();
     Ok(Value::String(
-        base::add_path_prefix_to_url(&url, None)
+        base::add_path_prefix_to_url_with(&url, prefix, None)
             .map_err(|e| format!("TypeError: {e}"))?
             .into(),
     ))
@@ -934,30 +935,38 @@ fn feed_head(input: &Value, args: &[Value], _ctx: &FilterCtx) -> Res {
     Ok(Value::Array(Arc::new(head((**a).clone(), n as i64))))
 }
 
-/// The HTML `<base>` plugin's two filters, without the RSS plugin's.
-pub(crate) fn html_base_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+/// The HTML `<base>` plugin's filters for a config whose `pathPrefix` is `prefix`, without
+/// the RSS plugin's.
+pub(crate) fn html_base_filters(prefix: &str) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+    let (p1, p2, p3) = (prefix.to_string(), prefix.to_string(), prefix.to_string());
     vec![
         (
             "addPathPrefixToFullUrl",
-            Arc::new(add_path_prefix_to_full_url),
+            Arc::new(move |i: &Value, _: &[Value], _: &FilterCtx| {
+                add_path_prefix_to_full_url(&p1, i)
+            }),
         ),
-        ("htmlBaseUrl", Arc::new(html_base_url)),
-        ("transformWithHtmlBase", Arc::new(transform_with_html_base)),
+        (
+            "htmlBaseUrl",
+            Arc::new(move |i: &Value, a: &[Value], c: &FilterCtx| html_base_url(&p2, i, a, c)),
+        ),
+        (
+            "transformWithHtmlBase",
+            Arc::new(move |i: &Value, a: &[Value], c: &FilterCtx| {
+                transform_with_html_base(&p3, i, a, c)
+            }),
+        ),
     ]
 }
 
 pub(crate) fn universal_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
-    vec![
-        (
-            "addPathPrefixToFullUrl",
-            Arc::new(add_path_prefix_to_full_url),
-        ),
-        ("htmlBaseUrl", Arc::new(html_base_url)),
-        ("transformWithHtmlBase", Arc::new(transform_with_html_base)),
+    let mut v = html_base_filters("/");
+    v.extend::<Vec<(&'static str, brrrty_liquid::ArgsFilterFn)>>(vec![
         ("eleventyFeedHasUrl", Arc::new(feed_has_url)),
         ("eleventyFeedSortByDate", Arc::new(feed_sort_by_date)),
         ("eleventyFeedHead", Arc::new(feed_head)),
-    ]
+    ]);
+    v
 }
 
 #[cfg(test)]
