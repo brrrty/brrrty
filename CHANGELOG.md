@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.102 - 2026-12-14
+
+- When a passthrough copy and a template write the same output path, Brrrty now keeps the rendered template instead of the raw copy. 11ty writes both and the result depends on timing; keeping the template matches what 11ty gives on real sites, where the template is slower to render. The `passthrough-overrides-page` warning now says the copy was skipped (#581, #691).
+
 ## 0.2.101 - 2026-12-14
 
 - A config transform that returns a Buffer (as `@minify-html/node` does) now works: the page gets the Buffer's bytes, and the next transform gets a Buffer, as in 11ty. It was refused before. A Buffer that isn't valid UTF-8 is still refused, with a message that says so (#682, #686).
