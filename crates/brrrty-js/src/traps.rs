@@ -160,6 +160,35 @@ fn touch(o: &IndexMap<String, Value>) {
     }
 }
 
+static SHARED_WRITES: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Note that a call made while rendering page `page` (its place in the
+/// build's list) was refused for changing the data it was given, which
+/// 11ty keeps for the pages after it. `why` is the refusal's text.
+pub fn note_shared_write(page: usize, why: &str) {
+    if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.push((page, why.to_string()));
+    }
+}
+
+/// The earliest page (and its refusal's text) that [`note_shared_write`]
+/// noted since [`clear_shared_writes`].
+pub fn first_shared_write() -> Option<(usize, String)> {
+    SHARED_WRITES
+        .lock()
+        .ok()?
+        .iter()
+        .min_by_key(|(p, _)| *p)
+        .cloned()
+}
+
+/// Forget what [`note_shared_write`] noted: a build starts.
+pub fn clear_shared_writes() {
+    if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.clear();
+    }
+}
+
 /// Register an object: reading a property it doesn't have is a trap.
 /// `id` is [`object_id`] of the object. Call [`close`] when the build ends.
 pub fn open(id: usize) {

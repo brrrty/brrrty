@@ -3039,6 +3039,7 @@ fn build_once(
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
     rerun: &Arc<std::sync::atomic::AtomicBool>,
 ) -> BuildReport {
+    brrrty_js::traps::clear_shared_writes();
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -4851,6 +4852,33 @@ fn build_once(
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
     for (i, _, _, _, d) in ready.iter_mut().flatten() {
         layout_drawn[*i] = Some(std::mem::take(d));
+    }
+    // A call that changed the data it was given was refused, but 11ty keeps the change for
+    // the pages after it: one of those that reads the collections (which hold the data) may
+    // show it, so it is refused too rather than written with the unchanged data.
+    if let Some((first, why)) = brrrty_js::traps::first_shared_write() {
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let touched = prepared[i].drawn.touched
+                || contents.random(i).is_some_and(|(d, _)| d.touched)
+                || layout_drawn[i].as_ref().is_some_and(|l| l.drawn.touched);
+            if i > first && touched {
+                let problem = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!(
+                        "this page reads `collections`, and {} changed the data a call was given, which 11ty then shows to the pages after it: {why}",
+                        prepared[first].source.shown.display()
+                    ),
+                )
+                .with_path(shown)
+                .with_help("Sort or change a copy in the filter (`[...list].sort()`).");
+                if let Some(log) = log {
+                    log.problem(shown, &problem);
+                }
+                *r = Err(Refused::Page(problem, None));
+            }
+        }
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.

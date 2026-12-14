@@ -1864,6 +1864,11 @@ impl Worker {
             self.table.forget();
         }
         if let Some(r) = reply.get("refused") {
+            if reply.get("dropShared").is_some()
+                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+            {
+                brrrty_js::traps::note_shared_write(page, r.as_str().unwrap_or(""));
+            }
             return JsResult::Refused(Refusal {
                 why: r.as_str().unwrap_or("").to_string(),
                 impure: reply.get("impure").and_then(Json::as_bool) == Some(true),
