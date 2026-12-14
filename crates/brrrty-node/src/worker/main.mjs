@@ -3624,6 +3624,13 @@ function readsCtx(fn) {
   }
   return r;
 }
+// A filter's `this.getFilter(name)`: the filter of that name (11ty's own and Brrrty's built-ins,
+// the same table a JavaScript template's `this` has), or undefined as 11ty answers for none.
+let hostFilters = null;
+function getFilterOf(name) {
+  if (hostFilters === null) hostFilters = filterFunctions();
+  return Object.hasOwn(hostFilters, name) ? hostFilters[name] : undefined;
+}
 function nunjucksThis(target, set, njk) {
   const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
@@ -3644,8 +3651,9 @@ function nunjucksThis(target, set, njk) {
     };
     const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
     return new Proxy(base, {
-      get: (t, k, r) => (k === "ctx" ? absent : njk.filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
-      has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+      get: (t, k, r) =>
+        k === "ctx" ? absent : njk.filter && k === "getVariables" ? need : njk.filter && k === "getFilter" ? getFilterOf : Reflect.get(t, k, r),
+      has: (t, k) => k === "ctx" || (njk.filter && (k === "getVariables" || k === "getFilter")) || Reflect.has(t, k),
     });
   }
   const ctx = new Proxy(target.ctx, {
@@ -3664,8 +3672,9 @@ function nunjucksThis(target, set, njk) {
     return ctx;
   };
   return new Proxy(base, {
-    get: (t, k, r) => (k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
-    has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+    get: (t, k, r) =>
+      k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : njk.filter && k === "getFilter" ? getFilterOf : Reflect.get(t, k, r),
+    has: (t, k) => k === "ctx" || (njk.filter && (k === "getVariables" || k === "getFilter")) || Reflect.has(t, k),
   });
 }
 
