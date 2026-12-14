@@ -801,3 +801,24 @@ impl JsRegex {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyphen_escape_outside_a_class_is_a_literal_hyphen() {
+        let re = compile("([0-9][0-9]\\-)", "g").expect("`\\-` is an identity escape without `u`");
+        assert_eq!(re.replace("01-intro", "").unwrap(), "intro");
+        assert!(re.is_match("12-").unwrap());
+        assert!(!re.is_match("1234").unwrap());
+    }
+
+    #[test]
+    fn hyphen_escape_outside_a_class_is_refused_with_the_u_flag() {
+        // V8 rejects `\-` outside a class in unicode mode.
+        assert!(compile("a\\-b", "u").is_err());
+        // Inside a class it is still fine.
+        assert!(compile("[a\\-b]", "u").is_ok());
+    }
+}
