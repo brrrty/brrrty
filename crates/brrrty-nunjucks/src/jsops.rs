@@ -1780,7 +1780,7 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
-/// `Date.prototype.toLocaleDateString` for `en-US` and `en-GB` with the
+/// `Date.prototype.toLocaleDateString` for `en-US` and `en-GB` (and `ar-EG` without options) with the
 /// options `weekday`, `year`, `month` and `day`, in the combinations whose
 /// ICU output is settled; anything else is refused.
 fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
@@ -1791,6 +1791,7 @@ fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
         )
     };
     let locale = arg(args, 0);
+    let mut ar_eg = false;
     let gb = match locale.as_str() {
         None if locale.is_undefined() => {
             brrrty_js::locale::check_default_locale()
@@ -1799,7 +1800,15 @@ fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
         }
         Some("en-US" | "en") => false,
         Some("en-GB") => true,
-        _ => return Err(refuse("with a locale other than \"en-US\" or \"en-GB\"")),
+        Some("ar-EG") => {
+            ar_eg = true;
+            false
+        }
+        _ => {
+            return Err(refuse(
+                "with a locale other than \"en-US\", \"en-GB\" or \"ar-EG\"",
+            ));
+        }
     };
     let mut opts: Vec<(String, String)> = Vec::new();
     match arg(args, 1) {
@@ -1815,6 +1824,30 @@ fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
             }
         }
         _ => return Err(refuse("with these options")),
+    }
+    if ar_eg {
+        // Default numeric date only: Arabic-Indic digits, U+200F after day and month.
+        if !opts.is_empty() {
+            return Err(refuse("with options in ar-EG"));
+        }
+        let Some(f) = brrrty_js::tz::fields(ops.tz, ms) else {
+            return Ok(Val::str("Invalid Date"));
+        };
+        if !(0..=9999).contains(&f.year) {
+            return Err(refuse("for a year outside 0 to 9999"));
+        }
+        let ar = |n: i64| -> String {
+            n.to_string()
+                .chars()
+                .map(|c| char::from_u32(0x660 + c.to_digit(10).unwrap_or(0)).unwrap_or(c))
+                .collect()
+        };
+        return Ok(Val::str(format!(
+            "{}\u{200f}/{}\u{200f}/{}",
+            ar(i64::from(f.day)),
+            ar(i64::from(f.month0) + 1),
+            ar(f.year)
+        )));
     }
     let mut utc = false;
     let (mut weekday, mut year, mut month, mut day) = (None, None, None, None);
