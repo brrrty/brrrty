@@ -72,15 +72,16 @@ pub fn check_diff(diff: &str) -> Vec<Finding> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
         } else if let Some(added) = l.strip_prefix('+') {
-            if let (Some(f), Some(doc)) = (&file, &prev_context) {
-                if false && doc.trim_start().starts_with("///") && is_item(added) {
-                    out.push(Finding {
-                        file: f.clone(),
-                        line: line_no,
-                        doc: doc.trim().to_string(),
-                        item: added.trim().to_string(),
-                    });
-                }
+            if let (Some(f), Some(doc)) = (&file, &prev_context)
+                && doc.trim_start().starts_with("///")
+                && is_item(added)
+            {
+                out.push(Finding {
+                    file: f.clone(),
+                    line: line_no,
+                    doc: doc.trim().to_string(),
+                    item: added.trim().to_string(),
+                });
             }
             prev_context = None;
             line_no += 1;
