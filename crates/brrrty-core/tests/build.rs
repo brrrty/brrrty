@@ -233,6 +233,24 @@ fn strict_stops_at_first_error() {
 }
 
 #[test]
+fn template_output_wins_over_passthrough_copy_of_same_path() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/admin/index.html",
+        "---\neleventyExcludeFromCollections: true\n---\n<p>admin</p>\n",
+    );
+    let r = build(
+        &opts_with_passthrough(root, &["src/admin"]),
+        &MarkdownIt::new(),
+    );
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert_eq!(read(root.join("_site/admin/index.html")), "<p>admin</p>\n");
+    assert_eq!((r.written, r.copied), (1, 0));
+}
+
+#[test]
 fn passthrough_overrides_page_with_warning() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();
