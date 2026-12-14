@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.96 - 2026-12-13
+
+- When a filter or shortcode sorts or changes a collection's list in place, Brrrty refuses the page that calls it, as before. Now it also refuses every later page that reads that collection, naming the function and the collection. In 11ty those pages show the changed list; before, Brrrty wrote them with the old order and no error. Pages that read other collections are written as before (#663, #669).
+
 ## 0.2.95 - 2026-12-13
 
 - A config collection that sorts, reverses or splices in place an array an earlier collection returned is now refused with an error naming both collections. In 11ty both collections share that array, so the earlier one changes too; Brrrty wrote its old order with no error (#661, #667).
