@@ -820,25 +820,23 @@ mod tests {
     #[test]
     fn item_content_checks_stay_within_items_plus_requests() {
         const N: usize = 200;
-        let items: Vec<Value> = (0..N)
+        let objects: Vec<_> = (0..N)
             .map(|_| {
-                Value::Object(Arc::new(
+                Arc::new(
                     [
                         ("templateContent".to_string(), Value::Undefined),
                         ("content".to_string(), Value::Undefined),
                     ]
                     .into_iter()
-                    .collect(),
-                ))
+                    .collect::<indexmap::IndexMap<String, Value>>(),
+                )
             })
             .collect();
-        let ptrs: Vec<usize> = items
+        let ptrs: Vec<usize> = objects
             .iter()
-            .map(|v| match v {
-                Value::Object(o) => brrrty_js::traps::object_id(o),
-                _ => unreachable!(),
-            })
+            .map(|o| brrrty_js::traps::object_id(o))
             .collect();
+        let items: Vec<Value> = objects.iter().map(|o| Value::Object(o.clone())).collect();
         let source = Arc::new(Trickle {
             ptrs,
             ready: std::sync::atomic::AtomicUsize::new(0),
