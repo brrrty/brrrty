@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.100 - 2026-12-14
+
+- A regular expression in a template with `\-` outside a character class (for example `r/([0-9][0-9]\-)/g` in Nunjucks) now matches a literal hyphen, as in JavaScript. It was refused before. With the `u` flag it is still refused, as JavaScript rejects it there too (#681, #683).
+
 ## 0.2.99 - 2026-12-14
 
 - Directory and template data files in a format added with `addDataExtension` (for example `index.11tydata.yaml` next to a page, or `posts/posts.yaml`) are now read with the config's parser and merged like other local data files. Before, Brrrty only read them in the data folder and refused these pages. When an added format and a built-in one set the same key, the winner follows 11ty's order: `.11tydata.<added>` beats `.json`, and the format registered last wins (#676, #679).
