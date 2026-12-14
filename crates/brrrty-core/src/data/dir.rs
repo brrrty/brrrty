@@ -122,30 +122,22 @@ impl DirDataIndex {
             for shown in &paths {
                 let full = input.join(shown.strip_prefix(input_rel).unwrap_or(shown));
                 if is_custom(shown, custom) {
-                    // Which of two formats for one name 11ty lets win is not checked
-                    // against 11ty for an added format, so such a pair is refused.
-                    let clash = paths
-                        .iter()
-                        .find(|q| *q != shown && q.with_extension("") == shown.with_extension(""));
-                    let file = match clash {
-                        Some(q) => LocalFile::Failed(clash_problem(shown, q)),
-                        None if js.on() => {
-                            let r = js.load(&full, shown, true);
-                            let template = input_rel.join(rel);
-                            match runs.iter_mut().find(|(f, _)| f == shown) {
-                                Some((_, list)) => list.push((template, r)),
-                                None => runs.push((shown.clone(), vec![(template, r)])),
-                            }
-                            continue;
+                    if js.on() {
+                        let r = js.load(&full, shown, true);
+                        let template = input_rel.join(rel);
+                        match runs.iter_mut().find(|(f, _)| f == shown) {
+                            Some((_, list)) => list.push((template, r)),
+                            None => runs.push((shown.clone(), vec![(template, r)])),
                         }
-                        None => LocalFile::Failed(
-                            Problem::error(
-                                codes::DATA_JS_UNSUPPORTED,
-                                "this data file is of a format added with `addDataExtension`, which needs JavaScript",
-                            )
-                            .with_path(shown),
-                        ),
-                    };
+                        continue;
+                    }
+                    let file = LocalFile::Failed(
+                        Problem::error(
+                            codes::DATA_JS_UNSUPPORTED,
+                            "this data file is of a format added with `addDataExtension`, which needs JavaScript",
+                        )
+                        .with_path(shown),
+                    );
                     index.files.insert(shown.clone(), file);
                     continue;
                 }
@@ -273,19 +265,6 @@ impl DirDataIndex {
 fn is_custom(file: &Path, custom: &[String]) -> bool {
     let name = file.to_string_lossy();
     custom.iter().any(|e| name.ends_with(&format!(".{e}")))
-}
-
-fn clash_problem(file: &Path, other: &Path) -> Problem {
-    Problem::error(
-        codes::DATA_FILE_INVALID,
-        format!(
-            "{} and {} are data files of one name, and one is of an `addDataExtension` format",
-            file.display(),
-            other.display()
-        ),
-    )
-    .with_path(file)
-    .with_help("Brrrty doesn't know yet which of them 11ty lets win. Keep one of them.")
 }
 
 /// `data` with a `tags` list of its own, as 11ty's cleanup gives each

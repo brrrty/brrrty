@@ -411,26 +411,38 @@ pub(crate) fn local_data_files(input: &Path, input_rel: &Path, rel: &Path) -> Ve
 }
 
 /// [`local_data_files`], plus the data files of the formats `addDataExtension` added
-/// (`<name>.11tydata.<ext>` and `<name>.<ext>`), found in the same places.
+/// (`<name>.11tydata.<ext>` and `<name>.<ext>`), found in the same places. `custom` is in
+/// registration order; 11ty's `_addBaseToPaths` lists the added formats latest first, the
+/// `.11tydata.` ones after `.11tydata.json` and the bare ones after `.json`.
 pub(crate) fn local_data_files_custom(
     input: &Path,
     input_rel: &Path,
     rel: &Path,
     custom: &[String],
 ) -> Vec<PathBuf> {
-    let extra: Vec<String> = custom
-        .iter()
-        .flat_map(|e| [format!(".11tydata.{e}"), format!(".{e}")])
-        .collect();
-    local_data_files_with(input, input_rel, rel, &extra)
+    local_data_files_with(input, input_rel, rel, custom)
 }
 
 fn local_data_files_with(
     input: &Path,
     input_rel: &Path,
     rel: &Path,
-    extra: &[String],
+    custom: &[String],
 ) -> Vec<PathBuf> {
+    // The suffixes of one base, highest priority first, built in one place.
+    let suffixes: Vec<String> = [
+        ".11tydata.rhai",
+        ".11tydata.js",
+        ".11tydata.cjs",
+        ".11tydata.mjs",
+        ".11tydata.json",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain(custom.iter().rev().map(|e| format!(".11tydata.{e}")))
+    .chain(std::iter::once(".json".to_string()))
+    .chain(custom.iter().rev().map(|e| format!(".{e}")))
+    .collect();
     let mut bases: Vec<PathBuf> = Vec::new();
     let dir = rel.parent().unwrap_or(Path::new(""));
     // `removeTemplateExtension`: `c.11ty.js` is `c`, not `c.11ty`.
@@ -452,19 +464,7 @@ fn local_data_files_with(
     let mut found = Vec::new();
     let in_root = input_rel.file_name().map(|last| (input_rel, last));
     let mut check = |base_full: PathBuf, shown: PathBuf| {
-        let builtin = [
-            ".11tydata.rhai",
-            ".11tydata.js",
-            ".11tydata.cjs",
-            ".11tydata.mjs",
-            ".11tydata.json",
-            ".json",
-        ];
-        for suffix in builtin
-            .iter()
-            .copied()
-            .chain(extra.iter().map(String::as_str))
-        {
+        for suffix in &suffixes {
             let mut full = base_full.clone().into_os_string();
             full.push(suffix);
             if Path::new(&full).is_file() {
@@ -577,6 +577,42 @@ mod tests {
         assert_eq!(found, vec![PathBuf::from("src/posts/c.11tydata.json")]);
         let found = local_data_files(&input, Path::new("src"), Path::new("posts/c.11ty.mjs"));
         assert_eq!(found, vec![PathBuf::from("src/posts/c.11tydata.json")]);
+    }
+
+    /// 11ty's `_addBaseToPaths`: `.11tydata.<added>` sits after `.11tydata.json` and
+    /// before `.json`; added formats are listed latest registered first.
+    #[test]
+    fn added_formats_follow_11ty_order() {
+        let t = tempfile::tempdir().unwrap();
+        let input = t.path().join("src");
+        std::fs::create_dir_all(&input).unwrap();
+        for f in [
+            "a.json",
+            "a.11tydata.yaml",
+            "a.yaml",
+            "a.11tydata.toml",
+            "a.toml",
+            "a.11tydata.json",
+        ] {
+            std::fs::write(input.join(f), "").unwrap();
+        }
+        let custom = vec!["yaml".to_string(), "toml".to_string()];
+        let found = local_data_files_custom(&input, Path::new("src"), Path::new("a.md"), &custom);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "a.11tydata.json",
+                "a.11tydata.toml",
+                "a.11tydata.yaml",
+                "a.json",
+                "a.toml",
+                "a.yaml"
+            ]
+        );
     }
 
     #[test]

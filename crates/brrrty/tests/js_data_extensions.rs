@@ -188,6 +188,37 @@ fn directory_and_template_data_files_of_the_extension_are_read() {
     );
 }
 
+/// 11ty's `_addBaseToPaths`: `index.11tydata.yaml` beats `index.json`, and with two added
+/// formats `a.11tydata.toml` beats `a.yaml`.
+#[test]
+fn added_formats_take_11tys_priority_over_json_and_each_other() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) { c.addDataExtension('yaml', s => ({ note: s.split(':')[1].trim() })); c.addDataExtension('toml', s => ({ note: s.split(':')[1].trim() })); };\n",
+        ),
+        ("src/post/index.11tydata.yaml", "note: yaml"),
+        ("src/post/index.json", "{\"note\":\"json\"}"),
+        ("src/post/index.njk", "note={{ note }}\n"),
+        ("src/two/a.yaml", "note: yaml"),
+        ("src/two/a.11tydata.toml", "note: toml"),
+        ("src/two/a.njk", "note={{ note }}\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/post/index.html")).unwrap(),
+        "note=yaml\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/two/a/index.html")).unwrap(),
+        "note=toml\n"
+    );
+}
+
 #[test]
 fn a_directory_data_file_of_the_extension_that_throws_names_the_file() {
     if !has_node() {
