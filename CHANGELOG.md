@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.94 - 2026-12-13
+
+- A custom extension's `compileOptions.permalink` function that returns `{}` for a page with no permalink now writes nothing, as in 11ty (an object with no `build`). One that returns `""` now stops the build with an error naming the page, where 11ty crashes. Before, Brrrty wrote the default path for both (#644, #664).
+
 ## 0.2.93 - 2026-12-13
 
 - `eleventyConfig.setLibrary("njk", env)` with a site's own `nunjucks.Environment` is now supported, as in 11ty. It was refused before. Pages, layouts, permalinks and `eleventyComputed` strings render through that environment: its loader resolves `{% include %}`/`{% extends %}`, and its options (`trimBlocks`, `lstripBlocks`, `autoescape`) and globals apply. The config's filters and function globals are added to it with 11ty's `this` (`page`, `eleventy`, `ctx`), and so are 11ty's own filters (`url`, `slug`, `slugify`, the collection item filters), which run inside Node. Nunjucks shortcodes, paired shortcodes and async filters on that environment are refused with a clear error. A site filter that reads more than 200,000 properties of the site's data in one call is refused and named (#548, #549).
