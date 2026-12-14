@@ -112,6 +112,12 @@ pub(crate) struct DynamicDef {
     pub needs: Vec<u32>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many content checks [`Table::send_content`] made.
+    static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What writing one request added.
 #[derive(Default)]
 pub(crate) struct Added {
@@ -123,17 +129,6 @@ pub(crate) struct Added {
     pub dynamic: Vec<u32>,
     /// The request itself holds a function a call made.
     pub made: bool,
-    /// The roots of the definitions the request refers to.
-    roots: Vec<u32>,
-}
-
-/// A collection item the worker was defined, whose content it doesn't have
-/// yet.
-struct Item {
-    /// The item's own id.
-    id: u32,
-    /// The address of the item's object (its [`brrrty_js::traps::object_id`]).
-    ptr: usize,
 }
 
 /// The values the worker was defined, by id (see [`Table::refs`]).
@@ -159,8 +154,13 @@ pub(crate) struct Table {
     /// Every definition's line, in order, and whether it is dynamic: a
     /// worker that must make its values afresh is sent them again.
     pub lines: Vec<(Arc<str>, bool)>,
-    /// The items defined without their content, by the root they are in.
-    items: HashMap<u32, Vec<Item>>,
+    /// The items defined without their content, by [`Item::ptr`].
+    items: HashMap<usize, u32>,
+    /// Items defined since the last send: their content may be ready
+    /// already.
+    fresh: Vec<usize>,
+    /// How many ready items the content source has reported.
+    reported: usize,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
@@ -255,37 +255,35 @@ impl Table {
         r
     }
 
-    /// Add, before the request, the content of the items it refers to that
-    /// pages have rendered (see [`Table::wants_content`]).
+    /// Add, before the request, the content of the items that pages have
+    /// rendered since the last one (see [`Table::wants_content`]). An item
+    /// is checked when it is defined and when the source reports it ready,
+    /// never by scanning the pending ones.
     fn send_content(&mut self, added: &mut Added) {
-        added.roots.clear();
         if !self.wants_content || !brrrty_js::traps::has_source() {
             return;
         }
-        // Every item defined so far, not only those in the roots this request
-        // refers to: an item is defined once, in the root that first held it,
-        // and a request may reach it through another root.
-        let roots: Vec<u32> = self.items.keys().copied().collect();
-        for root in roots {
-            let Some(mut items) = self.items.remove(&root) else {
+        let ready = brrrty_js::traps::ready_since(self.reported);
+        self.reported += ready.len();
+        let fresh = std::mem::take(&mut self.fresh);
+        for ptr in ready.into_iter().chain(fresh) {
+            let Some(&id) = self.items.get(&ptr) else {
                 continue;
             };
-            items.retain(|it| {
-                let Some(brrrty_js::traps::Content::Ready(v)) =
-                    brrrty_js::traps::peek_content(it.ptr)
-                else {
-                    return true;
-                };
-                let mut text = String::new();
-                let _ = write!(text, "{{\"op\":\"content\",\"id\":{},\"v\":", it.id);
-                scalar(&mut text, &v);
-                text.push('}');
-                let line: Arc<str> = Arc::from(text);
-                self.lines.push((line.clone(), false));
-                added.lines.push((line, false));
-                false
-            });
-            self.items.insert(root, items);
+            #[cfg(test)]
+            CHECKS.with(|c| c.set(c.get() + 1));
+            let Some(brrrty_js::traps::Content::Ready(v)) = brrrty_js::traps::peek_content(ptr)
+            else {
+                continue;
+            };
+            self.items.remove(&ptr);
+            let mut text = String::new();
+            let _ = write!(text, "{{\"op\":\"content\",\"id\":{id},\"v\":");
+            scalar(&mut text, &v);
+            text.push('}');
+            let line: Arc<str> = Arc::from(text);
+            self.lines.push((line.clone(), false));
+            added.lines.push((line, false));
         }
     }
 
@@ -414,12 +412,6 @@ impl Writer<'_> {
         if flags & GUARDED != 0 && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
         }
-        if self.table.wants_content {
-            let root = self.table.roots[id as usize];
-            if !self.added.roots.contains(&root) {
-                self.added.roots.push(root);
-            }
-        }
         if flags & DYNAMIC != 0 {
             let root = self.table.roots[id as usize];
             if Some(root) != self.root {
@@ -542,11 +534,9 @@ impl Writer<'_> {
                 .any(|k| matches!(o.get(*k), Some(Value::Undefined)))
         {
             let id = (self.table.flags.len() - 1) as u32;
-            let root = self.root.unwrap_or(id);
-            self.table.items.entry(root).or_default().push(Item {
-                id,
-                ptr: brrrty_js::traps::object_id(o),
-            });
+            let ptr = brrrty_js::traps::object_id(o);
+            self.table.items.insert(ptr, id);
+            self.table.fresh.push(ptr);
         }
         let guard = guard_of(o);
         if guard.is_some() && !self.guard {
@@ -798,5 +788,78 @@ mod tests {
         assert_eq!(out, r#"{"$R":1}"#);
         assert_eq!(added.lines.len(), 1);
         drop(keep);
+    }
+
+    /// A source whose items become ready one by one.
+    struct Trickle {
+        ptrs: Vec<usize>,
+        ready: std::sync::atomic::AtomicUsize,
+    }
+
+    impl brrrty_js::traps::ContentSource for Trickle {
+        fn content(&self, item: usize) -> Option<brrrty_js::traps::Content> {
+            let i = self.ptrs.iter().position(|p| *p == item)?;
+            Some(
+                if i < self.ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    brrrty_js::traps::Content::Ready(Value::String("x".into()))
+                } else {
+                    brrrty_js::traps::Content::Pending
+                },
+            )
+        }
+
+        fn ready_since(&self, from: usize) -> Vec<usize> {
+            let n = self.ready.load(std::sync::atomic::Ordering::SeqCst);
+            self.ptrs
+                .get(from..n)
+                .map(<[usize]>::to_vec)
+                .unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn item_content_checks_stay_within_items_plus_requests() {
+        const N: usize = 200;
+        let objects: Vec<_> = (0..N)
+            .map(|_| {
+                Arc::new(
+                    [
+                        ("templateContent".to_string(), Value::Undefined),
+                        ("content".to_string(), Value::Undefined),
+                    ]
+                    .into_iter()
+                    .collect::<indexmap::IndexMap<String, Value>>(),
+                )
+            })
+            .collect();
+        let ptrs: Vec<usize> = objects
+            .iter()
+            .map(|o| brrrty_js::traps::object_id(o))
+            .collect();
+        let items: Vec<Value> = objects.iter().map(|o| Value::Object(o.clone())).collect();
+        let source = Arc::new(Trickle {
+            ptrs,
+            ready: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let _g = brrrty_js::traps::install(source.clone());
+        CHECKS.with(|c| c.set(0));
+        let mut t = Table {
+            wants_content: true,
+            ..Table::default()
+        };
+        let list = Value::Array(Arc::new(items.clone()));
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(&list, false, &mut out, &mut added).unwrap();
+        let mut sent = 0;
+        for k in 1..=N {
+            source.ready.store(k, std::sync::atomic::Ordering::SeqCst);
+            let (mut out, mut added) = (String::new(), Added::default());
+            t.argument(&Value::Number(1.0), false, &mut out, &mut added)
+                .unwrap();
+            sent += added.lines.len();
+        }
+        assert_eq!(sent, N, "every item's content is sent once");
+        let checks = CHECKS.with(|c| c.get());
+        assert!(checks <= 2 * N, "{checks} content checks");
     }
 }

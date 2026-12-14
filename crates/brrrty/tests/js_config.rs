@@ -3334,6 +3334,37 @@ fn config_filter_reads_template_content_of_collection_items() {
     assert_eq!(b, "/p1/,/p2/");
 }
 
+/// An item first handed to the worker under a config collection is reached
+/// by a page through `collections.all`, another root: its content still
+/// arrives, so the page builds.
+#[test]
+fn config_filter_reads_content_of_an_item_reached_through_a_second_root() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("mine", (api) => api.getAll());
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            (
+                "src/a.njk",
+                "---\neleventyExcludeFromCollections: true\n---\n{{ collections.all | contents | safe }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>one</p>\n");
+}
+
 /// Two pages read item content through a function, each in its own request:
 /// both build, whichever reply comes back first.
 #[test]

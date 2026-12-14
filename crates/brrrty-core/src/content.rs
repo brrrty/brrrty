@@ -87,9 +87,18 @@ struct Live {
     ids: Arc<HashMap<usize, usize>>,
     renderable: Vec<bool>,
     cells: Vec<OnceLock<Final>>,
+    /// Each page's item (0 for a page without one).
+    items: Vec<usize>,
+    /// The items whose content became ready, in order.
+    ready: Mutex<Vec<usize>>,
 }
 
 impl ContentSource for Live {
+    fn ready_since(&self, from: usize) -> Vec<usize> {
+        let ready = lock(&self.ready);
+        ready.get(from..).map(<[usize]>::to_vec).unwrap_or_default()
+    }
+
     fn content(&self, item: usize) -> Option<Content> {
         let &i = self.ids.get(&item)?;
         if !self.renderable[i] {
@@ -303,7 +312,10 @@ impl Run<'_, '_> {
             _ => Final::Refused,
         };
         *lock(&self.states[i]) = Some(state);
-        let _ = self.live.cells[i].set(fin);
+        let done = matches!(fin, Final::Done(_));
+        if self.live.cells[i].set(fin).is_ok() && done && self.live.items[i] != 0 {
+            lock(&self.live.ready).push(self.live.items[i]);
+        }
 
         let woken: Vec<usize> = {
             let mut waits = lock(&self.waits);
@@ -343,6 +355,8 @@ pub(crate) fn render_all(
         ids: ids.clone(),
         renderable: pages.iter().map(|p| p.renderable).collect(),
         cells: (0..n).map(|_| OnceLock::new()).collect(),
+        items: pages.iter().map(|p| p.item.unwrap_or(0)).collect(),
+        ready: Mutex::new(Vec::new()),
     });
     let run = Run {
         pipeline,
