@@ -408,8 +408,8 @@ struct Sent {
     /// dynamic definitions it needs.
     made: bool,
     dynamic: Vec<u32>,
-    /// A call handed a list of the collections.
-    on_collection: bool,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -623,8 +623,8 @@ struct Request<'a> {
     path: Option<&'a Path>,
     /// Nothing comes back from it (`pageClose`).
     one_way: bool,
-    /// A call handed a list of the collections.
-    on_collection: bool,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 impl<'a> Request<'a> {
@@ -636,7 +636,7 @@ impl<'a> Request<'a> {
             handle: None,
             path: None,
             one_way: false,
-            on_collection: false,
+            on_collection: Vec::new(),
         }
     }
 }
@@ -1277,12 +1277,17 @@ impl Worker {
             };
             let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
-            if on_collection
+            if !on_collection.is_empty()
                 && frame_dropped
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
-                brrrty_js::traps::note_shared_write(page, why);
+                brrrty_js::traps::note_shared_write(
+                    page,
+                    why,
+                    on_collection,
+                    brrrty_js::functions::calling(),
+                );
             }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
@@ -1506,9 +1511,13 @@ impl Worker {
                 let req = Request {
                     added,
                     handle: Some(f.0),
-                    on_collection: args.iter().any(
-                        |a| matches!(a, Value::Array(l) if brrrty_js::traps::is_collection_list(l)),
-                    ),
+                    on_collection: args
+                        .iter()
+                        .flat_map(|a| match a {
+                            Value::Array(l) => brrrty_js::traps::collections_of(l),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")

@@ -2212,6 +2212,7 @@ impl Place<'_, '_> {
                 drawn.add(draws.finish());
                 // A page of a collection reads the collections.
                 drawn.touched |= expand_from.is_some();
+                drawn.reads.all |= expand_from.is_some();
                 let layouts = self.computed_layouts(&data).map_err(on_page(n))?;
                 let page = Some(Prepared {
                     source: self.source.clone(),
@@ -4709,10 +4710,12 @@ fn build_once(
             drop(guard);
             let mut drawn = draws.finish();
             // A JavaScript layout may read the collections, in Node.
-            drawn.touched |= p
+            let may_read = p
                 .layouts()
                 .iter()
                 .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
+            drawn.touched |= may_read;
+            drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
                 reads: reads
@@ -4857,19 +4860,29 @@ fn build_once(
     // A call that changed the data it was given was refused, but 11ty keeps the change for
     // the pages after it: one of those that reads the collections (which hold the data) may
     // show it, so it is refused too rather than written with the unchanged data.
-    if let Some((first, why)) = brrrty_js::traps::first_shared_write() {
+    let shared_calls = brrrty_js::traps::shared_writes();
+    if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let touched = prepared[i].drawn.touched
-                || contents.random(i).is_some_and(|(d, _)| d.touched)
-                || layout_drawn[i].as_ref().is_some_and(|l| l.drawn.touched);
-            if i > first && touched {
+            let reads = |name: &str| {
+                prepared[i].drawn.reads.reads(name)
+                    || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
+                    || layout_drawn[i]
+                        .as_ref()
+                        .is_some_and(|l| l.drawn.reads.reads(name))
+            };
+            let hit = shared_calls
+                .iter()
+                .find(|(first, _, names, _)| i > *first && names.iter().any(|n| reads(n)));
+            if let Some((first, why, names, function)) = hit {
+                let name = names.iter().find(|n| reads(n)).map_or("", |n| n.as_str());
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "this page reads `collections`, and {} changed the data a call was given, which 11ty then shows to the pages after it: {why}",
-                        prepared[first].source.shown.display()
+                        "this page reads the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        prepared[*first].source.shown.display(),
+                        function.as_deref().unwrap_or("a function")
                     ),
                 )
                 .with_path(shown)
