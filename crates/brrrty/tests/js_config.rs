@@ -5302,32 +5302,48 @@ fn a_rhai_highlighter_with_a_js_markdown_library_and_no_js_plugin_refuses_pages(
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// The HTML `<base>` plugin under a `pathPrefix` other than `/`: it is native, with no
+/// `config-todo` from its `addUrlTransform` call, and puts the prefix on the root-relative URLs
+/// of every HTML page (not on relative, full or protocol-relative ones).
 #[test]
-fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
+fn html_base_plugin_under_a_path_prefix_rewrites_root_relative_urls() {
     if !has_node() {
         return;
     }
-    let cfg = |prefix: &str| {
-        site(&[
-            (
-                "brrrty.config.rhai",
-                "config.set_js_config(\"node\");\nconfig.add_plugin(\"htmlbase\");\n",
-            ),
-            (
-                "eleventy.config.js",
-                &format!(
-                    "module.exports = function () {{ return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }}; }};\n"
-                ),
-            ),
-            ("src/index.njk", "<a href=\"{{ \"/x/\" | url }}\">x</a>"),
-        ])
-    };
-    let t = cfg("/sub/");
-    let o = run(t.path(), "build", &[]);
-    let out = text(&o);
-    assert!(!o.status.success(), "{out}");
-    assert!(out.contains("pathPrefix"), "{out}");
-    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<a href=\"/x/\">a</a><img src=\"/i.png\" srcset=\"/a.png 1x, /b.png 2x\"><a href=\"y/\">r</a><a href=\"https://example.com/z\">f</a><a href=\"//cdn.example.org/s.js\">p</a><a href=\"#top\">h</a><p>{{ \"/q/\" | htmlBaseUrl }}</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("config-todo"), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    for want in [
+        "<a href=\"/blog/x/\">a</a>",
+        "src=\"/blog/i.png\"",
+        "srcset=\"/blog/a.png 1x, /blog/b.png 2x\"",
+        "<a href=\"y/\">r</a>",
+        "<a href=\"https://example.com/z\">f</a>",
+        "<a href=\"//cdn.example.org/s.js\">p</a>",
+        "<a href=\"#top\">h</a>",
+        "<p>/blog/q/</p>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
 }
 
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so

@@ -452,10 +452,10 @@ module.exports = (c) => {
     assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
 }
 
-/// HtmlBasePlugin is native only under the default `pathPrefix` (`/`): with another, the
-/// real plugin runs and its `addUrlTransform` call is recorded, so the build refuses.
+/// HtmlBasePlugin is native under any `pathPrefix`; only a `baseHref` that is not the prefix
+/// runs the real plugin, whose `addUrlTransform` call is recorded, so the build refuses.
 #[test]
-fn html_base_is_native_only_for_the_default_path_prefix() {
+fn html_base_is_native_under_a_path_prefix_unless_the_base_href_differs() {
     let Some(node) = node() else { return };
     let cfg = r#"function eleventyHtmlBasePlugin(c, options = {}) {
   c.addFilter("addPathPrefixToFullUrl", (u) => u);
@@ -463,7 +463,7 @@ fn html_base_is_native_only_for_the_default_path_prefix() {
 }
 eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
 module.exports = (c) => {
-  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addPlugin(eleventyHtmlBasePlugin, { baseHref: "/other/" });
   return { pathPrefix: "/blog/" };
 };
 "#;
@@ -482,6 +482,32 @@ module.exports = (c) => {
         .map(|u| get(u, "method"))
         .collect();
     assert_eq!(methods, [&s("htmlTransformer.addUrlTransform")]);
+}
+
+#[test]
+fn html_base_is_native_under_a_path_prefix() {
+    let Some(node) = node() else { return };
+    let cfg = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -1 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = (c) => {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  return { pathPrefix: "/blog/" };
+};
+"#;
+    let t = site(&[("eleventy.config.js", cfg)]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    match get(&d.value, "values") {
+        Value::Object(o) => assert!(o.get("nativePlugins").is_some(), "{o:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(list(get(&d.value, "unsupported")).is_empty());
 }
 
 /// `eleventyConfig.getFilter(name)` returns the filter a config added, and 11ty's own
