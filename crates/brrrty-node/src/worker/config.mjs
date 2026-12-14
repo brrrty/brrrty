@@ -797,6 +797,11 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  // The array each collection last returned, with its order then: 11ty hands every reader the
+  // same array, so a later callback that sorts one in place changes the earlier collection too.
+  // Brrrty takes each result when its callback returns, so it refuses that rather than write
+  // the old order.
+  const returnedArrays = new Map();
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -841,7 +846,20 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
-      return fn(api);
+      const result = fn(api);
+      const check = (value) => {
+        for (const [other, seen] of returnedArrays) {
+          if (other === String(name)) continue;
+          const now = seen.array;
+          if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
+            throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+          }
+        }
+        if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
+        else returnedArrays.delete(String(name));
+        return value;
+      };
+      return result && typeof result.then === "function" ? result.then(check) : check(result);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
