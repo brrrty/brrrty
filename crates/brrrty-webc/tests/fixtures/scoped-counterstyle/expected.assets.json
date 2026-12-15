@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".wwgxieeck .a{color:red}@counter-style thumbs{system:cyclic;symbols:a b;suffix:x}@counter-style plain{system:numeric;symbols:x y z}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
