@@ -8150,3 +8150,35 @@ fn config_filter_reads_template_front_matter_of_collection_items() {
         "One:undefined:body a,Two:undefined:body b"
     );
 }
+
+/// A collection item's hidden worker keys (`$frontMatter`, `$unpreprocessed`) don't count
+/// towards its `length` in nunjucks or its `size` in liquid: both match an item without them.
+#[test]
+fn item_key_count_skips_hidden_worker_keys() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"name":"fx","private":true}"#),
+            (
+                ".eleventy.js",
+                "module.exports = () => ({ dir: { input: \"src\", output: \"_site\" } });\n",
+            ),
+            ("src/pages/a.md", "---\ntitle: One\n---\nbody a\n"),
+            (
+                "src/k.njk",
+                "---\npermalink: /k.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p | length }}{% endif %}{% endfor %}",
+            ),
+            (
+                "src/l.liquid",
+                "---\npermalink: /l.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p.size }}{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_site/k.txt").trim(), "13");
+    assert_eq!(read("_site/l.txt").trim(), "13");
+}
