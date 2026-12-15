@@ -5,4 +5,6 @@
 @keyframes pulse{0%{opacity:1}50%{opacity:.5}100%{opacity:1}}
 @supports (display:grid){.a{display:grid}}
 @supports (display:grid){@media (min-width:600px){.a{b:c}}}
+@keyframes  k2 { from { a : b } 50.5% { c : d } to { e : f } }
+@supports ( a : b ) { x { c : d } }
 </style>
