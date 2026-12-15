@@ -805,19 +805,24 @@ impl Renderer<'_> {
                 }
             }
         }
-        let hash = self
-            .cache
-            .borrow()
-            .get(&opts.closest_parent)
+        // The hash of the file the template was written in, as
+        // `authoredInComponent`: slotted content keeps its author's.
+        let authored = self.authored_in_component(opts);
+        let hash = authored
+            .as_ref()
             .and_then(|c| c.scoped_hash.clone())
             .ok_or_else(|| {
                 WebcError::Invalid(format!(
                     "Could not find any top level <style webc:scoped> in component: {}",
-                    opts.closest_parent
+                    authored.as_ref().map_or(&opts.closest_parent, |c| &c.key)
                 ))
             })?;
-        scoped::prefix_css(&text, &hash)
-            .map_err(|what| self.unsupported(&what, &opts.closest_parent))
+        scoped::prefix_css(&text, &hash).map_err(|what| {
+            self.unsupported(
+                &format!("{what} in `<template webc:type=\"css:scoped\">`"),
+                &opts.closest_parent,
+            )
+        })
     }
 
     /// `WebC.getContent` and `ComponentManager.parse`.
@@ -1649,8 +1654,12 @@ impl Renderer<'_> {
                         opts.closest_parent
                     ))
                 })?;
-            scoped::prefix_css(&content, &hash)
-                .map_err(|what| self.unsupported(&what, &opts.closest_parent))?
+            scoped::prefix_css(&content, &hash).map_err(|what| {
+                self.unsupported(
+                    &format!("{what} in `<style webc:scoped>`"),
+                    &opts.closest_parent,
+                )
+            })?
         } else {
             content
         };

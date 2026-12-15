@@ -168,10 +168,7 @@ fn tokenize(css: &str) -> Result<Vec<Tok<'_>>, String> {
 }
 
 fn unsupported_char(c: char) -> String {
-    format!(
-        "the character `{}` in `<style webc:scoped>`",
-        show(&c.to_string())
-    )
+    format!("the character `{}`", show(&c.to_string()))
 }
 
 /// Prefix every selector in `css` with `.prefix`, as `CssPrefixer.process`.
@@ -197,17 +194,12 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             let open = toks[pos..]
                 .iter()
                 .position(|t| t.kind == Kind::OpenBrace)
-                .ok_or("an at-rule without a block in `<style webc:scoped>`")?
+                .ok_or("an at-rule without a block")?
                 + pos;
-            let close =
-                matching_brace(toks, open).ok_or("an unclosed block in `<style webc:scoped>`")?;
+            let close = matching_brace(toks, open).ok_or("an unclosed block")?;
             let head = &toks[pos..open];
-            let refused = |what: &str| {
-                format!(
-                    "the {what} `{}` in `<style webc:scoped>`",
-                    show(&text_of(trim_trivia(head)))
-                )
-            };
+            let refused =
+                |what: &str| format!("the {what} `{}`", show(&text_of(trim_trivia(head))));
             let name = match head {
                 [at, name, ..] if at.is_delim('@') && name.kind == Kind::Ident => name.text,
                 _ => "",
@@ -272,21 +264,21 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
         let open = toks[pos..]
             .iter()
             .position(|t| t.kind == Kind::OpenBrace)
-            .ok_or("CSS that isn't a list of rules in `<style webc:scoped>`")?
+            .ok_or("CSS that isn't a list of rules")?
             + pos;
         let close = toks[open + 1..]
             .iter()
             .position(|t| matches!(t.kind, Kind::OpenBrace | Kind::CloseBrace))
             .map(|i| i + open + 1)
             .filter(|&i| toks[i].kind == Kind::CloseBrace)
-            .ok_or("nested CSS in `<style webc:scoped>`")?;
+            .ok_or("nested CSS")?;
         // A comment ends a token, and a selector can't be written back with
         // one in it: refuse those. (One before the selector, or after the
         // rule, is just dropped.)
         let prelude = &toks[pos..open];
         if prelude.iter().any(|t| t.kind == Kind::Comment) {
             return Err(format!(
-                "a comment inside the selector `{}` in `<style webc:scoped>`",
+                "a comment inside the selector `{}`",
                 show(&text_of(trim_trivia(prelude)))
             ));
         }
@@ -407,7 +399,7 @@ fn keyframes_body(toks: &[Tok]) -> Result<String, String> {
             .filter(|&i| toks[i].kind == Kind::OpenBrace);
         let (true, Some(open)) = (ok, open) else {
             return Err(format!(
-                "the keyframe selector `{}` in `<style webc:scoped>`",
+                "the keyframe selector `{}`",
                 show(&text_of(trim_trivia(&toks[pos..])))
             ));
         };
@@ -416,7 +408,7 @@ fn keyframes_body(toks: &[Tok]) -> Result<String, String> {
             .position(|t| matches!(t.kind, Kind::OpenBrace | Kind::CloseBrace))
             .map(|i| i + open + 1)
             .filter(|&i| toks[i].kind == Kind::CloseBrace)
-            .ok_or("nested CSS in `<style webc:scoped>`")?;
+            .ok_or("nested CSS")?;
         if let Some(t) = toks[open..close]
             .iter()
             .find(|t| matches!(t.kind, Kind::OpenParen | Kind::CloseParen))
@@ -542,12 +534,7 @@ fn compound(toks: &[Tok]) -> Option<(String, usize)> {
 }
 
 fn prefix_selector(selector: &[Tok], prefix: &str) -> Result<String, String> {
-    let unsupported = || {
-        format!(
-            "the selector `{}` in `<style webc:scoped>`",
-            show(&text_of(selector))
-        )
-    };
+    let unsupported = || format!("the selector `{}`", show(&text_of(selector)));
     // Compounds, each with the combinator in front of it as css-tree writes
     // it: exactly one between two compounds, none repeated.
     let mut compounds: Vec<String> = Vec::new();
@@ -704,17 +691,12 @@ fn declarations(body: &[Tok]) -> Result<String, String> {
     let mut out = Vec::new();
     for (i, declaration) in parts.iter().enumerate() {
         let declaration = trim_trivia(declaration);
-        let unsupported = || {
-            format!(
-                "the declaration `{}` in `<style webc:scoped>`",
-                show(&text_of(declaration))
-            )
-        };
+        let unsupported = || format!("the declaration `{}`", show(&text_of(declaration)));
         if declaration.is_empty() {
             if i + 1 == parts.len() {
                 continue;
             }
-            return Err("an empty declaration (`;;`) in `<style webc:scoped>`".to_string());
+            return Err("an empty declaration (`;;`)".to_string());
         }
         let [property, rest @ ..] = declaration else {
             return Err(unsupported());
