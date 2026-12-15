@@ -561,7 +561,7 @@ impl Writer<'_> {
             }
         };
         for (k, x) in o.iter() {
-            if k == brrrty_js::traps::UNPREPROCESSED || k == brrrty_js::traps::FRONT_MATTER {
+            if k == brrrty_js::traps::UNPREPROCESSED {
                 continue;
             }
             entry(out, k);
@@ -575,9 +575,11 @@ impl Writer<'_> {
                 // gives the raw source (see the worker's `$tpl`).
                 out.push_str("{\"$tpl\":");
                 string(out, raw);
-                if let Some(front) = o.get(brrrty_js::traps::FRONT_MATTER) {
-                    out.push_str(",\"$fm\":");
-                    flags |= self.value(front, place, out)?;
+                if let Some(Value::String(input)) = o.get("inputPath") {
+                    if let Some(front) = brrrty_js::traps::front_matter(input) {
+                        out.push_str(",\"$fm\":");
+                        flags |= self.value(&Value::Object(front), place, out)?;
+                    }
                 }
                 out.push('}');
             } else if is_trap(k, x)

@@ -136,8 +136,6 @@ struct Source {
     /// The body before any preprocessor changed it, when one did: what 11ty's
     /// `template.read()` gives (`page.rawInput` is the preprocessed text).
     unpreprocessed: Option<String>,
-    /// The page's own front matter, as `template.frontMatter.data` gives it.
-    raw_front: Arc<IndexMap<String, Value>>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -185,7 +183,6 @@ impl Prepared {
                 &self.data,
                 self.page_number,
                 self.source.unpreprocessed.as_deref(),
-                &self.source.raw_front,
             );
         }
         let mut data = self.data.clone();
@@ -196,7 +193,6 @@ impl Prepared {
             &data,
             self.page_number,
             self.source.unpreprocessed.as_deref(),
-            &self.source.raw_front,
         )
     }
 
@@ -1720,6 +1716,7 @@ fn load_page_inner(
         computed_plan(&data, &shown, &text, data_engine, extension)?
     };
     let mut values = js_object(&data);
+    let page_input_path = page.get("inputPath").cloned();
     values.insert("page".into(), Value::Object(Arc::new(page)));
     // 11ty puts `collections` here, after the page's own data and before
     // computed values. It is filled in once every page is placed; until then
@@ -1759,13 +1756,15 @@ fn load_page_inner(
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
     };
+    if let Some(Value::String(input)) = page_input_path {
+        brrrty_js::traps::set_front_matter(&input, raw_front);
+    }
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
-        raw_front,
         body_line: source_body_line,
         engines,
         layouts,

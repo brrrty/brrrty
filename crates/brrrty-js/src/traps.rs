@@ -46,9 +46,23 @@ pub const TRAP_KEYS: [&str; 5] = [
 /// Not an 11ty property: the worker's `template.read()` uses it and the item shows no such key.
 pub const UNPREPROCESSED: &str = "$unpreprocessed";
 
-/// The key an item holds its own front matter under (`template.frontMatter.data`).
-/// Not an 11ty property: the worker's `template` uses it and the item shows no such key.
-pub const FRONT_MATTER: &str = "$frontMatter";
+/// Each template's own front matter, by the `inputPath` its collection items carry: what the
+/// worker's `template.frontMatter.data` gives. Kept off the item, so that the item's keys stay
+/// 11ty's.
+type FrontMatters = RwLock<HashMap<String, Arc<IndexMap<String, Value>>>>;
+static FRONT_MATTER: LazyLock<FrontMatters> = LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Record the front matter of the template at `input_path`.
+pub fn set_front_matter(input_path: &str, front: Arc<IndexMap<String, Value>>) {
+    if let Ok(mut m) = FRONT_MATTER.write() {
+        m.insert(input_path.to_string(), front);
+    }
+}
+
+/// The front matter of the template at `input_path`, if recorded.
+pub fn front_matter(input_path: &str) -> Option<Arc<IndexMap<String, Value>>> {
+    FRONT_MATTER.read().ok()?.get(input_path).cloned()
+}
 
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
