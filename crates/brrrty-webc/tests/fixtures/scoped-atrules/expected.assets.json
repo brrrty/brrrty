@@ -1,1 +1,9 @@
-{}
+{
+  "css": [
+    ".wssefp9ij .a{color:red}@keyframes spin{from{opacity:0}to{opacity:1}}@keyframes pulse{0%{opacity:1}50%{opacity:.5}100%{opacity:1}}@supports (display:grid){.wssefp9ij .a{display:grid}}@supports (display:grid){@media (min-width:600px){.wssefp9ij .a{b:c}}}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
