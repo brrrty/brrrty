@@ -4493,7 +4493,7 @@ fn build_once(
         rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
-        layout_content: brrrty_js::eleventy_version(&root).has_layout_content(),
+        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
