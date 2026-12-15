@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.107 - 2026-12-15
+
+- A JavaScript config collection is now refused for a page Brrrty can't date only when its own reads (`getAll`, a tag, a glob) would include that page. Before, any such page made every JS collection, and every page reading one, refuse with a wrong 'date can't read' reason, so a site with one failing collection lost most of its pages (#705, #706).
+
 ## 0.2.106 - 2026-12-15
 
 - In a JavaScript config, `eleventyConfig.getFilter(name)` called while the config loads now returns 11ty's own filter for `url`, `slug`, `log`, `inputPathToUrl`, `renderTransforms` and the collection-item filters, as in 11ty. A plugin can capture it once and call it at render time, and it stays 11ty's own even if the config later adds a filter with the same name. Before, Brrrty returned `undefined` (#696, #703).
