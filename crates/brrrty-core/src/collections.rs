@@ -464,7 +464,8 @@ pub(crate) struct Page {
 
 impl Page {
     /// The item for a page with `data` (which has its `page` filled in).
-    /// `number` is the page's number when pagination made it.
+    /// `number` is the page's number when pagination made it; `front` is the
+    /// page's own front matter, kept for the worker's `template.frontMatter`.
     pub fn new(
         data: &Data,
         number: Option<usize>,
