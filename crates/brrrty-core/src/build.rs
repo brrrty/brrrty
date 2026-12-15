@@ -136,6 +136,8 @@ struct Source {
     /// The body before any preprocessor changed it, when one did: what 11ty's
     /// `template.read()` gives (`page.rawInput` is the preprocessed text).
     unpreprocessed: Option<String>,
+    /// The page's own front matter, as `template.frontMatter.data` gives it.
+    raw_front: Arc<IndexMap<String, Value>>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -183,6 +185,7 @@ impl Prepared {
                 &self.data,
                 self.page_number,
                 self.source.unpreprocessed.as_deref(),
+                &self.source.raw_front,
             );
         }
         let mut data = self.data.clone();
@@ -193,6 +196,7 @@ impl Prepared {
             &data,
             self.page_number,
             self.source.unpreprocessed.as_deref(),
+            &self.source.raw_front,
         )
     }
 
@@ -1305,6 +1309,9 @@ fn load_page_inner(
             front.insert(k.clone(), v.clone());
         }
     }
+    // What 11ty's `template.frontMatter.data` gives: the front matter alone, before the cascade,
+    // `tags` cleaning or computed data.
+    let raw_front = Arc::new(front.clone());
 
     // 11ty refuses reserved names and bad `tags` anywhere in the data, and
     // additions to its frozen `eleventy` and `pkg`.
@@ -1758,6 +1765,7 @@ fn load_page_inner(
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
+        raw_front,
         body_line: source_body_line,
         engines,
         layouts,

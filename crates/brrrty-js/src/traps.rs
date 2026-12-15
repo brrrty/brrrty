@@ -46,6 +46,20 @@ pub const TRAP_KEYS: [&str; 5] = [
 /// Not an 11ty property: the worker's `template.read()` uses it and the item shows no such key.
 pub const UNPREPROCESSED: &str = "$unpreprocessed";
 
+/// The key an item holds its own front matter under (`template.frontMatter.data`).
+/// Not an 11ty property: the worker's `template` uses it and the item shows no such key.
+pub const FRONT_MATTER: &str = "$frontMatter";
+
+/// How many keys `o` shows: its length, without the hidden keys a collection item carries for
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
+    o.len()
+        - [UNPREPROCESSED, FRONT_MATTER]
+            .iter()
+            .filter(|k| o.contains_key(**k))
+            .count()
+}
+
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 

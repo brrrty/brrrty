@@ -8112,3 +8112,73 @@ fn a_page_after_one_whose_filter_sorts_a_collection_in_place_is_refused() {
         }
     }
 }
+
+/// A config filter reads `item.template.frontMatter` of collection items: `data` is the front
+/// matter only (not the data cascade) and `content` the body after it.
+#[test]
+fn config_filter_reads_template_front_matter_of_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("titles", function (coll) {
+    return coll.map((p) => p.template.frontMatter.data.title + ":" + JSON.stringify(p.template.frontMatter.data.cascade) + ":" + p.template.frontMatter.content.trim()).join(",");
+  });
+  c.addCollection("pages", (api) => api.getFilteredByGlob("src/pages/*.md"));
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"name":"fx","private":true}"#),
+            (".eleventy.js", config),
+            ("src/pages/a.md", "---\ntitle: One\n---\nbody a\n"),
+            ("src/pages/b.md", "---\ntitle: Two\n---\nbody b\n"),
+            ("src/pages/pages.json", r#"{"cascade":"x"}"#),
+            (
+                "src/t.njk",
+                "---\npermalink: /t.txt\n---\n{{ collections.pages | titles }}",
+            ),
+        ],
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/t.txt"))
+            .unwrap()
+            .trim(),
+        "One:undefined:body a,Two:undefined:body b"
+    );
+}
+
+/// A collection item's hidden worker keys (`$frontMatter`, `$unpreprocessed`) don't count
+/// towards its `length` in nunjucks or its `size` in liquid: both match an item without them.
+#[test]
+fn item_key_count_skips_hidden_worker_keys() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"name":"fx","private":true}"#),
+            (
+                ".eleventy.js",
+                "module.exports = () => ({ dir: { input: \"src\", output: \"_site\" } });\n",
+            ),
+            ("src/pages/a.md", "---\ntitle: One\n---\nbody a\n"),
+            (
+                "src/k.njk",
+                "---\npermalink: /k.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p | length }}{% endif %}{% endfor %}",
+            ),
+            (
+                "src/l.liquid",
+                "---\npermalink: /l.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p.size }}{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_site/k.txt").trim(), "13");
+    assert_eq!(read("_site/l.txt").trim(), "13");
+}
