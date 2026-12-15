@@ -44,6 +44,8 @@ enum Kind {
     Number,
     Dimension,
     Percentage,
+    /// A quoted string without escapes or line breaks.
+    Str,
     /// A single other character (`.`, `*`, `>`, `!`, ...).
     Delim,
     Colon,
@@ -150,7 +152,25 @@ fn tokenize(css: &str) -> Result<Vec<Tok<'_>>, String> {
                 '}' => Kind::CloseBrace,
                 '(' => Kind::OpenParen,
                 ')' => Kind::CloseParen,
-                '[' | ']' | '\\' | '"' | '\'' | '|' => {
+                '"' | '\'' => {
+                    // Only plain strings: an escape, a line break or a
+                    // missing closing quote is refused, not guessed.
+                    let Some(end) = rest[1..].find(|d: char| {
+                        d == c || d == '\\' || d == '\n' || d == '\r' || d == '\x0c'
+                    }) else {
+                        return Err(unsupported_char(c));
+                    };
+                    if !rest[1 + end..].starts_with(c) {
+                        return Err(unsupported_char(c));
+                    }
+                    toks.push(Tok {
+                        kind: Kind::Str,
+                        text: &rest[..end + 2],
+                    });
+                    i += end + 2;
+                    continue;
+                }
+                '[' | ']' | '\\' | '|' => {
                     return Err(unsupported_char(c));
                 }
                 c if c.is_ascii_graphic() => Kind::Delim,
@@ -215,6 +235,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     | "page"
                     | "counter-style"
                     | "starting-style"
+                    | "property"
             ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
@@ -270,7 +291,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     if depth > 0 {
                         return Err(refused("at-rule"));
                     }
-                    let body = declarations(inner)?;
+                    let body = declarations(inner, false)?;
                     out.push_str(&format!("@page{selector}{{{body}}}"));
                 }
                 "counter-style" => {
@@ -289,15 +310,33 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     if depth > 0 {
                         return Err(refused("at-rule"));
                     }
-                    let body = declarations(inner)?;
+                    let body = declarations(inner, false)?;
                     out.push_str(&format!("@counter-style {name}{{{body}}}"));
+                }
+                "property" => {
+                    // Top level only, with a custom property name. The
+                    // `syntax` string is written with double quotes.
+                    let name = match trim_trivia(&head[2..]) {
+                        [n] if n.kind == Kind::Ident
+                            && n.text.len() > 2
+                            && n.text.starts_with("--") =>
+                        {
+                            n.text
+                        }
+                        _ => return Err(refused("at-rule")),
+                    };
+                    if depth > 0 {
+                        return Err(refused("at-rule"));
+                    }
+                    let body = declarations(inner, true)?;
+                    out.push_str(&format!("@property {name}{{{body}}}"));
                 }
                 "font-face" => {
                     // Only at the top level, bare, and written as is.
                     if depth > 0 || !trim_trivia(&head[2..]).is_empty() {
                         return Err(refused("at-rule"));
                     }
-                    let body = declarations(inner)?;
+                    let body = declarations(inner, false)?;
                     out.push_str(&format!("@font-face{{{body}}}"));
                 }
                 _ => {
@@ -352,7 +391,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             return Err(unsupported_char(t.text.chars().next().unwrap_or('(')));
         }
         let selectors = prefix_selectors(trim_trivia(prelude), prefix)?;
-        let body = declarations(&toks[open + 1..close])?;
+        let body = declarations(&toks[open + 1..close], false)?;
         out.push_str(&format!("{selectors}{{{body}}}"));
         pos = close + 1;
     }
@@ -477,7 +516,7 @@ fn keyframes_body(toks: &[Tok]) -> Result<String, String> {
         {
             return Err(unsupported_char(t.text.chars().next().unwrap_or('(')));
         }
-        let body = declarations(&toks[open + 1..close])?;
+        let body = declarations(&toks[open + 1..close], false)?;
         out.push_str(&format!("{}{{{body}}}", sel.text));
         pos = close + 1;
     }
@@ -773,7 +812,7 @@ fn number_len(s: &str) -> Option<usize> {
 /// The declarations of a rule body. A comment inside it ends a token like
 /// whitespace. An empty declaration is only known to be dropped at the very
 /// end, so it's refused anywhere else.
-fn declarations(body: &[Tok]) -> Result<String, String> {
+fn declarations(body: &[Tok], strings: bool) -> Result<String, String> {
     let parts: Vec<&[Tok]> = body.split(|t| t.kind == Kind::Semicolon).collect();
     let mut out = Vec::new();
     for (i, declaration) in parts.iter().enumerate() {
@@ -808,7 +847,17 @@ fn declarations(body: &[Tok]) -> Result<String, String> {
         if value.is_empty() {
             return Err(unsupported());
         }
-        let value = join_value(value).ok_or_else(unsupported)?;
+        let value = match value {
+            [s] if strings && s.kind == Kind::Str && property.text == "syntax" => {
+                let inner = &s.text[1..s.text.len() - 1];
+                // A `"` inside would need an escape on output: refuse.
+                if inner.contains('"') {
+                    return Err(unsupported());
+                }
+                format!("\"{inner}\"")
+            }
+            _ => join_value(value).ok_or_else(unsupported)?,
+        };
         out.push(format!("{}:{value}{important}", property.text));
     }
     Ok(out.join(";"))
@@ -861,6 +910,29 @@ mod tests {
         );
         // It keeps a dotted list raw (`a.b , c.d.e`), which isn't ported.
         for css in ["@layer a.b{x{y:z}}", "@layer a.b , c.d.e{x{y:z}}"] {
+            assert!(prefix_css(css, "wx").is_err(), "{css}");
+        }
+    }
+
+    #[test]
+    fn property_writes_syntax_with_double_quotes_and_refuses_other_strings() {
+        assert_eq!(
+            prefix_css("@property --a{syntax:'<length>';inherits:false}", "wx").unwrap(),
+            "@property --a{syntax:\"<length>\";inherits:false}"
+        );
+        for css in [
+            "@property a{syntax:'*'}",
+            "@property --a{syntax:'a\\'b'}",
+            "@property --a{syntax:'it\"s'}",
+            "@property --a{syntax:'x}",
+            "@property --a{syntax:'x'  'y'}",
+            "@property --a{initial-value:'x'}",
+            "@property --a b{syntax:'*'}",
+            "@property{syntax:'*'}",
+            "@media print{@property --a{syntax:'*'}}",
+            "a{content:'x'}",
+            "a{b:c}@property --a{syntax:'*';;}",
+        ] {
             assert!(prefix_css(css, "wx").is_err(), "{css}");
         }
     }
