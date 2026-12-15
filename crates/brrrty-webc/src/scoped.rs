@@ -206,7 +206,14 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             };
             if !matches!(
                 name,
-                "media" | "supports" | "keyframes" | "font-face" | "layer" | "container" | "page"
+                "media"
+                    | "supports"
+                    | "keyframes"
+                    | "font-face"
+                    | "layer"
+                    | "container"
+                    | "page"
+                    | "counter-style"
             ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
@@ -256,6 +263,25 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     }
                     let body = declarations(inner)?;
                     out.push_str(&format!("@page{selector}{{{body}}}"));
+                }
+                "counter-style" => {
+                    // Top level only, with a plain name; written as is.
+                    let name = match trim_trivia(&head[2..]) {
+                        [n] if n.kind == Kind::Ident
+                            && !matches!(
+                                n.text.to_ascii_lowercase().as_str(),
+                                "none" | "initial" | "inherit" | "unset" | "revert" | "default"
+                            ) =>
+                        {
+                            n.text
+                        }
+                        _ => return Err(refused("at-rule")),
+                    };
+                    if depth > 0 {
+                        return Err(refused("at-rule"));
+                    }
+                    let body = declarations(inner)?;
+                    out.push_str(&format!("@counter-style {name}{{{body}}}"));
                 }
                 "font-face" => {
                     // Only at the top level, bare, and written as is.
@@ -846,6 +872,10 @@ mod tests {
             "@container (width>=1px){a{b:c}}",
             "@container (a:b){b:c}",
             "@font-face a{b:c}",
+            "@counter-style{a:b}",
+            "@counter-style a b{c:d}",
+            "@counter-style none{a:b}",
+            "@media print{@counter-style a{b:c}}",
             "@page a{b:c}",
             "@page :first :left{b:c}",
             "@page :nth(1){b:c}",
