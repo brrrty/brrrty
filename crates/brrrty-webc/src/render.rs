@@ -26,9 +26,6 @@ const VOID_ELEMENTS: &[&str] = &[
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 
-/// Attributes Brrrty can't render yet; the error names the attribute.
-const UNSUPPORTED_ATTRS: &[&str] = &[];
-
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
 
@@ -1103,7 +1100,7 @@ impl Renderer<'_> {
         if !bundled && (el.has_attr("@html") || el.has_attr("@text")) {
             return Ok(false);
         }
-        if bundled {
+        if bundled || el.has_attr("webc:type") {
             return Ok(true);
         }
         let found;
@@ -1144,11 +1141,6 @@ impl Renderer<'_> {
         if el.has_attr("webc:for") && !looping {
             self.loop_content(el, slots, &opts, out)?;
             return Ok(Meta::default());
-        }
-        for attr in UNSUPPORTED_ATTRS {
-            if el.has_attr(attr) {
-                return Err(self.unsupported(&format!("`{attr}`"), &opts.closest_parent));
-            }
         }
         if let Some(types) = el.attr("webc:type") {
             self.check_type_css_scoped(el, types, &opts)?;
