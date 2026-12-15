@@ -3316,15 +3316,7 @@ function filterFunctions(inst) {
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
       // same one each call returns, nothing sent to Brrrty and back).
-      out[name] = function (collection, page) {
-        const ctx = this || {};
-        if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
-        const at = collectionItemIndex(collection, page || ctx.page);
-        if (modifier === null) return at;
-        if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
-          return collection[at + modifier];
-        }
-      };
+      out[name] = collectionItemFilter(modifier, inst);
       continue;
     }
     out[name] = function (...args) {
@@ -3332,6 +3324,18 @@ function filterFunctions(inst) {
     };
   }
   return out;
+}
+
+function collectionItemFilter(modifier, inst) {
+  return function (collection, page) {
+    const ctx = this || {};
+    if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
+    const at = collectionItemIndex(collection, page || ctx.page);
+    if (modifier === null) return at;
+    if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
+      return collection[at + modifier];
+    }
+  };
 }
 
 // 11ty's `getCollectionItem` filters (src/Filters/GetCollectionItem.js,
@@ -3642,9 +3646,7 @@ function getFilterOf(name) {
     let wrapper = earlyWrappers.get(name);
     if (wrapper === undefined) {
       wrapper = function (...args) {
-        const real = getFilterOf(name);
-        if (real === undefined) throw new Error(`the \`${name}\` filter is not available`);
-        return real.apply(this, args);
+        return builtInFilter(name).apply(this, args);
       };
       earlyWrappers.set(name, wrapper);
     }
@@ -3653,7 +3655,20 @@ function getFilterOf(name) {
   return undefined;
 }
 // 11ty's own universal filters (besides `slugify`, which `config.mjs` resolves itself).
-const EARLY_BUILT_INS = new Set(["url", "slug", "log", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+// `inputPathToUrl` and `renderTransforms` are 11ty 3.x's.
+const EARLY_BUILT_INS = new Set(["url", "slug", "log", "inputPathToUrl", "renderTransforms", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+// 11ty's own filter of that name, whatever a config added under it since: what an early
+// `getFilter` wrapper runs.
+function builtInFilter(name) {
+  if (name === "url") return twinUrl(builtInPathPrefix);
+  if (name === "slug") return twinSlug;
+  const modifier = COLLECTION_ITEM_FILTERS[name];
+  if (modifier !== undefined) return collectionItemFilter(modifier, undefined);
+  return function (...args) {
+    return askFilter(name, args);
+  };
+}
+let builtInPathPrefix = "/";
 const earlyWrappers = new Map();
 let templateSetupDone = false;
 function nunjucksThis(target, set, njk) {
@@ -4556,6 +4571,7 @@ async function handle(req) {
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
       templateSetupDone = true;
+      builtInPathPrefix = String(req.pathPrefix ?? "/");
       hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
