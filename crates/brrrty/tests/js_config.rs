@@ -8245,3 +8245,81 @@ fn early_get_filter_returns_functions_for_the_3x_built_ins() {
         "url=function slug=function log=function getCollectionItemIndex=function getCollectionItem=function getPreviousCollectionItem=function getNextCollectionItem=function inputPathToUrl=function renderTransforms=function nope=undefined"
     );
 }
+
+#[test]
+fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
+    if !has_node() {
+        return;
+    }
+    // `tags.njk` paginates `allTags`, which fails (`getAll()` with an unknown
+    // order), so it has no date Brrrty can read. `pages` is a glob that can
+    // never hold it, so a page reading `pages` must still build.
+    let config = r#"module.exports = function (c) {
+  c.addCollection("pages", (col) => [...col.getFilteredByGlob("src/posts/*.md")]);
+  c.addCollection("allTags", (col) => {
+    const seen = new Set();
+    for (const p of col.getAll()) for (const t of p.data.tags || []) seen.add(t);
+    return [...seen].map((t) => ({ slug: t, title: t }));
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/tags.njk",
+                "---\npagination: {data: collections.allTags, size: 1, alias: one}\npermalink: \"tags/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            ("src/posts/one.md", "---\ntags: [a, b]\n---\none\n"),
+            ("src/posts/two.md", "---\ntags: [c]\n---\ntwo\n"),
+            (
+                "src/x.11ty.js",
+                "module.exports = class { data() { return { permalink: \"x.txt\" }; } render() { return \"x\"; } };\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.pages %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    let list = fs::read_to_string(t.path().join("_site/list.txt")).unwrap_or_default();
+    assert!(
+        list.contains("/posts/one/") && list.contains("/posts/two/"),
+        "list.txt: {list:?}\n{said}"
+    );
+    assert!(said.contains("allTags"), "{said}");
+    assert!(!said.contains("src/list.njk"), "{said}");
+}
+
+#[test]
+fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("everything", (col) => col.getFilteredByGlob("src/*.njk"));
+  c.addCollection("allTags", (col) => { throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/tags.njk",
+                "---\npagination: {data: collections.allTags, size: 1, alias: one}\npermalink: \"tags/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.everything %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    assert!(!t.path().join("_site/list.txt").exists(), "{said}");
+    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+}

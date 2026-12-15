@@ -1108,10 +1108,6 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .with_help("pages that read this collection were not written"),
             )
         };
-        // A page Brrrty can't date might belong in the result, and where it goes is unknowable.
-        if let Some(u) = input.undated.first() {
-            return Err(CollectionError::Undated(u.input_path.clone()));
-        }
         let Some(caller) = brrrty_js::functions::installed() else {
             return Err(failed("Node isn't running".to_string()));
         };
@@ -1149,6 +1145,29 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .unordered
             .as_ref()
             .map_or(Value::Undefined, |w| Value::String(w.as_str().into()));
+        // A page Brrrty can't date might belong in the result, and where it goes is unknowable:
+        // the callback's own reads decide (the worker throws when one would return such a page).
+        let undated_paths = list(
+            input
+                .undated
+                .iter()
+                .map(|u| Value::String(u.input_path.as_str().into()))
+                .collect(),
+        );
+        let undated_tags = list(
+            input
+                .undated
+                .iter()
+                .map(|u| {
+                    list(
+                        u.tags
+                            .iter()
+                            .map(|t| Value::String(t.as_str().into()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
         let this = Value::Undefined;
         caller
             .call(
@@ -1162,10 +1181,17 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     by_date,
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
+                    undated_paths,
+                    undated_tags,
                 ],
                 Settle::Await,
             )
             .map_err(|why| {
+                if let Some(at) = why.find("brrrty-undated:") {
+                    let rest = &why[at + "brrrty-undated:".len()..];
+                    let path = rest.lines().next().unwrap_or(rest).trim();
+                    return CollectionError::Undated(path.to_string());
+                }
                 let why = why
                     .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
                     .replace(
