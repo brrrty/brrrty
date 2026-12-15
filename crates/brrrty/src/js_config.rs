@@ -524,12 +524,11 @@ pub fn apply(
             if k == "pathPrefix" {
                 match v {
                     Value::String(s) if s.is_empty() || &**s == "/" => {}
-                    // The `url` filter applies it. What else reads it (the HTML `<base>`
-                    // plugin, feeds, i18n) is refused with it. 11ty's `inputPathToUrl`
+                    // The `url` filter and the HTML `<base>` plugin apply it. What else reads it (
+                    // feeds, i18n) is refused with it. 11ty's `inputPathToUrl`
                     // filter and transform return `page.url`, which has no prefix.
                     Value::String(s) => {
                         let users = [
-                            (config.html_base, "the HTML base plugin"),
                             (
                                 config.rss_filters || !config.feeds.is_empty(),
                                 "the RSS plugin",
@@ -730,12 +729,19 @@ fn add_filters(
     let mut preprocess_runner = None;
     let mut events_runner = None;
     let mut markdown_runner = None;
+    let mut njk_runner = None;
     let mut date_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
             Some("markdownRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     markdown_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("njkRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    njk_runner = Some(*h);
                 }
                 continue;
             }
@@ -894,6 +900,8 @@ fn add_filters(
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
                 let safe_args = fctx.safe.clone();
+                let _calling =
+                    brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match nunjucks {
                     Some(filter) => {
                         let call = |vars: Option<&brrrty_js::TemplateVars>| {
@@ -1039,6 +1047,13 @@ fn add_filters(
             rhai_highlight_unused: false,
         });
     }
+    if let Some(runner) = njk_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("nunjucks", "nunjucks"));
+        config.js_functions.push(stats.clone());
+        config.js_njk = Some(brrrty_core::JsNjk {
+            run: njk_run(runner, shown, stats),
+        });
+    }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
         preprocessors.sort_by_key(|(n, _, _)| index(n).map_or((1, 0), |i| (0, i)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
@@ -1093,10 +1108,6 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .with_help("pages that read this collection were not written"),
             )
         };
-        // A page Brrrty can't date might belong in the result, and where it goes is unknowable.
-        if let Some(u) = input.undated.first() {
-            return Err(CollectionError::Undated(u.input_path.clone()));
-        }
         let Some(caller) = brrrty_js::functions::installed() else {
             return Err(failed("Node isn't running".to_string()));
         };
@@ -1134,6 +1145,29 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .unordered
             .as_ref()
             .map_or(Value::Undefined, |w| Value::String(w.as_str().into()));
+        // A page Brrrty can't date might belong in the result, and where it goes is unknowable:
+        // the callback's own reads decide (the worker throws when one would return such a page).
+        let undated_paths = list(
+            input
+                .undated
+                .iter()
+                .map(|u| Value::String(u.input_path.as_str().into()))
+                .collect(),
+        );
+        let undated_tags = list(
+            input
+                .undated
+                .iter()
+                .map(|u| {
+                    list(
+                        u.tags
+                            .iter()
+                            .map(|t| Value::String(t.as_str().into()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
         let this = Value::Undefined;
         caller
             .call(
@@ -1147,10 +1181,17 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     by_date,
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
+                    undated_paths,
+                    undated_tags,
                 ],
                 Settle::Await,
             )
             .map_err(|why| {
+                if let Some(at) = why.find("brrrty-undated:") {
+                    let rest = &why[at + "brrrty-undated:".len()..];
+                    let path = rest.lines().next().unwrap_or(rest).trim();
+                    return CollectionError::Undated(path.to_string());
+                }
                 let why = why
                     .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
                     .replace(
@@ -1359,6 +1400,40 @@ fn markdown_run(
             Err(why) => Err(why),
         }
     })
+}
+
+/// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the
+/// worker).
+fn njk_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::NjkFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(
+        move |source: &str, data: &Value, name: &str, file: Option<&str>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (Nunjucks environment from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            let args = [
+                Value::String(source.into()),
+                data.clone(),
+                Value::String(name.into()),
+                file.map_or(Value::Undefined, |f| Value::String(f.into())),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            called
+        },
+    )
 }
 
 /// Emit the build events to the handlers the config registered (see `runEvents` in the worker).

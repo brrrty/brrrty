@@ -318,6 +318,15 @@ pub fn url_filter_for(configured: &str) -> FilterFn {
     Arc::new(move |input, args, env| url_filter_with(input, args, env, &configured))
 }
 
+/// The `url` filter on a string `url` with `prefix` as the path prefix: what the HTML `<base>`
+/// plugin gives a URL under a base that is not a full URL.
+pub fn url_with_prefix(url: &str, prefix: &str) -> String {
+    if is_valid_url(url) || (url.starts_with("//") && url != "//") {
+        return url.to_string();
+    }
+    add_path_prefix(url, prefix)
+}
+
 fn url_filter_with(
     input: &Value,
     args: &[Value],

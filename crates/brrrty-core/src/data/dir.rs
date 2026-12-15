@@ -12,7 +12,7 @@ use super::js::{JsLoad, JsSession, first_inexact};
 use super::jskeys::{export_keys, module_kind};
 use super::rhai;
 use super::{
-    BUILD_KEYS, OVERRIDE_PREFIX, RESERVED, json_text, local_data_files, merge, port_of,
+    BUILD_KEYS, OVERRIDE_PREFIX, RESERVED, json_text, local_data_files_custom, merge, port_of,
     reserved_keys, reserved_problem,
 };
 use crate::frontmatter::Data;
@@ -89,6 +89,7 @@ impl DirDataIndex {
         runner: Option<&DataRunner>,
         global: &Data,
         js: &mut JsSession<'_>,
+        custom: &[String],
     ) -> DirDataIndex {
         let mut index = DirDataIndex::default();
         // Each JavaScript file's result for each template, in template order.
@@ -99,7 +100,7 @@ impl DirDataIndex {
             // (`posts/posts.md` names `posts/posts.json` twice), then
             // reverses the list.
             let mut paths: Vec<PathBuf> = Vec::new();
-            for p in local_data_files(input, input_rel, rel) {
+            for p in local_data_files_custom(input, input_rel, rel, custom) {
                 if !paths.contains(&p) {
                     paths.push(p);
                 }
@@ -120,6 +121,26 @@ impl DirDataIndex {
             paths.retain(|p| !ported.contains(p));
             for shown in &paths {
                 let full = input.join(shown.strip_prefix(input_rel).unwrap_or(shown));
+                if is_custom(shown, custom) {
+                    if js.on() {
+                        let r = js.load(&full, shown, true);
+                        let template = input_rel.join(rel);
+                        match runs.iter_mut().find(|(f, _)| f == shown) {
+                            Some((_, list)) => list.push((template, r)),
+                            None => runs.push((shown.clone(), vec![(template, r)])),
+                        }
+                        continue;
+                    }
+                    let file = LocalFile::Failed(
+                        Problem::error(
+                            codes::DATA_JS_UNSUPPORTED,
+                            "this data file is of a format added with `addDataExtension`, which needs JavaScript",
+                        )
+                        .with_path(shown),
+                    );
+                    index.files.insert(shown.clone(), file);
+                    continue;
+                }
                 if rhai::is_js(&shown.to_string_lossy()) && js.on() {
                     let r = js.load(&full, shown, true);
                     let template = input_rel.join(rel);
@@ -238,6 +259,12 @@ impl DirDataIndex {
         }
         Ok(local)
     }
+}
+
+/// Whether `file` is of a format `addDataExtension` added.
+fn is_custom(file: &Path, custom: &[String]) -> bool {
+    let name = file.to_string_lossy();
+    custom.iter().any(|e| name.ends_with(&format!(".{e}")))
 }
 
 /// `data` with a `tags` list of its own, as 11ty's cleanup gives each
@@ -642,6 +669,7 @@ mod tests {
             None,
             &Data::new(),
             &mut session(&o, t),
+            &[],
         );
         index.local(Path::new(rel)).unwrap()
     }
@@ -713,6 +741,7 @@ mod tests {
             None,
             &Data::new(),
             &mut session(&o, &t),
+            &[],
         );
         let a = index.local(&rels[0]).unwrap_err();
         assert_eq!(a.code, codes::DATA_JS_UNSUPPORTED);

@@ -185,6 +185,16 @@ struct Graph {
 }
 
 impl Graph {
+    fn bare() -> Graph {
+        Graph {
+            names: Vec::new(),
+            index: HashMap::new(),
+            out: Vec::new(),
+            incoming: Vec::new(),
+            config: Vec::new(),
+        }
+    }
+
     fn new(config: &[String]) -> Graph {
         let mut g = Graph {
             names: Vec::new(),
@@ -316,16 +326,7 @@ impl Graph {
         for name in self.config.clone() {
             self.uses(&keys, &format!("{PREFIX}{name}"));
         }
-        let mut result: Vec<usize> = Vec::new();
-        let mut visited = vec![false; self.names.len()];
-        let mut on_path = vec![false; self.names.len()];
-        let roots = (0..self.names.len()).filter(|i| self.incoming[*i] == 0);
-        for r in roots.collect::<Vec<_>>() {
-            self.dfs(r, &mut visited, &mut on_path, &mut result);
-        }
-        for i in 0..self.names.len() {
-            self.dfs(i, &mut visited, &mut on_path, &mut result);
-        }
+        let result = self.overall();
         let keys = format!("{PREFIX}[keys]");
         let all = format!("{PREFIX}all");
         let mut filtered: Vec<String> = result
@@ -337,6 +338,22 @@ impl Graph {
             filtered.push(all);
         }
         filtered
+    }
+
+    /// `overallOrder` of `dependency-graph`: a DFS from each node nothing
+    /// depends on, in node order, then from any node left (a cycle).
+    fn overall(&self) -> Vec<usize> {
+        let mut result: Vec<usize> = Vec::new();
+        let mut visited = vec![false; self.names.len()];
+        let mut on_path = vec![false; self.names.len()];
+        let roots = (0..self.names.len()).filter(|i| self.incoming[*i] == 0);
+        for r in roots.collect::<Vec<_>>() {
+            self.dfs(r, &mut visited, &mut on_path, &mut result);
+        }
+        for i in 0..self.names.len() {
+            self.dfs(i, &mut visited, &mut on_path, &mut result);
+        }
+        result
     }
 
     /// The iterative DFS of `dependency-graph`: edges in order, a node
@@ -369,6 +386,58 @@ impl Graph {
     }
 }
 
+/// The order of 11ty 3.0.0 and before (`TemplateMap.getMappedDependencies`
+/// and `getDelayedMappedDependencies`): two plain graphs, where a tag lists
+/// the templates in it, and every template is in `all`. The first holds the
+/// templates that don't paginate a config collection; the second, the ones
+/// that do, after all the config's collections. A template that paginates
+/// `collections` or `collections.all` is in neither (the caller runs those
+/// last). Since `all` is a root that lists every template in turn, the
+/// templates come in their own order, not tag by tag as in 11ty 3.1.
+fn classic_order(entries: &[Entry], config: &[String]) -> Vec<String> {
+    let config: Vec<String> = js_key_order(config);
+    let is_config = |name: &str| config.iter().any(|c| c == name);
+    let tag = |name: &str| format!("{PREFIX}{name}");
+    let mut out: Vec<String> = Vec::new();
+    for delayed in [false, true] {
+        let mut g = Graph::bare();
+        g.node(&tag("all"));
+        if delayed {
+            for name in &config {
+                g.node(&tag(name));
+            }
+        }
+        for e in entries {
+            let m = &e.membership;
+            if matches!(m.pagination.as_deref(), Some("[keys]" | "all")) {
+                continue;
+            }
+            match m.pagination.as_deref() {
+                Some(t) if is_config(t) != delayed => continue,
+                Some(t) => {
+                    g.node(&e.input_path);
+                    g.node(&tag(t));
+                    g.uses(&e.input_path, &tag(t));
+                }
+                None if delayed => continue,
+                None => {
+                    g.node(&e.input_path);
+                }
+            }
+            for name in m.publishes() {
+                g.node(&tag(&name));
+                g.uses(&tag(&name), &e.input_path);
+            }
+            for (name, _) in &m.imports {
+                g.node(&tag(name));
+                g.uses(&e.input_path, &tag(name));
+            }
+        }
+        out.extend(g.overall().into_iter().map(|i| g.names[i].clone()));
+    }
+    out
+}
+
 /// Names in the order JavaScript lists an object's keys: integer-like
 /// keys first, in numeric order, then the rest as given.
 fn js_key_order(names: &[String]) -> Vec<String> {
@@ -395,8 +464,14 @@ pub(crate) struct Page {
 
 impl Page {
     /// The item for a page with `data` (which has its `page` filled in).
-    /// `number` is the page's number when pagination made it.
-    pub fn new(data: &Data, number: Option<usize>, unpreprocessed: Option<&str>) -> Page {
+    /// `number` is the page's number when pagination made it; `front` is the
+    /// page's own front matter, kept for the worker's `template.frontMatter`.
+    pub fn new(
+        data: &Data,
+        number: Option<usize>,
+        unpreprocessed: Option<&str>,
+        front: &Arc<Data>,
+    ) -> Page {
         let page = match data.get("page") {
             Some(Value::Object(p)) => p.clone(),
             _ => Arc::new(IndexMap::new()),
@@ -449,6 +524,11 @@ impl Page {
                 Value::String(raw.into()),
             );
         }
+        // Not a 11ty key: the worker's `template.frontMatter.data`, dropped from the item.
+        item.insert(
+            brrrty_js::traps::FRONT_MATTER.to_string(),
+            Value::Object(front.clone()),
+        );
         Page {
             item: Value::Object(Arc::new(item)),
             date_ms,
@@ -690,9 +770,10 @@ pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
     unordered: Option<&str>,
-    // 11ty before 3.0 runs the templates that paginate `collections` and
-    // `collections.all` in two passes after all the others (`TemplateMap.cache`).
-    legacy_order: bool,
+    // 11ty 3.0.0 and before order templates with `classic_order` and run the
+    // templates that paginate `collections` and `collections.all` in two
+    // passes after all the others (`TemplateMap.cache`).
+    classic: bool,
     mut generate: impl FnMut(usize, &Arc<IndexMap<String, Value>>) -> Result<Vec<Page>, Problem>,
 ) -> Built {
     let config_names: Vec<String> = config.iter().map(|c| c.name.clone()).collect();
@@ -708,7 +789,8 @@ pub(crate) fn build(
             _ => None,
         };
         match pass {
-            Some(n) if legacy_order && e.pages.is_none() => late[n].push(e.input_path.clone()),
+            Some(n) if classic => late[n].push(e.input_path.clone()),
+            _ if classic => {}
             _ => graph.template(&e.input_path, &e.membership),
         }
     }
@@ -774,7 +856,11 @@ pub(crate) fn build(
     }
 
     let keys = format!("{PREFIX}[keys]");
-    let mut nodes = graph.order();
+    let mut nodes = if classic {
+        classic_order(&entries, &config_names)
+    } else {
+        graph.order()
+    };
     // `collections.all` is set again after each late pass.
     for pass in late {
         if !pass.is_empty() {
@@ -934,6 +1020,65 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    fn entry(path: &str, membership: Membership) -> Entry {
+        Entry {
+            input_path: path.to_string(),
+            membership,
+            all_excluded: false,
+            pages: None,
+            poison: false,
+        }
+    }
+
+    fn files_of(order: Vec<String>) -> Vec<String> {
+        order.into_iter().filter(|n| n.starts_with("./")).collect()
+    }
+
+    /// 11ty 3.0.0 (read from its source): `all` lists every template in its
+    /// own order, so a tag does not pull its later templates forward as it
+    /// does in 3.1.
+    #[test]
+    fn classic_order_keeps_templates_in_their_own_order() {
+        let templates = [
+            ("./a.md", m(&["pilot"], None)),
+            ("./b.md", m(&["other"], None)),
+            ("./c.md", m(&["pilot"], None)),
+        ];
+        // The 3.1 graph visits `pilot` right after a.md.
+        assert_eq!(
+            files_of(collection_order_with_files(&templates)),
+            ["./a.md", "./c.md", "./b.md"]
+        );
+        let entries: Vec<Entry> = templates
+            .iter()
+            .map(|(p, mem)| entry(p, mem.clone()))
+            .collect();
+        assert_eq!(
+            files_of(classic_order(&entries, &[])),
+            ["./a.md", "./b.md", "./c.md"]
+        );
+    }
+
+    fn collection_order_with_files(templates: &[(&str, Membership)]) -> Vec<String> {
+        let mut g = Graph::new(&[]);
+        for (path, membership) in templates {
+            g.template(path, membership);
+        }
+        g.order()
+    }
+
+    #[test]
+    fn classic_order_runs_config_paginators_after_the_config_collections() {
+        let entries = vec![
+            entry("./a.md", m(&["t"], Some("mine"))),
+            entry("./b.md", m(&["t"], None)),
+        ];
+        let order = classic_order(&entries, &["mine".to_string()]);
+        let at = |n: &str| order.iter().position(|e| e == n).unwrap();
+        assert!(at("./b.md") < at(&format!("{PREFIX}mine")));
+        assert!(at(&format!("{PREFIX}mine")) < at("./a.md"));
     }
 
     /// Probed: tags come in the order templates publish them, and `all` is

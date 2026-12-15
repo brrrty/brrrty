@@ -43,12 +43,15 @@ pub(crate) struct Drawn {
     /// It read the `collections` object (or may have: a JavaScript render,
     /// a feed), which holds other pages' data.
     pub touched: bool,
+    /// What of the `collections` it read: names, or all.
+    pub reads: brrrty_js::traps::Reads,
 }
 
 impl Drawn {
     pub fn add(&mut self, other: Drawn) {
         self.filters.extend(other.filters);
         self.touched |= other.touched;
+        self.reads.add(other.reads);
     }
 }
 
@@ -62,6 +65,7 @@ thread_local! {
 pub(crate) struct PageGuard {
     before: Option<Draws>,
     touched_before: bool,
+    reads_before: brrrty_js::traps::Reads,
     done: bool,
 }
 
@@ -76,6 +80,7 @@ impl PageGuard {
         PageGuard {
             before: PAGE.with(|p| p.borrow_mut().replace(draws)),
             touched_before: brrrty_js::traps::swap_touched(false),
+            reads_before: brrrty_js::traps::swap_reads(Default::default()),
             done: false,
         }
     }
@@ -86,7 +91,9 @@ impl PageGuard {
         self.done = true;
         let draws = PAGE.with(|p| std::mem::replace(&mut *p.borrow_mut(), self.before.take()));
         let touched = brrrty_js::traps::swap_touched(self.touched_before);
+        let reads = brrrty_js::traps::swap_reads(std::mem::take(&mut self.reads_before));
         Drawn {
+            reads,
             filters: draws.map(|d| d.filters).unwrap_or_default(),
             touched,
         }
@@ -99,6 +106,7 @@ impl Drop for PageGuard {
             let before = self.before.take();
             PAGE.with(|p| *p.borrow_mut() = before);
             brrrty_js::traps::swap_touched(self.touched_before);
+            brrrty_js::traps::swap_reads(std::mem::take(&mut self.reads_before));
         }
     }
 }

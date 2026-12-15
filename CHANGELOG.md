@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.2.110 - 2026-12-15
+
+- A collection item's `template` now has `fileSlugStr`, the item's file slug (the same value as `page.fileSlug`), as in 11ty. Before, Brrrty refused any page that read it (#715, #716).
+
+## 0.2.109 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.getFilter("slugify")` called while the config loads now always returns 11ty's own `slugify`, as in 11ty. Before, on Node versions that can't `require` the ESM-only `@sindresorhus/slugify` (before 22.12), Brrrty returned `undefined`, and a collection that called it failed along with every page reading it (#712, #713).
+
+## 0.2.108 - 2026-12-15
+
+- `brrrty init` no longer gives up on a package.json script like `BUILD_DATE=$(date ...) eleventy` (a leading env var set by a command substitution, with no flags or only `--serve`). Before it left a TODO and Brrrty built nothing; substitutions in arguments or in sensitive variables such as `TZ` still get the TODO (#709, #710).
+
+## 0.2.107 - 2026-12-15
+
+- A JavaScript config collection is now refused for a page Brrrty can't date only when its own reads (`getAll`, a tag, a glob) would include that page. Before, any such page made every JS collection, and every page reading one, refuse with a wrong 'date can't read' reason, so a site with one failing collection lost most of its pages (#705, #706).
+
+## 0.2.106 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.getFilter(name)` called while the config loads now returns 11ty's own filter for `url`, `slug`, `log`, `inputPathToUrl`, `renderTransforms` and the collection-item filters, as in 11ty. A plugin can capture it once and call it at render time, and it stays 11ty's own even if the config later adds a filter with the same name. Before, Brrrty returned `undefined` (#696, #703).
+
+## 0.2.105 - 2026-12-14
+
+- On a site that installs 11ty older than 3.0, layouts now also get the child's content as `layoutContent`, and before 2.0 as `_layoutContent` too. As in those versions, these keys win over page data with the same name. 3.x is unchanged. Before, Brrrty left them empty, so layouts that used them wrote no body (#695, #701).
+
+## 0.2.104 - 2026-12-14
+
+- A JS filter can now read `template.frontMatter` of a collection item: `data` is the page's own front matter (before the data cascade or computed data) and `content` is the body after it, as in 11ty 0.11 and 2.x. Before, Brrrty refused the page. Other members of `template`, and `template.read().data`, are still refused (#690, #698).
+
+## 0.2.103 - 2026-12-14
+
+- A filter or shortcode that calls a helper with `eleventyConfig` as `this` (as `@11ty/eleventy-navigation` does for `eleventyNavigationToHtml`) now finds 11ty's `url` filter. `"getFilter" in eleventyConfig` is now true, and `eleventyConfig.getFilter("url")` returns 11ty's url filter at render time. Before, the plugin failed with `Could not find a url filter`. `key in eleventyConfig` now agrees with `eleventyConfig[key]` for every member Brrrty models, and a filter's own `this` has no `getFilter`, as in 11ty (#689, #694).
+
+## 0.2.102 - 2026-12-14
+
+- When a passthrough copy and a template write the same output path, Brrrty now keeps the rendered template instead of the raw copy. 11ty writes both and the result depends on timing; keeping the template matches what 11ty gives on real sites, where the template is slower to render. The `passthrough-overrides-page` warning now says the copy was skipped (#581, #691).
+
+## 0.2.101 - 2026-12-14
+
+- A config transform that returns a Buffer (as `@minify-html/node` does) now works: the page gets the Buffer's bytes, and the next transform gets a Buffer, as in 11ty. It was refused before. A Buffer that isn't valid UTF-8 is still refused, with a message that says so (#682, #686).
+
+## 0.2.100 - 2026-12-14
+
+- A regular expression in a template with `\-` outside a character class (for example `r/([0-9][0-9]\-)/g` in Nunjucks) now matches a literal hyphen, as in JavaScript. It was refused before. With the `u` flag it is still refused, as JavaScript rejects it there too (#681, #683).
+
+## 0.2.99 - 2026-12-14
+
+- Directory and template data files in a format added with `addDataExtension` (for example `index.11tydata.yaml` next to a page, or `posts/posts.yaml`) are now read with the config's parser and merged like other local data files. Before, Brrrty only read them in the data folder and refused these pages. When an added format and a built-in one set the same key, the winner follows 11ty's order: `.11tydata.<added>` beats `.json`, and the format registered last wins (#676, #679).
+
+## 0.2.98 - 2026-12-14
+
+- HtmlBasePlugin now works under a `pathPrefix` other than `/`. Root-relative URLs in HTML pages get the prefix (`href`, `src`, `srcset` and the rest, as in 11ty), and `htmlBaseUrl`, `transformWithHtmlBase` and `addPathPrefixToFullUrl` use it. Before, a site with a `pathPrefix` and this plugin was refused. A `baseHref` that isn't the `pathPrefix` is still refused (#675, #677).
+
+## 0.2.97 - 2026-12-14
+
+- `date.toLocaleDateString("ar-EG")` in Nunjucks (no options) now renders like Node: Arabic-Indic digits with a right-to-left mark after the day and the month, for example `٥‏/٣‏/٢٠٢٤`. It was refused before. `ar-EG` with options is still refused (#672, #673).
+
+## 0.2.96 - 2026-12-13
+
+- When a filter or shortcode sorts or changes a collection's list in place, Brrrty refuses the page that calls it, as before. Now it also refuses every later page that reads that collection, naming the function and the collection. In 11ty those pages show the changed list; before, Brrrty wrote them with the old order and no error. Pages that read other collections are written as before (#663, #669).
+
+## 0.2.95 - 2026-12-13
+
+- A config collection that sorts, reverses or splices in place an array an earlier collection returned is now refused with an error naming both collections. In 11ty both collections share that array, so the earlier one changes too; Brrrty wrote its old order with no error (#661, #667).
+
+## 0.2.94 - 2026-12-13
+
+- A custom extension's `compileOptions.permalink` function that returns `{}` for a page with no permalink now writes nothing, as in 11ty (an object with no `build`). One that returns `""` now stops the build with an error naming the page, where 11ty crashes. Before, Brrrty wrote the default path for both (#644, #664).
+
+## 0.2.93 - 2026-12-13
+
+- `eleventyConfig.setLibrary("njk", env)` with a site's own `nunjucks.Environment` is now supported, as in 11ty. It was refused before. Pages, layouts, permalinks and `eleventyComputed` strings render through that environment: its loader resolves `{% include %}`/`{% extends %}`, and its options (`trimBlocks`, `lstripBlocks`, `autoescape`) and globals apply. The config's filters and function globals are added to it with 11ty's `this` (`page`, `eleventy`, `ctx`), and so are 11ty's own filters (`url`, `slug`, `slugify`, the collection item filters), which run inside Node. Nunjucks shortcodes, paired shortcodes and async filters on that environment are refused with a clear error. A site filter that reads more than 200,000 properties of the site's data in one call is refused and named (#548, #549).
+- Sites on 11ty 3.0.0 and earlier (2.x, and 3.0.1 alphas 1 and 2) now add templates to collections in the order those versions use. Before, Brrrty used 11ty 3.1's order, which could reorder same-date items in `getAll()` and in collections sorted from it (#549).
+
 ## 0.2.92 - 2026-12-12
 
 - `brrrty doctor` no longer reports `js-worker-failed` (with the internal "rendered one at a time" message) for a site that needs both the walk rerun and the serial rerun. Doctor now says the pages build, as the build does (#651, #653).

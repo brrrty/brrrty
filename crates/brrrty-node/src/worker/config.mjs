@@ -31,6 +31,32 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty keeps what a transform returns as it is, writes a Buffer as its bytes, and hands the next
+// transform that Buffer. Brrrty passes text between transforms, so a Buffer result becomes its
+// UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
+// transform called on exactly that text for the same output gets a Buffer again.
+let bufferResult = null;
+function bufferTransform(fn) {
+  const wrapped = function (content, outputPath) {
+    const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
+    bufferResult = null;
+    const done = (r) => {
+      if (!Buffer.isBuffer(r)) return r;
+      const text = r.toString("utf8");
+      if (!Buffer.from(text, "utf8").equals(r)) {
+        throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
+      }
+      bufferResult = { path: outputPath, text };
+      return text;
+    };
+    const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);
+    return r && typeof r.then === "function" ? r.then(done) : done(r);
+  };
+  // A refusal names the function the user wrote, not this wrapper.
+  Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
+  return wrapped;
+}
+
 // 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its
 // last argument, and Nunjucks waits for that callback whatever the filter
 // returns. Wrap it as a promise-returning function. A rejected promise from the
@@ -120,11 +146,11 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
 };
 
-// True when every key of HtmlBasePlugin's options holds the value the plugin defaults to under
-// the default `pathPrefix`; `runPlugins` checks that `pathPrefix` is `/`.
+// True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
+// the `pathPrefix`: `runPlugins` checks it).
 function htmlBaseDefaults(options) {
   if (typeof options !== "object" || Array.isArray(options)) return false;
-  return Object.entries(options).every(([k, v]) => (k === "baseHref" && v === "/") || (k === "extensions" && v === "html"));
+  return Object.entries(options).every(([k, v]) => (k === "baseHref" && typeof v === "string") || (k === "extensions" && v === "html"));
 }
 
 function holdsFunction(v, seen = new Set()) {
@@ -361,6 +387,134 @@ function markdownRunner(library, amendments, findHighlighter) {
   };
 }
 
+// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
+// 11ty adds its filters and globals to that environment, then renders each template as
+// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
+// resolve through the environment's own loader. Shortcodes and async filters would need the
+// same wiring: they are refused rather than left out.
+//
+// 11ty's own `url`, `slug` and `slugify` and the collection item filters run in Node too (JavaScript
+// twins that never cross the bridge). The filters Brrrty has only natively (a filter from
+// brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
+// call goes to Brrrty and back during the one render, so each template renders once and the site's
+// own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
+//
+// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
+// `eleventy` of the template being rendered.
+//
+// A render that throws in the site's own code (a filter, a global, the loader, a template error)
+// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
+// and Brrrty says it is its own gap.
+function njkRunner(env, functions, values) {
+  let ready = false;
+  let host = null;
+  const isSafe = (a) => a instanceof String && a.constructor && a.constructor.name === "SafeString";
+  // A site's own filter reads the site's data through the layer that watches what it reads and
+  // writes, which is slow on a filter that goes over a whole big collection on every page (a
+  // navigation plugin's breadcrumbs: an hour on a thousand pages, where 11ty takes seconds). A
+  // single call that reads more than this many properties is refused, naming the filter and the
+  // count, rather than the build running on for an hour.
+  const readsMax = Number(process.env.BRRRTY_JS_FILTER_READS_MAX) || 200000;
+  const augment = (fn, name) =>
+    function (...args) {
+      const ctx = this && this.ctx;
+      const [was, wasMax, wasOver] = [readMeter.n, readMeter.max, readMeter.over];
+      readMeter.n = 0;
+      readMeter.max = readsMax;
+      readMeter.over = () =>
+        refuse(
+          `calls the filter \`${name}\`, which reads more than ${readsMax.toLocaleString("en-US")} properties of the site's data in one call; 11ty does that in milliseconds, but Brrrty runs a site's own filters through a layer that watches what they read, which costs about a microsecond a read (so at least ${(readsMax / 1e6).toFixed(1)} s a call and every page that calls it pays that), so a filter like that on every page of a big site makes the build far slower than 11ty. Brrrty refuses the pages that call it`,
+        );
+      try {
+        return fn.apply(ctx ? { ctx, page: ctx.page, eleventy: ctx.eleventy } : {}, args);
+      } finally {
+        [readMeter.n, readMeter.max, readMeter.over] = [was + readMeter.n, wasMax, wasOver];
+      }
+    };
+  const hostFilter = (name) => {
+    if (host === null) host = filterFunctions();
+    const f = host[name];
+    if (typeof f !== "function") {
+      throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
+    }
+    // 11ty's own `url`, `slug` and `slugify` run here (twins.mjs) and see a `SafeString` as 11ty's do.
+    if (twins.get(name) === f) return f;
+    return function (...args) {
+      const ctx = this && this.ctx;
+      return f.apply({ ctx, page: ctx && ctx.page, eleventy: ctx && ctx.eleventy }, args.map((a) => (isSafe(a) ? String(a) : a)));
+    };
+  };
+  const prepare = () => {
+    ready = true;
+    for (const f of functions) {
+      const forNunjucks = f.engine === "all" || f.engine === "nunjucks";
+      if (!forNunjucks) continue;
+      if (f.kind === "shortcode" || f.kind === "pairedShortcode") {
+        throw new Error(`the ${f.kind === "shortcode" ? "shortcode" : "paired shortcode"} \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      }
+      if (f.kind !== "filter") continue;
+      if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
+      env.addFilter(f.name, augment(f.fn, f.name));
+    }
+    for (const { name, value } of values.nunjucksGlobals || []) env.addGlobal(name, typeof value === "function" ? augment(value, name) : value);
+    const getFilter = env.getFilter.bind(env);
+    env.getFilter = (name) => (env.filters[name] ? getFilter(name) : hostFilter(name));
+  };
+  // 11ty keeps a layout's compiled template and renders it for every page, and nunjucks'
+  // `renderString` compiles its source again on each call, which on a site of a thousand pages
+  // is minutes. So a `Template` is made here (what `renderString` makes) and kept by source.
+  // Only the last few are kept: a page's own source is rendered once.
+  let templateClass;
+  const kept = new Map();
+  const compiled = (source, file) => {
+    if (templateClass === undefined) {
+      try {
+        const nj = requireHere("nunjucks");
+        templateClass = typeof nj.Template === "function" && typeof nj.Environment === "function" && env instanceof nj.Environment ? nj.Template : null;
+      } catch {
+        templateClass = null;
+      }
+    }
+    if (templateClass === null) return { render: (ctx) => env.renderString(source, ctx, file ? { path: file } : {}) };
+    const key = (file || "") + "\0" + source;
+    let t = kept.get(key);
+    if (t === undefined) {
+      if (kept.size >= 64) kept.delete(kept.keys().next().value);
+      t = new templateClass(source, env, file || undefined);
+      kept.set(key, t);
+    }
+    return t;
+  };
+  return (source, data, name, file) => {
+    if (!ready) prepare();
+    // A key Brrrty can't give yet (`collections` while a permalink renders) stays out of the
+    // context nunjucks copies, and is a global that refuses when the template reads it.
+    const ctx = {};
+    const withheld = [];
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) withheld.push([key, d]);
+      else ctx[key] = data[key];
+    }
+    const saved = withheld.map(([key]) => [key, Object.getOwnPropertyDescriptor(env.globals, key)]);
+    for (const [key, d] of withheld) Object.defineProperty(env.globals, key, { get: d.get, enumerable: true, configurable: true });
+    let html;
+    try {
+      html = compiled(source, file).render(ctx);
+    } catch (e) {
+      if (e && e.brrrtyRefusal) throw e;
+      return { brrrtyThrew: String((e && e.message) || e) };
+    } finally {
+      for (const [key, d] of saved) {
+        if (d) Object.defineProperty(env.globals, key, d);
+        else delete env.globals[key];
+      }
+    }
+    return html;
+  };
+}
+
 // 11ty's `Template.runPreprocessors` for the preprocessors that match this page (`entries`, in
 // 11ty's order): each is called with `this = { inputPath }` and `(data, content)`. An explicit
 // `false` skips the page (the others still run), a truthy return replaces the content.
@@ -463,7 +617,7 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn: method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      functions.push({ kind, name: String(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -550,7 +704,7 @@ function configRecorder() {
   methods.getFilter = (name) => {
     const found = universal("filter")[name] || javascriptFunctions()[name];
     if (found) return found;
-    if (name !== "slugify") return;
+    if (name !== "slugify") return getFilterOf(name);
     if (builtInSlugify === undefined) {
       let sluggish;
       try {
@@ -562,7 +716,7 @@ function configRecorder() {
       }
       builtInSlugify = typeof sluggish === "function" ? (str, options = {}) => sluggish("" + str, Object.assign({ decamelize: false }, options)) : null;
     }
-    return builtInSlugify === null ? undefined : builtInSlugify;
+    return builtInSlugify === null ? getFilterOf(name) : builtInSlugify;
   };
   methods.addPassthroughCopy = function (input, options = {}) {
     if (typeof input === "string") {
@@ -599,7 +753,15 @@ function configRecorder() {
     highlighterSource(stub);
     return found;
   };
+  // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
+  // in Node (see `njkRunner`).
+  let njkEnvironment;
   methods.setLibrary = (name, lib) => {
+    if (String(name).toLowerCase() === "njk") {
+      if (!lib || typeof lib.renderString !== "function") throw new Error('setLibrary("njk", env): the library needs a `renderString(source, data)` method (a `nunjucks.Environment`)');
+      njkEnvironment = lib;
+      return;
+    }
     if (String(name).toLowerCase() !== "md") return notedAt("setLibrary");
     if (!lib || typeof lib.render !== "function") throw new Error('setLibrary("md", lib): the library needs a `render(source, env)` method');
     markdownLibrary = lib;
@@ -661,6 +823,11 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  // The array each collection last returned, with its order then: 11ty hands every reader the
+  // same array, so a later callback that sorts one in place changes the earlier collection too.
+  // Brrrty takes each result when its callback returns, so it refuses that rather than write
+  // the old order.
+  const returnedArrays = new Map();
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -673,8 +840,15 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+      // A page Brrrty can't date that a call would return makes its result unknowable: the
+      // error carries the page's path back to Brrrty, which refuses only what reads this.
+      const checkUndated = (keep, keepItem = () => true) => {
+        const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
+        if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
+        checkUndated(keep, keepItem);
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
@@ -695,11 +869,31 @@ function configRecorder() {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
+          checkUndated(() => true);
           if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
           return byDate.map((i) => items[i]);
         },
       };
-      return fn(api);
+      if (process.env.BRRRTY_JS_TRACE) {
+        const first = (list) => list.slice(0, 10).map((i) => items[i]?.inputPath).join(" ");
+        process.stderr.write(`note: collection ${name} items: ${items.length}${trial ? " (trial)" : ""}, added order: ${first(items.map((_, i) => i))}\n`);
+        process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
+        process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
+      }
+      const result = fn(api);
+      const check = (value) => {
+        for (const [other, seen] of returnedArrays) {
+          if (other === String(name)) continue;
+          const now = seen.array;
+          if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
+            throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+          }
+        }
+        if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
+        else returnedArrays.delete(String(name));
+        return value;
+      };
+      return result && typeof result.then === "function" ? result.then(check) : check(result);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
@@ -1014,18 +1208,27 @@ function configRecorder() {
     };
   };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
+  // The members the proxy models: `get` and `has` both read these tables, so `key in
+  // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
+  // `"getFilter" in eleventyConfig`). Any other string key still answers `get` with a recording
+  // no-op, but is not `in`, as in 11ty.
+  const named = {
+    benchmarkManager: () => benchmark,
+    ignores: () => ignores,
+    htmlTransformer: () => htmlTransformer,
+    // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
+    watchIgnores: () => watchIgnores,
+    // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+    templateFormatsAdded: () => values.templateFormatsAdded || [],
+  };
+  const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || Object.hasOwn(named, key) || CONFIG_PROPS.has(key));
   const proxy = new Proxy(target, {
+    has: (_t, key) => modelsKey(key),
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
-      if (key === "benchmarkManager") return benchmark;
+      if (Object.hasOwn(named, key)) return named[key]();
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
-      if (key === "ignores") return ignores;
-      if (key === "htmlTransformer") return htmlTransformer;
-      // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
-      if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
-      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
-      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;
@@ -1057,9 +1260,10 @@ function configRecorder() {
           runI18n(fn, options);
           continue;
         }
-        // Native HtmlBase assumes a `/` pathPrefix; with another the real plugin runs, so
-        // its `addUrlTransform` call is recorded and the build refuses, as before.
-        if (native && (native !== "htmlbase" || proxy.pathPrefix === "/")) {
+        // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+        // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
+        const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+        if (native && !otherBase) {
           (values.nativePlugins ||= []).push(native);
           (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
           continue;
@@ -1098,6 +1302,9 @@ function configRecorder() {
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+      }
+      if (njkEnvironment !== undefined) {
+        functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       return { returned, values, functions, unsupported };

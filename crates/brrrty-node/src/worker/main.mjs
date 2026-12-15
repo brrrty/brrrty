@@ -996,8 +996,15 @@ function noteWrite() {
   W().wrote = true;
 }
 
+// How many reads of the site's data one call of a site's filter on a Nunjucks environment may
+// make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
+// 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
+// count follows the function and its arguments, not the clock, so a replay refuses the same calls.
+const readMeter = { n: 0, max: Infinity, over: null };
+
 const membrane = {
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -1164,6 +1171,7 @@ function dataOfItem(v) {
 const ownHandler = {
   __proto__: null,
   get(t, k, r) {
+    if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -2704,16 +2712,21 @@ function fromMarker(w, tag, def) {
     case "$tpl": {
       // A collection item's `template`: only `read()` is supported, and it gives the raw source
       // (the body without front matter) as `{ content }`.
-      const what = "of a collection item, 11ty's internal template object; Brrrty supports only `template.read()` and its `content`";
+      const what = "of a collection item, 11ty's internal template object; Brrrty supports only `template.read()`, `template.frontMatter` and `content`";
       // `data` (the front matter) isn't carried, so reading it refuses; the object stays plain so
       // that awaiting it doesn't probe a `then`.
       const result = { content: w.$tpl };
+      // `frontMatter` (the page's own front matter, as 11ty's `template.frontMatter`) is carried
+      // when the item has it; `template.read().data` stays unsupported.
+      const front = w.$fm === undefined ? undefined : { data: fromWire(w.$fm, def), content: w.$tpl };
       trapKey(result, "data", `reads \`template.read().data\` ${what}`);
       // Any other member of 11ty's gray-matter result (`excerpt`, `orig`, ...) refuses. `then` is
       // an own, hidden property so that awaiting the result doesn't count as reading a member.
       Object.defineProperty(result, "then", { value: undefined, enumerable: false });
       const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
-      return guarded({ read: async () => read }, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
+      const template = { read: async () => read };
+      if (front !== undefined) template.frontMatter = front;
+      return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
     case "$o": {
       const o = {};
@@ -3293,19 +3306,17 @@ function filterFunctions(inst) {
       };
       continue;
     }
+    // 11ty's own `url`, `slug` and `slugify` (see twins.mjs): nothing crosses to Brrrty.
+    const twin = twins.get(name);
+    if (twin !== undefined) {
+      out[name] = twin;
+      continue;
+    }
     const modifier = COLLECTION_ITEM_FILTERS[name];
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
       // same one each call returns, nothing sent to Brrrty and back).
-      out[name] = function (collection, page) {
-        const ctx = this || {};
-        if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
-        const at = collectionItemIndex(collection, page || ctx.page);
-        if (modifier === null) return at;
-        if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
-          return collection[at + modifier];
-        }
-      };
+      out[name] = collectionItemFilter(modifier, inst);
       continue;
     }
     out[name] = function (...args) {
@@ -3313,6 +3324,18 @@ function filterFunctions(inst) {
     };
   }
   return out;
+}
+
+function collectionItemFilter(modifier, inst) {
+  return function (collection, page) {
+    const ctx = this || {};
+    if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
+    const at = collectionItemIndex(collection, page || ctx.page);
+    if (modifier === null) return at;
+    if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
+      return collection[at + modifier];
+    }
+  };
 }
 
 // 11ty's `getCollectionItem` filters (src/Filters/GetCollectionItem.js,
@@ -3465,8 +3488,27 @@ function placeSyntaxError(e, file) {
 // refused even when the site's code catches the error.
 
 
+// A refused call is never used, so no error made after the refusal needs its stack: nunjucks
+// builds and pretty-prints one for every error thrown through a render, which was about a fifth
+// of a corpus site's time. The limit comes back when the tick ends.
+let savedStackLimit = null;
+let refusalCount = 0;
+
 function refuse(why) {
   if (S().refusedInCall === null) S().refusedInCall = why;
+  refusalCount++;
+  // A build that never ends never reaches the summary, so say how it goes on the way.
+  if (process.env.BRRRTY_JS_TRACE && refusalCount % 500 === 0) {
+    process.stderr.write(`note: ${refusalCount} reads refused so far (latest: ${why})\n`);
+  }
+  if (savedStackLimit === null) {
+    savedStackLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    queueMicrotask(() => {
+      Error.stackTraceLimit = savedStackLimit;
+      savedStackLimit = null;
+    });
+  }
   const e = new Error(`Brrrty: this function ${why}`);
   e.brrrtyRefusal = why;
   return e;
@@ -3591,6 +3633,46 @@ function readsCtx(fn) {
   }
   return r;
 }
+// `eleventyConfig.getFilter(name)` for a filter the config didn't add: 11ty's own and Brrrty's
+// built-ins (the same table a JavaScript template's `this` has), or undefined as 11ty answers for none.
+let hostFilters = null;
+function getFilterOf(name) {
+  if (hostFilters === null) hostFilters = filterFunctions();
+  if (Object.hasOwn(hostFilters, name)) return hostFilters[name];
+  // While the config loads, the table is empty (`templateSetup` fills it after). 11ty hands back
+  // its own filter then, and a plugin keeps it for render time: a stable wrapper that looks the
+  // filter up when called.
+  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) {
+    let wrapper = earlyWrappers.get(name);
+    if (wrapper === undefined) {
+      wrapper = function (...args) {
+        return builtInFilter(name).apply(this, args);
+      };
+      earlyWrappers.set(name, wrapper);
+    }
+    return wrapper;
+  }
+  return undefined;
+}
+// 11ty's own universal filters (`config.mjs` answers `slugify` with the real package when it can
+// resolve it, else this table's twin).
+// `inputPathToUrl` and `renderTransforms` are 11ty 3.x's.
+const EARLY_BUILT_INS = new Set(["url", "slug", "slugify", "log", "inputPathToUrl", "renderTransforms", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+// 11ty's own filter of that name, whatever a config added under it since: what an early
+// `getFilter` wrapper runs.
+function builtInFilter(name) {
+  if (name === "url") return twinUrl(builtInPathPrefix);
+  if (name === "slug") return twinSlug;
+  if (name === "slugify") return twinSlugify;
+  const modifier = COLLECTION_ITEM_FILTERS[name];
+  if (modifier !== undefined) return collectionItemFilter(modifier, undefined);
+  return function (...args) {
+    return askFilter(name, args);
+  };
+}
+let builtInPathPrefix = "/";
+const earlyWrappers = new Map();
+let templateSetupDone = false;
 function nunjucksThis(target, set, njk) {
   const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
@@ -4262,7 +4344,15 @@ async function handle(req) {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();
       encodedLive = false;
-      return { okText: JSON.stringify(encodeValue(reply, register)) };
+      const okText = JSON.stringify(encodeValue(reply, register));
+      // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
+      if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
+        for (const f of reply.functions) {
+          const h = handleOf.get(f && f.fn);
+          if (h !== undefined) process.stderr.write(`note: function #${h} is ${f.kind} "${f.name}"\n`);
+        }
+      }
+      return { okText };
     }
     case "call": {
       const fn = getHandle(req.handle);
@@ -4363,6 +4453,7 @@ async function handle(req) {
     case "exportsFinal": {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
@@ -4481,7 +4572,11 @@ async function handle(req) {
     }
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
+      templateSetupDone = true;
+      builtInPathPrefix = String(req.pathPrefix ?? "/");
+      hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
+      setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
     case "templateLoad":

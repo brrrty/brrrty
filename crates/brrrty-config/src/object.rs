@@ -280,7 +280,14 @@ fn array_index(k: &str) -> Option<u32> {
 impl JsObject {
     fn insertion_keys(&self) -> Vec<&String> {
         match self {
-            JsObject::Shared(m) | JsObject::Frozen(m) => m.keys().collect(),
+            // A collection item also carries the worker's hidden keys, which no filter sees.
+            JsObject::Shared(m) | JsObject::Frozen(m) => m
+                .keys()
+                .filter(|k| {
+                    k.as_str() != brrrty_js::traps::UNPREPROCESSED
+                        && k.as_str() != brrrty_js::traps::FRONT_MATTER
+                })
+                .collect(),
             JsObject::Owned(m) => m.keys().collect(),
         }
     }

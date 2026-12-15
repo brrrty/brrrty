@@ -87,9 +87,18 @@ struct Live {
     ids: Arc<HashMap<usize, usize>>,
     renderable: Vec<bool>,
     cells: Vec<OnceLock<Final>>,
+    /// Each page's item (0 for a page without one).
+    items: Vec<usize>,
+    /// The items whose content became ready, in order.
+    ready: Mutex<Vec<usize>>,
 }
 
 impl ContentSource for Live {
+    fn ready_since(&self, from: usize) -> Vec<usize> {
+        let ready = lock(&self.ready);
+        ready.get(from..).map(<[usize]>::to_vec).unwrap_or_default()
+    }
+
     fn content(&self, item: usize) -> Option<Content> {
         let &i = self.ids.get(&item)?;
         if !self.renderable[i] {
@@ -182,11 +191,13 @@ impl Run<'_, '_> {
         let mut drawn = draws.finish();
         // A feed reads the collections; so may a JavaScript template, in Node.
         let job = &self.pages[i].job;
-        drawn.touched |= job.feed.is_some()
+        let may_read = job.feed.is_some()
             || matches!(
                 job.engines,
                 Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
             );
+        drawn.touched |= may_read;
+        drawn.reads.all |= may_read;
         drop(unit);
 
         let mut ready = Vec::new();
@@ -213,6 +224,10 @@ impl Run<'_, '_> {
             }
         }
 
+        // A draft that waited for these pages, they are all done, and it read them as not there
+        // again: the content can't be handed to the function that reads it. Rendering again would
+        // never end.
+        let mut stuck = None;
         if !pending.is_empty() {
             // A draft: wait for the content it read, then render again.
             let mut waits = lock(&self.waits);
@@ -223,16 +238,52 @@ impl Run<'_, '_> {
                     count += 1;
                 }
             }
-            waits.count[i] = count;
-            *lock(&self.pending[i]) = pending;
-            drop(waits);
-            if count == 0 {
-                scope.spawn(move |s| self.render(i, s));
+            let mut again = pending.clone();
+            again.sort_unstable();
+            let mut before = lock(&self.pending[i]);
+            let mut seen = before.clone();
+            seen.sort_unstable();
+            if count == 0 && seen == again {
+                stuck = Some(pending[0]);
+                if crate::trace::enabled() {
+                    let labels: Vec<String> = pending
+                        .iter()
+                        .take(5)
+                        .map(|&j| self.pages[j].label().to_string())
+                        .collect();
+                    eprintln!(
+                        "brrrty: stuck: {} read {} items that stay not handed over, first: {}",
+                        self.pages[i].job.shown.display(),
+                        pending.len(),
+                        labels.join(" ")
+                    );
+                }
+            } else {
+                waits.count[i] = count;
+                *before = pending;
+                drop(before);
+                drop(waits);
+                if count == 0 {
+                    scope.spawn(move |s| self.render(i, s));
+                }
+                return;
             }
-            return;
         }
 
         let state = match (refused, result) {
+            (_, _) if stuck.is_some() => {
+                let label = &self.pages[stuck.unwrap_or(i)].label();
+                State::Failed(
+                    Problem::error(
+                        codes::CONTENT_UNAVAILABLE,
+                        format!(
+                            "this page reads `templateContent` of {label}, which is rendered but could not be handed to the JavaScript function reading it"
+                        ),
+                    )
+                    .with_path(self.pages[i].job.shown)
+                    .with_help("Brrrty stopped rendering this page again and again. This is a gap in how Brrrty gives a function a collection item's content, not a problem in your site."),
+                )
+            }
             (Some(j), _) => State::Needs(j),
             (None, Err((p, undefined))) => match (self.check)(i, &undefined) {
                 Some(named) => State::Failed(named),
@@ -263,7 +314,10 @@ impl Run<'_, '_> {
             _ => Final::Refused,
         };
         *lock(&self.states[i]) = Some(state);
-        let _ = self.live.cells[i].set(fin);
+        let done = matches!(fin, Final::Done(_));
+        if self.live.cells[i].set(fin).is_ok() && done && self.live.items[i] != 0 {
+            lock(&self.live.ready).push(self.live.items[i]);
+        }
 
         let woken: Vec<usize> = {
             let mut waits = lock(&self.waits);
@@ -303,6 +357,8 @@ pub(crate) fn render_all(
         ids: ids.clone(),
         renderable: pages.iter().map(|p| p.renderable).collect(),
         cells: (0..n).map(|_| OnceLock::new()).collect(),
+        items: pages.iter().map(|p| p.item.unwrap_or(0)).collect(),
+        ready: Mutex::new(Vec::new()),
     });
     let run = Run {
         pipeline,

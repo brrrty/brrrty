@@ -879,6 +879,97 @@ fn nunjucks_this_ctx_and_get_variables_see_the_pages_variables() {
     );
 }
 
+/// A filter's own `this` has no `getFilter` in 11ty (Nunjucks or Liquid), so a filter that
+/// branches on `"getFilter" in this` takes the same branch as in 11ty (brrrty#689).
+#[test]
+fn a_nunjucks_filters_this_has_no_get_filter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("probe", function () { return String("getFilter" in this); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ 1 | probe }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "false"
+    );
+}
+
+/// `@11ty/eleventy-navigation` calls its filter with `eleventyConfig` as `this`, and checks
+/// `"getFilter" in eleventyConfig`; `getFilter("url")` is 11ty's url filter (brrrty#689).
+#[test]
+fn the_config_object_has_get_filter_and_gives_the_url_filter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const helper = function (p) {
+    if (!("getFilter" in this) || !("addFilter" in this)) throw new Error("no getFilter in config");
+    return this.getFilter("url")(p) + "|" + typeof this.getFilter("nope") + "|" + ("nope" in this);
+  };
+  c.addFilter("viaConfig", function (p) { return c.getFilter("url")(p); });
+  c.addFilter("viaCall", function (p) { return helper.call(c, p); });
+  return { dir: { input: "src" }, pathPrefix: "/pre/" };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/index.njk",
+                "{{ \"/a/\" | viaConfig }} {{ \"/b/\" | viaCall }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/pre/index.html"))
+            .or_else(|_| fs::read_to_string(t.path().join("_site/index.html")))
+            .unwrap(),
+        "/pre/a/ /pre/b/|undefined|false"
+    );
+}
+
+/// A config that calls `getFilter("url")` while it loads (before the template setup) must not
+/// leave later render-time calls answering `undefined` (brrrty#689).
+#[test]
+fn get_filter_called_at_config_time_does_not_stale_the_render_time_answer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const early = c.getFilter("url");
+  c.addFilter("viaConfig", function (p) { return c.getFilter("url")(p); });
+  return { dir: { input: "src" }, pathPrefix: "/pre/" };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ \"/a/\" | viaConfig }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/pre/index.html"))
+            .or_else(|_| fs::read_to_string(t.path().join("_site/index.html")))
+            .unwrap(),
+        "/pre/a/"
+    );
+}
+
 /// An async Nunjucks filter reads `this.ctx` like a sync one (brrrty#367).
 #[test]
 fn an_async_nunjucks_filter_gets_this_ctx() {
@@ -1191,6 +1282,64 @@ fn transforms_run_in_order_on_every_output() {
         "x<y><!--./_site/feed.xml|./_site/feed.xml|/feed.xml|./src/feed.njk|html-->"
     );
     assert!(!t.path().join("_site/off").exists());
+}
+
+// 11ty's `TransformsUtil.runAll` keeps whatever a transform returns, and `Template.write`
+// writes a Buffer as its bytes; the next transform gets the Buffer as its content.
+#[test]
+fn a_transform_returning_a_buffer_writes_its_bytes_and_the_next_transform_gets_a_buffer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addTransform("buf", function (content) {
+    return this.page.outputPath.endsWith(".html") ? Buffer.from(content) : content;
+  });
+  c.addTransform("kind", function (content) {
+    return this.page.outputPath.endsWith(".html") ? (Buffer.isBuffer(content) ? content.toString() + "|buffer" : content + "|string") : content;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[("eleventy.config.js", config), ("src/index.html", "hi")],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi|buffer"
+    );
+}
+
+// 11ty writes a Buffer's bytes whatever they are; text can't hold invalid UTF-8, so Brrrty
+// refuses it as its own refusal, not as the site's function throwing.
+#[test]
+fn a_transform_returning_a_non_utf8_buffer_is_refused_naming_the_buffer() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addTransform("bad", function (content) {
+    return this.page.outputPath.endsWith(".html") ? Buffer.from([0xff, 0x61]) : content;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[("eleventy.config.js", config), ("src/index.html", "hi")],
+        &[],
+    );
+    let s = text(&o);
+    assert!(
+        s.contains("`bad`") && s.contains("Buffer") && s.contains("isn't valid UTF-8"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("threw") && !s.contains("11ty stops") && !s.contains("brrrty-worker"),
+        "{s}"
+    );
+    assert!(!t.path().join("_site/index.html").exists());
 }
 
 #[test]
@@ -3334,6 +3483,37 @@ fn config_filter_reads_template_content_of_collection_items() {
     assert_eq!(b, "/p1/,/p2/");
 }
 
+/// An item first handed to the worker under a config collection is reached
+/// by a page through `collections.all`, another root: its content still
+/// arrives, so the page builds.
+#[test]
+fn config_filter_reads_content_of_an_item_reached_through_a_second_root() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("mine", (api) => api.getAll());
+  eleventyConfig.addFilter("contents", (list) => list.map((i) => i.templateContent).join("|"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/p1.md", "---\ntags: post\n---\none\n"),
+            (
+                "src/a.njk",
+                "---\neleventyExcludeFromCollections: true\n---\n{{ collections.all | contents | safe }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "<p>one</p>\n");
+}
+
 /// Two pages read item content through a function, each in its own request:
 /// both build, whichever reply comes back first.
 #[test]
@@ -3420,6 +3600,40 @@ fn config_filter_reading_own_template_content_is_refused() {
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("templateContent"), "{}", text(&o));
     assert!(!t.path().join("_site/p1/index.html").exists());
+}
+
+/// `BRRRTY_JS_TRACE` names, for each JS collection, the first items' input paths in the order
+/// handed to the worker, so a collection order that differs from 11ty's can be read off a log.
+#[test]
+fn the_trace_lists_a_js_collections_first_items_in_hand_over_order() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("all2", (api) => api.getAll());
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config),
+        ("src/p1.md", "---\ndate: 2020-01-01\n---\none\n"),
+        ("src/p2.md", "---\ndate: 2021-01-01\n---\ntwo\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("collection all2 items:"))
+        .unwrap_or_else(|| panic!("no collection trace line in:\n{out}"));
+    let (a, b) = (line.find("p1.md"), line.find("p2.md"));
+    assert!(a.is_some() && b.is_some() && a < b, "{line}");
 }
 
 /// `addCollection` in a JS config: the function gets 11ty's collection API
@@ -5237,32 +5451,82 @@ fn a_rhai_highlighter_with_a_js_markdown_library_and_no_js_plugin_refuses_pages(
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// The HTML `<base>` plugin under a `pathPrefix` other than `/`: it is native, with no
+/// `config-todo` from its `addUrlTransform` call, and puts the prefix on the root-relative URLs
+/// of every HTML page (not on relative, full or protocol-relative ones).
 #[test]
-fn a_returned_path_prefix_with_a_plugin_that_reads_it_refuses_the_pages() {
+fn html_base_plugin_under_a_path_prefix_rewrites_root_relative_urls() {
     if !has_node() {
         return;
     }
-    let cfg = |prefix: &str| {
-        site(&[
-            (
-                "brrrty.config.rhai",
-                "config.set_js_config(\"node\");\nconfig.add_plugin(\"htmlbase\");\n",
-            ),
-            (
-                "eleventy.config.js",
-                &format!(
-                    "module.exports = function () {{ return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }}; }};\n"
-                ),
-            ),
-            ("src/index.njk", "<a href=\"{{ \"/x/\" | url }}\">x</a>"),
-        ])
-    };
-    let t = cfg("/sub/");
-    let o = run(t.path(), "build", &[]);
-    let out = text(&o);
-    assert!(!o.status.success(), "{out}");
-    assert!(out.contains("pathPrefix"), "{out}");
-    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<a href=\"/x/\">a</a><img src=\"/i.png\" srcset=\"/a.png 1x, /b.png 2x\"><a href=\"y/\">r</a><a href=\"https://example.com/z\">f</a><a href=\"//cdn.example.org/s.js\">p</a><a href=\"#top\">h</a><p>{{ \"/q/\" | htmlBaseUrl }}</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("config-todo"), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    for want in [
+        "<a href=\"/blog/x/\">a</a>",
+        "src=\"/blog/i.png\"",
+        "srcset=\"/blog/a.png 1x, /blog/b.png 2x\"",
+        "<a href=\"y/\">r</a>",
+        "<a href=\"https://example.com/z\">f</a>",
+        "<a href=\"//cdn.example.org/s.js\">p</a>",
+        "<a href=\"#top\">h</a>",
+        "<p>/blog/q/</p>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
+}
+
+/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) is in place before the
+/// HTML `<base>` callback runs, so it carries the prefix like a bundle without a selector.
+#[test]
+fn html_base_path_prefix_covers_a_delayed_bundles_file_url() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"function eleventyHtmlBasePlugin(c, options = {}) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addBundle("css", { toFileDirectory: "bundle", bundleHtmlContentFromSelector: "style" });
+  c.addBundle("js", { toFileDirectory: "bundle" });
+  return { pathPrefix: "/blog/", dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", plugin),
+        (
+            "src/index.njk",
+            "<link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\"><script src=\"{% getBundleFileUrl \"js\" %}\"></script>{% js %}alert(1){% endjs %}<style>p{color:red}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &["--js-config=node"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(html.contains("href=\"/blog/bundle/"), "{html}");
+    assert!(html.contains("src=\"/blog/bundle/"), "{html}");
 }
 
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
@@ -5970,6 +6234,45 @@ fn an_items_template_parsed_reads_in_every_engine() {
     assert!(out.contains("`template.parsed`"), "{out}");
 }
 
+/// An item's `template.fileSlugStr` is the item's `page.fileSlug`, in Nunjucks
+/// and Liquid.
+#[test]
+fn an_items_template_file_slug_str_is_its_file_slug() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("sections", (api) => api.getFilteredByGlob("src/sections/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    for (name, body) in [
+        (
+            "src/index.njk",
+            "{% for s in collections.sections %}<section id=\"{{ s.template.fileSlugStr }}\">{{ s.page.fileSlug }}</section>{% endfor %}",
+        ),
+        (
+            "src/index.liquid",
+            "{% for s in collections.sections %}<section id=\"{{ s.template.fileSlugStr }}\">{{ s.page.fileSlug }}</section>{% endfor %}",
+        ),
+    ] {
+        let owned = [
+            ("eleventy.config.js", config),
+            ("src/sections/one.md", "---\ntitle: One\n---\nSec one\n"),
+            ("src/sections/two.md", "---\ntitle: Two\n---\nSec two\n"),
+            (name, body),
+        ];
+        let (t, o) = build_with(&owned, &[]);
+        assert!(o.status.success(), "{name}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(
+            html.trim(),
+            "<section id=\"one\">one</section><section id=\"two\">two</section>",
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn liquid_property_filters_read_an_items_template_parsed() {
     if !has_node() {
@@ -6285,6 +6588,57 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
     );
     assert!(t.path().join("_site/keep/k.css").exists());
     assert!(t.path().join("_site/built/f.css").exists());
+}
+
+fn empty_result_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content,
+    compileOptions: { permalink: (contents, inputPath) => inputPath.includes("obj") ? {} : "" },
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// A hook result of `{}` is a permalink object with no `build`: 11ty writes nothing.
+#[test]
+fn extension_permalink_function_returning_an_empty_object_writes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/obj.foo", "a{}")]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/obj.css").exists(), "{}", text(&o));
+}
+
+/// A hook result of `""` is an empty permalink: 11ty crashes, Brrrty names the page.
+#[test]
+fn extension_permalink_function_returning_an_empty_string_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = empty_result_hook_site(&[("src/empty.foo", "b{}")]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("empty.foo") && out.contains("empty string"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/empty.css").exists(), "{out}");
 }
 
 /// A falsy `permalink` (`false`, `""`) is "no permalink" to 11ty's `_getLink`: the extension's
@@ -7156,5 +7510,884 @@ module.exports = function (eleventyConfig) {
     assert!(
         out.contains("an item an earlier call changed and kept"),
         "{out}"
+    );
+}
+
+/// `BRRRTY_JS_TRACE` splits the wait on Node by the kind of request, so a slow site's log says
+/// which kind to go after.
+#[test]
+fn the_js_trace_splits_the_wait_on_node_by_request_kind() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"up\", (s) => String(s).toUpperCase()); return {}; };\n",
+        ),
+        ("index.njk", "{{ 'x' | up }}\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("note:   ")
+            && l.contains(" requests, ")
+            && l.contains("s waiting on Node")),
+        "{out}"
+    );
+}
+
+/// The trace also splits the `call` wait by the function called, so a log says which function
+/// to go after, not only which kind of request.
+#[test]
+fn the_js_trace_splits_the_call_wait_by_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"up\", (s) => String(s).toUpperCase()); return {}; };\n",
+        ),
+        (
+            "_data/u.js",
+            "module.exports = { shout: (s) => String(s).toUpperCase() };\n",
+        ),
+        ("index.njk", "{{ u.shout('x') }}\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("note:   function #")
+            && l.contains(" calls, ")
+            && l.contains("s waiting on Node")),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_js_trace_names_the_functions_its_handles_stand_for() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"upfilter\", (s) => String(s).toUpperCase()); return {}; };\n",
+        ),
+        ("index.njk", "{{ 'x' | upfilter }}\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("note: function #") && l.contains("\"upfilter\"")),
+        "{out}"
+    );
+}
+
+/// A stand-in for a `nunjucks.Environment`: enough of its API for `setLibrary("njk", env)`.
+const NJK_STUB_ENV: &str = r#"const env = {
+  filters: {},
+  globals: {},
+  getFilter(n) { if (!this.filters[n]) throw new Error("filter not found: " + n); return this.filters[n]; },
+  addFilter(n, f) { this.filters[n] = f; },
+  addGlobal(n, v) { this.globals[n] = v; },
+  renderString(src, data) { return RENDER; },
+};"#;
+
+fn njk_stub_config(render: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// The site's own environment throwing is 11ty's failure too, and the help says so.
+#[test]
+fn an_njk_library_that_throws_fails_the_page_as_the_sites_own_error() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"(() => { throw new Error("kaboom"); })()"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("kaboom"), "{s}");
+    assert!(s.contains("11ty stops the build when"), "{s}");
+    assert!(!s.contains("gap in how Brrrty"), "{s}");
+}
+
+/// A filter Brrrty doesn't have and the environment lacks is Brrrty's gap, not the site's
+/// throw: the help says 11ty builds it.
+#[test]
+fn an_njk_library_missing_a_filter_is_a_brrrty_gap_not_an_11ty_failure() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(r#"this.getFilter("noSuchFilter")("x")"#),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("noSuchFilter"), "{s}");
+    assert!(s.contains("gap in how Brrrty"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+}
+
+/// 11ty's own filters are on the site's environment: `url` runs for it, with the config's
+/// `pathPrefix`.
+#[test]
+fn an_njk_library_gets_11tys_own_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"this.getFilter("url")("/x/") + this.getFilter("slugify")("A B")"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/x/a-b"
+    );
+}
+
+/// The environment calls its filters as nunjucks does: `getFilter(name).call(context, ...)`, with
+/// the page's data as `context.ctx`.
+fn njk_stub_ctx_config(render: &str, extra: &str) -> String {
+    format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); {extra} return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", render)
+    )
+}
+
+/// A site's own filter runs once per call, and a filter Brrrty answers (`url`) doesn't render the
+/// template again: 11ty writes `x#1 /y/`, a second round would write `x#2 /y/`.
+#[test]
+fn an_njk_library_runs_the_sites_filters_once_beside_a_filter_brrrty_answers() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"(() => { const c = { ctx: data }; return this.getFilter("count").call(c, "x") + " " + this.getFilter("url").call(c, "/y/"); })()"#,
+                    r##"let n = 0; c.addFilter("count", (s) => s + "#" + (++n));"##,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x#1 /y/"
+    );
+}
+
+/// 11ty's collection filters take collection items (which JSON can't carry): the next post of a
+/// collection through the environment.
+#[test]
+fn an_njk_library_gets_the_collection_item_filters() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_config(
+                    r#"(() => { const col = data.collections.post; const n = this.getFilter("getNextCollectionItem").call({ ctx: data }, col, col[0]); return n ? n.url : "none"; })()"#,
+                ),
+            ),
+            ("src/posts/a.njk", "---\ntags: post\n---\n{{ 1 }}"),
+            ("src/posts/b.njk", "---\ntags: post\n---\n{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap(),
+        "/posts/b/"
+    );
+}
+
+/// A config filter on the environment has 11ty's `this`: `page`, `eleventy` and `ctx` of the
+/// template being rendered.
+#[test]
+fn an_njk_library_gives_config_filters_11tys_this() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                &njk_stub_ctx_config(
+                    r#"this.getFilter("where").call({ ctx: data }, "x")"#,
+                    r#"c.addFilter("where", function (s) { return s + "@" + this.page.url + (this.ctx === undefined ? "!" : "") + (this.eleventy === undefined ? "?" : ""); });"#,
+                ),
+            ),
+            ("src/index.njk", "{{ 1 }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "x@/"
+    );
+}
+
+/// A `nunjucks` that counts how often a layout's source is compiled: `Template` compiles when it
+/// first renders, as nunjucks's does, and the layout prints the count so far.
+const NUNJUCKS_COMPILE_COUNTER: &str = r#"let compiled = 0;
+class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; this.path = path; this.done = false; }
+  render(ctx) {
+    if (!this.done) { this.done = true; if (this.src.includes("LAYOUT")) compiled++; }
+    return this.src.replace("{{compiles}}", String(compiled)).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A layout shared by many pages is compiled once, as 11ty does (it keeps the compiled layout):
+/// recompiling it for every page costs minutes on a site of a thousand pages.
+#[test]
+fn an_njk_library_compiles_a_shared_layout_once() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT compiles={{compiles}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_COMPILE_COUNTER.into(),
+    ));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) { c.setLibrary("njk", new nj.Environment()); return { dir: { input: "src" } }; };"#
+            .into(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let (t, o) = build_with(&refs, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for i in 0..5 {
+        let out = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert!(out.contains("compiles=1 "), "page {i}: {out}\n{s}");
+    }
+}
+
+/// A `nunjucks` whose layouts call the site's `slow` filter on the page's `items`: `{{slow}}`.
+const NUNJUCKS_CALLS_SLOW: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    return this.src.replace("{{slow}}", () => String(this.env.getFilter("slow")(ctx.items))).replace("{{content}}", String(ctx.content));
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A site's own filter that reads more of the site's data in one call than the limit (here 50
+/// reads; a call gets 200,000) is refused, naming the filter and the limit, instead of the
+/// build running on for the hour that a filter going over a thousand-page collection on every page
+/// takes through Brrrty's layer around the site's data. The refusal is the same for every page
+/// that calls it, so the replay check agrees with it.
+#[test]
+fn an_njk_library_refuses_a_site_filter_that_reads_too_much() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/p{i}.njk"),
+                format!("---\nlayout: l.njk\n---\npage {i}"),
+            )
+        })
+        .collect();
+    files.push((
+        "src/_includes/l.njk".into(),
+        "LAYOUT {{slow}} {{content}}".into(),
+    ));
+    files.push((
+        "node_modules/nunjucks/index.js".into(),
+        NUNJUCKS_CALLS_SLOW.into(),
+    ));
+    files.push((
+        "eleventy.config.js".into(),
+        r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  c.addGlobalData("items", () => Array.from({ length: 100 }, (_, i) => ({ a: i })));
+  c.addFilter("slow", (items) => { let n = 0; for (const i of items) n += i.a; return n; });
+  return { dir: { input: "src" } };
+};"#
+        .into(),
+    ));
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    all.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env("BRRRTY_JS_FILTER_READS_MAX", "50")
+        .output()
+        .expect("run brrrty");
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("the filter `slow`"), "{s}");
+    assert!(s.contains("reads more than 50 properties"), "{s}");
+    assert!(!s.contains("11ty stops the build"), "{s}");
+    assert!(!s.contains("js-data-impure"), "{s}");
+}
+
+const NUNJUCKS_PROBES_STACK: &str = r#"class Template {
+  constructor(src, env, path) { this.src = src; this.env = env; }
+  render(ctx) {
+    try {
+      return String(ctx.collections.all[0].templateContent) + this.src;
+    } catch (e) {
+      require("fs").appendFileSync(require("path").join(__dirname, "..", "..", "probe.txt"), new Error("probe").stack.split("\n").length + "\n");
+      throw e;
+    }
+  }
+}
+class Environment {
+  constructor() { this.filters = {}; this.globals = {}; }
+  getFilter(n) { return this.filters[n]; }
+  addFilter(n, f) { this.filters[n] = f; }
+  addGlobal(n, v) { this.globals[n] = v; }
+  renderString(src, data, opts) { return new Template(src, this, opts && opts.path).render(data); }
+}
+module.exports = { Environment, Template };"#;
+
+/// A refused read inside an njk render is thrown through nunjucks, which builds a pretty-printed
+/// stack for it; a site whose pages each list others' content has thousands of them. Once a
+/// call is refused its errors' stacks are never read, so none is captured: an error made after
+/// the refusal in the same tick has no frames.
+#[test]
+fn a_refused_read_in_an_njk_render_captures_no_stacks() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("src/a.njk", "---\nlayout: l.njk\n---\na"),
+        ("src/b.njk", "---\nlayout: l.njk\n---\nb"),
+        ("src/_includes/l.njk", "L {{content}}"),
+        ("node_modules/nunjucks/index.js", NUNJUCKS_PROBES_STACK),
+        (
+            "eleventy.config.js",
+            r#"const nj = require("nunjucks");
+module.exports = function (c) {
+  c.setLibrary("njk", new nj.Environment());
+  return { dir: { input: "src" } };
+};"#,
+        ),
+    ]);
+    let _ = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .output()
+        .expect("run brrrty");
+    let probe = std::fs::read_to_string(t.path().join("probe.txt")).unwrap_or_default();
+    assert!(!probe.is_empty(), "the render never read the trapped key");
+    assert!(
+        probe.lines().all(|l| l == "1"),
+        "an error made after a refusal captured frames: {probe}"
+    );
+}
+
+/// A function that reads a collection item's content the worker can't be given (here the site's
+/// code froze the item, so the content can't be filled in) made its page render again for ever:
+/// 1.59 million refusals in ten minutes on a corpus site. A page that waited for content, got it
+/// rendered, and still can't read it is refused, saying so.
+#[test]
+fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeated() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("src/item{i}.md"),
+                format!("---\ntags: item\n---\nbody {i}\n"),
+            )
+        })
+        .collect();
+    files.push((
+        "eleventy.config.js".to_string(),
+        njk_stub_config(
+            r#"(data.collections.item ? (data.collections.item.forEach((p) => Object.freeze(p)), data.collections.item.map((p) => p.templateContent.trim()).join("|")) : src)"#,
+        ),
+    ));
+    files.push(("src/index.njk".to_string(), "{{ 1 }}".to_string()));
+    files.push((
+        "brrrty.config.rhai".to_string(),
+        "config.set_js_config(\"node\");\n".to_string(),
+    ));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&refs);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run brrrty");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the build never ended: a frozen item's content is refused again and again");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(
+        out.contains("could not be handed to the JavaScript function reading it"),
+        "{out}"
+    );
+}
+
+/// In 11ty a collection that sorts in place the array an earlier collection returned
+/// changes that earlier collection too. Brrrty takes each result when its callback
+/// returns, so it refuses, naming both collections, rather than write the old order.
+#[test]
+fn js_collection_sorting_an_earlier_collections_array_in_place_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {
+  c.addCollection("a", (col) => get(col));
+  c.addCollection("b", (col) => get(col).sort((x, _y) => (x.data.title === "B" ? -1 : 1)).filter(() => true));
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\n---\n{t}\n");
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &page("A", "2024-01-01")),
+            ("src/p/B.md", &page("B", "2024-01-02")),
+            ("src/p/C.md", &page("C", "2024-01-03")),
+            (
+                "src/index.njk",
+                "a:{% for p in collections.a %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("collection `b`")
+            && out.contains("in place")
+            && out.contains("collection `a`"),
+        "{out}"
+    );
+}
+
+/// In 11ty a filter that sorts a shared collection in place changes it for every page
+/// rendered after it. Brrrty refuses the page that calls the filter, so a later page that
+/// reads the collection must be refused too, naming the filter and the collection, not
+/// written with the old order. A later page that reads another collection is unaffected.
+#[test]
+fn a_page_after_one_whose_filter_sorts_a_collection_in_place_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let memo;
+  c.addCollection("uniq", (col) => (memo ??= col.getFilteredByGlob("src/p/*.md")).filter(() => true));
+  c.addCollection("other", (col) => col.getFilteredByGlob("src/p/*.md").filter(() => true));
+  c.addFilter("by_date", (list) => list.sort((a, b) => b.data.rank - a.data.rank));
+  return { dir: { input: "src" } };
+};
+"#;
+    let item = |n: u32| format!("---\ntitle: T{n}\nrank: {n}\n---\nx\n");
+    let reads = |name: &str, f: &str, link: &str| {
+        format!(
+            "---\npermalink: {link}.txt\n---\n{{% for i in collections.{name}{f} %}}{{{{ i.data.title }}}},{{% endfor %}}"
+        )
+    };
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/p1.md", &item(1)),
+            ("src/p/p2.md", &item(2)),
+            ("src/p/p3.md", &item(3)),
+            ("src/a.njk", &reads("uniq", "", "a")),
+            ("src/b.njk", &reads("uniq", " | by_date", "b")),
+            ("src/c.njk", &reads("other", "", "c")),
+            ("src/y.njk", &reads("uniq", "", "y")),
+            ("src/z.njk", &reads("uniq", "", "z")),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    let site = t.path().join("_site");
+    // Before the sort, 11ty's page sees the old order.
+    assert_eq!(
+        fs::read_to_string(site.join("a.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    // Another collection is not what the sort changed.
+    assert_eq!(
+        fs::read_to_string(site.join("c.txt")).unwrap(),
+        "T1,T2,T3,",
+        "{out}"
+    );
+    for name in ["y", "z"] {
+        match fs::read_to_string(site.join(format!("{name}.txt"))) {
+            Ok(got) => assert_eq!(got, "T3,T2,T1,", "{name}: {out}"),
+            Err(_) => {
+                let line = out
+                    .lines()
+                    .find(|l| l.contains(&format!("src/{name}.njk")))
+                    .unwrap_or_else(|| panic!("no refusal for {name}: {out}"));
+                assert!(
+                    line.contains("by_date") && line.contains("`uniq`"),
+                    "{name}: {out}"
+                );
+            }
+        }
+    }
+}
+
+/// A config filter reads `item.template.frontMatter` of collection items: `data` is the front
+/// matter only (not the data cascade) and `content` the body after it.
+#[test]
+fn config_filter_reads_template_front_matter_of_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("titles", function (coll) {
+    return coll.map((p) => p.template.frontMatter.data.title + ":" + JSON.stringify(p.template.frontMatter.data.cascade) + ":" + p.template.frontMatter.content.trim()).join(",");
+  });
+  c.addCollection("pages", (api) => api.getFilteredByGlob("src/pages/*.md"));
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"name":"fx","private":true}"#),
+            (".eleventy.js", config),
+            ("src/pages/a.md", "---\ntitle: One\n---\nbody a\n"),
+            ("src/pages/b.md", "---\ntitle: Two\n---\nbody b\n"),
+            ("src/pages/pages.json", r#"{"cascade":"x"}"#),
+            (
+                "src/t.njk",
+                "---\npermalink: /t.txt\n---\n{{ collections.pages | titles }}",
+            ),
+        ],
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/t.txt"))
+            .unwrap()
+            .trim(),
+        "One:undefined:body a,Two:undefined:body b"
+    );
+}
+
+/// A collection item's hidden worker keys (`$frontMatter`, `$unpreprocessed`) don't count
+/// towards its `length` in nunjucks or its `size` in liquid: both match an item without them.
+#[test]
+fn item_key_count_skips_hidden_worker_keys() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"name":"fx","private":true}"#),
+            (
+                ".eleventy.js",
+                "module.exports = () => ({ dir: { input: \"src\", output: \"_site\" } });\n",
+            ),
+            ("src/pages/a.md", "---\ntitle: One\n---\nbody a\n"),
+            (
+                "src/k.njk",
+                "---\npermalink: /k.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p | length }}{% endif %}{% endfor %}",
+            ),
+            (
+                "src/l.liquid",
+                "---\npermalink: /l.txt\n---\n{% for p in collections.all %}{% if p.data.title %}{{ p.size }}{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-config", "node", "--js-data", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(read("_site/k.txt").trim(), "13");
+    assert_eq!(read("_site/l.txt").trim(), "13");
+}
+
+#[test]
+fn get_filter_at_config_time_returns_the_url_filter() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const early = c.getFilter(\"url\");\n  c.addFilter(\"late\", function (p) { return \"early:\" + (typeof early === \"function\" ? early(p) : typeof early) + \" late:\" + c.getFilter(\"url\")(p); });\n  return { dir: { input: \"src\" }, pathPrefix: \"/pre/\" };\n};\n",
+            ),
+            ("src/index.njk", "{{ \"/a/\" | late }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "early:/pre/a/ late:/pre/a/");
+}
+
+#[test]
+fn early_get_filter_stays_the_built_in_after_a_later_add_filter() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const early = c.getFilter(\"url\");\n  c.addFilter(\"url\", function (p) { return \"custom:\" + p; });\n  c.addFilter(\"probe\", function (p) { return early(p); });\n  return { dir: { input: \"src\" }, pathPrefix: \"/pre/\" };\n};\n",
+            ),
+            ("src/index.njk", "{{ \"/a/\" | probe }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "/pre/a/");
+}
+
+#[test]
+fn early_get_filter_returns_functions_for_the_3x_built_ins() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const names = [\"url\", \"slug\", \"log\", \"getCollectionItemIndex\", \"getCollectionItem\", \"getPreviousCollectionItem\", \"getNextCollectionItem\", \"inputPathToUrl\", \"renderTransforms\", \"nope\"];\n  const seen = names.map((n) => n + \"=\" + typeof c.getFilter(n));\n  c.addFilter(\"seen\", () => seen.join(\" \"));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/index.njk", "{{ 1 | seen }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(
+        a,
+        "url=function slug=function log=function getCollectionItemIndex=function getCollectionItem=function getPreviousCollectionItem=function getNextCollectionItem=function inputPathToUrl=function renderTransforms=function nope=undefined"
+    );
+}
+
+#[test]
+fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
+    if !has_node() {
+        return;
+    }
+    // `tags.njk` paginates `allTags`, which fails (`getAll()` with an unknown
+    // order), so it has no date Brrrty can read. `pages` is a glob that can
+    // never hold it, so a page reading `pages` must still build.
+    let config = r#"module.exports = function (c) {
+  c.addCollection("pages", (col) => [...col.getFilteredByGlob("src/posts/*.md")]);
+  c.addCollection("allTags", (col) => {
+    const seen = new Set();
+    for (const p of col.getAll()) for (const t of p.data.tags || []) seen.add(t);
+    return [...seen].map((t) => ({ slug: t, title: t }));
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/tags.njk",
+                "---\npagination: {data: collections.allTags, size: 1, alias: one}\npermalink: \"tags/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            ("src/posts/one.md", "---\ntags: [a, b]\n---\none\n"),
+            ("src/posts/two.md", "---\ntags: [c]\n---\ntwo\n"),
+            (
+                "src/x.11ty.js",
+                "module.exports = class { data() { return { permalink: \"x.txt\" }; } render() { return \"x\"; } };\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.pages %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    let list = fs::read_to_string(t.path().join("_site/list.txt")).unwrap_or_default();
+    assert!(
+        list.contains("/posts/one/") && list.contains("/posts/two/"),
+        "list.txt: {list:?}\n{said}"
+    );
+    assert!(said.contains("allTags"), "{said}");
+    assert!(!said.contains("src/list.njk"), "{said}");
+}
+
+#[test]
+fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("everything", (col) => col.getFilteredByGlob("src/*.njk"));
+  c.addCollection("allTags", (col) => { throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/tags.njk",
+                "---\npagination: {data: collections.allTags, size: 1, alias: one}\npermalink: \"tags/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.everything %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    assert!(!t.path().join("_site/list.txt").exists(), "{said}");
+    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+}
+
+/// `getFilter("slugify")` while the config loads is 11ty's own filter, callable later in a
+/// collection callback; every built-in filter name answers a function at config time (brrrty#712).
+#[test]
+fn get_filter_slugify_at_config_time_works_in_a_collection() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  const slugifyTag = eleventyConfig.getFilter("slugify");
+  const kinds = ["url", "slug", "slugify", "log", "inputPathToUrl", "renderTransforms", "getCollectionItem", "getPreviousCollectionItem", "getNextCollectionItem"]
+    .map((n) => typeof eleventyConfig.getFilter(n)).join(",");
+  eleventyConfig.addCollection("tagMeta", () => [{ slug: slugifyTag("Hello World") + "|" + kinds }]);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ collections.tagMeta[0].slug }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hello-world|function,function,function,function,function,function,function,function,function"
     );
 }

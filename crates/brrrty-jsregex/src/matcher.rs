@@ -116,7 +116,7 @@ fn build(pattern: &str, flags: &str) -> Result<JsRegex, String> {
     if !unicode && pattern.chars().any(|c| c as u32 > 0xFFFF) {
         return Err("a character outside the BMP needs the `u` flag, which makes JavaScript see it as one character and not two".into());
     }
-    let (translated, info) = translate(pattern, dotall)?;
+    let (translated, info) = translate(pattern, dotall, unicode)?;
     let re = RegexBuilder::new(&translated)
         .case_insensitive(icase)
         .multi_line(multi)
@@ -180,7 +180,7 @@ fn escape_error(n: char) -> String {
 /// syntax that means exactly the same in both is accepted; anything else
 /// is refused, so a pattern never matches differently without notice. The
 /// pattern is read with `brrrty_jsregex`'s lexer, which follows Node.
-fn translate(pattern: &str, dotall: bool) -> Result<(String, Info), String> {
+fn translate(pattern: &str, dotall: bool, unicode: bool) -> Result<(String, Info), String> {
     let mut lex = Lexer::new(pattern);
     let mut out = String::new();
     let mut info = Info::default();
@@ -210,6 +210,9 @@ fn translate(pattern: &str, dotall: bool) -> Result<(String, Info), String> {
                             out.push(n);
                         }
                         '/' => out.push('/'),
+                        // An identity escape without `u`; V8 rejects it
+                        // with `u`, and Rust reads it as a literal hyphen.
+                        '-' if !unicode => out.push_str(r"\-"),
                         n if SYNTAX.contains(n) => {
                             out.push('\\');
                             out.push(n);
@@ -799,5 +802,26 @@ impl JsRegex {
         }
         out.push(Some(s[p..].to_string()));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyphen_escape_outside_a_class_is_a_literal_hyphen() {
+        let re = compile("([0-9][0-9]\\-)", "g").expect("`\\-` is an identity escape without `u`");
+        assert_eq!(re.replace("01-intro", "").unwrap(), "intro");
+        assert!(re.is_match("12-").unwrap());
+        assert!(!re.is_match("1234").unwrap());
+    }
+
+    #[test]
+    fn hyphen_escape_outside_a_class_is_refused_with_the_u_flag() {
+        // V8 rejects `\-` outside a class in unicode mode.
+        assert!(compile("a\\-b", "u").is_err());
+        // Inside a class it is still fine.
+        assert!(compile("[a\\-b]", "u").is_ok());
     }
 }

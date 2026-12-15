@@ -27,7 +27,7 @@ fn worker(dir: &Path) -> Option<RefCell<Worker>> {
     };
     let mut w = Worker::start(&node, dir, RunMode::Build).expect("starts");
     ok(w.set_argument(&Value::from_json(&serde_json::json!({}))));
-    ok(w.template_setup(&[], &[]));
+    ok(w.template_setup(&[], &[], &Default::default()));
     Some(RefCell::new(w))
 }
 

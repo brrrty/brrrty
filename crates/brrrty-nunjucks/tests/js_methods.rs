@@ -167,3 +167,29 @@ fn date_to_locale_date_string_en_us_and_en_gb() {
         assert_eq!(err.kind, ErrorKind::Unsupported, "{expr}: {err:?}");
     }
 }
+
+#[test]
+fn date_to_locale_date_string_ar_eg() {
+    // Node 24 (full ICU), TZ=UTC: Arabic-Indic digits, U+200F after day and month.
+    let e = Engine::new(EngineOptions {
+        timezone: Tz::Utc,
+        autoescape: true,
+        lex: Default::default(),
+    });
+    let mut m = indexmap::IndexMap::new();
+    m.insert(
+        "d".to_string(),
+        Value::Date(chrono::DateTime::parse_from_rfc3339("2024-03-05T00:00:00Z").unwrap()),
+    );
+    let data = Value::Object(std::sync::Arc::new(m));
+    let run = |tpl: &str| {
+        e.compile("t", tpl)
+            .and_then(|t| e.render(&t, &data, &NoIncludes))
+    };
+    assert_eq!(
+        run(r#"{{ d.toLocaleDateString("ar-EG") }}"#).unwrap(),
+        "\u{665}\u{200f}/\u{663}\u{200f}/\u{662}\u{660}\u{662}\u{664}"
+    );
+    let err = run(r#"{{ d.toLocaleDateString("ar-EG", { month: "long" }) }}"#).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+}

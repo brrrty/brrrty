@@ -32,6 +32,10 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
+    include_str!("worker/twin_tables.mjs"),
+    "\n",
+    include_str!("worker/twins.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -404,6 +408,8 @@ struct Sent {
     /// dynamic definitions it needs.
     made: bool,
     dynamic: Vec<u32>,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -584,6 +590,8 @@ pub struct Worker {
 #[derive(Default)]
 struct Stats {
     started: Option<Instant>,
+    /// When `BRRRTY_JS_TRACE` last printed a progress line.
+    last_trace: Option<Instant>,
     requests: u64,
     /// Bytes of requests, and of definitions.
     sent: u64,
@@ -593,6 +601,12 @@ struct Stats {
     received: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
+    /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
+    /// how many requests, and the wait.
+    by_kind: std::collections::BTreeMap<String, (u64, Duration)>,
+    /// The wait of the calls, by the function called (its handle): how many calls, and the
+    /// wait, shared evenly over a ticket's requests.
+    by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -609,6 +623,8 @@ struct Request<'a> {
     path: Option<&'a Path>,
     /// Nothing comes back from it (`pageClose`).
     one_way: bool,
+    /// The collections whose lists a call was handed.
+    on_collection: Vec<String>,
 }
 
 impl<'a> Request<'a> {
@@ -620,6 +636,7 @@ impl<'a> Request<'a> {
             handle: None,
             path: None,
             one_way: false,
+            on_collection: Vec::new(),
         }
     }
 }
@@ -882,6 +899,22 @@ impl Worker {
             s.received as f64 / 1e6,
             s.waited.as_secs_f64(),
         );
+        let mut kinds: Vec<_> = s.by_kind.iter().collect();
+        kinds.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (kind, (n, wait)) in kinds {
+            eprintln!(
+                "note:   {kind}: {n} requests, {:.3} s waiting on Node",
+                wait.as_secs_f64()
+            );
+        }
+        let mut fns: Vec<_> = s.by_function.iter().collect();
+        fns.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (h, (n, wait)) in fns.into_iter().take(10) {
+            eprintln!(
+                "note:   function #{h}: {n} calls, {:.3} s waiting on Node",
+                wait.as_secs_f64()
+            );
+        }
         // Wall time against CPU time says whether Node is busy (its one JavaScript thread
         // or the pool beneath it) or idle (waiting on files, timers, the network).
         if let Some(cpu) = node_cpu_secs(self.pid) {
@@ -1053,6 +1086,7 @@ impl Worker {
                     one_way: req.one_way,
                     made: req.added.made,
                     dynamic: req.added.dynamic,
+                    on_collection: req.on_collection,
                     text: req.text,
                 });
             }
@@ -1090,6 +1124,26 @@ impl Worker {
         } = done;
         self.slowest = self.slowest.max(waited);
         self.stats.waited += waited;
+        {
+            let mut ops: Vec<&str> = sent.iter().map(|r| r.op).collect();
+            ops.sort_unstable();
+            ops.dedup();
+            let e = self.stats.by_kind.entry(ops.join("+")).or_default();
+            e.0 += sent.len() as u64;
+            e.1 += waited;
+            if !sent.is_empty() {
+                let share = waited / sent.len() as u32;
+                for h in sent
+                    .iter()
+                    .filter(|r| r.op == "call")
+                    .filter_map(|r| r.handle)
+                {
+                    let e = self.stats.by_function.entry(h).or_default();
+                    e.0 += 1;
+                    e.1 += share;
+                }
+            }
+        }
         let mut results: Vec<JsResult<Decoded>> = Vec::with_capacity(frames.len());
         // A call in the group changed a value the worker kept: the ones
         // after it ran on what it left, which a replay doesn't have.
@@ -1099,6 +1153,7 @@ impl Worker {
         let mut frames = frames.into_iter();
         let mut asked = asked.into_iter();
         for req in sent {
+            let on_collection = req.on_collection;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -1220,7 +1275,20 @@ impl Worker {
             let Some(frame) = frame else {
                 continue;
             };
+            let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
+            if !on_collection.is_empty()
+                && frame_dropped
+                && let JsResult::Refused(Refusal { why, .. }) = &r
+                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+            {
+                brrrty_js::traps::note_shared_write(
+                    page,
+                    why,
+                    on_collection,
+                    brrrty_js::functions::calling(),
+                );
+            }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
             if failed {
@@ -1443,6 +1511,17 @@ impl Worker {
                 let req = Request {
                     added,
                     handle: Some(f.0),
+                    on_collection: args
+                        .iter()
+                        .filter_map(|a| {
+                            if let Value::Array(l) = a {
+                                Some(l)
+                            } else {
+                                None
+                            }
+                        })
+                        .flat_map(brrrty_js::traps::collections_of)
+                        .collect(),
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
@@ -1705,6 +1784,16 @@ impl Worker {
         self.stats.sent += line.len() as u64;
         self.stats.received += frame.body.len() as u64;
         self.stats.waited += took;
+        // A build that never ends still says where its time goes.
+        if trace()
+            && self
+                .stats
+                .last_trace
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.stats.last_trace = Some(Instant::now());
+            self.trace("progress");
+        }
         if frame.id != id {
             let head = frame.head.clone();
             return Err(self.fail(&format!("a reply out of order: {head}")));
@@ -2548,7 +2637,12 @@ impl JsRuntime for Worker {
         self.filters = Some(filters);
     }
 
-    fn template_setup(&mut self, filters: &[String], node: &[(String, u32)]) -> JsResult<()> {
+    fn template_setup(
+        &mut self,
+        filters: &[String],
+        node: &[(String, u32)],
+        twins: &brrrty_js::runtime::Twins,
+    ) -> JsResult<()> {
         let text = op_text("templateSetup", |t| {
             t.push_str(",\"filters\":");
             crate::wire::strings(t, filters);
@@ -2563,6 +2657,10 @@ impl JsRuntime for Worker {
                 let _ = write!(t, ",{handle}]");
             }
             t.push(']');
+            t.push_str(",\"twins\":");
+            crate::wire::strings(t, &twins.names);
+            t.push_str(",\"pathPrefix\":");
+            crate::wire::string(t, &twins.path_prefix);
         });
         unit(self.request(
             Request::new("templateSetup", text),

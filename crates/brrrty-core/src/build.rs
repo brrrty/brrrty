@@ -136,6 +136,8 @@ struct Source {
     /// The body before any preprocessor changed it, when one did: what 11ty's
     /// `template.read()` gives (`page.rawInput` is the preprocessed text).
     unpreprocessed: Option<String>,
+    /// The page's own front matter, as `template.frontMatter.data` gives it.
+    raw_front: Arc<IndexMap<String, Value>>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -183,6 +185,7 @@ impl Prepared {
                 &self.data,
                 self.page_number,
                 self.source.unpreprocessed.as_deref(),
+                &self.source.raw_front,
             );
         }
         let mut data = self.data.clone();
@@ -193,6 +196,7 @@ impl Prepared {
             &data,
             self.page_number,
             self.source.unpreprocessed.as_deref(),
+            &self.source.raw_front,
         )
     }
 
@@ -383,11 +387,15 @@ const ELEVENTY_JS_FUNCTIONS: &[&str] = &[
 
 /// The filters 11ty's plugins add for every template language: the RSS
 /// plugin's, or the HTML `<base>` plugin's two alone.
-fn plugin_filters(rss: bool, html_base: bool) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+fn plugin_filters(
+    rss: bool,
+    html_base: bool,
+    prefix: &str,
+) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     if rss {
         crate::plugins::rss::universal_filters()
     } else if html_base {
-        crate::plugins::rss::html_base_filters()
+        crate::plugins::rss::html_base_filters(prefix)
     } else {
         Vec::new()
     }
@@ -456,7 +464,7 @@ fn js_filters(
         .into_iter()
         .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
         .chain(
-            plugin_filters(rss, html_base)
+            plugin_filters(rss, html_base, path_prefix.unwrap_or("/"))
                 .into_iter()
                 .map(|(n, f)| (n.to_string(), f)),
         );
@@ -673,41 +681,6 @@ fn load_js_templates(
         }
     }
     Some((pages, found))
-}
-
-/// A directory or template data file of an `addDataExtension` format applies to a page, which
-/// Brrrty doesn't read yet: 11ty would, so each such file is an error, not silently skipped.
-fn custom_dir_data_problems(
-    input: &Path,
-    input_rel: &Path,
-    templates: &[PathBuf],
-    custom: &[String],
-) -> Vec<Problem> {
-    if custom.is_empty() {
-        return Vec::new();
-    }
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut out = Vec::new();
-    for rel in templates {
-        for file in crate::data::local_data_files_in(input, input_rel, rel, custom) {
-            if seen.contains(&file) {
-                continue;
-            }
-            seen.push(file.clone());
-            out.push(
-                Problem::error(
-                    codes::DATA_FILE_INVALID,
-                    format!(
-                        "{} is a data file for a page, in a format added with `addDataExtension`, which Brrrty reads only in the data folder",
-                        file.display()
-                    ),
-                )
-                .with_path(&file)
-                .with_help("11ty reads it. Move its data to the data folder or a `.json` or `.js` file; until then the pages it applies to are not built."),
-            );
-        }
-    }
-    out
 }
 
 /// The custom extension that renders the Markdown or HTML page at `rel` first, when
@@ -1336,6 +1309,9 @@ fn load_page_inner(
             front.insert(k.clone(), v.clone());
         }
     }
+    // What 11ty's `template.frontMatter.data` gives: the front matter alone, before the cascade,
+    // `tags` cleaning or computed data.
+    let raw_front = Arc::new(front.clone());
 
     // 11ty refuses reserved names and bad `tags` anywhere in the data, and
     // additions to its frozen `eleventy` and `pkg`.
@@ -1789,6 +1765,7 @@ fn load_page_inner(
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
+        raw_front,
         body_line: source_body_line,
         engines,
         layouts,
@@ -2212,6 +2189,7 @@ impl Place<'_, '_> {
                 drawn.add(draws.finish());
                 // A page of a collection reads the collections.
                 drawn.touched |= expand_from.is_some();
+                drawn.reads.all |= expand_from.is_some();
                 let layouts = self.computed_layouts(&data).map_err(on_page(n))?;
                 let page = Some(Prepared {
                     source: self.source.clone(),
@@ -2438,7 +2416,7 @@ fn collections_problem(
                 codes::DATA_UNSUPPORTED,
                 "this page reads `template` of a collection item, 11ty's internal template object",
             )
-            .with_help("Brrrty supports `template.parsed` only; read the item's `data`, `url` or `inputPath` instead."),
+            .with_help("Brrrty supports `template.parsed` and `template.fileSlugStr` only; read the item's `data`, `url` or `inputPath` instead."),
         );
     }
     if item("rawInput") {
@@ -3039,6 +3017,7 @@ fn build_once(
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
     rerun: &Arc<std::sync::atomic::AtomicBool>,
 ) -> BuildReport {
+    brrrty_js::traps::clear_shared_writes();
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -3319,7 +3298,9 @@ fn build_once(
         }
     }
     if opts.config.html_base && !rss {
-        for (name, f) in crate::plugins::rss::html_base_filters() {
+        for (name, f) in crate::plugins::rss::html_base_filters(
+            opts.config.path_prefix.as_deref().unwrap_or("/"),
+        ) {
             engine.register_args_filter(name, f);
         }
     }
@@ -3411,6 +3392,7 @@ fn build_once(
         nunjucks_highlight: highlight
             .as_ref()
             .is_some_and(|p| p.options.has_format("njk")),
+        js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
     let mut layouts = Layouts::new(
@@ -3469,9 +3451,13 @@ fn build_once(
             .iter()
             .map(|(n, _)| n.clone())
             .chain(opts.config.filters.iter().map(|f| f.name.clone()));
-        let plugin = plugin_filters(rss, opts.config.html_base)
-            .into_iter()
-            .map(|(n, _)| n.to_string());
+        let plugin = plugin_filters(
+            rss,
+            opts.config.html_base,
+            opts.config.path_prefix.as_deref().unwrap_or("/"),
+        )
+        .into_iter()
+        .map(|(n, _)| n.to_string());
         // The names come from the same list the table is built from, so a
         // filter in the table is always on `this`.
         let i18n = i18n_own.iter().map(|(n, _)| n.clone());
@@ -3482,6 +3468,7 @@ fn build_once(
         }
         names
     };
+    let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     let js_filter_fns = js_filters(
         &opts.config.filters,
         rss,
@@ -3494,10 +3481,14 @@ fn build_once(
     js.filters = Some((js_names, js_filter_fns.clone()));
     // A filter of the same name added in Rhai or by a plugin replaces the
     // config's, as in the template engines.
-    let plugin_names: Vec<&str> = plugin_filters(rss, opts.config.html_base)
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let plugin_names: Vec<&str> = plugin_filters(
+        rss,
+        opts.config.html_base,
+        opts.config.path_prefix.as_deref().unwrap_or("/"),
+    )
+    .into_iter()
+    .map(|(n, _)| n)
+    .collect();
     // One map, the last registration of a name winning, whatever kind it was.
     let mut node_filters: Vec<(String, u32)> = Vec::new();
     for (name, handle) in &opts.config.js_this {
@@ -3512,6 +3503,24 @@ fn build_once(
         }
     }
     js.node_filters = node_filters;
+    // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
+    // that name (a config's, a plugin's, the i18n plugin's).
+    js.twins = brrrty_js::runtime::Twins {
+        names: ["slug", "slugify", "url"]
+            .into_iter()
+            .filter(|n| {
+                !opts.config.filters.iter().any(|c| c.name == *n)
+                    && !plugin_names.contains(n)
+                    && !i18n_names.iter().any(|i| i == n)
+            })
+            .map(str::to_string)
+            .collect(),
+        path_prefix: opts
+            .config
+            .path_prefix
+            .clone()
+            .unwrap_or_else(|| "/".into()),
+    };
     js.again = rerun.clone();
     js.check_ports = log.is_some();
     let GlobalData {
@@ -3603,13 +3612,8 @@ fn build_once(
         opts.config.data.as_ref(),
         &initial,
         &mut js,
-    );
-    report.problems.extend(custom_dir_data_problems(
-        &input,
-        &input_rel,
-        &loadable,
         &opts.config.data_extensions,
-    ));
+    );
     report.problems.extend(dir_data.notes.iter().cloned());
     report.problems.extend(dir_data.warnings.iter().cloned());
     if let Some(p) = js.failed.take() {
@@ -3913,11 +3917,15 @@ fn build_once(
         None
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let templates: Vec<Templ> =
-        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel))
-            .into_iter()
-            .filter_map(|i| by_index[i].take())
-            .collect();
+    let entry_indexes =
+        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
+    if crate::trace::enabled() {
+        crate::order::trace_keys(&order_inputs, &entry_indexes);
+    }
+    let templates: Vec<Templ> = entry_indexes
+        .into_iter()
+        .filter_map(|i| by_index[i].take())
+        .collect();
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -3997,7 +4005,7 @@ fn build_once(
             entries,
             &opts.config.collections,
             order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).major() < 3,
+            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
             |i, so_far| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
@@ -4129,6 +4137,7 @@ fn build_once(
             }
         }
         if clean {
+            brrrty_js::traps::set_collection_lists(&built.collections);
             collections_value = Some(built.collections);
         } else {
             gap = Some(Gap {
@@ -4484,6 +4493,7 @@ fn build_once(
         rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
+        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
@@ -4683,10 +4693,12 @@ fn build_once(
             drop(guard);
             let mut drawn = draws.finish();
             // A JavaScript layout may read the collections, in Node.
-            drawn.touched |= p
+            let may_read = p
                 .layouts()
                 .iter()
                 .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
+            drawn.touched |= may_read;
+            drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
                 reads: reads
@@ -4827,6 +4839,43 @@ fn build_once(
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
     for (i, _, _, _, d) in ready.iter_mut().flatten() {
         layout_drawn[*i] = Some(std::mem::take(d));
+    }
+    // A call that changed the data it was given was refused, but 11ty keeps the change for
+    // the pages after it: one of those that reads the collections (which hold the data) may
+    // show it, so it is refused too rather than written with the unchanged data.
+    let shared_calls = brrrty_js::traps::shared_writes();
+    if !shared_calls.is_empty() {
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let reads = |name: &str| {
+                prepared[i].drawn.reads.reads(name)
+                    || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
+                    || layout_drawn[i]
+                        .as_ref()
+                        .is_some_and(|l| l.drawn.reads.reads(name))
+            };
+            let hit = shared_calls
+                .iter()
+                .find(|(first, _, names, _)| i > *first && names.iter().any(|n| reads(n)));
+            if let Some((first, why, names, function)) = hit {
+                let name = names.iter().find(|n| reads(n)).map_or("", |n| n.as_str());
+                let problem = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!(
+                        "this page reads the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        prepared[*first].source.shown.display(),
+                        function.as_deref().unwrap_or("a function")
+                    ),
+                )
+                .with_path(shown)
+                .with_help("Sort or change a copy in the filter (`[...list].sort()`).");
+                if let Some(log) = log {
+                    log.problem(shown, &problem);
+                }
+                *r = Err(Refused::Page(problem, None));
+            }
+        }
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.
@@ -4989,17 +5038,11 @@ fn build_once(
         Some(_) => crate::passthrough::PassthroughResult {
             copied: 0,
             unchanged: 0,
-            overridden: HashSet::new(),
             files: Vec::new(),
             problems: Vec::new(),
         },
         None => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
     };
-    // A passthrough file that replaced a page means that page was not really written.
-    report.written = report.written.saturating_sub(pt.overridden.len());
-    report
-        .pages
-        .retain(|p| !pt.overridden.contains(&out.join(&p.output)));
     report.passthrough = pt.files;
     if let Some(b) = &bundles {
         report.bundle_files = b.files();
@@ -5918,19 +5961,28 @@ pub(crate) fn run_transforms(
             TransformFail::new(code, why)
         })?;
     }
-    // The HTML `<base>` plugin's URL callback runs last (priority -2), for a feed's entry.
-    if let Some((base, page_url)) = base.filter(|_| is_html) {
+    // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
+    // the feed's base, and under a `pathPrefix` other than `/` for every page with the prefix.
+    let html_base = match base {
+        Some((base, page_url)) => Some((base, "/", page_url)),
+        None => config
+            .path_prefix
+            .as_deref()
+            .filter(|p| config.html_base && *p != "/")
+            .map(|p| (p, p, None)),
+    };
+    if let Some((base, prefix, page_url)) = html_base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-        let entry_url = page_string("url");
+        let page_url_own = page_string("url");
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
             let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
             // A delayed bundle's file URL isn't in yet: it goes in before this callback.
             let u = match bundles.filter(|b| b.has_placeholder(u)) {
-                Some(b) => b.finish_entry_files(&entry_url, u.to_string())?,
+                Some(b) => b.finish_files(&page_url_own, u.to_string())?,
                 None => u.to_string(),
             };
-            crate::plugins::rss::base::transform_url(&u, base, page_url)
+            crate::plugins::rss::base::transform_url_with(&u, base, prefix, page_url)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(

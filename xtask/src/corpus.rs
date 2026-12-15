@@ -1199,12 +1199,20 @@ fn native_reference(
     let flags = reference_flags(&d.clone.join(&d.sub));
     let script = format!(
         "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
-         timed node --require \"$SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
+         timed node --require \"$SHIM\" --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
     let mut c = ctx.native(&script, &build.join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
         .env("SHIM", shim_path(ctx.root))
+        .env(
+            "ORDER_SHIM",
+            shim_path(ctx.root).with_file_name("dump-order.cjs"),
+        )
         .env("REF_OUT", &reference);
+    // A traced run also lists the order 11ty adds pages to its collection.
+    if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
+        c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
+    }
     let log = d.logs.join("reference.log");
     let mut step = run(&mut c, left(deadline), None, &log);
     if let Some(ms) = build_ms(&log).first() {

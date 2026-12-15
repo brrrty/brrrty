@@ -78,7 +78,7 @@ pub fn register_nunjucks_filters(
             engine.register_filter(name, f);
         }
     } else if html_base {
-        for (name, f) in rss::html_base_filters() {
+        for (name, f) in rss::html_base_filters(path_prefix.unwrap_or("/")) {
             engine.register_filter(name, shared(name, f, false));
         }
     }

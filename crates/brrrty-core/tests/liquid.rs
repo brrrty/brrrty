@@ -840,3 +840,83 @@ a_size=0 t_size=4 q_size=0
 "
     );
 }
+
+/// 11ty before 3.0 also gives a layout the child's content as
+/// `layoutContent`. The version is the installed one.
+#[test]
+fn layout_content_is_the_page_content_before_11ty_3() {
+    for (version, expected) in [
+        ("0.11.1", "<main><p>hello</p>\n|<p>hello</p>\n</main>"),
+        ("2.0.1", "<main><p>hello</p>\n|<p>hello</p>\n</main>"),
+        ("3.0.0", "<main>|<p>hello</p>\n</main>"),
+        ("3.1.8", "<main>|<p>hello</p>\n</main>"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(
+            root,
+            "src/_includes/base.njk",
+            "<main>{{ layoutContent | safe }}|{{ content | safe }}</main>",
+        );
+        write(
+            root,
+            "src/_includes/base.liquid",
+            "<main>{{ layoutContent }}|{{ content }}</main>",
+        );
+        write(root, "src/n.md", "---\nlayout: base.njk\n---\nhello\n");
+        write(root, "src/l.md", "---\nlayout: base.liquid\n---\nhello\n");
+        let r = run(root);
+        assert_clean(&r);
+        assert_eq!(read(root, "n/index.html"), expected, "njk, 11ty {version}");
+        assert_eq!(
+            read(root, "l/index.html"),
+            expected,
+            "liquid, 11ty {version}"
+        );
+    }
+}
+
+/// Before 3.0 11ty sets the content keys after the page data, so page data
+/// named `layoutContent` loses to the content; 3.x lets the data win. 11ty
+/// before 2.0 also gives `_layoutContent`.
+#[test]
+fn layout_content_keys_win_over_page_data_and_underscore_before_11ty_2() {
+    for (version, expected) in [
+        (
+            "0.11.1",
+            "<s><p>hello</p>\n|<p>hello</p>\n|[<p>hello</p>\n]</s>",
+        ),
+        (
+            "1.0.2",
+            "<s><p>hello</p>\n|<p>hello</p>\n|[<p>hello</p>\n]</s>",
+        ),
+        ("2.0.1", "<s><p>hello</p>\n|<p>hello</p>\n|[]</s>"),
+        ("3.1.8", "<s>FM|<p>hello</p>\n|[]</s>"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(
+            root,
+            "src/_includes/base.njk",
+            "<s>{{ layoutContent | safe }}|{{ content | safe }}|[{{ _layoutContent | safe }}]</s>",
+        );
+        write(
+            root,
+            "src/fm.md",
+            "---\nlayout: base.njk\nlayoutContent: FM\n---\nhello\n",
+        );
+        let r = run(root);
+        assert_clean(&r);
+        assert_eq!(read(root, "fm/index.html"), expected, "11ty {version}");
+    }
+}

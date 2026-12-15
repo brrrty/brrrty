@@ -46,6 +46,20 @@ pub const TRAP_KEYS: [&str; 5] = [
 /// Not an 11ty property: the worker's `template.read()` uses it and the item shows no such key.
 pub const UNPREPROCESSED: &str = "$unpreprocessed";
 
+/// The key an item holds its own front matter under (`template.frontMatter.data`).
+/// Not an 11ty property: the worker's `template` uses it and the item shows no such key.
+pub const FRONT_MATTER: &str = "$frontMatter";
+
+/// How many keys `o` shows: its length, without the hidden keys a collection item carries for
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
+    o.len()
+        - [UNPREPROCESSED, FRONT_MATTER]
+            .iter()
+            .filter(|k| o.contains_key(**k))
+            .count()
+}
+
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 
@@ -109,6 +123,13 @@ pub trait ContentSource: Send + Sync {
     /// The content of the item whose [`object_id`] is `item`, or `None` when
     /// `item` is not an item this source knows.
     fn content(&self, item: usize) -> Option<Content>;
+
+    /// The items whose content became ready, in the order it did, from the
+    /// `from`th on (`from` counts items this source has reported before).
+    /// A source that can't say gives none.
+    fn ready_since(&self, _from: usize) -> Vec<usize> {
+        Vec::new()
+    }
 }
 
 thread_local! {
@@ -116,6 +137,37 @@ thread_local! {
     static SOURCE: RefCell<Option<Arc<dyn ContentSource>>> = const { RefCell::new(None) };
     static ITEM_READS: RefCell<Vec<(usize, Outcome)>> = const { RefCell::new(Vec::new()) };
     static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static READ_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static READ_NAMES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// What a render read of the watched objects: some of their properties by
+/// name, or all of them (a listing, or a render that may read anything).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reads {
+    pub all: bool,
+    pub names: BTreeSet<String>,
+}
+
+impl Reads {
+    pub fn add(&mut self, other: Reads) {
+        self.all |= other.all;
+        self.names.extend(other.names);
+    }
+
+    /// Whether this read the property `name`, or may have.
+    pub fn reads(&self, name: &str) -> bool {
+        self.all || self.names.contains(name)
+    }
+}
+
+/// Take what this thread read of the watched objects since the last take,
+/// and start again from `to`.
+pub fn swap_reads(to: Reads) -> Reads {
+    Reads {
+        all: READ_ALL.with(|a| a.replace(to.all)),
+        names: READ_NAMES.with(|n| std::mem::replace(&mut *n.borrow_mut(), to.names)),
+    }
 }
 
 /// Watch an object: a read of any of its properties, or a listing of them,
@@ -143,14 +195,97 @@ pub fn swap_touched(to: bool) -> bool {
     TOUCHED.with(|t| t.replace(to))
 }
 
-fn touch(o: &IndexMap<String, Value>) {
+/// A read of `o`: of the property `key`, or (`None`) of all of them.
+fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
     if WATCHED_COUNT.load(Ordering::Relaxed) == 0 {
         return;
     }
     let id = object_id(o);
     if WATCHED.read().is_ok_and(|v| v.contains(&id)) {
         TOUCHED.with(|t| t.set(true));
+        match key {
+            Some(k) => READ_NAMES.with(|n| {
+                n.borrow_mut().insert(k.to_string());
+            }),
+            None => READ_ALL.with(|a| a.set(true)),
+        }
     }
+}
+
+/// A call refused for changing a collection's list: the page whose render
+/// made it (its place in the build's list), the refusal's text, and the
+/// names of the collections the call was handed, and what the function is
+/// called (`the filter \`by_date\``), when known.
+type SharedWrite = (usize, String, Vec<String>, Option<String>);
+
+static SHARED_WRITES: std::sync::Mutex<Vec<SharedWrite>> = std::sync::Mutex::new(Vec::new());
+
+/// Note that a call made while rendering page `page` was refused for
+/// changing the data it was given, which 11ty keeps for the pages after it.
+/// `why` is the refusal's text; `collections` the names of the collections
+/// whose lists the call was handed; `function` as [`SharedWrite`] says.
+pub fn note_shared_write(
+    page: usize,
+    why: &str,
+    collections: Vec<String>,
+    function: Option<String>,
+) {
+    if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.push((page, why.to_string(), collections, function));
+    }
+}
+
+/// What [`note_shared_write`] noted since [`clear_shared_writes`], earliest
+/// page first.
+pub fn shared_writes() -> Vec<SharedWrite> {
+    let mut v = SHARED_WRITES.lock().map(|v| v.clone()).unwrap_or_default();
+    v.sort_by_key(|(p, ..)| *p);
+    v
+}
+
+/// Forget what [`note_shared_write`] noted: a build starts.
+pub fn clear_shared_writes() {
+    if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.clear();
+    }
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        v.clear();
+    }
+}
+
+/// The collections' lists: pointer, and the collection's name.
+static COLLECTION_LISTS: RwLock<Vec<(usize, String)>> = RwLock::new(Vec::new());
+
+/// Register the lists of the `collections` object, so a call handed one
+/// is known to work on a collection (see [`collections_of`]).
+pub fn set_collection_lists(collections: &IndexMap<String, Value>) {
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        *v = collections
+            .iter()
+            .filter_map(|(name, c)| {
+                if let Value::Array(l) = c {
+                    Some((Arc::as_ptr(l) as usize, name.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        v.sort_unstable();
+    }
+}
+
+/// The names of the collections whose own list `list` is (not a copy).
+pub fn collections_of(list: &Arc<Vec<Value>>) -> Vec<String> {
+    let at = Arc::as_ptr(list) as usize;
+    COLLECTION_LISTS
+        .read()
+        .map(|v| {
+            v.iter()
+                .filter(|(p, _)| *p == at)
+                .map(|(_, n)| n.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Register an object: reading a property it doesn't have is a trap.
@@ -353,6 +488,16 @@ pub fn peek_content(id: usize) -> Option<Content> {
     SOURCE.with(|s| s.borrow().as_ref().and_then(|src| src.content(id)))
 }
 
+/// The items whose content the installed source made ready, from the
+/// `from`th on (see [`ContentSource::ready_since`]).
+pub fn ready_since(from: usize) -> Vec<usize> {
+    SOURCE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |src| src.ready_since(from))
+    })
+}
+
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
 /// the worker lacks reads as not rendered yet: the page renders again, now
@@ -388,7 +533,7 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
 /// gives. An item's content comes from the installed source; other markers
 /// and missing properties of an open object are recorded as traps.
 pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Option<Value> {
-    touch(o);
+    touch(o, Some(key));
     match &found {
         Some(Value::Undefined) if CONTENT_KEYS.contains(&key) => match item_content(o) {
             Some(Content::Ready(v)) => Some(v),
@@ -449,7 +594,8 @@ fn item_member(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
 }
 
 /// What an item's `template` gives when read: an object with `parsed`
-/// (Node's `path.parse` of the item's `inputPath`), which traps any other
+/// (Node's `path.parse` of the item's `inputPath`) and `fileSlugStr` (the
+/// item's `fileSlug`), which traps any other
 /// member. `None` when `item` has no `inputPath`.
 fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     let Some(Value::String(input)) = item.get("inputPath") else {
@@ -485,6 +631,9 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     }
     let mut t = IndexMap::new();
     t.insert("parsed".to_string(), Value::Object(Arc::new(parsed)));
+    if let Some(Value::String(slug)) = item.get("fileSlug") {
+        t.insert("fileSlugStr".to_string(), Value::String(slug.clone()));
+    }
     t.insert(TEMPLATE_GUARD.to_string(), Value::Bool(true));
     Some(Value::Object(Arc::new(t)))
 }
@@ -511,7 +660,7 @@ pub fn read_item(item: &Value, key: &str) {
 /// values. An item's names are all there, so only an open object, which
 /// may have more, is a trap. True when it recorded one.
 pub fn keys(o: &IndexMap<String, Value>) -> bool {
-    touch(o);
+    touch(o, None);
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));
         return true;
@@ -532,7 +681,7 @@ pub fn keys(o: &IndexMap<String, Value>) -> bool {
 /// Whether `o` has `key` as an own property (`key in o`). A name an open
 /// object doesn't have is a trap: the config may add it.
 pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
-    touch(o);
+    touch(o, Some(key));
     if o.contains_key(key) {
         return true;
     }
@@ -551,7 +700,7 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
 /// A listing of all of `o`'s properties. True when it recorded a trap: the
 /// caller's result will be refused, so a walk of the data can stop there.
 pub fn entries(o: &IndexMap<String, Value>) -> bool {
-    touch(o);
+    touch(o, None);
     let mut trapped = false;
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));
