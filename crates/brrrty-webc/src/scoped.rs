@@ -586,6 +586,14 @@ mod tests {
     }
 
     #[test]
+    fn crlf_in_a_value_is_one_space() {
+        // The token-table fixture row lost its CR in git, so check it here
+        // with escapes: CR LF is CSS whitespace, like a plain space.
+        assert_eq!(prefix_css("a{b:x\r\ny}", "wx").unwrap(), ".wx a{b:x y}");
+        assert_eq!(prefix_css("a{b:x\ry}", "wx").unwrap(), ".wx a{b:x y}");
+    }
+
+    #[test]
     fn a_literal_control_character_is_not_a_comment() {
         // U+0001 used to mark comment positions; it is ordinary input.
         for css in ["a{b:x\u{1}y}", "a{b:x\u{1}}", "\u{1}a{b:c}"] {
