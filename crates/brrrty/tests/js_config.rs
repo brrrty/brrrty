@@ -8182,3 +8182,23 @@ fn item_key_count_skips_hidden_worker_keys() {
     assert_eq!(read("_site/k.txt").trim(), "13");
     assert_eq!(read("_site/l.txt").trim(), "13");
 }
+
+#[test]
+fn get_filter_at_config_time_returns_the_url_filter() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const early = c.getFilter(\"url\");\n  c.addFilter(\"late\", function (p) { return \"early:\" + (typeof early === \"function\" ? early(p) : typeof early) + \" late:\" + c.getFilter(\"url\")(p); });\n  return { dir: { input: \"src\" }, pathPrefix: \"/pre/\" };\n};\n",
+            ),
+            ("src/index.njk", "{{ \"/a/\" | late }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "early:/pre/a/ late:/pre/a/");
+}
