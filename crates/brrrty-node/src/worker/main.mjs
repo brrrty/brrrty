@@ -2712,16 +2712,21 @@ function fromMarker(w, tag, def) {
     case "$tpl": {
       // A collection item's `template`: only `read()` is supported, and it gives the raw source
       // (the body without front matter) as `{ content }`.
-      const what = "of a collection item, 11ty's internal template object; Brrrty supports only `template.read()` and its `content`";
+      const what = "of a collection item, 11ty's internal template object; Brrrty supports only `template.read()`, `template.frontMatter` and `content`";
       // `data` (the front matter) isn't carried, so reading it refuses; the object stays plain so
       // that awaiting it doesn't probe a `then`.
       const result = { content: w.$tpl };
+      // `frontMatter` (the page's own front matter, as 11ty's `template.frontMatter`) is carried
+      // when the item has it; `template.read().data` stays unsupported.
+      const front = w.$fm === undefined ? undefined : { data: fromWire(w.$fm, def), content: w.$tpl };
       trapKey(result, "data", `reads \`template.read().data\` ${what}`);
       // Any other member of 11ty's gray-matter result (`excerpt`, `orig`, ...) refuses. `then` is
       // an own, hidden property so that awaiting the result doesn't count as reading a member.
       Object.defineProperty(result, "then", { value: undefined, enumerable: false });
       const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
-      return guarded({ read: async () => read }, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
+      const template = { read: async () => read };
+      if (front !== undefined) template.frontMatter = front;
+      return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
     case "$o": {
       const o = {};

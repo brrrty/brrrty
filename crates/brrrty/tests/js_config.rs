@@ -8144,7 +8144,9 @@ fn config_filter_reads_template_front_matter_of_collection_items() {
     );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(t.path().join("_site/t.txt")).unwrap().trim(),
+        fs::read_to_string(t.path().join("_site/t.txt"))
+            .unwrap()
+            .trim(),
         "One:undefined:body a,Two:undefined:body b"
     );
 }
