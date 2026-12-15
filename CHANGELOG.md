@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.110 - 2026-12-15
+
+- A collection item's `template` now has `fileSlugStr`, the item's file slug (the same value as `page.fileSlug`), as in 11ty. Before, Brrrty refused any page that read it (#715, #716).
+
 ## 0.2.109 - 2026-12-15
 
 - In a JavaScript config, `eleventyConfig.getFilter("slugify")` called while the config loads now always returns 11ty's own `slugify`, as in 11ty. Before, on Node versions that can't `require` the ESM-only `@sindresorhus/slugify` (before 22.12), Brrrty returned `undefined`, and a collection that called it failed along with every page reading it (#712, #713).
