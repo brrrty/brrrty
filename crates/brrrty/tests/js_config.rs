@@ -4661,6 +4661,7 @@ fn template_formats_accept_webc() {
         r#"export default function () { return { templateFormats: ["webc", "md"] }; }"#,
     ] {
         let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("_components/my-card.webc", "<b><slot></slot></b>"),
             ("index.webc", "<my-card>hi</my-card>"),
@@ -4853,6 +4854,7 @@ fn template_formats_copy_non_template_extensions() {
         r#"export default function () { return { templateFormats: ["md", "jpg"] }; }"#,
     ] {
         let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("index.md", "# hi"),
             ("pic.jpg", "JPGDATA"),
