@@ -202,22 +202,52 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             let close =
                 matching_brace(toks, open).ok_or("an unclosed block in `<style webc:scoped>`")?;
             let head = &toks[pos..open];
-            let is_media = matches!(head, [at, name, ..] if at.is_delim('@')
-                && name.kind == Kind::Ident && name.text == "media");
-            if !is_media || depth >= MAX_AT_DEPTH {
-                return Err(format!(
-                    "the at-rule `{}` in `<style webc:scoped>`",
-                    show(&text_of(trim_trivia(head)))
-                ));
-            }
-            let query = media_query(&head[2..]).ok_or_else(|| {
+            let refused = |what: &str| {
                 format!(
-                    "the media query `{}` in `<style webc:scoped>`",
+                    "the {what} `{}` in `<style webc:scoped>`",
                     show(&text_of(trim_trivia(head)))
                 )
-            })?;
-            let inner = prefix_rules(&toks[open + 1..close], prefix, depth + 1)?;
-            out.push_str(&format!("@media {query}{{{inner}}}"));
+            };
+            let name = match head {
+                [at, name, ..] if at.is_delim('@') && name.kind == Kind::Ident => name.text,
+                _ => "",
+            };
+            if !matches!(name, "media" | "supports" | "keyframes") || depth >= MAX_AT_DEPTH {
+                return Err(refused("at-rule"));
+            }
+            let inner = &toks[open + 1..close];
+            match name {
+                "media" => {
+                    let query = media_query(&head[2..]).ok_or_else(|| refused("media query"))?;
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    out.push_str(&format!("@media {query}{{{inner}}}"));
+                }
+                "supports" => {
+                    let query =
+                        supports_query(&head[2..]).ok_or_else(|| refused("supports condition"))?;
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    out.push_str(&format!("@supports {query}{{{inner}}}"));
+                }
+                _ => {
+                    // Only at the top level, with a plain animation name.
+                    let name = match trim_trivia(&head[2..]) {
+                        [n] if n.kind == Kind::Ident
+                            && !matches!(
+                                n.text.to_ascii_lowercase().as_str(),
+                                "none" | "initial" | "inherit" | "unset" | "revert" | "default"
+                            ) =>
+                        {
+                            n.text
+                        }
+                        _ => return Err(refused("at-rule")),
+                    };
+                    if depth > 0 {
+                        return Err(refused("at-rule"));
+                    }
+                    let body = keyframes_body(inner)?;
+                    out.push_str(&format!("@keyframes {name}{{{body}}}"));
+                }
+            }
             pos = close + 1;
             continue;
         }
@@ -275,6 +305,89 @@ fn matching_brace(toks: &[Tok], open: usize) -> Option<usize> {
     None
 }
 
+/// The `(name:value)` at `words[open]` (a dimension or an identifier as the
+/// value) written as css-tree does, and the index after its `)`.
+fn feature(words: &[&Tok], open: usize) -> Option<(String, usize)> {
+    let inner: Vec<&Tok> = words[open + 1..]
+        .iter()
+        .copied()
+        .take_while(|t| t.kind != Kind::CloseParen)
+        .collect();
+    let end = open + 1 + inner.len();
+    words.get(end).filter(|t| t.kind == Kind::CloseParen)?;
+    let inner: Vec<&Tok> = inner
+        .into_iter()
+        .filter(|t| t.kind != Kind::Space)
+        .collect();
+    let [name, colon, value] = inner[..] else {
+        return None;
+    };
+    if name.kind != Kind::Ident
+        || colon.kind != Kind::Colon
+        || !matches!(value.kind, Kind::Dimension | Kind::Ident)
+        || name.text.starts_with("--")
+    {
+        return None;
+    }
+    Some((format!("({}:{})", name.text, value.text), end + 1))
+}
+
+/// An `@supports` prelude: one `(name:value)` and nothing else (`not`,
+/// `and`, `or`, `selector()` and comments are refused).
+fn supports_query(toks: &[Tok]) -> Option<String> {
+    let words: Vec<&Tok> = trim_trivia(toks).iter().collect();
+    if words.first()?.kind != Kind::OpenParen {
+        return None;
+    }
+    let (feature, next) = feature(&words, 0)?;
+    (next == words.len()).then_some(feature)
+}
+
+/// The body of `@keyframes`: `from`, `to` or `N%` blocks of declarations,
+/// copied as css-tree writes them (their selectors are never prefixed).
+fn keyframes_body(toks: &[Tok]) -> Result<String, String> {
+    let mut out = String::new();
+    let mut pos = 0;
+    loop {
+        while toks.get(pos).is_some_and(Tok::is_trivia) {
+            pos += 1;
+        }
+        let Some(sel) = toks.get(pos) else { break };
+        let ok = match sel.kind {
+            Kind::Ident => matches!(sel.text, "from" | "to"),
+            Kind::Percentage => true,
+            _ => false,
+        };
+        let open = toks[pos + 1..]
+            .iter()
+            .position(|t| !t.is_trivia())
+            .map(|i| i + pos + 1)
+            .filter(|&i| toks[i].kind == Kind::OpenBrace);
+        let (true, Some(open)) = (ok, open) else {
+            return Err(format!(
+                "the keyframe selector `{}` in `<style webc:scoped>`",
+                show(&text_of(trim_trivia(&toks[pos..])))
+            ));
+        };
+        let close = toks[open + 1..]
+            .iter()
+            .position(|t| matches!(t.kind, Kind::OpenBrace | Kind::CloseBrace))
+            .map(|i| i + open + 1)
+            .filter(|&i| toks[i].kind == Kind::CloseBrace)
+            .ok_or("nested CSS in `<style webc:scoped>`")?;
+        if let Some(t) = toks[open..close]
+            .iter()
+            .find(|t| matches!(t.kind, Kind::OpenParen | Kind::CloseParen))
+        {
+            return Err(unsupported_char(t.text.chars().next().unwrap_or('(')));
+        }
+        let body = declarations(&toks[open + 1..close])?;
+        out.push_str(&format!("{}{{{body}}}", sel.text));
+        pos = close + 1;
+    }
+    Ok(out)
+}
+
 /// An `@media` prelude css-tree writes as `a and (b:c),d`: comma separated
 /// queries, each a `screen`/`print`/`all` or a `(feature:value)` (a
 /// dimension or an identifier) first, then `and (feature:value)`s. `None`
@@ -312,30 +425,10 @@ fn media_query(toks: &[Tok]) -> Option<String> {
                     i += 1;
                 }
                 t if t.kind == Kind::OpenParen && (first || expect_feature) => {
-                    let inner: Vec<&Tok> = words[i + 1..]
-                        .iter()
-                        .copied()
-                        .take_while(|t| t.kind != Kind::CloseParen)
-                        .collect();
-                    let end = i + 1 + inner.len();
-                    words.get(end).filter(|t| t.kind == Kind::CloseParen)?;
-                    let inner: Vec<&Tok> = inner
-                        .into_iter()
-                        .filter(|t| t.kind != Kind::Space)
-                        .collect();
-                    let [name, colon, value] = inner[..] else {
-                        return None;
-                    };
-                    if name.kind != Kind::Ident
-                        || colon.kind != Kind::Colon
-                        || !matches!(value.kind, Kind::Dimension | Kind::Ident)
-                        || name.text.starts_with("--")
-                    {
-                        return None;
-                    }
-                    parts.push(format!("({}:{})", name.text, value.text));
+                    let (feature, next) = feature(&words, i)?;
+                    parts.push(feature);
                     expect_feature = false;
-                    i = end + 1;
+                    i = next;
                 }
                 _ => return None,
             }
@@ -637,9 +730,34 @@ mod tests {
     }
 
     #[test]
+    fn keyframes_are_copied_and_supports_rules_are_prefixed() {
+        assert_eq!(
+            prefix_css(
+                "@keyframes  k { from { a : b } 50.5% { c : d } to { e : f } } @supports ( a : b ) { x { c : d } }",
+                "wx"
+            )
+            .unwrap(),
+            "@keyframes k{from{a:b}50.5%{c:d}to{e:f}}@supports (a:b){.wx x{c:d}}"
+        );
+    }
+
+    #[test]
     fn refuses_what_it_cannot_write_like_css_tree() {
         for css in [
-            "@supports (a:b){a{b:c}}",
+            "@supports not (a:b){a{b:c}}",
+            "@supports (a:b) and (c:d){a{b:c}}",
+            "@supports (a:b) (c:d){a{b:c}}",
+            "@supports selector(a){a{b:c}}",
+            "@supports{a{b:c}}",
+            "@keyframes{from{a:b}}",
+            "@keyframes none{from{a:b}}",
+            "@keyframes a b{from{a:b}}",
+            "@keyframes a{from,to{a:b}}",
+            "@keyframes a{x{a:b}}",
+            "@keyframes a{from{a:b(c)}}",
+            "@keyframes a{@media print{from{a:b}}}",
+            "@media print{@keyframes a{from{a:b}}}",
+            "@keyframes a{from{a:b}",
             "@media not print{a{b:c}}",
             "@media only screen{a{b:c}}",
             "@media (width>=600px){a{b:c}}",
