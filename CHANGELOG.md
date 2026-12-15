@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.104 - 2026-12-14
+
+- A JS filter can now read `template.frontMatter` of a collection item: `data` is the page's own front matter (before the data cascade or computed data) and `content` is the body after it, as in 11ty 0.11 and 2.x. Before, Brrrty refused the page. Other members of `template`, and `template.read().data`, are still refused (#690, #698).
+
 ## 0.2.103 - 2026-12-14
 
 - A filter or shortcode that calls a helper with `eleventyConfig` as `this` (as `@11ty/eleventy-navigation` does for `eleventyNavigationToHtml`) now finds 11ty's `url` filter. `"getFilter" in eleventyConfig` is now true, and `eleventyConfig.getFilter("url")` returns 11ty's url filter at render time. Before, the plugin failed with `Could not find a url filter`. `key in eleventyConfig` now agrees with `eleventyConfig[key]` for every member Brrrty models, and a filter's own `this` has no `getFilter`, as in 11ty (#689, #694).
