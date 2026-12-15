@@ -51,6 +51,8 @@ enum Kind {
     Comma,
     OpenBrace,
     CloseBrace,
+    OpenParen,
+    CloseParen,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,7 +148,9 @@ fn tokenize(css: &str) -> Result<Vec<Tok<'_>>, String> {
                 ',' => Kind::Comma,
                 '{' => Kind::OpenBrace,
                 '}' => Kind::CloseBrace,
-                '(' | ')' | '[' | ']' | '\\' | '"' | '\'' | '|' => {
+                '(' => Kind::OpenParen,
+                ')' => Kind::CloseParen,
+                '[' | ']' | '\\' | '"' | '\'' | '|' => {
                     return Err(unsupported_char(c));
                 }
                 c if c.is_ascii_graphic() => Kind::Delim,
@@ -174,6 +178,14 @@ fn unsupported_char(c: char) -> String {
 /// `Err` names what isn't supported.
 pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
     let toks = tokenize(css)?;
+    prefix_rules(&toks, prefix, 0)
+}
+
+/// How deep `@media` may nest: css-tree handles any depth; this stays small.
+const MAX_AT_DEPTH: usize = 4;
+
+/// A list of rules and `@media` rules.
+fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, String> {
     let mut out = String::new();
     let mut pos = 0;
     loop {
@@ -182,7 +194,32 @@ pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
         }
         let Some(first) = toks.get(pos) else { break };
         if first.is_delim('@') {
-            return Err("an at-rule inside `<style webc:scoped>`".to_string());
+            let open = toks[pos..]
+                .iter()
+                .position(|t| t.kind == Kind::OpenBrace)
+                .ok_or("an at-rule without a block in `<style webc:scoped>`")?
+                + pos;
+            let close =
+                matching_brace(toks, open).ok_or("an unclosed block in `<style webc:scoped>`")?;
+            let head = &toks[pos..open];
+            let is_media = matches!(head, [at, name, ..] if at.is_delim('@')
+                && name.kind == Kind::Ident && name.text == "media");
+            if !is_media || depth >= MAX_AT_DEPTH {
+                return Err(format!(
+                    "the at-rule `{}` in `<style webc:scoped>`",
+                    show(&text_of(trim_trivia(head)))
+                ));
+            }
+            let query = media_query(&head[2..]).ok_or_else(|| {
+                format!(
+                    "the media query `{}` in `<style webc:scoped>`",
+                    show(&text_of(trim_trivia(head)))
+                )
+            })?;
+            let inner = prefix_rules(&toks[open + 1..close], prefix, depth + 1)?;
+            out.push_str(&format!("@media {query}{{{inner}}}"));
+            pos = close + 1;
+            continue;
         }
         let open = toks[pos..]
             .iter()
@@ -205,12 +242,117 @@ pub(crate) fn prefix_css(css: &str, prefix: &str) -> Result<String, String> {
                 show(&text_of(trim_trivia(prelude)))
             ));
         }
+        // Parentheses are only ported for `@media` queries.
+        if let Some(t) = toks[pos..close]
+            .iter()
+            .find(|t| matches!(t.kind, Kind::OpenParen | Kind::CloseParen))
+        {
+            return Err(unsupported_char(t.text.chars().next().unwrap_or('(')));
+        }
         let selectors = prefix_selectors(trim_trivia(prelude), prefix)?;
         let body = declarations(&toks[open + 1..close])?;
         out.push_str(&format!("{selectors}{{{body}}}"));
         pos = close + 1;
     }
     Ok(out)
+}
+
+/// The `}` that closes the `{` at `open`.
+fn matching_brace(toks: &[Tok], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            Kind::OpenBrace => depth += 1,
+            Kind::CloseBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// An `@media` prelude css-tree writes as `a and (b:c),d`: comma separated
+/// queries, each a `screen`/`print`/`all` or a `(feature:value)` (a
+/// dimension or an identifier) first, then `and (feature:value)`s. `None`
+/// for anything else (comments, `not`, `only`, range syntax, ...).
+fn media_query(toks: &[Tok]) -> Option<String> {
+    if toks.iter().any(|t| t.kind == Kind::Comment) {
+        return None;
+    }
+    let mut queries = Vec::new();
+    for query in trim_trivia(toks).split(|t| t.kind == Kind::Comma) {
+        let words: Vec<&Tok> = trim_trivia(query).iter().collect();
+        if words.iter().any(|t| t.kind == Kind::Comment) {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut i = 0;
+        let mut expect_feature = false;
+        while i < words.len() {
+            if words[i].kind == Kind::Space {
+                i += 1;
+                continue;
+            }
+            let first = parts.is_empty();
+            match words[i] {
+                t if first
+                    && t.kind == Kind::Ident
+                    && matches!(t.text, "screen" | "print" | "all") =>
+                {
+                    parts.push(t.text.to_string());
+                    i += 1;
+                }
+                t if !first && !expect_feature && t.kind == Kind::Ident && t.text == "and" => {
+                    parts.push("and".to_string());
+                    expect_feature = true;
+                    i += 1;
+                }
+                t if t.kind == Kind::OpenParen && (first || expect_feature) => {
+                    let inner: Vec<&Tok> = words[i + 1..]
+                        .iter()
+                        .copied()
+                        .take_while(|t| t.kind != Kind::CloseParen)
+                        .collect();
+                    let end = i + 1 + inner.len();
+                    words.get(end).filter(|t| t.kind == Kind::CloseParen)?;
+                    let inner: Vec<&Tok> = inner
+                        .into_iter()
+                        .filter(|t| t.kind != Kind::Space)
+                        .collect();
+                    let [name, colon, value] = inner[..] else {
+                        return None;
+                    };
+                    if name.kind != Kind::Ident
+                        || colon.kind != Kind::Colon
+                        || !matches!(value.kind, Kind::Dimension | Kind::Ident)
+                        || name.text.starts_with("--")
+                    {
+                        return None;
+                    }
+                    parts.push(format!("({}:{})", name.text, value.text));
+                    expect_feature = false;
+                    i = end + 1;
+                }
+                _ => return None,
+            }
+        }
+        // A query can't end after `and`; and must have something in it.
+        if parts.is_empty() || expect_feature {
+            return None;
+        }
+        // Two things in a row need an `and` between them.
+        for pair in parts.windows(2) {
+            if pair[0] != "and" && pair[1] != "and" {
+                return None;
+            }
+        }
+        queries.push(parts.join(" "));
+    }
+    Some(queries.join(","))
 }
 
 /// `s` for an error message: whitespace other than a plain space and control
@@ -483,9 +625,35 @@ mod tests {
     }
 
     #[test]
+    fn prefixes_inside_media() {
+        assert_eq!(
+            prefix_css(
+                "@media screen and ( min-width : 600px ) , print { a , :host { b : c } }",
+                "wx"
+            )
+            .unwrap(),
+            "@media screen and (min-width:600px),print{.wx a,.wx{b:c}}"
+        );
+    }
+
+    #[test]
     fn refuses_what_it_cannot_write_like_css_tree() {
         for css in [
-            "@media print{a{b:c}}",
+            "@supports (a:b){a{b:c}}",
+            "@media not print{a{b:c}}",
+            "@media only screen{a{b:c}}",
+            "@media (width>=600px){a{b:c}}",
+            "@media (min-width:600px) (max-width:700px){a{b:c}}",
+            "@media screen and{a{b:c}}",
+            "@media and (a:b){a{b:c}}",
+            "@media (a:b) and screen{a{b:c}}",
+            "@media (a:b),{a{b:c}}",
+            "@media /* c */ print{a{b:c}}",
+            "@media print{a:not(.b){c:d}}",
+            "@media print{a{b:calc(1px + 2px)}}",
+            "@media print{@media print{@media print{@media print{@media print{a{b:c}}}}}}",
+            "@media print",
+            "@media print{a{b:c}",
             "a:not(.b){c:d}",
             "a{b:calc(1px + 2px)}",
             "a{--x:1}",

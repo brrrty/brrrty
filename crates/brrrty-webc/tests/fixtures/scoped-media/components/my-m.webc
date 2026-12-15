@@ -1,0 +1,10 @@
+<p class="a"><slot></slot></p>
+<style webc:scoped>
+.a{color:red}
+@media (min-width:600px){.a{color:blue}}
+@media screen and (min-width: 600px) and (max-width:900px){.a{color:blue}b>c{d:e}}
+@media print{:host{display:none}}
+@media (min-width:600px){}
+@media screen,print{.a{b:c}}
+@media (max-width:100px){@media (min-width:50px){.a{b:c}}}
+</style>
