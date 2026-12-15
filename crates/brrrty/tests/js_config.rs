@@ -8391,3 +8391,79 @@ fn get_filter_slugify_at_config_time_works_in_a_collection() {
         "hello-world|function,function,function,function,function,function,function,function,function"
     );
 }
+
+#[test]
+fn namespace_prefixes_filters_shortcodes_and_paired_shortcodes() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = function (c) {\n\
+  c.namespace(\"my_\", () => {\n\
+    c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n\
+    c.addShortcode(\"sc\", () => \"SC\");\n\
+    c.addPairedShortcode(\"pair\", (body) => \"[\" + body + \"]\");\n\
+    c.namespace(\"in_\", () => c.addFilter(\"deep\", () => \"DEEP\"));\n\
+  });\n\
+  c.addFilter(\"plain\", () => \"PLAIN\");\n\
+  c.namespace(\"\", () => c.addFilter(\"bare\", () => \"BARE\"));\n\
+  return { dir: { input: \"src\" } };\n};\n";
+    let page = "---\n---\n{{ \"hi\" | my_shout }} {% my_sc %} {% my_pair %}x{% endmy_pair %} {{ 1 | in_deep }} {{ 1 | in_plain }} {{ 1 | in_bare }}\n";
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
+    let s = text(&o);
+    assert!(!s.contains("not supported"), "{s}");
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(out.trim(), "HI SC [x] DEEP PLAIN BARE", "{s}");
+}
+
+// 11ty's `namespace` is async and clears the prefix a microtask after the callback, so sync
+// registrations right after an un-awaited call still carry it (here `plain` is `in_plain`).
+#[test]
+fn namespace_prefix_outlives_an_unawaited_call_until_the_microtask() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = function (c) {\n\
+  c.namespace(\"a_\", async () => { await null; c.addFilter(\"late\", () => \"LATE\"); });\n\
+  c.addFilter(\"sync\", () => \"SYNC\");\n\
+  return { dir: { input: \"src\" } };\n};\n";
+    let page = "---\n---\n{{ 1 | a_late }} {{ 1 | a_sync }}\n";
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
+    let s = text(&o);
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(out.trim(), "LATE SYNC", "{s}");
+}
+
+#[test]
+fn namespace_prefixes_collections_global_data_and_nunjucks_globals() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = function (c) {\n\
+  c.namespace(\"my_\", () => {\n\
+    c.addCollection(\"things\", () => [\"a\", \"b\"]);\n\
+    c.addGlobalData(\"site\", { t: \"T\" });\n\
+    c.addNunjucksGlobal(\"g\", \"G\");\n\
+  });\n\
+  return { dir: { input: \"src\" } };\n};\n";
+    let page = "---\n---\n[{% for x in collections.my_things %}{{ x }}{% endfor %}][{{ my_site.t }}][{{ my_g }}]\n";
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
+    let s = text(&o);
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(out.trim(), "[ab][T][G]", "{s}");
+}
+
+#[test]
+fn namespace_applies_to_a_plugin_added_inside_it() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = function (c) {\n\
+  c.addPlugin((cc) => cc.addFilter(\"other\", () => \"OTHER\"));\n\
+  c.namespace(\"my_\", () => c.addPlugin((cc) => cc.addFilter(\"pf\", () => \"PF\")));\n\
+  return { dir: { input: \"src\" } };\n};\n";
+    let page = "---\n---\n{{ 1 | my_pf }} {{ 1 | other }}\n";
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
+    let s = text(&o);
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(out.trim(), "PF OTHER", "{s}");
+}
