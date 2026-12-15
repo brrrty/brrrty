@@ -1,0 +1,9 @@
+{
+  "css": [
+    "@import \"base.css\";@namespace svg\"http://www.w3.org/2000/svg\";@namespace \"http://www.w3.org/1999/xhtml\";.w9dphpd06 .a{color:red}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
