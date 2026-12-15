@@ -609,4 +609,37 @@ mod tests {
         // A property css-tree can't parse is Raw too, and webc keeps its spaces.
         assert!(prefix_css("a{1b : c}", "w").is_err());
     }
+
+    #[test]
+    fn plus_led_numbers_join_like_css_tree() {
+        // css-tree 0.11.3 writes no space before a `+` led number.
+        for (value, out) in [
+            ("1 +1", "1+1"),
+            ("x +1", "x+1"),
+            ("1px +1px", "1px+1px"),
+            ("1 +1px", "1+1px"),
+            ("x +1px", "x+1px"),
+            ("1px +1", "1px+1"),
+            ("1 +.5", "1+.5"),
+        ] {
+            let css = format!("a{{b:{value}}}");
+            assert_eq!(prefix_css(&css, "w").unwrap(), format!(".w a{{b:{out}}}"), "{css}");
+        }
+        // Pairs the table doesn't know are refused, not guessed.
+        assert!(prefix_css("a{b:#fff +1}", "w").is_err());
+        assert!(prefix_css("a{b:x +y}", "w").is_err());
+    }
+
+    #[test]
+    fn from_and_to_types_are_not_prefixed_or_accepted() {
+        // webc skips selectors that start with the type `from`/`to`; Brrrty
+        // refuses every such selector, whatever follows the type.
+        for selector in ["to.a", "from:hover", "to#x", "from", "to", "to b", "from>b"] {
+            let css = format!("{selector}{{b:c}}");
+            assert!(prefix_css(&css, "w").is_err(), "{css}");
+        }
+        // Not at the start of the selector, or a different case: prefixed.
+        assert_eq!(prefix_css("a from{b:c}", "w").unwrap(), ".w a from{b:c}");
+        assert_eq!(prefix_css("TO{b:c}", "w").unwrap(), ".w TO{b:c}");
+    }
 }
