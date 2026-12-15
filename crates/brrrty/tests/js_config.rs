@@ -4661,7 +4661,6 @@ fn template_formats_accept_webc() {
         r#"export default function () { return { templateFormats: ["webc", "md"] }; }"#,
     ] {
         let t = site(&[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("_components/my-card.webc", "<b><slot></slot></b>"),
             ("index.webc", "<my-card>hi</my-card>"),
@@ -4854,7 +4853,6 @@ fn template_formats_copy_non_template_extensions() {
         r#"export default function () { return { templateFormats: ["md", "jpg"] }; }"#,
     ] {
         let t = site(&[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("index.md", "# hi"),
             ("pic.jpg", "JPGDATA"),
@@ -8390,4 +8388,33 @@ fn get_filter_slugify_at_config_time_works_in_a_collection() {
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "hello-world|function,function,function,function,function,function,function,function,function"
     );
+}
+
+#[test]
+fn namespace_prefixes_filters_shortcodes_and_paired_shortcodes() {
+    if !has_node() {
+        return;
+    }
+    let cfg = "module.exports = function (c) {\n\
+  c.namespace(\"my_\", () => {\n\
+    c.addFilter(\"shout\", (s) => String(s).toUpperCase());\n\
+    c.addShortcode(\"sc\", () => \"SC\");\n\
+    c.addPairedShortcode(\"pair\", (body) => \"[\" + body + \"]\");\n\
+    c.namespace(\"in_\", () => c.addFilter(\"deep\", () => \"DEEP\"));\n\
+  });\n\
+  c.addFilter(\"plain\", () => \"PLAIN\");\n\
+  c.namespace(\"\", () => c.addFilter(\"bare\", () => \"BARE\"));\n\
+  return { dir: { input: \"src\" } };\n};\n";
+    let page = "---\n---\n{{ \"hi\" | my_shout }} {% my_sc %} {% my_pair %}x{% endmy_pair %} {{ 1 | in_deep }} {{ 1 | plain }} {{ 1 | bare }}\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", cfg),
+            ("src/index.njk", page),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!s.contains("not supported"), "{s}");
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(out.trim(), "HI SC [x] DEEP PLAIN BARE", "{s}");
 }
