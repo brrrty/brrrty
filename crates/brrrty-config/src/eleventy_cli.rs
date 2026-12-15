@@ -3046,6 +3046,40 @@ mod tests {
     }
 
     #[test]
+    fn a_command_substitution_in_an_env_prefix_is_not_a_flags_todo() {
+        let t = site();
+        for (build, input) in [
+            ("BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy", None),
+            (
+                "BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy --serve --watch=true",
+                None,
+            ),
+            ("BUILD_DATE=`date +%Y` eleventy --input=src", Some("src")),
+            ("BUILD_DATE=$(date +%Y) npx @11ty/eleventy --input=src", Some("src")),
+        ] {
+            let c = find(&json!({ "scripts": { "build": build } }), t.path())
+                .unwrap_or_else(|| panic!("{build}: silent"));
+            assert_eq!(c.input.as_deref(), input, "{build}");
+            assert!(c.todos.is_empty(), "{build}: {:?}", c.todos);
+        }
+        // Still unreadable: a substitution in an argument, or in a variable 11ty is
+        // sensitive to.
+        for build in [
+            "BUILD_DATE=$(date +%Y) eleventy --input=$(cat dir)",
+            "BUILD_DATE=$(date +%Y) eleventy --input=$SRC",
+            "TZ=$(cat tz) eleventy",
+        ] {
+            let c = find(&json!({ "scripts": { "build": build } }), t.path())
+                .unwrap_or_else(|| panic!("{build}: silent"));
+            assert!(
+                whys(&c).iter().any(|w| w.contains("couldn't read the flags")),
+                "{build}: {:?}",
+                c.todos
+            );
+        }
+    }
+
+    #[test]
     fn a_ci_job_that_moves_or_exports_is_marked() {
         for (file, body) in [
             (
