@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".wtwjatusc .a{color:red}@property --gap{syntax:\"<length>\";inherits:false;initial-value:0px}@property --ang{syntax:\"<angle>\";inherits:true;initial-value:0deg}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
