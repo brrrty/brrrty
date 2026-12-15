@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.111 - 2026-12-15
+
+- WebC `<style webc:scoped>` in components and pages: the component's root gets the hashed `w…` class (`webc:scoped="name"` sets it), and plain rules are prefixed with it, as in @11ty/webc 0.11.3. Scoped CSS that Brrrty can't write exactly as webc does (at-rules, `:not()`, `calc()`, custom properties, Raw selectors, unknown value token pairs) is refused by name instead of guessed. Pages whose components collect CSS or JS are still refused until page bundles land (#312, #374).
+
 ## 0.2.110 - 2026-12-15
 
 - A collection item's `template` now has `fileSlugStr`, the item's file slug (the same value as `page.fileSlug`), as in 11ty. Before, Brrrty refused any page that read it (#715, #716).
