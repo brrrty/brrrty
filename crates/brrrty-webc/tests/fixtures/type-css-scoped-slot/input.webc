@@ -1,0 +1,2 @@
+<style webc:scoped>.x{color:red}</style>
+<my-t><template webc:type="css:scoped">.a{margin:0}</template>hi</my-t>

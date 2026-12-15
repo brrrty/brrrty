@@ -26,9 +26,6 @@ const VOID_ELEMENTS: &[&str] = &[
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 
-/// Attributes Brrrty can't render yet; the error names the attribute.
-const UNSUPPORTED_ATTRS: &[&str] = &["webc:type"];
-
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
 
@@ -774,6 +771,60 @@ impl Renderer<'_> {
         }
     }
 
+    /// `<template webc:type="css:scoped">` is the only `webc:type` written:
+    /// `render` and `js` run JavaScript, and a type on any other element
+    /// transforms its text nodes.
+    fn check_type_css_scoped(
+        &self,
+        el: &Element,
+        types: &str,
+        opts: &Options,
+    ) -> Result<(), WebcError> {
+        if types != "css:scoped" || el.template.is_none() || el.has_attr("webc:raw") {
+            return Err(self.unsupported(
+                &format!("`webc:type=\"{types}\"` (only `<template webc:type=\"css:scoped\">`)"),
+                &opts.closest_parent,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `css:scoped` transform of a template's raw text. The text is
+    /// `webc`'s source slice, which is what the parser read only when it has
+    /// no tags, entities, CR or NUL in it: anything else is refused.
+    fn type_css_scoped(&self, content: &[Rc<Node>], opts: &Options) -> Result<String, WebcError> {
+        let mut text = String::new();
+        for node in content {
+            match &**node {
+                Node::Text(t) if !t.contains(['&', '\r', '\0']) => text.push_str(t),
+                _ => {
+                    return Err(self.unsupported(
+                        "`<template webc:type=\"css:scoped\">` with tags, entities or comments",
+                        &opts.closest_parent,
+                    ));
+                }
+            }
+        }
+        // The hash of the file the template was written in, as
+        // `authoredInComponent`: slotted content keeps its author's.
+        let authored = self.authored_in_component(opts);
+        let hash = authored
+            .as_ref()
+            .and_then(|c| c.scoped_hash.clone())
+            .ok_or_else(|| {
+                WebcError::Invalid(format!(
+                    "Could not find any top level <style webc:scoped> in component: {}",
+                    authored.as_ref().map_or(&opts.closest_parent, |c| &c.key)
+                ))
+            })?;
+        scoped::prefix_css(&text, &hash).map_err(|what| {
+            self.unsupported(
+                &format!("{what} in `<template webc:type=\"css:scoped\">`"),
+                &opts.closest_parent,
+            )
+        })
+    }
+
     /// `WebC.getContent` and `ComponentManager.parse`.
     fn parse_component(&self, key: &str, source: &str) -> Rc<Component> {
         let trimmed = source.trim_start();
@@ -1054,7 +1105,7 @@ impl Renderer<'_> {
         if !bundled && (el.has_attr("@html") || el.has_attr("@text")) {
             return Ok(false);
         }
-        if bundled {
+        if bundled || el.has_attr("webc:type") {
             return Ok(true);
         }
         let found;
@@ -1096,10 +1147,8 @@ impl Renderer<'_> {
             self.loop_content(el, slots, &opts, out)?;
             return Ok(Meta::default());
         }
-        for attr in UNSUPPORTED_ATTRS {
-            if el.has_attr(attr) {
-                return Err(self.unsupported(&format!("`{attr}`"), &opts.closest_parent));
-            }
+        if let Some(types) = el.attr("webc:type") {
+            self.check_type_css_scoped(el, types, &opts)?;
         }
         if el.has_attr("webc:scoped")
             && (tag_name(el) != "style" || el.has_attr("webc:keep") || el.has_attr("webc:nobundle"))
@@ -1207,7 +1256,11 @@ impl Renderer<'_> {
                 opts.is_slottable_content = true;
                 self.slot_content(el, slots, &mut opts, out)?;
             } else if let Some(content) = &el.template {
-                self.compile_children(content, slots, &opts, true, out)?;
+                if el.has_attr("webc:type") {
+                    out.push_str(&self.type_css_scoped(content, &opts)?);
+                } else {
+                    self.compile_children(content, slots, &opts, true, out)?;
+                }
             } else if !el.children.is_empty() || asset_source(tag, el).is_some() {
                 if definition_has_content == Some(false) {
                     opts.is_slottable_content = true;
@@ -1601,8 +1654,12 @@ impl Renderer<'_> {
                         opts.closest_parent
                     ))
                 })?;
-            scoped::prefix_css(&content, &hash)
-                .map_err(|what| self.unsupported(&what, &opts.closest_parent))?
+            scoped::prefix_css(&content, &hash).map_err(|what| {
+                self.unsupported(
+                    &format!("{what} in `<style webc:scoped>`"),
+                    &opts.closest_parent,
+                )
+            })?
         } else {
             content
         };
