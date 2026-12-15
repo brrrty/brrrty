@@ -1,0 +1,6 @@
+<p class="a"><slot></slot></p>
+<style webc:scoped>
+.a{opacity:1}
+@starting-style { .a , :host { opacity : 0 } }
+@media print{@starting-style{b{c:d}}}
+</style>
