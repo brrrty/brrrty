@@ -206,7 +206,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             };
             if !matches!(
                 name,
-                "media" | "supports" | "keyframes" | "font-face" | "layer"
+                "media" | "supports" | "keyframes" | "font-face" | "layer" | "container"
             ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
@@ -223,6 +223,13 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                         supports_query(&head[2..]).ok_or_else(|| refused("supports condition"))?;
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     out.push_str(&format!("@supports {query}{{{inner}}}"));
+                }
+                "container" => {
+                    // css-tree keeps the prelude as raw text: written as is.
+                    let query =
+                        container_prelude(&head[2..]).ok_or_else(|| refused("container query"))?;
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    out.push_str(&format!("@container {query}{{{inner}}}"));
                 }
                 "layer" => {
                     let names = layer_names(&head[2..]).ok_or_else(|| refused("layer name"))?;
@@ -420,6 +427,31 @@ fn keyframes_body(toks: &[Tok]) -> Result<String, String> {
         pos = close + 1;
     }
     Ok(out)
+}
+
+/// An `@container` prelude, which css-tree keeps as raw text: only words,
+/// numbers, parentheses, `:` and `,` separated by single spaces (the raw
+/// text is then the same as the source), and not empty.
+fn container_prelude(toks: &[Tok]) -> Option<String> {
+    if toks.iter().any(|t| t.kind == Kind::Comment) {
+        return None;
+    }
+    let toks = trim_trivia(toks);
+    let simple = |t: &Tok| match t.kind {
+        Kind::Space => t.text == " ",
+        Kind::Ident
+        | Kind::Number
+        | Kind::Dimension
+        | Kind::OpenParen
+        | Kind::CloseParen
+        | Kind::Colon
+        | Kind::Comma => true,
+        _ => false,
+    };
+    if toks.is_empty() || !toks.iter().all(simple) {
+        return None;
+    }
+    Some(text_of(toks))
 }
 
 /// An `@media` prelude css-tree writes as `a and (b:c),d`: comma separated
@@ -787,6 +819,12 @@ mod tests {
             "@supports selector(a){a{b:c}}",
             "@supports{a{b:c}}",
             "@keyframes{from{a:b}}",
+            "@container{a{b:c}}",
+            "@container (a:b)  and (c:d){a{b:c}}",
+            "@container a\n(b:c){a{b:c}}",
+            "@container /* c */ (a:b){a{b:c}}",
+            "@container (width>=1px){a{b:c}}",
+            "@container (a:b){b:c}",
             "@font-face a{b:c}",
             "@font-face{b:c(d)}",
             "@font-face{b:c;;d:e}",
