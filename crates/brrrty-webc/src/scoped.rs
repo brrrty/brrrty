@@ -212,8 +212,10 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                 [at, name, ..] if at.is_delim('@') && name.kind == Kind::Ident => name.text,
                 _ => "",
             };
-            if !matches!(name, "media" | "supports" | "keyframes" | "font-face")
-                || depth >= MAX_AT_DEPTH
+            if !matches!(
+                name,
+                "media" | "supports" | "keyframes" | "font-face" | "layer"
+            ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
             }
@@ -229,6 +231,11 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                         supports_query(&head[2..]).ok_or_else(|| refused("supports condition"))?;
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     out.push_str(&format!("@supports {query}{{{inner}}}"));
+                }
+                "layer" => {
+                    let names = layer_names(&head[2..]).ok_or_else(|| refused("layer name"))?;
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    out.push_str(&format!("@layer {names}{{{inner}}}"));
                 }
                 "font-face" => {
                     // Only at the top level, bare, and written as is.
@@ -295,6 +302,44 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
         pos = close + 1;
     }
     Ok(out)
+}
+
+/// The names of an `@layer` block, written as css-tree does: dotted
+/// identifiers separated by `,` (or none, for an anonymous layer). `None`
+/// for anything else.
+fn layer_names(toks: &[Tok]) -> Option<String> {
+    let toks = trim_trivia(toks);
+    let mut out = String::new();
+    let mut expect_name = true;
+    let mut dotted = false;
+    // Comments, and spaces beside a `.` or inside a name, aren't ported.
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind == Kind::Space {
+            let near_dot = |t: Option<&Tok>| t.is_some_and(|t| t.is_delim('.'));
+            if near_dot(i.checked_sub(1).and_then(|j| toks.get(j))) || near_dot(toks.get(i + 1)) {
+                return None;
+            }
+            continue;
+        }
+        match t.kind {
+            Kind::Ident if expect_name => {
+                out.push_str(t.text);
+                expect_name = false;
+                dotted = false;
+            }
+            Kind::Comma if !expect_name && !dotted => {
+                out.push(',');
+                expect_name = true;
+            }
+            _ if t.is_delim('.') && !expect_name && !dotted => {
+                out.push('.');
+                expect_name = true;
+                dotted = true;
+            }
+            _ => return None,
+        }
+    }
+    (!expect_name || toks.is_empty()).then_some(out)
 }
 
 /// The `}` that closes the `{` at `open`.
