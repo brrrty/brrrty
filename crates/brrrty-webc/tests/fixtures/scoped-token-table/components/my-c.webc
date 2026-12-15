@@ -52,5 +52,13 @@ a{b:c/**/!important}
 a{b:#fff}
 a{b:x
 y}
+a{b:1 +1}
+a{b:x +1}
+a{b:1px +1px}
+a{b:1 +1px}
+a{b:x +1px}
+a{b:1px +1}
+a{b:1 +.5}
+a{b:0 +1%}
 A{B:C}
 </style>

@@ -303,8 +303,13 @@ fn prefix_selector(selector: &[Tok], prefix: &str) -> Result<String, String> {
         return Err(unsupported());
     }
     let first = &compounds[0];
-    // from/to are keyframe selectors, which only live in at-rules.
-    if first == "from" || first == "to" {
+    // from/to are keyframe selectors, which only live in at-rules; webc
+    // leaves any selector that starts with that type unprefixed.
+    let starts_with_keyframe_type = selector
+        .iter()
+        .find(|t| !t.is_trivia())
+        .is_some_and(|t| t.kind == Kind::Ident && matches!(t.text, "from" | "to"));
+    if starts_with_keyframe_type {
         return Err(unsupported());
     }
     if let Some(after) = first.strip_prefix(":host") {
@@ -324,9 +329,11 @@ fn prefix_selector(selector: &[Tok], prefix: &str) -> Result<String, String> {
 /// - an ident or dimension followed by a `-` led word: a space (without it
 ///   the `-` would continue the name);
 /// - a number followed by a `-` led number, dimension or percentage: joined
-///   (`0 -1px` is `0-1px`).
+///   (`0 -1px` is `0-1px`);
+/// - a name or number followed by a `+` led number, dimension or percentage:
+///   joined (`x +1` is `x+1`).
 ///
-/// Any other pair with whitespace between it, and any run of tokens with
+/// The pairs live in `join_space`. Any other pair with whitespace between it, and any run of tokens with
 /// nothing between them, is `None`: not known, so not guessed.
 fn join_value(value: &[Tok]) -> Option<String> {
     use Kind::*;
@@ -342,27 +349,40 @@ fn join_value(value: &[Tok]) -> Option<String> {
                 return None;
             }
             let kind = word.kind;
-            if let Some(prev_kind) = prev {
-                let signed = word.text.starts_with('-');
-                let named = |k: Kind| matches!(k, Ident | Number | Dimension);
-                if signed && matches!(prev_kind, Ident | Dimension) {
-                    out.push(' ');
-                } else if signed
-                    && prev_kind == Number
-                    && matches!(kind, Number | Dimension | Percentage)
-                {
-                    // joined
-                } else if !signed && named(prev_kind) && named(kind) {
-                    out.push(' ');
-                } else {
-                    return None;
-                }
+            if let Some(prev_kind) = prev
+                && join_space(prev_kind, kind, word.text)?
+            {
+                out.push(' ');
             }
             out.push_str(word.text);
             prev = Some(kind);
         }
     }
     Some(out)
+}
+
+/// Whether css-tree's generator puts a space between two value tokens that
+/// had whitespace between them in the source: `Some(true)` a space,
+/// `Some(false)` joined, `None` a pair that isn't in the table (refused).
+/// Keyed on the previous token's kind and the next token's kind and sign.
+fn join_space(prev: Kind, next: Kind, next_text: &str) -> Option<bool> {
+    use Kind::*;
+    let sign = match next_text.as_bytes().first() {
+        Some(b'+') => Some('+'),
+        Some(b'-') => Some('-'),
+        _ => None,
+    };
+    let numeric = matches!(next, Number | Dimension | Percentage);
+    match (prev, next, sign) {
+        // `+1` never needs a space before it.
+        (Ident | Number | Dimension, _, Some('+')) if numeric => Some(false),
+        // A `-` led word would continue a name.
+        (Ident | Dimension, Ident | Number | Dimension | Percentage, Some('-')) => Some(true),
+        // A number can't be continued by `-`.
+        (Number, Number | Dimension | Percentage, Some('-')) => Some(false),
+        (Ident | Number | Dimension, Ident | Number | Dimension, None) => Some(true),
+        _ => None,
+    }
 }
 
 fn is_name_start(c: char) -> bool {
@@ -623,7 +643,11 @@ mod tests {
             ("1 +.5", "1+.5"),
         ] {
             let css = format!("a{{b:{value}}}");
-            assert_eq!(prefix_css(&css, "w").unwrap(), format!(".w a{{b:{out}}}"), "{css}");
+            assert_eq!(
+                prefix_css(&css, "w").unwrap(),
+                format!(".w a{{b:{out}}}"),
+                "{css}"
+            );
         }
         // Pairs the table doesn't know are refused, not guessed.
         assert!(prefix_css("a{b:#fff +1}", "w").is_err());
