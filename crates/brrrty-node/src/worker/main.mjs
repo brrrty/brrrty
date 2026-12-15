@@ -3654,14 +3654,16 @@ function getFilterOf(name) {
   }
   return undefined;
 }
-// 11ty's own universal filters (besides `slugify`, which `config.mjs` resolves itself).
+// 11ty's own universal filters (`config.mjs` answers `slugify` with the real package when it can
+// resolve it, else this table's twin).
 // `inputPathToUrl` and `renderTransforms` are 11ty 3.x's.
-const EARLY_BUILT_INS = new Set(["url", "slug", "log", "inputPathToUrl", "renderTransforms", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+const EARLY_BUILT_INS = new Set(["url", "slug", "slugify", "log", "inputPathToUrl", "renderTransforms", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
 // 11ty's own filter of that name, whatever a config added under it since: what an early
 // `getFilter` wrapper runs.
 function builtInFilter(name) {
   if (name === "url") return twinUrl(builtInPathPrefix);
   if (name === "slug") return twinSlug;
+  if (name === "slugify") return twinSlugify;
   const modifier = COLLECTION_ITEM_FILTERS[name];
   if (modifier !== undefined) return collectionItemFilter(modifier, undefined);
   return function (...args) {

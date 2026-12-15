@@ -716,7 +716,7 @@ function configRecorder() {
       }
       builtInSlugify = typeof sluggish === "function" ? (str, options = {}) => sluggish("" + str, Object.assign({ decamelize: false }, options)) : null;
     }
-    return builtInSlugify === null ? undefined : builtInSlugify;
+    return builtInSlugify === null ? getFilterOf(name) : builtInSlugify;
   };
   methods.addPassthroughCopy = function (input, options = {}) {
     if (typeof input === "string") {
