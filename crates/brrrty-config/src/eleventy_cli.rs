@@ -327,6 +327,25 @@ fn stateful(step: &str, sens: &Sensitive) -> bool {
     }
 }
 
+/// Whether an 11ty step uses a variable or command substitution anywhere but the
+/// value of a leading `NAME=value` whose name can't change what 11ty writes (a build
+/// date, say): those words can hide flags, a folder or a sensitive variable.
+fn dynamic_beyond_env_prefix(step: &str, sens: &Sensitive) -> bool {
+    let dynamic = |x: &str| x.contains('$') || x.contains('`');
+    let w = words(without_comment(step));
+    let mut i = 0;
+    while let Some((k, v)) = w.get(i).and_then(|x| x.split_once('=')) {
+        let name = !k.is_empty()
+            && !k.starts_with(|c: char| c.is_ascii_digit())
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !name || (dynamic(v) && sens.contains(k)) {
+            break;
+        }
+        i += 1;
+    }
+    w[i..].iter().any(|x| dynamic(x))
+}
+
 /// Whether a script defines a shell function (`f() { … }`, `function f`).
 fn defines_function(cmd: &str) -> bool {
     regex::Regex::new(r"(^|[;&|\n(])\s*(function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*\{")
@@ -703,7 +722,13 @@ fn words(cmd: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut started = false;
+    // Depth inside a `$(...)`, whose spaces don't split words.
+    let mut depth = 0usize;
+    let mut tick = false;
+    let mut prev = ' ';
     for c in cmd.chars() {
+        let before = prev;
+        prev = c;
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => cur.push(c),
@@ -711,7 +736,22 @@ fn words(cmd: &str) -> Vec<String> {
                 quote = Some(c);
                 started = true;
             }
-            None if c.is_whitespace() => {
+            None if c == '`' => {
+                // A backtick substitution runs to the next backtick.
+                tick = !tick;
+                cur.push(c);
+                started = true;
+            }
+            None if c == '(' && (before == '$' || depth > 0) => {
+                depth += 1;
+                cur.push(c);
+                started = true;
+            }
+            None if c == ')' && depth > 0 => {
+                depth -= 1;
+                cur.push(c);
+            }
+            None if c.is_whitespace() && depth == 0 && !tick => {
                 if started {
                     out.push(std::mem::take(&mut cur));
                     started = false;
@@ -1357,7 +1397,7 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
             match classify(&step, scripts) {
                 // Command substitution or a variable in 11ty's own step: its flags can't
                 // be read.
-                Step::Eleventy(_) if !legacy && (step.contains('$') || step.contains('`')) => {
+                Step::Eleventy(_) if !legacy && dynamic_beyond_env_prefix(&step, &sens) => {
                     bad = true
                 }
                 Step::Eleventy(args) => {
@@ -3049,16 +3089,25 @@ mod tests {
     fn a_command_substitution_in_an_env_prefix_is_not_a_flags_todo() {
         let t = site();
         for (build, input) in [
-            ("BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy", None),
+            (
+                "BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy",
+                None,
+            ),
             (
                 "BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy --serve --watch=true",
                 None,
             ),
             ("BUILD_DATE=`date +%Y` eleventy --input=src", Some("src")),
-            ("BUILD_DATE=$(date +%Y) npx @11ty/eleventy --input=src", Some("src")),
+            (
+                "BUILD_DATE=$(date +%Y) npx @11ty/eleventy --input=src",
+                Some("src"),
+            ),
         ] {
-            let c = find(&json!({ "scripts": { "build": build } }), t.path())
-                .unwrap_or_else(|| panic!("{build}: silent"));
+            // No flags and no TODO: nothing to write.
+            let Some(c) = find(&json!({ "scripts": { "build": build } }), t.path()) else {
+                assert_eq!(input, None, "{build}: silent");
+                continue;
+            };
             assert_eq!(c.input.as_deref(), input, "{build}");
             assert!(c.todos.is_empty(), "{build}: {:?}", c.todos);
         }
@@ -3072,7 +3121,9 @@ mod tests {
             let c = find(&json!({ "scripts": { "build": build } }), t.path())
                 .unwrap_or_else(|| panic!("{build}: silent"));
             assert!(
-                whys(&c).iter().any(|w| w.contains("couldn't read the flags")),
+                whys(&c)
+                    .iter()
+                    .any(|w| w.contains("couldn't read the flags")),
                 "{build}: {:?}",
                 c.todos
             );
