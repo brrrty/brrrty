@@ -109,6 +109,18 @@ impl EleventyVersion {
         }
     }
 
+    /// The extra keys 11ty gives a layout holding the child's content, besides
+    /// `content`. They are set after the page data, so they win over it.
+    /// `layoutContent` before 3.0.0, and `_layoutContent` before 2.0.0
+    /// (probed on 0.11.1, 1.0.2, 2.0.1 and 3.1.8).
+    pub fn layout_content_keys(&self) -> &'static [&'static str] {
+        match self.major() {
+            0 | 1 => &["layoutContent", "_layoutContent"],
+            2 => &["layoutContent"],
+            _ => &[],
+        }
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw
