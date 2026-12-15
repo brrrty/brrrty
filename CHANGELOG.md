@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.112 - 2026-12-15
+
+- WebC `<style webc:scoped>` now also handles rules inside `@media`, `@supports` and `@layer` (prefixed), and copies `@keyframes` and `@font-face`, as in @11ty/webc 0.11.3. Dotted `@layer` names are refused by name instead of guessed (#312).
+- WebC `<template webc:type="css:scoped">` writes its CSS prefixed with the scoped hash of the file it was written in, and drops the `<template>` tag, as in @11ty/webc 0.11.3. The other `webc:type` values (`render`, `js`, ...) are still refused, and the error now names the type. Refusals from scoped CSS now say whether the CSS came from a `<style webc:scoped>` or a css:scoped template (#312).
+
 ## 0.2.111 - 2026-12-15
 
 - WebC `<style webc:scoped>` in components and pages: the component's root gets the hashed `w…` class (`webc:scoped="name"` sets it), and plain rules are prefixed with it, as in @11ty/webc 0.11.3. Scoped CSS that Brrrty can't write exactly as webc does (at-rules, `:not()`, `calc()`, custom properties, Raw selectors, unknown value token pairs) is refused by name instead of guessed. Pages whose components collect CSS or JS are still refused until page bundles land (#312, #374).
