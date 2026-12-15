@@ -6234,6 +6234,45 @@ fn an_items_template_parsed_reads_in_every_engine() {
     assert!(out.contains("`template.parsed`"), "{out}");
 }
 
+/// An item's `template.fileSlugStr` is the item's `page.fileSlug`, in Nunjucks
+/// and Liquid.
+#[test]
+fn an_items_template_file_slug_str_is_its_file_slug() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addCollection("sections", (api) => api.getFilteredByGlob("src/sections/*.md"));
+  return { dir: { input: "src" } };
+};
+"#;
+    for (name, body) in [
+        (
+            "src/index.njk",
+            "{% for s in collections.sections %}<section id=\"{{ s.template.fileSlugStr }}\">{{ s.page.fileSlug }}</section>{% endfor %}",
+        ),
+        (
+            "src/index.liquid",
+            "{% for s in collections.sections %}<section id=\"{{ s.template.fileSlugStr }}\">{{ s.page.fileSlug }}</section>{% endfor %}",
+        ),
+    ] {
+        let owned = [
+            ("eleventy.config.js", config),
+            ("src/sections/one.md", "---\ntitle: One\n---\nSec one\n"),
+            ("src/sections/two.md", "---\ntitle: Two\n---\nSec two\n"),
+            (name, body),
+        ];
+        let (t, o) = build_with(&owned, &[]);
+        assert!(o.status.success(), "{name}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(
+            html.trim(),
+            "<section id=\"one\">one</section><section id=\"two\">two</section>",
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn liquid_property_filters_read_an_items_template_parsed() {
     if !has_node() {
