@@ -167,7 +167,18 @@ fn unsupported_constructs_name_themselves() {
         ),
         ("<p webc:if=\"x\"></p>", "`webc:if`"),
         ("<p webc:for=\"x of y\"></p>", "`webc:for`"),
-        ("<template webc:type=\"md\">x</template>", "`webc:type`"),
+        (
+            "<template webc:type=\"md\">x</template>",
+            "`webc:type=\"md\"`",
+        ),
+        (
+            "<template webc:type=\"render\">x</template>",
+            "`webc:type=\"render\"`",
+        ),
+        (
+            "<p webc:type=\"css:scoped\">x</p>",
+            "`webc:type=\"css:scoped\"`",
+        ),
         (
             "<link rel=\"stylesheet\" href=\"a.css\" webc:scoped>",
             "`webc:scoped`",
