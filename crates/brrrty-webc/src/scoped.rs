@@ -206,7 +206,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             };
             if !matches!(
                 name,
-                "media" | "supports" | "keyframes" | "font-face" | "layer" | "container"
+                "media" | "supports" | "keyframes" | "font-face" | "layer" | "container" | "page"
             ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
@@ -236,6 +236,26 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     let space = if names.is_empty() { "" } else { " " };
                     out.push_str(&format!("@layer{space}{names}{{{inner}}}"));
+                }
+                "page" => {
+                    // Top level only. Real webc writes a bare `@page` as is and
+                    // puts the scope class into the prelude of `@page :first`.
+                    let selector = match trim_trivia(&head[2..]) {
+                        [] => String::new(),
+                        [colon, name]
+                            if colon.kind == Kind::Colon
+                                && name.kind == Kind::Ident
+                                && matches!(name.text, "first" | "left" | "right" | "blank") =>
+                        {
+                            format!(".{prefix} :{}", name.text)
+                        }
+                        _ => return Err(refused("at-rule")),
+                    };
+                    if depth > 0 {
+                        return Err(refused("at-rule"));
+                    }
+                    let body = declarations(inner)?;
+                    out.push_str(&format!("@page{selector}{{{body}}}"));
                 }
                 "font-face" => {
                     // Only at the top level, bare, and written as is.
@@ -826,6 +846,11 @@ mod tests {
             "@container (width>=1px){a{b:c}}",
             "@container (a:b){b:c}",
             "@font-face a{b:c}",
+            "@page a{b:c}",
+            "@page :first :left{b:c}",
+            "@page :nth(1){b:c}",
+            "@page :first{b:c;;d:e}",
+            "@media print{@page{b:c}}",
             "@font-face{b:c(d)}",
             "@font-face{b:c;;d:e}",
             "@font-face{b:c",
