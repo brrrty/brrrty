@@ -3,4 +3,6 @@
 @layer base{.a{color:red}}
 @layer  theme , x { .a:hover{color:blue} }
 @layer ui{@layer inner{.a{margin:0}}}
+@layer{.a{padding:0}}
+@layer a.b , c.d.e { .a{top:0} }
 </style>
