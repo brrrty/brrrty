@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.105 - 2026-12-14
+
+- On a site that installs 11ty older than 3.0, layouts now also get the child's content as `layoutContent`, and before 2.0 as `_layoutContent` too. As in those versions, these keys win over page data with the same name. 3.x is unchanged. Before, Brrrty left them empty, so layouts that used them wrote no body (#695, #701).
+
 ## 0.2.104 - 2026-12-14
 
 - A JS filter can now read `template.frontMatter` of a collection item: `data` is the page's own front matter (before the data cascade or computed data) and `content` is the body after it, as in 11ty 0.11 and 2.x. Before, Brrrty refused the page. Other members of `template`, and `template.read().data`, are still refused (#690, #698).
