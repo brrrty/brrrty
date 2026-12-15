@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.106 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.getFilter(name)` called while the config loads now returns 11ty's own filter for `url`, `slug`, `log`, `inputPathToUrl`, `renderTransforms` and the collection-item filters, as in 11ty. A plugin can capture it once and call it at render time, and it stays 11ty's own even if the config later adds a filter with the same name. Before, Brrrty returned `undefined` (#696, #703).
+
 ## 0.2.105 - 2026-12-14
 
 - On a site that installs 11ty older than 3.0, layouts now also get the child's content as `layoutContent`, and before 2.0 as `_layoutContent` too. As in those versions, these keys win over page data with the same name. 3.x is unchanged. Before, Brrrty left them empty, so layouts that used them wrote no body (#695, #701).
