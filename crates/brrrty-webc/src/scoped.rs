@@ -809,9 +809,10 @@ fn number_len(s: &str) -> Option<usize> {
     Some(i)
 }
 
-/// The declarations of a rule body. A comment inside it ends a token like
-/// whitespace. An empty declaration is only known to be dropped at the very
-/// end, so it's refused anywhere else.
+/// The declarations of a rule body, written as css-tree does. A comment
+/// inside ends a token like whitespace; an empty declaration is refused
+/// unless it's the last. `strings` allows a plain `syntax` string (for
+/// `@property`), and any other string is refused.
 fn declarations(body: &[Tok], strings: bool) -> Result<String, String> {
     let parts: Vec<&[Tok]> = body.split(|t| t.kind == Kind::Semicolon).collect();
     let mut out = Vec::new();
