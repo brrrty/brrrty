@@ -26,7 +26,7 @@ const VOID_ELEMENTS: &[&str] = &[
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 
-/// Attributes Brrrty can't render yet, and what to call them in the error.
+/// Attributes Brrrty can't render yet; the error names the attribute.
 const UNSUPPORTED_ATTRS: &[&str] = &["webc:type"];
 
 /// Where `webc:bucket` code goes when a component names none.
