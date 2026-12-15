@@ -212,7 +212,9 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                 [at, name, ..] if at.is_delim('@') && name.kind == Kind::Ident => name.text,
                 _ => "",
             };
-            if !matches!(name, "media" | "supports" | "keyframes") || depth >= MAX_AT_DEPTH {
+            if !matches!(name, "media" | "supports" | "keyframes" | "font-face")
+                || depth >= MAX_AT_DEPTH
+            {
                 return Err(refused("at-rule"));
             }
             let inner = &toks[open + 1..close];
@@ -227,6 +229,14 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                         supports_query(&head[2..]).ok_or_else(|| refused("supports condition"))?;
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     out.push_str(&format!("@supports {query}{{{inner}}}"));
+                }
+                "font-face" => {
+                    // Only at the top level, bare, and written as is.
+                    if depth > 0 || !trim_trivia(&head[2..]).is_empty() {
+                        return Err(refused("at-rule"));
+                    }
+                    let body = declarations(inner)?;
+                    out.push_str(&format!("@font-face{{{body}}}"));
                 }
                 _ => {
                     // Only at the top level, with a plain animation name.
@@ -750,6 +760,12 @@ mod tests {
             "@supports selector(a){a{b:c}}",
             "@supports{a{b:c}}",
             "@keyframes{from{a:b}}",
+            "@font-face a{b:c}",
+            "@font-face{b:c(d)}",
+            "@font-face{b:c;;d:e}",
+            "@font-face{b:c",
+            "@media print{@font-face{b:c}}",
+            "@supports (a:b){@font-face{b:c}}",
             "@keyframes none{from{a:b}}",
             "@keyframes a b{from{a:b}}",
             "@keyframes a{from,to{a:b}}",

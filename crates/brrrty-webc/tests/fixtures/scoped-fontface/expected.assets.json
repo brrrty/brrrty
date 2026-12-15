@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".wwoercnzf .a{color:red}@font-face{font-family:foo;font-weight:700;font-display:swap}@font-face{font-family:bar;font-style:italic}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
