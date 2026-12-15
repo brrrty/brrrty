@@ -8406,13 +8406,7 @@ fn namespace_prefixes_filters_shortcodes_and_paired_shortcodes() {
   c.namespace(\"\", () => c.addFilter(\"bare\", () => \"BARE\"));\n\
   return { dir: { input: \"src\" } };\n};\n";
     let page = "---\n---\n{{ \"hi\" | my_shout }} {% my_sc %} {% my_pair %}x{% endmy_pair %} {{ 1 | in_deep }} {{ 1 | plain }} {{ 1 | bare }}\n";
-    let (t, o) = build_with(
-        &[
-            ("eleventy.config.js", cfg),
-            ("src/index.njk", page),
-        ],
-        &[],
-    );
+    let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
     let s = text(&o);
     assert!(!s.contains("not supported"), "{s}");
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();

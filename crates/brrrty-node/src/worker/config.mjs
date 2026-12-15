@@ -611,13 +611,27 @@ function configRecorder() {
       };
     },
   });
+  // 11ty 3.1.8 `UserConfig.namespace`: while the callback runs, filters, shortcodes and
+  // transforms are registered as `prefix + name`. Only a non-empty string sets it; it is
+  // set, not nested, and cleared to "" afterwards (an inner call ends the outer prefix too).
+  let activeNamespace = "";
+  methods.namespace = (prefix, fn) => {
+    const valid = prefix && typeof prefix === "string";
+    if (valid) activeNamespace = prefix;
+    try {
+      const r = fn(proxy);
+      if (r && typeof r.then === "function") notedAt("namespace (an async callback)");
+    } finally {
+      if (valid) activeNamespace = "";
+    }
+  };
   for (const [method, [kind, engine, asyncFlag]] of Object.entries(CONFIG_FUNCTIONS)) {
     methods[method] = (name, fn, flag) => {
       if (typeof fn !== "function") {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      functions.push({ kind, name: activeNamespace + String(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
