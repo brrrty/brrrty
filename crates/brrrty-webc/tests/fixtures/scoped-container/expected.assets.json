@@ -1,6 +1,6 @@
 {
   "css": [
-    ".w-xsf-gwg .a{color:red}@keyframes spin{from{opacity:0}to{opacity:1}}@keyframes pulse{0%{opacity:1}50%{opacity:.5}100%{opacity:1}}@supports (display:grid){.w-xsf-gwg .a{display:grid}}@supports (display:grid){@media (min-width:600px){.w-xsf-gwg .a{b:c}}}@keyframes k2{from{a:b}50.5%{c:d}to{e:f}}@supports (a:b){.w-xsf-gwg x{c:d}}"
+    ".wm_aapmxq .a{color:red}@container (min-width:400px){.wm_aapmxq .a{b:c}}@container card (min-width:400px) and (max-width:900px){.wm_aapmxq .a{b:c}}@container sidebar ( min-width : 20em ){.wm_aapmxq x{c:d}}@container (min-width:400px){@media print{.wm_aapmxq .a{b:c}}}"
   ],
   "js": [],
   "buckets": {
