@@ -8323,3 +8323,32 @@ fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
     assert!(!t.path().join("_site/list.txt").exists(), "{said}");
     assert!(said.contains("whose date Brrrty can't read"), "{said}");
 }
+
+/// `getFilter("slugify")` while the config loads is 11ty's own filter, callable later in a
+/// collection callback; every built-in filter name answers a function at config time (brrrty#712).
+#[test]
+fn get_filter_slugify_at_config_time_works_in_a_collection() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  const slugifyTag = eleventyConfig.getFilter("slugify");
+  const kinds = ["url", "slug", "slugify", "log", "inputPathToUrl", "renderTransforms", "getCollectionItem", "getPreviousCollectionItem", "getNextCollectionItem"]
+    .map((n) => typeof eleventyConfig.getFilter(n)).join(",");
+  eleventyConfig.addCollection("tagMeta", () => [{ slug: slugifyTag("Hello World") + "|" + kinds }]);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/index.njk", "{{ collections.tagMeta[0].slug }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hello-world|function,function,function,function,function,function,function,function,function"
+    );
+}
