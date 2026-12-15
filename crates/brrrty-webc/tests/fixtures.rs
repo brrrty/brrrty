@@ -346,3 +346,44 @@ fn for_in_walks_a_string_like_webc() {
     let got = render(dir.path()).unwrap();
     assert_eq!(got, "<b data-i=\"0\">a</b>\n<b data-i=\"1\">b</b>");
 }
+
+fn render_with_my_t(page: &str) -> Result<String, WebcError> {
+    let dir = tempfile::tempdir().unwrap();
+    let component = dir.path().join("my-t.webc");
+    fs::write(
+        &component,
+        "<style webc:scoped>.a{color:red}</style><p class=\"a\"><slot></slot></p>",
+    )
+    .unwrap();
+    let mut components = Components::new();
+    components.add("my-t", component);
+    Webc::new(dir.path(), components)
+        .render(page, None, None)
+        .map(|r| r.html)
+}
+
+#[test]
+fn slotted_css_scoped_without_a_page_style_names_the_page() {
+    // webc looks the hash up in the file the template was written in (the
+    // page), not in the component it is slotted into.
+    let page = "<my-t><template webc:type=\"css:scoped\">.a{margin:0}</template>hi</my-t>";
+    let err = render_with_my_t(page).unwrap_err().to_string();
+    assert!(
+        err.contains("Could not find any top level <style webc:scoped> in component"),
+        "{err}"
+    );
+    assert!(!err.contains("my-t.webc"), "{err}");
+}
+
+#[test]
+fn css_scoped_refusals_name_the_template() {
+    let source = "<style webc:scoped>.a{color:red}</style>\
+                  <template webc:type=\"css:scoped\">:host(.on){b:c}</template>";
+    let err = render_str(source).unwrap_err().to_string();
+    assert!(err.contains("<template webc:type=\"css:scoped\">"), "{err}");
+    assert!(!err.contains("in `<style webc:scoped>`"), "{err}");
+    let err = render_str("<style webc:scoped>:host(.on){b:c}</style>")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("in `<style webc:scoped>`"), "{err}");
+}

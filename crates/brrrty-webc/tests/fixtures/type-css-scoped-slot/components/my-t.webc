@@ -1,0 +1,3 @@
+<style webc:scoped>.a{color:red}</style>
+<template webc:type="css:scoped">.a{margin:0} .b:hover > .c{padding:0}</template>
+<p class="a"><slot></slot></p>
