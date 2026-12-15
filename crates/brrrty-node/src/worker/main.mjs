@@ -3634,8 +3634,28 @@ function readsCtx(fn) {
 let hostFilters = null;
 function getFilterOf(name) {
   if (hostFilters === null) hostFilters = filterFunctions();
-  return Object.hasOwn(hostFilters, name) ? hostFilters[name] : undefined;
+  if (Object.hasOwn(hostFilters, name)) return hostFilters[name];
+  // While the config loads, the table is empty (`templateSetup` fills it after). 11ty hands back
+  // its own filter then, and a plugin keeps it for render time: a stable wrapper that looks the
+  // filter up when called.
+  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) {
+    let wrapper = earlyWrappers.get(name);
+    if (wrapper === undefined) {
+      wrapper = function (...args) {
+        const real = getFilterOf(name);
+        if (real === undefined) throw new Error(`the \`${name}\` filter is not available`);
+        return real.apply(this, args);
+      };
+      earlyWrappers.set(name, wrapper);
+    }
+    return wrapper;
+  }
+  return undefined;
 }
+// 11ty's own universal filters (besides `slugify`, which `config.mjs` resolves itself).
+const EARLY_BUILT_INS = new Set(["url", "slug", "log", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+const earlyWrappers = new Map();
+let templateSetupDone = false;
 function nunjucksThis(target, set, njk) {
   const base = guardedThis(target, set);
   const withheld = new Map(njk.withheld);
@@ -4535,6 +4555,7 @@ async function handle(req) {
     }
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
+      templateSetupDone = true;
       hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
