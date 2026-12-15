@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.113 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.namespace(prefix, callback)` now works as in 11ty 3.1.8. Filters, shortcodes, paired shortcodes, transforms, preprocessors, collections, global data and Nunjucks globals registered in the callback get the prefix, and so do plugins added there. Before, Brrrty refused the whole config, so third-party plugins that namespace their filters blocked every page (#732, #733).
+- WebC `<style webc:scoped>` now also prefixes rules inside `@container`, and keeps `@page`, `@counter-style`, `@starting-style`, `@property`, `@import` and `@namespace` as @11ty/webc 0.11.3 writes them (#312).
+
 ## 0.2.112 - 2026-12-15
 
 - WebC `<style webc:scoped>` now also handles rules inside `@media`, `@supports` and `@layer` (prefixed), and copies `@keyframes` and `@font-face`, as in @11ty/webc 0.11.3. Dotted `@layer` names are refused by name instead of guessed (#312).
