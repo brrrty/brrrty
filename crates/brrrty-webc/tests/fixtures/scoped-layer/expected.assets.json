@@ -1,1 +1,9 @@
-{}
+{
+  "css": [
+    "@layer base{.wylybr2tz .a{color:red}}@layer theme,x{.wylybr2tz .a:hover{color:blue}}@layer ui{@layer inner{.wylybr2tz .a{margin:0}}}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
