@@ -594,7 +594,8 @@ fn item_member(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
 }
 
 /// What an item's `template` gives when read: an object with `parsed`
-/// (Node's `path.parse` of the item's `inputPath`), which traps any other
+/// (Node's `path.parse` of the item's `inputPath`) and `fileSlugStr` (the
+/// item's `fileSlug`), which traps any other
 /// member. `None` when `item` has no `inputPath`.
 fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     let Some(Value::String(input)) = item.get("inputPath") else {
@@ -630,6 +631,9 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     }
     let mut t = IndexMap::new();
     t.insert("parsed".to_string(), Value::Object(Arc::new(parsed)));
+    if let Some(Value::String(slug)) = item.get("fileSlug") {
+        t.insert("fileSlugStr".to_string(), Value::String(slug.clone()));
+    }
     t.insert(TEMPLATE_GUARD.to_string(), Value::Bool(true));
     Some(Value::Object(Arc::new(t)))
 }
