@@ -8202,3 +8202,46 @@ fn get_filter_at_config_time_returns_the_url_filter() {
     let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert_eq!(a, "early:/pre/a/ late:/pre/a/");
 }
+
+#[test]
+fn early_get_filter_stays_the_built_in_after_a_later_add_filter() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const early = c.getFilter(\"url\");\n  c.addFilter(\"url\", function (p) { return \"custom:\" + p; });\n  c.addFilter(\"probe\", function (p) { return early(p); });\n  return { dir: { input: \"src\" }, pathPrefix: \"/pre/\" };\n};\n",
+            ),
+            ("src/index.njk", "{{ \"/a/\" | probe }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(a, "/pre/a/");
+}
+
+#[test]
+fn early_get_filter_returns_functions_for_the_3x_built_ins() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const names = [\"url\", \"slug\", \"log\", \"getCollectionItemIndex\", \"getCollectionItem\", \"getPreviousCollectionItem\", \"getNextCollectionItem\", \"inputPathToUrl\", \"renderTransforms\", \"nope\"];\n  const seen = names.map((n) => n + \"=\" + typeof c.getFilter(n));\n  c.addFilter(\"seen\", () => seen.join(\" \"));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/index.njk", "{{ 1 | seen }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(
+        a,
+        "url=function slug=function log=function getCollectionItemIndex=function getCollectionItem=function getPreviousCollectionItem=function getNextCollectionItem=function inputPathToUrl=function renderTransforms=function nope=undefined"
+    );
+}
