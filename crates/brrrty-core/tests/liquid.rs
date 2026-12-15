@@ -880,3 +880,43 @@ fn layout_content_is_the_page_content_before_11ty_3() {
         );
     }
 }
+
+/// Before 3.0 11ty sets the content keys after the page data, so page data
+/// named `layoutContent` loses to the content; 3.x lets the data win. 11ty
+/// before 2.0 also gives `_layoutContent`.
+#[test]
+fn layout_content_keys_win_over_page_data_and_underscore_before_11ty_2() {
+    for (version, expected) in [
+        (
+            "0.11.1",
+            "<s><p>hello</p>\n|<p>hello</p>\n|[<p>hello</p>\n]</s>",
+        ),
+        (
+            "1.0.2",
+            "<s><p>hello</p>\n|<p>hello</p>\n|[<p>hello</p>\n]</s>",
+        ),
+        ("2.0.1", "<s><p>hello</p>\n|<p>hello</p>\n|[]</s>"),
+        ("3.1.8", "<s>FM|<p>hello</p>\n|[]</s>"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(
+            root,
+            "src/_includes/base.njk",
+            "<s>{{ layoutContent | safe }}|{{ content | safe }}|[{{ _layoutContent | safe }}]</s>",
+        );
+        write(
+            root,
+            "src/fm.md",
+            "---\nlayout: base.njk\nlayoutContent: FM\n---\nhello\n",
+        );
+        let r = run(root);
+        assert_clean(&r);
+        assert_eq!(read(root, "fm/index.html"), expected, "11ty {version}");
+    }
+}
