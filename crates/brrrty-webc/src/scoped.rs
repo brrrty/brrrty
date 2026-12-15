@@ -212,8 +212,10 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                 [at, name, ..] if at.is_delim('@') && name.kind == Kind::Ident => name.text,
                 _ => "",
             };
-            if !matches!(name, "media" | "supports" | "keyframes" | "font-face")
-                || depth >= MAX_AT_DEPTH
+            if !matches!(
+                name,
+                "media" | "supports" | "keyframes" | "font-face" | "layer"
+            ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
             }
@@ -229,6 +231,12 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                         supports_query(&head[2..]).ok_or_else(|| refused("supports condition"))?;
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     out.push_str(&format!("@supports {query}{{{inner}}}"));
+                }
+                "layer" => {
+                    let names = layer_names(&head[2..]).ok_or_else(|| refused("layer name"))?;
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    let space = if names.is_empty() { "" } else { " " };
+                    out.push_str(&format!("@layer{space}{names}{{{inner}}}"));
                 }
                 "font-face" => {
                     // Only at the top level, bare, and written as is.
@@ -295,6 +303,30 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
         pos = close + 1;
     }
     Ok(out)
+}
+
+/// The names of an `@layer` block, written as css-tree does: plain
+/// identifiers separated by `,` (or none, for an anonymous layer). `None`
+/// for anything else, including dotted names (css-tree keeps those raw).
+fn layer_names(toks: &[Tok]) -> Option<String> {
+    let toks = trim_trivia(toks);
+    let mut out = String::new();
+    let mut expect_name = true;
+    // Comments, and spaces inside a name, aren't ported.
+    for t in toks.iter().filter(|t| t.kind != Kind::Space) {
+        match t.kind {
+            Kind::Ident if expect_name => {
+                out.push_str(t.text);
+                expect_name = false;
+            }
+            Kind::Comma if !expect_name => {
+                out.push(',');
+                expect_name = true;
+            }
+            _ => return None,
+        }
+    }
+    (!expect_name || toks.is_empty()).then_some(out)
 }
 
 /// The `}` that closes the `{` at `open`.
@@ -749,6 +781,19 @@ mod tests {
             .unwrap(),
             "@keyframes k{from{a:b}50.5%{c:d}to{e:f}}@supports (a:b){.wx x{c:d}}"
         );
+    }
+
+    #[test]
+    fn anonymous_layer_has_no_space_and_dotted_names_are_refused() {
+        // Real @11ty/webc 0.11.3 writes `@layer{...}` for an anonymous layer.
+        assert_eq!(
+            prefix_css("@layer{a{b:c}}", "wx").unwrap(),
+            "@layer{.wx a{b:c}}"
+        );
+        // It keeps a dotted list raw (`a.b , c.d.e`), which isn't ported.
+        for css in ["@layer a.b{x{y:z}}", "@layer a.b , c.d.e{x{y:z}}"] {
+            assert!(prefix_css(css, "wx").is_err(), "{css}");
+        }
     }
 
     #[test]
