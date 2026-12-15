@@ -214,6 +214,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     | "container"
                     | "page"
                     | "counter-style"
+                    | "starting-style"
             ) || depth >= MAX_AT_DEPTH
             {
                 return Err(refused("at-rule"));
@@ -243,6 +244,14 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
                     let inner = prefix_rules(inner, prefix, depth + 1)?;
                     let space = if names.is_empty() { "" } else { " " };
                     out.push_str(&format!("@layer{space}{names}{{{inner}}}"));
+                }
+                "starting-style" => {
+                    // No prelude; the rules inside are prefixed.
+                    if !trim_trivia(&head[2..]).is_empty() {
+                        return Err(refused("at-rule"));
+                    }
+                    let inner = prefix_rules(inner, prefix, depth + 1)?;
+                    out.push_str(&format!("@starting-style{{{inner}}}"));
                 }
                 "page" => {
                     // Top level only. Real webc writes a bare `@page` as is and
@@ -881,6 +890,7 @@ mod tests {
             "@page :nth(1){b:c}",
             "@page :first{b:c;;d:e}",
             "@media print{@page{b:c}}",
+            "@starting-style a{b{c:d}}",
             "@font-face{b:c(d)}",
             "@font-face{b:c;;d:e}",
             "@font-face{b:c",
