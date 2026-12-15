@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.108 - 2026-12-15
+
+- `brrrty init` no longer gives up on a package.json script like `BUILD_DATE=$(date ...) eleventy` (a leading env var set by a command substitution, with no flags or only `--serve`). Before it left a TODO and Brrrty built nothing; substitutions in arguments or in sensitive variables such as `TZ` still get the TODO (#709, #710).
+
 ## 0.2.107 - 2026-12-15
 
 - A JavaScript config collection is now refused for a page Brrrty can't date only when its own reads (`getAll`, a tag, a glob) would include that page. Before, any such page made every JS collection, and every page reading one, refuse with a wrong 'date can't read' reason, so a site with one failing collection lost most of its pages (#705, #706).
