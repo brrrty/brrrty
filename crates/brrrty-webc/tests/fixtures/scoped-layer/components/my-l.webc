@@ -1,0 +1,6 @@
+<p class="a"><slot></slot></p>
+<style webc:scoped>
+@layer base{.a{color:red}}
+@layer  theme , x { .a:hover{color:blue} }
+@layer ui{@layer inner{.a{margin:0}}}
+</style>
