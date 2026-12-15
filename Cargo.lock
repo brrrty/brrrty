@@ -415,6 +415,7 @@ dependencies = [
  "indexmap",
  "markup5ever_rcdom",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
 ]

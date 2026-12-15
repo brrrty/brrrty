@@ -1,0 +1,6 @@
+<p class="card"><slot></slot></p>
+<style webc:scoped>
+.card { color: red; margin: 0 auto !important }
+a:hover, ul > li + li { background: #fff }
+:host { display: block }
+</style>
