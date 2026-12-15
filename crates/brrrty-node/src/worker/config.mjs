@@ -611,19 +611,21 @@ function configRecorder() {
       };
     },
   });
-  // 11ty 3.1.8 `UserConfig.namespace`: while the callback runs, filters, shortcodes and
-  // transforms are registered as `prefix + name`. Only a non-empty string sets it; it is
-  // set, not nested, and cleared to "" afterwards (an inner call ends the outer prefix too).
+  // 11ty 3.1.8 `UserConfig.namespace`: while the callback runs, the names that 11ty's
+  // `getNamespacedName` covers (filters, shortcodes, transforms, preprocessors, collections,
+  // global data and Nunjucks globals) are registered as `prefix + name`. Every recorder method
+  // that takes such a name reads it through `namespaced`; none may register a bare name.
+  // 11ty's `namespace` is async: it sets the prefix (a non-empty string only; set, not nested),
+  // awaits the callback and then clears it, so a call that is not awaited keeps the prefix for
+  // the sync code after it. It does not clear on a throw. `addPlugin` keeps the prefix it was
+  // queued under and `runPlugins` restores it (11ty's `processPlugins`).
   let activeNamespace = "";
-  methods.namespace = (prefix, fn) => {
+  const namespaced = (name) => activeNamespace + String(name);
+  methods.namespace = async (prefix, fn) => {
     const valid = prefix && typeof prefix === "string";
     if (valid) activeNamespace = prefix;
-    try {
-      const r = fn(proxy);
-      if (r && typeof r.then === "function") notedAt("namespace (an async callback)");
-    } finally {
-      if (valid) activeNamespace = "";
-    }
+    await fn(proxy);
+    if (valid) activeNamespace = "";
   };
   for (const [method, [kind, engine, asyncFlag]] of Object.entries(CONFIG_FUNCTIONS)) {
     methods[method] = (name, fn, flag) => {
@@ -631,7 +633,7 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: activeNamespace + String(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -648,7 +650,7 @@ function configRecorder() {
     // The I18n plugin always has options (`defaultLanguage`): its `page.lang` runs here, its
     // filters (which need 11ty's content map) are Brrrty's own (see `runI18n`).
     if (native === "i18n") {
-      queue.push({ fn, options, native });
+      queue.push({ fn, options, native, namespace: activeNamespace });
       return;
     }
     // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
@@ -656,11 +658,11 @@ function configRecorder() {
     const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
     if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
-      queue.push({ fn, options, native });
+      queue.push({ fn, options, native, namespace: activeNamespace });
       return;
     }
     if (options && options.immediate) return runPlugin(fn, options);
-    queue.push({ fn, options });
+    queue.push({ fn, options, namespace: activeNamespace });
   };
   // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
   // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
@@ -788,7 +790,7 @@ function configRecorder() {
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {
-    (values.nunjucksGlobals ||= []).push({ name: String(name), value });
+    (values.nunjucksGlobals ||= []).push({ name: namespaced(name), value });
   };
   // `addDateParsing(callback)`: 11ty's `Template.getMappedDate` calls each one with `this = { page }`
   // and the page's `date` (undefined if it has none); a truthy return replaces it for the next.
@@ -820,7 +822,7 @@ function configRecorder() {
   };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
-    values.globalData[name] = data;
+    values.globalData[namespaced(name)] = data;
     return this;
   };
   // `addPreprocessor(name, fileExtensions, callback)`: run in Node by `runPreprocessors` on the
@@ -830,7 +832,7 @@ function configRecorder() {
     const filters = Array.isArray(exts) ? exts : typeof exts === "string" ? exts.split(",") : [];
     if (typeof fn !== "function" || !filters.length || !filters.every((f) => typeof f === "string")) return notedAt("addPreprocessor");
     preprocessors++;
-    functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
+    functions.push({ kind: "preprocessor", name: namespaced(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
   // `addCollection(name, callback)`: the callback runs once per build with 11ty's
   // `TemplateCollection` API over the items Brrrty hands it (`items` in the order they
@@ -849,11 +851,12 @@ function configRecorder() {
     if (typeof fn !== "function") {
       throw new Error(`Unable to add collection "${name}": the callback must be a function (\`addCollection\`)`);
     }
-    if (collectionNames.has(String(name))) {
+    name = namespaced(name);
+    if (collectionNames.has(name)) {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
-    collectionNames.add(String(name));
-    collectionsAdded[String(name)] = fn;
+    collectionNames.add(name);
+    collectionsAdded[name] = fn;
     const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
       // A page Brrrty can't date that a call would return makes its result unknowable: the
       // error carries the page's path back to Brrrty, which refuses only what reads this.
@@ -1269,7 +1272,8 @@ function configRecorder() {
     runInitEvents,
     async runPlugins(configDir) {
       for (let i = 0; i < queue.length; i++) {
-        const { fn, options, native } = queue[i];
+        const { fn, options, native, namespace } = queue[i];
+        activeNamespace = namespace;
         if (native === "i18n") {
           runI18n(fn, options);
           continue;
@@ -1303,6 +1307,7 @@ function configRecorder() {
         }
         await fromMacrotask(() => runPlugin(fn, options));
       }
+      activeNamespace = "";
     },
     async done(returned) {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns

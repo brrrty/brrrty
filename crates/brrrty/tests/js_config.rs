@@ -8458,8 +8458,8 @@ fn namespace_applies_to_a_plugin_added_inside_it() {
         return;
     }
     let cfg = "module.exports = function (c) {\n\
-  c.namespace(\"my_\", () => c.addPlugin((cc) => cc.addFilter(\"pf\", () => \"PF\")));\n\
   c.addPlugin((cc) => cc.addFilter(\"other\", () => \"OTHER\"));\n\
+  c.namespace(\"my_\", () => c.addPlugin((cc) => cc.addFilter(\"pf\", () => \"PF\")));\n\
   return { dir: { input: \"src\" } };\n};\n";
     let page = "---\n---\n{{ 1 | my_pf }} {{ 1 | other }}\n";
     let (t, o) = build_with(&[("eleventy.config.js", cfg), ("src/index.njk", page)], &[]);
