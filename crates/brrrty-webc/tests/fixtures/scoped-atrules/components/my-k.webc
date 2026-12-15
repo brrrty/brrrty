@@ -1,7 +1,7 @@
 <p class="a"><slot></slot></p>
 <style webc:scoped>
 .a{color:red}
-@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+@keyframes spin{from{opacity:0}to{opacity:1}}
 @keyframes pulse{0%{opacity:1}50%{opacity:.5}100%{opacity:1}}
 @supports (display:grid){.a{display:grid}}
 @supports (display:grid){@media (min-width:600px){.a{b:c}}}
