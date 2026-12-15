@@ -205,12 +205,29 @@ const MAX_AT_DEPTH: usize = 4;
 fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, String> {
     let mut out = String::new();
     let mut pos = 0;
+    // Statements (`@import`, `@namespace`) only come first, imports before
+    // namespaces, as CSS orders them.
+    let mut statements = Statements::Imports;
     loop {
         while toks.get(pos).is_some_and(Tok::is_trivia) {
             pos += 1;
         }
         let Some(first) = toks.get(pos) else { break };
         if first.is_delim('@') {
+            let end = toks[pos..]
+                .iter()
+                .position(|t| matches!(t.kind, Kind::Semicolon | Kind::OpenBrace))
+                .map(|i| i + pos)
+                .filter(|&i| toks[i].kind == Kind::Semicolon);
+            if let Some(end) = end {
+                let head = trim_trivia(&toks[pos..end]);
+                let (text, next) = statement(head, depth, statements)?;
+                statements = next;
+                out.push_str(&text);
+                pos = end + 1;
+                continue;
+            }
+            statements = Statements::None;
             let open = toks[pos..]
                 .iter()
                 .position(|t| t.kind == Kind::OpenBrace)
@@ -362,6 +379,7 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
             pos = close + 1;
             continue;
         }
+        statements = Statements::None;
         let open = toks[pos..]
             .iter()
             .position(|t| t.kind == Kind::OpenBrace)
@@ -401,6 +419,61 @@ fn prefix_rules(toks: &[Tok], prefix: &str, depth: usize) -> Result<String, Stri
 /// The names of an `@layer` block, written as css-tree does: plain
 /// identifiers separated by `,` (or none, for an anonymous layer). `None`
 /// for anything else, including dotted names (css-tree keeps those raw).
+/// Which statements may still come: `@import`s, then `@namespace`s, then
+/// none (after any rule).
+#[derive(Clone, Copy, PartialEq)]
+enum Statements {
+    Imports,
+    Namespaces,
+    None,
+}
+
+/// `@import "x";`, `@namespace "x";` and `@namespace p "x";`, written as
+/// css-tree does (a space before a string after `@import` or `@namespace`,
+/// none between a prefix and its string). Anything else (a media list,
+/// `url()`, escapes, a statement after a rule) is refused.
+fn statement(
+    head: &[Tok],
+    depth: usize,
+    allowed: Statements,
+) -> Result<(String, Statements), String> {
+    let refused = || format!("the at-rule `{}`", show(&text_of(head)));
+    let words: Vec<&Tok> = head.iter().filter(|t| !t.is_trivia()).collect();
+    let (name, rest) = match words.as_slice() {
+        [at, name, rest @ ..] if at.is_delim('@') && name.kind == Kind::Ident => (name.text, rest),
+        _ => return Err(refused()),
+    };
+    // Nothing may sit between `@` and the name, or inside, but whitespace.
+    if depth > 0 || head.iter().any(|t| t.kind == Kind::Comment) {
+        return Err(refused());
+    }
+    let string = |t: &Tok| -> Result<String, String> {
+        let inner = &t.text[1..t.text.len() - 1];
+        if t.kind != Kind::Str || inner.contains('"') {
+            return Err(refused());
+        }
+        Ok(format!("\"{inner}\""))
+    };
+    match (name, rest, allowed) {
+        ("import", [s], Statements::Imports) => {
+            Ok((format!("@import {};", string(s)?), Statements::Imports))
+        }
+        ("namespace", [s], Statements::Imports | Statements::Namespaces) => Ok((
+            format!("@namespace {};", string(s)?),
+            Statements::Namespaces,
+        )),
+        ("namespace", [p, s], Statements::Imports | Statements::Namespaces)
+            if p.kind == Kind::Ident =>
+        {
+            Ok((
+                format!("@namespace {}{};", p.text, string(s)?),
+                Statements::Namespaces,
+            ))
+        }
+        _ => Err(refused()),
+    }
+}
+
 fn layer_names(toks: &[Tok]) -> Option<String> {
     let toks = trim_trivia(toks);
     let mut out = String::new();
@@ -912,6 +985,31 @@ mod tests {
         // It keeps a dotted list raw (`a.b , c.d.e`), which isn't ported.
         for css in ["@layer a.b{x{y:z}}", "@layer a.b , c.d.e{x{y:z}}"] {
             assert!(prefix_css(css, "wx").is_err(), "{css}");
+        }
+    }
+
+    #[test]
+    fn import_and_namespace_statements_are_written_like_css_tree_or_refused() {
+        let ok = prefix_css(
+            "@import 'a.css';@namespace svg 'u';@namespace 'v';.a{b:c}",
+            "w",
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            "@import \"a.css\";@namespace svg\"u\";@namespace \"v\";.w .a{b:c}"
+        );
+        for bad in [
+            "@import \"a.css\" screen;",
+            "@import url(a.css);",
+            ".a{b:c}@import \"a.css\";",
+            "@namespace 'v';@import \"a.css\";",
+            "@import \"a.css\"",
+            "@import /*x*/ \"a.css\";",
+            "@media screen{@import \"a.css\";}",
+            "@import \"a\\\"b\";",
+        ] {
+            assert!(prefix_css(bad, "w").is_err(), "{bad}");
         }
     }
 
