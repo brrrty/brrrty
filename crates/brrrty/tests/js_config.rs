@@ -8293,3 +8293,33 @@ fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
     assert!(said.contains("allTags"), "{said}");
     assert!(!said.contains("src/list.njk"), "{said}");
 }
+
+#[test]
+fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("everything", (col) => col.getFilteredByGlob("src/*.njk"));
+  c.addCollection("allTags", (col) => { throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/tags.njk",
+                "---\npagination: {data: collections.allTags, size: 1, alias: one}\npermalink: \"tags/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.everything %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    assert!(!t.path().join("_site/list.txt").exists(), "{said}");
+    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+}

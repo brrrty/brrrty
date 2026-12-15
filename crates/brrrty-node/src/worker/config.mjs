@@ -840,8 +840,15 @@ function configRecorder() {
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial) {
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+      // A page Brrrty can't date that a call would return makes its result unknowable: the
+      // error carries the page's path back to Brrrty, which refuses only what reads this.
+      const checkUndated = (keep, keepItem = () => true) => {
+        const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
+        if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
+        checkUndated(keep, keepItem);
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
@@ -862,6 +869,7 @@ function configRecorder() {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
+          checkUndated(() => true);
           if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
           return byDate.map((i) => items[i]);
         },
