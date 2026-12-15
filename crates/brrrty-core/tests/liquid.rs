@@ -840,3 +840,39 @@ a_size=0 t_size=4 q_size=0
 "
     );
 }
+
+/// 11ty before 3.0 also gives a layout the child's content as
+/// `layoutContent`. The version is the installed one.
+#[test]
+fn layout_content_is_the_page_content_before_11ty_3() {
+    for (version, expected) in [
+        ("0.11.1", "<main><p>hello</p>\n|<p>hello</p>\n</main>"),
+        ("2.0.1", "<main><p>hello</p>\n|<p>hello</p>\n</main>"),
+        ("3.0.0", "<main>|<p>hello</p>\n</main>"),
+        ("3.1.8", "<main>|<p>hello</p>\n</main>"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(
+            root,
+            "src/_includes/base.njk",
+            "<main>{{ layoutContent | safe }}|{{ content | safe }}</main>",
+        );
+        write(
+            root,
+            "src/_includes/base.liquid",
+            "<main>{{ layoutContent }}|{{ content }}</main>",
+        );
+        write(root, "src/n.md", "---\nlayout: base.njk\n---\nhello\n");
+        write(root, "src/l.md", "---\nlayout: base.liquid\n---\nhello\n");
+        let r = run(root);
+        assert_clean(&r);
+        assert_eq!(read(root, "n/index.html"), expected, "njk, 11ty {version}");
+        assert_eq!(read(root, "l/index.html"), expected, "liquid, 11ty {version}");
+    }
+}
