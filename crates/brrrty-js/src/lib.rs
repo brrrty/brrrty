@@ -109,6 +109,12 @@ impl EleventyVersion {
         }
     }
 
+    /// Whether 11ty gives a layout the child's content as `layoutContent`
+    /// too: every version before 3.0.0 (probed on 0.11.1 to 2.0.1).
+    pub fn has_layout_content(&self) -> bool {
+        self.major() < 3
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw

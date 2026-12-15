@@ -447,6 +447,8 @@ pub(crate) struct Pipeline<'a> {
     pub js_markdown: Option<&'a crate::options::JsMarkdown>,
     /// A feed entry's `renderTransforms`, when the site has transforms of its own.
     pub entry_transforms: Option<&'a crate::plugins::rss::feed::EntryTransforms<'a>>,
+    /// The installed 11ty (before 3.0) also gives layouts `layoutContent`.
+    pub layout_content: bool,
 }
 
 /// The help on a page whose code Brrrty can't highlight exactly.
@@ -630,8 +632,12 @@ impl Pipeline<'_> {
                 .with_path(&layout.shown)
                 .with_help("Brrrty matches only when the page's layouts are Nunjucks templates that don't read `pagination` or its alias; copy the items first with `.slice()` in the page"));
             }
-            // 11ty renders a layout with `{ content, ...data }`.
-            let mut with_content = IndexMap::with_capacity(job.data.len() + 1);
+            // 11ty renders a layout with `{ content, ...data }`; before 3.0
+            // also `layoutContent`.
+            let mut with_content = IndexMap::with_capacity(job.data.len() + 2);
+            if self.layout_content {
+                with_content.insert("layoutContent".to_string(), content.clone());
+            }
             with_content.insert("content".to_string(), content);
             for (k, v) in job.data {
                 with_content.insert(k.clone(), v.clone());

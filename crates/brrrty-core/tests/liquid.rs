@@ -873,6 +873,10 @@ fn layout_content_is_the_page_content_before_11ty_3() {
         let r = run(root);
         assert_clean(&r);
         assert_eq!(read(root, "n/index.html"), expected, "njk, 11ty {version}");
-        assert_eq!(read(root, "l/index.html"), expected, "liquid, 11ty {version}");
+        assert_eq!(
+            read(root, "l/index.html"),
+            expected,
+            "liquid, 11ty {version}"
+        );
     }
 }
