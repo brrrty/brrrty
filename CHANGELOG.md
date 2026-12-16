@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.119 - 2026-12-16
+
+- WebC: `@text`, `@html` and `@raw` on a `<style>` or `<script>` that is bundled now give the bundle its code, as in @11ty/webc 0.11.3. The prop's text goes after the tag's own content and is escaped once more, unless in raw mode; an external `src` ignores it; with `webc:keep` or `webc:raw` it is written into the tag. Before, Brrrty refused the page (#311, #757).
+
 ## 0.2.118 - 2026-12-16
 
 - In Nunjucks, `{% renderFile %}` of a file whose `addExtension` `compile` (or the function it returns) gives `undefined` or `null` now prints `undefined` or `null`, as 11ty does (it wraps shortcode results in a `SafeString`). So a `{% css %}` bucket filled only by such a file (an empty `.scss`) writes its bundle file and `getBundleFileUrl` gives its URL, as in 11ty. Before, Brrrty printed nothing, so the bucket was empty and the page got an empty URL with no warning. Liquid still prints nothing, as in 11ty (#750, #753).
