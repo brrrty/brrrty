@@ -1004,11 +1004,44 @@ function noteWrite() {
 // count follows the function and its arguments, not the clock, so a replay refuses the same calls.
 const readMeter = { n: 0, max: Infinity, over: null };
 
+// The list methods that call back once per element. On a wrapped list they go over the list
+// itself and hand the callback each element as a read through the membrane would (watched, and
+// counted as a read), so a filter over thousands of items doesn't trap twice per item.
+const LIST_WALKS = new Map(
+  ["filter", "map", "forEach", "find", "findIndex", "some", "every"].map((n) => [n, Array.prototype[n]]),
+);
+
+function listWalk(name, native, t, r) {
+  return function (cb, thisArg) {
+    if (typeof cb !== "function") return Reflect.apply(native, r, arguments);
+    const each = (x, i) => {
+      if (++readMeter.n > readMeter.max) throw readMeter.over();
+      return cb.call(thisArg, watch(x), i, r);
+    };
+    if (name === "filter") {
+      const out = [];
+      native.call(t, (x, i) => {
+        if (each(x, i)) out.push(watch(x));
+      });
+      return out;
+    }
+    if (name === "find") {
+      let found;
+      native.call(t, (x, i) => (each(x, i) ? ((found = watch(x)), true) : false));
+      return found;
+    }
+    return native.call(t, each);
+  };
+}
+
 const membrane = {
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
-    if (v === null || typeof v !== "object") return v;
+    if (v === null || typeof v !== "object") {
+      if (typeof v === "function" && Array.isArray(t) && LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
+      return v;
+    }
     // A Date comes back as itself whatever the property's attributes, so the invariant check
     // below has nothing to protect; this is the read a date-matching filter makes per item.
     if (v instanceof OriginalDate) return watch(v);
