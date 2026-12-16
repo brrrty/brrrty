@@ -72,11 +72,11 @@ fn a_memoizing_filter_gives_the_first_callers_result_in_input_order() {
         &[
             (
                 "src/one.njk",
-                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
             ),
             (
                 "src/two.njk",
-                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
             ),
         ],
     );
