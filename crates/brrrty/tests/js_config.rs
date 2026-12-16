@@ -8467,3 +8467,50 @@ fn namespace_applies_to_a_plugin_added_inside_it() {
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert_eq!(out.trim(), "PF OTHER", "{s}");
 }
+
+// brrrty#742: a page whose in-place sort of a shared collection is refused must not make a
+// later page's in-place sort of a chained filter's own result refuse too. Page order made it
+// intermittent, so the build runs several times.
+#[test]
+fn a_chained_in_place_sort_survives_another_pages_refused_shared_sort() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
+  eleventyConfig.addNunjucksFilter("byYear", (list, y) => list.filter((b) => new Date(b.dateRead).getUTCFullYear() === y));
+  eleventyConfig.addNunjucksFilter("years", (list) => [...new Set(list.map((b) => new Date(b.dateRead).getUTCFullYear()))].sort().reverse());
+  return { dir: { input: "src" } };
+};
+"#;
+    let books = r#"{"read":[{"t":"a","dateRead":"2023-01-02"},{"t":"b","dateRead":"2024-03-01"},{"t":"c","dateRead":"2024-05-01"}]}"#;
+    let post = |n: u32| format!("---\ntags: posts\ndate: 2024-0{n}-01\n---\nx\n");
+    let index = r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
+    let page = r#"{%- for y in books.read | years %}{{ y }}:{% for b in books.read | byYear(y) | sortDateByKey("dateRead") %}{{ b.t }}{% endfor %} {% endfor %}"#;
+    let mut missing = 0;
+    for _ in 0..12 {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("src/_data/books.json", books),
+                ("src/posts/p1.md", &post(1)),
+                ("src/posts/p2.md", &post(2)),
+                ("src/posts/p3.md", &post(3)),
+                ("src/index.njk", index),
+                ("src/books.njk", page),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(
+            out.contains("changes the data it is given"),
+            "index.njk is still refused: {out}"
+        );
+        match fs::read_to_string(t.path().join("_site/books/index.html")) {
+            Ok(got) => assert_eq!(got, "2024:cb 2023:a ", "{out}"),
+            Err(_) => missing += 1,
+        }
+    }
+    assert_eq!(missing, 0, "books/index.html was missing in {missing} of 12 builds");
+}
