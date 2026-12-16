@@ -1474,14 +1474,15 @@ impl Worker {
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
                 text.push(']');
-                let link = brrrty_js::functions::take_link();
+                let context = brrrty_js::functions::take_context();
+                let link = context.link;
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
-                let safe = brrrty_js::functions::take_safe_args();
+                let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");
                     for (i, p) in safe.iter().enumerate() {
@@ -1661,10 +1662,10 @@ impl Worker {
 
     /// Run an operation and wait for it here.
     fn now(&mut self, op: Op<'_>, filters: &mut FilterCall<'_>) -> Vec<JsResult<Decoded>> {
-        // Building the request takes the call's link: a request built again needs it back.
-        let link = brrrty_js::functions::peek_link();
+        // Building the request takes the call's context: a request built again needs it back.
+        let context = brrrty_js::functions::peek_context();
         for _ in 0..AGAIN {
-            brrrty_js::functions::restore_link(link);
+            brrrty_js::functions::restore_context(&context);
             let finished = match self.begin(op, filters) {
                 Begun::Done(f) => f,
                 Begun::Sent(pending) => {

@@ -1471,8 +1471,11 @@ fn events_run(
             let reply = match started {
                 Some(started) => {
                     let mut slot = started.0.lock().unwrap_or_else(|e| e.into_inner());
+                    // The slot is empty when an earlier pass of this build took the
+                    // config's Node: the build runs again (the runtime asked for it) and
+                    // the `before` handlers already ran, once, as in 11ty.
                     let Some(rt) = slot.as_mut() else {
-                        return Err(fail("Node isn't running".to_string()));
+                        return Ok(());
                     };
                     match rt.call(runner, This::Value(&Value::Undefined), &args, Settle::Await) {
                         brrrty_js::runtime::JsResult::Ok(d) => Ok(d.value),
