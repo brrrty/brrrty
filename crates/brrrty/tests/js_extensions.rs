@@ -855,3 +855,54 @@ fn use_layouts_false_builds_a_page_whose_computed_layout_does_not_exist() {
         "ABC"
     );
 }
+
+/// `renderFile` of a file whose extension the config registered with `addExtension` renders it
+/// with that extension's `compile`, as 11ty's RenderPlugin does.
+fn render_file_site(index: &str) -> tempfile::TempDir {
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"const { EleventyRenderPlugin } = require("@11ty/eleventy");
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addPlugin(EleventyRenderPlugin);
+  eleventyConfig.addTemplateFormats("css2");
+  eleventyConfig.addExtension("css2", {
+    outputFileExtension: "css",
+    useLayouts: false,
+    compile: function (inputContent) {
+      return async (data) => inputContent.toUpperCase() + (data.tone ? "/" + data.tone : "");
+    },
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#,
+        ),
+        ("src/style.css2", "body { color: red }"),
+        ("src/index.njk", index),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.2","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "module.exports = { EleventyRenderPlugin: function EleventyRenderPlugin() {} };\n",
+        ),
+    ]);
+    t
+}
+
+#[test]
+fn render_file_renders_a_custom_extension_file_through_its_compile() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site(
+        r#"<style>{% renderFile "src/style.css2" %}</style>{% renderFile "src/style.css2", { tone: "dark" } %}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>BODY { COLOR: RED }</style>BODY { COLOR: RED }/dark"
+    );
+}
