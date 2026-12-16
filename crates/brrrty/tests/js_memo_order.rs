@@ -145,3 +145,35 @@ fn a_memoizing_filter_over_paginated_pages_follows_page_number_not_name() {
         assert_eq!(last.trim(), "b,a", "N={n}: {}", text(&o));
     }
 }
+
+/// The build runs again one page at a time when the first pass found the calls order-dependent.
+/// The `eleventy.before` handler ran in the first pass, once, as in 11ty: the second pass must
+/// not fail with "Node isn't running" for the config's Node it never gets back.
+#[test]
+fn a_before_handler_does_not_stop_the_serial_rerun() {
+    if !has_node() {
+        return;
+    }
+    let config = MEMO.replace(
+        "  return {",
+        "  eleventyConfig.on(\"eleventy.before\", () => {});\n  return {",
+    );
+    let t = site(
+        &config,
+        &[
+            (
+                "src/one.njk",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+            (
+                "src/two.njk",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+        ],
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("Node isn't running"), "{}", text(&o));
+    let two = fs::read_to_string(t.path().join("_site/two/index.html")).unwrap();
+    assert_eq!(two.trim(), "b,a", "{}", text(&o));
+}
