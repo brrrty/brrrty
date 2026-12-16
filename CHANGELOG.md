@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.118 - 2026-12-16
+
+- In Nunjucks, `{% renderFile %}` of a file whose `addExtension` `compile` (or the function it returns) gives `undefined` or `null` now prints `undefined` or `null`, as 11ty does (it wraps shortcode results in a `SafeString`). So a `{% css %}` bucket filled only by such a file (an empty `.scss`) writes its bundle file and `getBundleFileUrl` gives its URL, as in 11ty. Before, Brrrty printed nothing, so the bucket was empty and the page got an empty URL with no warning. Liquid still prints nothing, as in 11ty (#750, #753).
+
 ## 0.2.117 - 2026-12-16
 
 - In a JavaScript config with the RenderPlugin, `{% renderFile %}` of a file whose extension the config registered with `addExtension` (such as `.scss`) now renders it through that extension's `compile`, with the data argument, `page` and `eleventy` passed as for other engines. When `compile` (or the function it returns) gives `undefined`, as the usual empty-file guard does, the shortcode outputs nothing, as in 11ty. Before, Brrrty refused the page with `Unknown engine` (#748, #749).
