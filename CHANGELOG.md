@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.114 - 2026-12-15
+
+- Nunjucks: 11ty's `{% setAsync "name" %}...{% endsetAsync %}` tag now works as in 11ty 3.1.8. The body is rendered (awaiting async shortcodes inside it) and stored on the page's context under the name, so it can be printed later in the page, after an `{% if %}`, and in includes; it prints escaped unless marked `safe`. Before, Brrrty refused every page that used it (#736, #739).
+
 ## 0.2.113 - 2026-12-15
 
 - In a JavaScript config, `eleventyConfig.namespace(prefix, callback)` now works as in 11ty 3.1.8. Filters, shortcodes, paired shortcodes, transforms, preprocessors, collections, global data and Nunjucks globals registered in the callback get the prefix, and so do plugins added there. Before, Brrrty refused the whole config, so third-party plugins that namespace their filters blocked every page (#732, #733).
