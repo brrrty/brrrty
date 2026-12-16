@@ -33,7 +33,9 @@ function freshState() {
   return {
     mentionedMade: false,
     wrote: false,
-    touchedDates: [],
+    // Each `Date` the data handed out, with its time when first handed out (a map: a filter
+    // may read the same few thousand dates on every page).
+    touchedDates: new Map(),
     liveRoot: null,
     liveOwn: null,
     callClock: [],
@@ -1074,9 +1076,14 @@ function ownedView(v) {
 }
 
 function watch(v) {
-  if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
+  if (v === null || typeof v !== "object") return v;
+  // Most reads are of a value already wrapped.
+  const known = membraneOf.get(v);
+  if (known) return known;
+  if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) {
-    W().touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
+    const seen = W().touchedDates;
+    if (!seen.has(v)) seen.set(v, OriginalDate.prototype.getTime.call(v));
     return v;
   }
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
@@ -1312,7 +1319,7 @@ function takeWrote() {
     for (const [d, t] of st.touchedDates) {
       if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
     }
-    st.touchedDates = [];
+    st.touchedDates = new Map();
     out ||= st.wrote;
     st.wrote = false;
   }
@@ -4880,7 +4887,7 @@ async function handleRequest(line, prior, after) {
     if (overlapped) {
       s.closed = true;
       if (s.wrote) baseState.wrote = true;
-      baseState.touchedDates.push(...s.touchedDates);
+      for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
     }
   }
 }
