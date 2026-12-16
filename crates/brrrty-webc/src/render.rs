@@ -1215,6 +1215,12 @@ impl Renderer<'_> {
                 .filter(|_| !opts.raw_mode && !el.has_attr("webc:keep"))
             {
                 // The prop's text is the code the bundle gets.
+                // webc escapes `@text` a second time on its way into a bundle.
+                let text = if el.has_attr("@text") {
+                    escape_text(&text)
+                } else {
+                    text
+                };
                 self.bundle_asset(kind, tag, el, slots, &opts, &attrs, Some(text))?;
                 definition_has_content = Some(false);
             } else {

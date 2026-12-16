@@ -1,7 +1,7 @@
 {
   "css": [
     "",
-    ".t { color: red }"
+    "a &amp;gt; b { color: red }"
   ],
   "js": [
     "console.log(1)"

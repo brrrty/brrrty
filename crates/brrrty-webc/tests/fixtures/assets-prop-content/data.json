@@ -1,1 +1,1 @@
-{ "css": "a > b { color: red }", "js": "console.log(1)", "cmp": ".c{}" }
+{ "css": "a > b { color: red }", "js": "if (1 < 2 && 3 > 2) go()", "raw": "i > p {}", "cmp": ".c{}" }
