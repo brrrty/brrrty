@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock};
 use brrrty_js::Value;
 use indexmap::IndexMap;
 
-use crate::options::TemplateEngines;
+use crate::options::{CustomExtension, TemplateEngines};
 use crate::render::{Engines, Pipeline, engines_for};
 use crate::templates::has_tags;
 
@@ -79,21 +79,28 @@ pub(crate) struct Nested<'a> {
     pub pipeline: &'a Pipeline<'a>,
     pub root: &'a Path,
     pub engines: TemplateEngines,
+    /// The config's `addExtension` formats, which `renderFile` renders through their `compile`.
+    pub custom_extensions: &'a [CustomExtension],
+}
+
+/// `renderShortcodeFn`'s data: anything but a plain object is `{ _: data }`, and the caller's
+/// `page` and `eleventy` are added.
+fn nested_data(req: Request<'_>) -> Value {
+    let mut data: IndexMap<String, Value> = match req.data {
+        Value::Object(o) => (*o).clone(),
+        other => IndexMap::from([("_".to_string(), other)]),
+    };
+    data.insert("page".to_string(), req.page.unwrap_or(Value::Undefined));
+    data.insert(
+        "eleventy".to_string(),
+        req.eleventy.unwrap_or(Value::Undefined),
+    );
+    Value::Object(Arc::new(data))
 }
 
 impl Nested<'_> {
     fn run(&self, engines: Engines, source: &str, req: Request<'_>) -> Result<String, String> {
-        // `renderShortcodeFn`: anything but a plain object is `{ _: data }`.
-        let mut data: IndexMap<String, Value> = match req.data {
-            Value::Object(o) => (*o).clone(),
-            other => IndexMap::from([("_".to_string(), other)]),
-        };
-        data.insert("page".to_string(), req.page.unwrap_or(Value::Undefined));
-        data.insert(
-            "eleventy".to_string(),
-            req.eleventy.unwrap_or(Value::Undefined),
-        );
-        let data = Value::Object(Arc::new(data));
+        let data = nested_data(req);
         let langs = self.pipeline.langs;
         let template = |lang, source: &str| -> Result<String, String> {
             if !has_tags(lang, source) {
@@ -164,6 +171,31 @@ impl Nest for Nested<'_> {
             return Err(format!(
                 "Brrrty can't render a JavaScript template with `renderFile` yet: {path}"
             ));
+        }
+        // A file of an `addExtension` format renders through that extension's `compile`.
+        if req.lang.is_none()
+            && let Some(c) = self.custom_extensions.iter().find(|c| c.matches(name))
+        {
+            let source = std::fs::read_to_string(&full)
+                .map_err(|e| format!("can't read {path} for the `renderFile` shortcode: {e}"))?;
+            let data = nested_data(req);
+            let shown = Path::new(path);
+            let Some(calls) = crate::data::js_calls() else {
+                return Err(format!(
+                    "can't render {path}: JavaScript stopped earlier in this build"
+                ));
+            };
+            return match calls.render_string(&c.name, &full, &source, &data, &[], shown) {
+                Ok(Value::String(s)) => Ok(s.to_string()),
+                // 11ty: a `compile` (or the function it returns) that gives `undefined` outputs nothing.
+                Ok(Value::Null | Value::Undefined) => Ok(String::new()),
+                Ok(other) => Err(format!(
+                    "the `{}` extension's render function returned {}, not text",
+                    c.name,
+                    crate::data::json_text(&other)
+                )),
+                Err(p) => Err(p.message),
+            };
         }
         let over = req.lang.map(|l| Value::String(l.into()));
         let engines = if over.is_some() {

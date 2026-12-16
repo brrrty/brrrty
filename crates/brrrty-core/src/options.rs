@@ -322,6 +322,15 @@ pub struct CustomExtension {
     pub use_layouts: bool,
 }
 
+impl CustomExtension {
+    /// Whether a file name (any case) is a file of this extension: it ends in `.<name>` with
+    /// something before the dot.
+    pub fn matches(&self, file_name: &str) -> bool {
+        let lower = file_name.to_lowercase();
+        lower.len() > self.name.len() + 1 && lower.ends_with(&format!(".{}", self.name))
+    }
+}
+
 impl ConfigOptions {
     /// Whether `.gitignore` ignores files (11ty's default is yes).
     pub fn uses_gitignore(&self) -> bool {
@@ -333,7 +342,7 @@ impl ConfigOptions {
         let name = rel.file_name()?.to_string_lossy().to_lowercase();
         self.custom_extensions
             .iter()
-            .find(|c| name.len() > c.name.len() + 1 && name.ends_with(&format!(".{}", c.name)))
+            .find(|c| c.matches(&name))
             .filter(|c| self.has_format(&c.name))
     }
 
