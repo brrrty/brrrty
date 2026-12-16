@@ -310,9 +310,12 @@ pub fn register(
         false,
         Arc::new(move |args, ctx| {
             // Liquid prints nothing for `undefined`.
-            do_file(&h, args, ctx.page.clone(), ctx.eleventy.clone()).map(|v| match v {
-                Value::Null | Value::Undefined => Value::String("".into()),
-                v => v,
+            do_file(&h, args, ctx.page.clone(), ctx.eleventy.clone()).map(|v| {
+                if matches!(v, Value::Null | Value::Undefined) {
+                    Value::String("".into())
+                } else {
+                    v
+                }
             })
         }),
     );
