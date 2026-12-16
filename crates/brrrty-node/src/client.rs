@@ -3295,9 +3295,11 @@ pub fn encode(v: &Value) -> Json {
         Value::Map(m) => {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }
-        Value::Function(h) => json!({"$f": h.0}),
+        Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
+            json!({"$f": h.0})
+        }
         // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) | Value::Printable(_) => json!({"$u": 1}),
+        Value::Url(_) => json!({"$u": 1}),
     }
 }
 

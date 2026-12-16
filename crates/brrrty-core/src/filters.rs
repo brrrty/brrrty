@@ -64,7 +64,7 @@ pub fn register_nunjucks_filters(
     engine.register_eleventy_filters_with(path_prefix);
     for f in js {
         if f.engine != FilterEngine::Liquid {
-            engine.register_filter(&f.name, shared(&f.name, f.run.clone(), true));
+            engine.register_js_filter(&f.name, shared(&f.name, f.run.clone(), true));
         }
     }
     for f in config {

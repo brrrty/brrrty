@@ -59,6 +59,8 @@ impl Compiled {
 pub struct Engine {
     pub(crate) options: EngineOptions,
     pub(crate) filters: HashMap<String, FilterFn>,
+    /// The filters that are JavaScript functions: they can be handed an object another one returned.
+    pub(crate) js_filters: std::collections::HashSet<String>,
     pub(crate) globals: HashMap<String, Value>,
     /// The tags the config's shortcodes add.
     pub(crate) shortcodes: crate::parser::Shortcodes,
@@ -79,6 +81,7 @@ impl Engine {
         Engine {
             options,
             filters: HashMap::new(),
+            js_filters: Default::default(),
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
             output_limit: OUTPUT_LIMIT,
@@ -94,7 +97,16 @@ impl Engine {
     /// Adds or replaces the filter `name`. It takes the place of a
     /// Nunjucks filter of the same name, as `addFilter` does.
     pub fn register_filter(&mut self, name: &str, f: FilterFn) {
+        self.js_filters.remove(name);
         self.filters.insert(name.to_string(), f);
+    }
+
+    /// [`Engine::register_filter`] for a filter that is a JavaScript function. Another JavaScript
+    /// filter's object result (an instance of a class of the site's own) reaches it as that
+    /// object, as every filter shares one JavaScript runtime in 11ty.
+    pub fn register_js_filter(&mut self, name: &str, f: FilterFn) {
+        self.register_filter(name, f);
+        self.js_filters.insert(name.to_string());
     }
 
     /// Adds a tag `{% name args %}`, or with `paired` `{% name args %}body{% endname %}`, as

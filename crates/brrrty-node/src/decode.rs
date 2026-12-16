@@ -158,8 +158,21 @@ fn value(
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
                 ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
-                ("$printable", Json::String(s)) => {
-                    finish(Value::Printable(s.as_str().into()), start, d, seen)
+                ("$printable", Json::Array(a)) => {
+                    let (Some(Json::String(text)), Some(Json::Number(h)), 2) =
+                        (a.first(), a.get(1), a.len())
+                    else {
+                        return Err(format!("not a wire form: {json}"));
+                    };
+                    let h = h
+                        .as_u64()
+                        .and_then(|h| u32::try_from(h).ok())
+                        .ok_or_else(|| format!("not an object handle: {h}"))?;
+                    let p = brrrty_js::Printable {
+                        text: text.as_str().into(),
+                        handle: FnHandle(h),
+                    };
+                    finish(Value::Printable(p), start, d, seen)
                 }
                 ("$i", Json::Number(n)) => {
                     let s = n

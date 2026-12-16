@@ -353,12 +353,6 @@ impl Writer<'_> {
                 "a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
             ));
         }
-        if let Value::Printable(_) = v {
-            // Only its text is known here: a function handed it would read a different object.
-            return Err(String::from(
-                "an object from JavaScript data that has a `toString()` can't be handed to a function, because only its text crosses",
-            ));
-        }
         if let Value::Map(entries) = v {
             // A Map is rebuilt by the worker from its entries, each
             // written as any other value is.
@@ -378,7 +372,8 @@ impl Writer<'_> {
             return Ok(flags);
         }
         let Some(p) = ptr_of(v) else {
-            if let Value::Function(h) = v
+            // A live object stays in the worker, as a function does: it crosses as its handle.
+            if let Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) = v
                 && self.table.made_by_call(h.0)
             {
                 if self.root.is_none() {
@@ -624,15 +619,11 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Date(d) => {
             let _ = write!(out, "{{\"$d\":{}}}", d.timestamp_millis());
         }
-        Value::Function(h) => {
+        Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
         // Refused before it gets here (see `Writer::value`).
-        Value::Array(_)
-        | Value::Object(_)
-        | Value::Map(_)
-        | Value::Url(_)
-        | Value::Printable(_) => out.push_str("null"),
+        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) => out.push_str("null"),
     }
 }
 

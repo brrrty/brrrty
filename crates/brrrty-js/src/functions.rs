@@ -351,6 +351,17 @@ pub fn check_filter_args_with<'a>(
     values: impl IntoIterator<Item = &'a Value>,
     map_ok: &[&str],
 ) {
+    check_filter_args_live(name, values, map_ok, false);
+}
+
+/// [`check_filter_args_with`], where `live_objects` says the filter is a JavaScript function in
+/// the same runtime that made an object with a `toString()`, so it is handed the object itself.
+pub fn check_filter_args_live<'a>(
+    name: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+    map_ok: &[&str],
+    live_objects: bool,
+) {
     let mut function = false;
     let mut map = false;
     let mut url = false;
@@ -364,7 +375,7 @@ pub fn check_filter_args_with<'a>(
     if url {
         used_url(&format!("passes to the `{name}` filter"));
     }
-    if printable {
+    if printable && !live_objects {
         used_printable(&format!("passes to the `{name}` filter"));
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {

@@ -449,6 +449,10 @@ fn handles_in(j: &Json, out: &mut Vec<u64>, fields: bool) {
                 out.extend(n.as_u64());
                 return;
             }
+            if let Some(n) = printable_handle(j) {
+                out.push(n);
+                return;
+            }
             for (k, v) in o {
                 if fields && k == "handle" {
                     out.extend(v.as_u64());
@@ -468,6 +472,15 @@ fn tagged(j: &Json) -> Option<(&str, &Json)> {
         return None;
     }
     o.iter().next().map(|(k, v)| (k.as_str(), v))
+}
+
+/// The handle in a `{"$printable": [text, handle]}` form: a live class instance in the worker,
+/// numbered like a function.
+fn printable_handle(j: &Json) -> Option<u64> {
+    let ("$printable", Json::Array(a)) = tagged(j)? else {
+        return None;
+    };
+    a.get(1)?.as_u64()
 }
 
 fn parse(text: &str) -> Json {
@@ -782,6 +795,11 @@ impl State<'_> {
                 {
                     return json!({"$f": self.function(h)});
                 }
+                if let Some(h) = printable_handle(j)
+                    && let Some(text) = j["$printable"].get(0)
+                {
+                    return json!({"$printable": [text, self.function(h)]});
+                }
                 let mut out = serde_json::Map::with_capacity(o.len());
                 for (k, v) in o {
                     let v = match (top, k.as_str(), v.as_u64()) {
@@ -872,6 +890,14 @@ impl State<'_> {
                         return m == n;
                     }
                     return *self.functions.entry(m).or_insert(n) == n;
+                }
+                if let (Some(m), Some(n)) = (printable_handle(a), printable_handle(b)) {
+                    let handle = if m < self.calls.load_handles {
+                        m == n
+                    } else {
+                        *self.functions.entry(m).or_insert(n) == n
+                    };
+                    return handle && a["$printable"].get(0) == b["$printable"].get(0);
                 }
                 x.len() == y.len()
                     && x.iter()
