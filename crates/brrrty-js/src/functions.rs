@@ -173,6 +173,17 @@ pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -
     out
 }
 
+/// The link of the call being made, left in place: a request the worker answers `stale` is
+/// built again, and the second build carries the link too.
+pub fn peek_link() -> Link {
+    LINK.with(|l| l.get())
+}
+
+/// Put `link` back as the call being made's, for a request that is built again.
+pub fn restore_link(link: Link) {
+    LINK.with(|l| l.set(link));
+}
+
 /// The link of the call being made, taken: the call that asks carries it, no other.
 pub fn take_link() -> Link {
     LINK.with(|l| l.take())

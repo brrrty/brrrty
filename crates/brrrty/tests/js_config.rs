@@ -8486,10 +8486,11 @@ module.exports = function (eleventyConfig) {
 "#;
     let books = r#"{"read":[{"t":"a","dateRead":"2023-01-02"},{"t":"b","dateRead":"2024-03-01"},{"t":"c","dateRead":"2024-05-01"}]}"#;
     let post = |n: u32| format!("---\ntags: posts\ndate: 2024-0{n}-01\n---\nx\n");
-    let index = r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
+    let index =
+        r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
     let page = r#"{%- for y in books.read | years %}{{ y }}:{% for b in books.read | byYear(y) | sortDateByKey("dateRead") %}{{ b.t }}{% endfor %} {% endfor %}"#;
     let mut missing = 0;
-    for _ in 0..12 {
+    for _ in 0..40 {
         let (t, o) = build_with(
             &[
                 ("eleventy.config.js", config),
@@ -8512,5 +8513,8 @@ module.exports = function (eleventyConfig) {
             Err(_) => missing += 1,
         }
     }
-    assert_eq!(missing, 0, "books/index.html was missing in {missing} of 12 builds");
+    assert_eq!(
+        missing, 0,
+        "books/index.html was missing in {missing} of 40 builds"
+    );
 }

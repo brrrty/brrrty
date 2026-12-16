@@ -796,7 +796,10 @@ impl JsCalls {
         };
         // The runtime asks for an operation again when it lost the values
         // it referred to before running it; that ends.
+        // Building a request takes the call's link: one built again needs it back.
+        let link = brrrty_js::functions::peek_link();
         for _ in 0..32 {
+            brrrty_js::functions::restore_link(link);
             let begun = {
                 let mut rt = self.take_turn();
                 match rt.as_mut() {

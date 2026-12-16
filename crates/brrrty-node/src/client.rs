@@ -1661,7 +1661,10 @@ impl Worker {
 
     /// Run an operation and wait for it here.
     fn now(&mut self, op: Op<'_>, filters: &mut FilterCall<'_>) -> Vec<JsResult<Decoded>> {
+        // Building the request takes the call's link: a request built again needs it back.
+        let link = brrrty_js::functions::peek_link();
         for _ in 0..AGAIN {
+            brrrty_js::functions::restore_link(link);
             let finished = match self.begin(op, filters) {
                 Begun::Done(f) => f,
                 Begun::Sent(pending) => {
