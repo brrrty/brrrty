@@ -72,11 +72,11 @@ fn a_memoizing_filter_gives_the_first_callers_result_in_input_order() {
         &[
             (
                 "src/one.njk",
-                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
             ),
             (
                 "src/two.njk",
-                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
             ),
         ],
     );
@@ -147,27 +147,28 @@ fn a_memoizing_filter_over_paginated_pages_follows_page_number_not_name() {
 }
 
 /// The build runs again one page at a time when the first pass found the calls order-dependent.
-/// The `eleventy.before` handler ran in the first pass, once, as in 11ty: the second pass must
-/// not fail with "Node isn't running" for the config's Node it never gets back.
+/// The serial rerun renders with a fresh worker: the `eleventy.before` handler must have run in
+/// it before any page, as 11ty awaits it first, so the state it sets is there (no `unset`).
 #[test]
 fn a_before_handler_does_not_stop_the_serial_rerun() {
     if !has_node() {
         return;
     }
-    let config = MEMO.replace(
+    let config = MEMO.replace("export default", "let stamp = \"unset\";\nexport default");
+    let config = config.replace(
         "  return {",
-        "  eleventyConfig.on(\"eleventy.before\", () => {});\n  return {",
+        "  eleventyConfig.on(\"eleventy.before\", () => { stamp = \"set\"; });\n  eleventyConfig.addFilter(\"stamp\", () => stamp);\n  return {",
     );
     let t = site(
         &config,
         &[
             (
                 "src/one.njk",
-                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
             ),
             (
                 "src/two.njk",
-                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }} {{ 1 | stamp }}",
             ),
         ],
     );
@@ -175,5 +176,7 @@ fn a_before_handler_does_not_stop_the_serial_rerun() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(!text(&o).contains("Node isn't running"), "{}", text(&o));
     let two = fs::read_to_string(t.path().join("_site/two/index.html")).unwrap();
-    assert_eq!(two.trim(), "b,a", "{}", text(&o));
+    assert_eq!(two.trim(), "b,a set", "{}", text(&o));
+    let one = fs::read_to_string(t.path().join("_site/one/index.html")).unwrap();
+    assert_eq!(one.trim(), "b,a set", "{}", text(&o));
 }
