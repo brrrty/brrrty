@@ -174,9 +174,7 @@ impl Nest for Nested<'_> {
         }
         // A file of an `addExtension` format renders through that extension's `compile`.
         if req.lang.is_none()
-            && let Some(c) = self.custom_extensions.iter().find(|c| {
-                lower.len() > c.name.len() + 1 && lower.ends_with(&format!(".{}", c.name))
-            })
+            && let Some(c) = self.custom_extensions.iter().find(|c| c.matches(name))
         {
             let source = std::fs::read_to_string(&full)
                 .map_err(|e| format!("can't read {path} for the `renderFile` shortcode: {e}"))?;
@@ -189,6 +187,8 @@ impl Nest for Nested<'_> {
             };
             return match calls.render_string(&c.name, &full, &source, &data, &[], shown) {
                 Ok(Value::String(s)) => Ok(s.to_string()),
+                // 11ty: a `compile` (or the function it returns) that gives `undefined` outputs nothing.
+                Ok(Value::Null | Value::Undefined) => Ok(String::new()),
                 Ok(other) => Err(format!(
                     "the `{}` extension's render function returned {}, not text",
                     c.name,
