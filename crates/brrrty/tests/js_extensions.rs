@@ -870,6 +870,7 @@ module.exports = function (eleventyConfig) {
     outputFileExtension: "css",
     useLayouts: false,
     compile: function (inputContent) {
+      if (!inputContent.trim()) return;
       return async (data) => inputContent.toUpperCase() + (data.tone ? "/" + data.tone : "");
     },
   });
@@ -878,6 +879,7 @@ module.exports = function (eleventyConfig) {
 "#,
         ),
         ("src/style.css2", "body { color: red }"),
+        ("src/empty.css2", ""),
         ("src/index.njk", index),
         (
             "node_modules/@11ty/eleventy/package.json",
@@ -903,5 +905,19 @@ fn render_file_renders_a_custom_extension_file_through_its_compile() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "<style>BODY { COLOR: RED }</style>BODY { COLOR: RED }/dark"
+    );
+}
+
+#[test]
+fn render_file_of_an_empty_custom_extension_file_outputs_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site(r#"<style>{% renderFile "src/empty.css2" %}</style>"#);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style></style>"
     );
 }
