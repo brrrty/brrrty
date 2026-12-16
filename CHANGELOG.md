@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.117 - 2026-12-16
+
+- In a JavaScript config with the RenderPlugin, `{% renderFile %}` of a file whose extension the config registered with `addExtension` (such as `.scss`) now renders it through that extension's `compile`, with the data argument, `page` and `eleventy` passed as for other engines. When `compile` (or the function it returns) gives `undefined`, as the usual empty-file guard does, the shortcode outputs nothing, as in 11ty. Before, Brrrty refused the page with `Unknown engine` (#748, #749).
+
 ## 0.2.116 - 2026-12-16
 
 - In a JavaScript config, an in-place sort filter applied to the result of the JavaScript filter before it in the same Nunjucks chain (`list | byYear(y) | sortDateByKey`) is no longer falsely refused when another page's sort of a shared collection was refused in the same build. That happened only in some page orders. A build that runs again one page at a time (after the replay check finds order-dependent calls) now runs the config's `eleventy.before` handlers in the worker that renders that pass. Before, the build stopped with `Node isn't running` (#742, #744).
