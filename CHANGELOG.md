@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.115 - 2026-12-16
+
+- In a JavaScript config, a class instance that a JavaScript filter returns (one with its own `toString()`, such as a Luxon `DateTime`) is now passed to the next JavaScript filter in a Nunjucks chain as the object itself, as in 11ty. So `new Date(obj)` in that filter uses its `valueOf()`. Before, Brrrty refused the page because only the object's text could cross. Built-in filters, property reads and loops on the instance are still refused. The replay check also no longer reports a false difference when two runs read the same collection items in a different order (#737, #741).
+
 ## 0.2.114 - 2026-12-15
 
 - Nunjucks: 11ty's `{% setAsync "name" %}...{% endsetAsync %}` tag now works as in 11ty 3.1.8. The body is rendered (awaiting async shortcodes inside it) and stored on the page's context under the name, so it can be printed later in the page, after an `{% if %}`, and in includes; it prints escaped unless marked `safe`. Before, Brrrty refused every page that used it (#736, #739).
