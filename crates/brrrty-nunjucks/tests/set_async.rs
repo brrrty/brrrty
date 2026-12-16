@@ -27,9 +27,9 @@ fn engine() -> Engine {
     e.register_shortcode(
         "card",
         false,
-        Arc::new(|_: &Value, args: &[Value], _: &FilterEnv| {
+        Arc::new(|input: &Value, _: &[Value], _: &FilterEnv| {
             Ok(Value::String(
-                format!("/img/{}.png", args[0].to_js_string()).into(),
+                format!("/img/{}.png", input.to_js_string()).into(),
             ))
         }),
     );

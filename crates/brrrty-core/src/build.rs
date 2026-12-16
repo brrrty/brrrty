@@ -3311,6 +3311,7 @@ fn build_once(
         autoescape: opts.config.nunjucks_autoescape.unwrap_or(true),
         lex: opts.config.nunjucks_lex,
     });
+    nunjucks.enable_set_async();
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
