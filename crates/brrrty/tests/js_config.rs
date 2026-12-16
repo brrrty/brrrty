@@ -8518,3 +8518,52 @@ module.exports = function (eleventyConfig) {
         "books/index.html was missing in {missing} of 40 builds"
     );
 }
+
+// brrrty#745: a page whose in-place sort of a shared collection is refused must not make a
+// later call lose which of its arguments are `SafeString`s. One call per build was affected,
+// so the build runs several times.
+#[test]
+fn a_safestring_argument_stays_one_after_another_pages_refused_shared_sort() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
+  eleventyConfig.addNunjucksFilter("pick", (list, s) => (s instanceof String) + ":");
+  return { dir: { input: "src" } };
+};
+"#;
+    let post = |n: u32| format!("---\ntags: posts\ndate: 2024-0{n}-01\n---\nx\n");
+    let index =
+        r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
+    let safe =
+        r#"{% for i in [1,2,3,4,5,6] %}{{ books.read | pick("<b>x</b>" | safe) }}{% endfor %}"#;
+    let mut wrong = Vec::new();
+    for n in 0..40 {
+        let (t, o) = build_with(
+            &[
+                ("node_modules/nunjucks/index.js", NUNJUCKS_STANDIN),
+                ("package.json", r#"{"type":"commonjs"}"#),
+                ("eleventy.config.js", config),
+                ("src/_data/books.json", r#"{"read":[{"t":"a"},{"t":"b"}]}"#),
+                ("src/posts/p1.md", &post(1)),
+                ("src/posts/p2.md", &post(2)),
+                ("src/posts/p3.md", &post(3)),
+                ("src/index.njk", index),
+                ("src/safe.njk", safe),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(
+            out.contains("changes the data it is given"),
+            "index.njk is still refused: {out}"
+        );
+        let got = fs::read_to_string(t.path().join("_site/safe/index.html")).unwrap_or_default();
+        if got != "true:true:true:true:true:true:" {
+            wrong.push(format!("build {n}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
