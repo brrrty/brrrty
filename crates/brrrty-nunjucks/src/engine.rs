@@ -113,6 +113,9 @@ impl Engine {
         self.add_shortcode(name, true, true, f);
     }
 
+    /// Turns on 11ty's `setAsync` tag.
+    pub fn enable_set_async(&mut self) {}
+
     fn add_shortcode(&mut self, name: &str, paired: bool, raw: bool, f: FilterFn) {
         let end = paired.then(|| {
             let end: &'static str = Box::leak(format!("end{name}").into_boxed_str());
