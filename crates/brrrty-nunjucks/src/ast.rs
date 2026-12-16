@@ -49,6 +49,8 @@ pub enum Node {
     Import(Import),
     FromImport(FromImport),
     Switch(Switch),
+    /// 11ty's `{% setAsync name %}body{% endsetAsync %}`.
+    SetAsync(SetAsync),
 }
 
 impl Node {
@@ -66,6 +68,7 @@ impl Node {
             Node::Import(n) => n.span,
             Node::FromImport(n) => n.span,
             Node::Switch(n) => n.span,
+            Node::SetAsync(n) => n.span,
         }
     }
 }
@@ -127,6 +130,14 @@ pub struct Set {
     pub span: Span,
     pub targets: Vec<Expr>,
     pub value: SetValue,
+}
+
+/// 11ty's `setAsync`: the body's output goes to the template context under `name`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetAsync {
+    pub span: Span,
+    pub name: Expr,
+    pub body: Capture,
 }
 
 #[derive(Debug, Clone, PartialEq)]

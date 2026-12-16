@@ -113,13 +113,32 @@ impl Engine {
         self.add_shortcode(name, true, true, f);
     }
 
+    /// Turns on 11ty's `setAsync` tag.
+    pub fn enable_set_async(&mut self) {
+        let end: &'static [&'static str] = &["endsetAsync"];
+        self.shortcodes.insert(
+            "setAsync".to_string(),
+            crate::parser::ShortcodeTag {
+                end: Some(end),
+                raw: false,
+                set_ctx: true,
+            },
+        );
+    }
+
     fn add_shortcode(&mut self, name: &str, paired: bool, raw: bool, f: FilterFn) {
         let end = paired.then(|| {
             let end: &'static str = Box::leak(format!("end{name}").into_boxed_str());
             &*Box::leak(vec![end].into_boxed_slice())
         });
-        self.shortcodes
-            .insert(name.to_string(), crate::parser::ShortcodeTag { end, raw });
+        self.shortcodes.insert(
+            name.to_string(),
+            crate::parser::ShortcodeTag {
+                end,
+                raw,
+                set_ctx: false,
+            },
+        );
         self.filters
             .insert(format!("{}{name}", crate::parser::SHORTCODE_PREFIX), f);
     }
