@@ -34,7 +34,15 @@ pub enum Value {
     /// Printing it (and joining it) writes the text, as 11ty does; every other use (a property, a
     /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
     /// is not a `Url`: a URL has no keys of its own, an instance does.
-    Printable(Arc<str>),
+    Printable(Printable),
+}
+
+/// An instance of a class of the site's own: its `toString()` text, and the handle of the live
+/// object in the JavaScript runtime, so a JavaScript function handed it gets the object itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Printable {
+    pub text: Arc<str>,
+    pub handle: FnHandle,
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
@@ -62,9 +70,8 @@ impl Value {
             (Value::Function(a), Value::Function(b)) => a == b,
             // One JavaScript object: the same allocation. Two instances with equal text are two
             // objects.
-            (Value::Url(a), Value::Url(b)) | (Value::Printable(a), Value::Printable(b)) => {
-                Arc::ptr_eq(a, b)
-            }
+            (Value::Url(a), Value::Url(b)) => Arc::ptr_eq(a, b),
+            (Value::Printable(a), Value::Printable(b)) => a.handle == b.handle,
             (
                 Value::Undefined
                 | Value::Null
@@ -157,7 +164,8 @@ impl Value {
                 String::new()
             }
             // `String(url)` is its `href`: the one use of a URL that crosses exactly.
-            Value::Url(href) | Value::Printable(href) => href.to_string(),
+            Value::Url(href) => href.to_string(),
+            Value::Printable(p) => p.text.to_string(),
         }
     }
 
@@ -352,13 +360,22 @@ mod tests {
             Value::Map(Arc::new(vec![])),
             Value::Function(FnHandle(1)),
             Value::Url("https://x/".into()),
-            Value::Printable("t".into()),
+            Value::Printable(Printable {
+                text: "t".into(),
+                handle: FnHandle(1),
+            }),
         ];
         for v in &all {
             assert!(v.strict_equals(&v.clone()), "{v:?} is not equal to itself");
         }
         // Two instances with the same text are still two objects.
-        assert!(!Value::Printable("t".into()).strict_equals(&Value::Printable("t".into())));
+        let one = |h| {
+            Value::Printable(Printable {
+                text: "t".into(),
+                handle: FnHandle(h),
+            })
+        };
+        assert!(!one(1).strict_equals(&one(2)));
     }
 
     #[test]

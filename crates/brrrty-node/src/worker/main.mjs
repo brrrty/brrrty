@@ -2703,7 +2703,8 @@ function fromMarker(w, tag, def) {
     case "$m":
       return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
     case "$f":
-      if (typeof handles[w.$f] !== "function") throw new Error(`no function ${w.$f}`);
+      // A function, or a live class instance the worker handed Brrrty as a `$printable`.
+      if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
       return new Trap(w.$t);

@@ -90,7 +90,7 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
             .with_help("Return `url.href` (or the part you need) from the filter as text"));
         }
         // Printing and `String(x)` call its `toString()`, which is the text.
-        Val::V(Value::Printable(text)) if hint == Hint::String => Value::String(text.clone()),
+        Val::V(Value::Printable(p)) if hint == Hint::String => Value::String(p.text.clone()),
         Val::V(Value::Printable(_)) => {
             return Err(unsupported(
                 "an object from JavaScript data that has a `toString()` can only be printed, not used as a value",
