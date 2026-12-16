@@ -859,7 +859,7 @@ fn use_layouts_false_builds_a_page_whose_computed_layout_does_not_exist() {
 /// `renderFile` of a file whose extension the config registered with `addExtension` renders it
 /// with that extension's `compile`, as 11ty's RenderPlugin does.
 fn render_file_site(index: &str) -> tempfile::TempDir {
-    let t = site(&[
+    site(&[
         (
             "eleventy.config.js",
             r#"const { EleventyRenderPlugin } = require("@11ty/eleventy");
@@ -887,8 +887,7 @@ module.exports = function (eleventyConfig) {
             "node_modules/@11ty/eleventy/index.js",
             "module.exports = { EleventyRenderPlugin: function EleventyRenderPlugin() {} };\n",
         ),
-    ]);
-    t
+    ])
 }
 
 #[test]

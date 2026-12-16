@@ -4550,6 +4550,7 @@ fn build_once(
         pipeline: &pipeline,
         root: &root,
         engines: template_engines,
+        custom_extensions: &opts.config.custom_extensions,
     };
     let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let transforms_run = |html: &str, page: &Value, base: &str| {
