@@ -916,7 +916,11 @@ fn difference(r: &Record, got: &str) -> String {
             _ => j.to_string(),
         }
     };
-    let (first, second) = (full(&r.body), full(got));
+    let (mut first, mut second) = (full(&r.body), full(got));
+    if first == second {
+        // The values print the same, so the reply differs elsewhere: show all of each.
+        (first, second) = (r.body.to_string(), got.to_string());
+    }
     // Where the two first differ, in characters. A difference past the
     // short prefix shown for each would otherwise read as two equal texts.
     let at = first
