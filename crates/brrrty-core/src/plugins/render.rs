@@ -28,7 +28,9 @@ pub(crate) struct Request<'a> {
 /// What the tags call: render a string, or a file.
 pub(crate) trait Nest: Sync {
     fn string(&self, content: &str, req: Request<'_>) -> Result<String, String>;
-    fn file(&self, path: &str, req: Request<'_>) -> Result<String, String>;
+    /// A string, or `undefined`/`null` when a custom extension's `compile` gave nothing: how that
+    /// prints depends on the calling engine.
+    fn file(&self, path: &str, req: Request<'_>) -> Result<Value, String>;
 }
 
 struct Raw(*const (dyn Nest + 'static));
@@ -149,7 +151,7 @@ impl Nest for Nested<'_> {
         self.run(engines, content, req)
     }
 
-    fn file(&self, path: &str, req: Request<'_>) -> Result<String, String> {
+    fn file(&self, path: &str, req: Request<'_>) -> Result<Value, String> {
         if path.is_empty() {
             return Err(
                 "Missing file path argument passed to the `renderFile` shortcode.".to_string(),
@@ -186,9 +188,7 @@ impl Nest for Nested<'_> {
                 ));
             };
             return match calls.render_string(&c.name, &full, &source, &data, &[], shown) {
-                Ok(Value::String(s)) => Ok(s.to_string()),
-                // 11ty: a `compile` (or the function it returns) that gives `undefined` outputs nothing.
-                Ok(Value::Null | Value::Undefined) => Ok(String::new()),
+                Ok(v @ (Value::String(_) | Value::Null | Value::Undefined)) => Ok(v),
                 Ok(other) => Err(format!(
                     "the `{}` extension's render function returned {}, not text",
                     c.name,
@@ -212,6 +212,7 @@ impl Nest for Nested<'_> {
         let source = std::fs::read_to_string(&full)
             .map_err(|e| format!("can't read {path} for the `renderFile` shortcode: {e}"))?;
         self.run(engines, &source, req)
+            .map(|s| Value::String(s.into()))
     }
 }
 
@@ -261,7 +262,7 @@ fn do_file(
     args: &[Value],
     page: Option<Value>,
     eleventy: Option<Value>,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let path = args.first().map(text).unwrap_or_default();
     let data = args
         .get(1)
@@ -308,8 +309,11 @@ pub fn register(
         "renderFile",
         false,
         Arc::new(move |args, ctx| {
-            do_file(&h, args, ctx.page.clone(), ctx.eleventy.clone())
-                .map(|s| Value::String(s.into()))
+            // Liquid prints nothing for `undefined`.
+            do_file(&h, args, ctx.page.clone(), ctx.eleventy.clone()).map(|v| match v {
+                Value::Null | Value::Undefined => Value::String("".into()),
+                v => v,
+            })
         }),
     );
     let h = hook.clone();
@@ -336,8 +340,10 @@ pub fn register(
         Arc::new(move |input, args, env| {
             let mut all = vec![input.clone()];
             all.extend(args.iter().cloned());
+            // 11ty wraps a Nunjucks shortcode's result in a `SafeString`, so `undefined` prints
+            // as "undefined" and `null` as "null".
             do_file(&h, &all, env.page.clone(), env.eleventy.clone())
-                .map(|s| Value::String(s.into()))
+                .map(|v| Value::String(v.to_js_string().into()))
         }),
     );
     let h = hook.clone();
