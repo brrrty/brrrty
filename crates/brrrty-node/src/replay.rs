@@ -445,11 +445,7 @@ fn handles_in(j: &Json, out: &mut Vec<u64>, fields: bool) {
     match j {
         Json::Array(a) => a.iter().for_each(|x| handles_in(x, out, false)),
         Json::Object(o) => {
-            if let Some(("$f", Json::Number(n))) = tagged(j) {
-                out.extend(n.as_u64());
-                return;
-            }
-            if let Some(n) = printable_handle(j) {
+            if let Some(n) = handle_form(j) {
                 out.push(n);
                 return;
             }
@@ -465,22 +461,16 @@ fn handles_in(j: &Json, out: &mut Vec<u64>, fields: bool) {
     }
 }
 
-/// A wire form with one key: `{"$f": 3}` gives `("$f", 3)`.
-fn tagged(j: &Json) -> Option<(&str, &Json)> {
+/// The handle in a function's `{"$f": 3}` or a class instance's `{"$f": 3, "$p": text}`: the one
+/// form a handle has, so every walker that finds, renames or compares handles reads both here.
+fn handle_form(j: &Json) -> Option<u64> {
     let o = j.as_object()?;
-    if o.len() != 1 {
-        return None;
+    match o.len() {
+        1 => {}
+        2 if o.contains_key("$p") => {}
+        _ => return None,
     }
-    o.iter().next().map(|(k, v)| (k.as_str(), v))
-}
-
-/// The handle in a `{"$printable": [text, handle]}` form: a live class instance in the worker,
-/// numbered like a function.
-fn printable_handle(j: &Json) -> Option<u64> {
-    let ("$printable", Json::Array(a)) = tagged(j)? else {
-        return None;
-    };
-    a.get(1)?.as_u64()
+    o.get("$f")?.as_u64()
 }
 
 fn parse(text: &str) -> Json {
@@ -790,15 +780,10 @@ impl State<'_> {
         match j {
             Json::Array(a) => Json::Array(a.iter().map(|x| self.rewrite(x, false)).collect()),
             Json::Object(o) => {
-                if let Some(("$f", Json::Number(n))) = tagged(j)
-                    && let Some(h) = n.as_u64()
-                {
-                    return json!({"$f": self.function(h)});
-                }
-                if let Some(h) = printable_handle(j)
-                    && let Some(text) = j["$printable"].get(0)
-                {
-                    return json!({"$printable": [text, self.function(h)]});
+                if let Some(h) = handle_form(j) {
+                    let mut out = o.clone();
+                    out.insert("$f".into(), json!(self.function(h)));
+                    return Json::Object(out);
                 }
                 let mut out = serde_json::Map::with_capacity(o.len());
                 for (k, v) in o {
@@ -880,24 +865,13 @@ impl State<'_> {
                 x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.same(p, q))
             }
             (Json::Object(x), Json::Object(y)) => {
-                if let (Some(("$f", Json::Number(m))), Some(("$f", Json::Number(n)))) =
-                    (tagged(a), tagged(b))
-                {
-                    let (Some(m), Some(n)) = (m.as_u64(), n.as_u64()) else {
-                        return false;
-                    };
-                    if m < self.calls.load_handles {
-                        return m == n;
-                    }
-                    return *self.functions.entry(m).or_insert(n) == n;
-                }
-                if let (Some(m), Some(n)) = (printable_handle(a), printable_handle(b)) {
+                if let (Some(m), Some(n)) = (handle_form(a), handle_form(b)) {
                     let handle = if m < self.calls.load_handles {
                         m == n
                     } else {
                         *self.functions.entry(m).or_insert(n) == n
                     };
-                    return handle && a["$printable"].get(0) == b["$printable"].get(0);
+                    return handle && x.get("$p") == y.get("$p");
                 }
                 x.len() == y.len()
                     && x.iter()
@@ -1071,5 +1045,24 @@ mod difference_tests {
             "{msg}"
         );
         assert!(msg.contains("11ty's own page order"), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod handle_form_tests {
+    use super::*;
+
+    /// A function and a class instance are both handles in one form, so the walkers that find
+    /// them (`handles_in`) read the same set, whichever a reply holds.
+    #[test]
+    fn a_class_instance_is_found_like_a_function() {
+        let j: Json = serde_json::from_str(
+            r#"{"$o":[["f",{"$f":7}],["i",{"$f":9,"$p":"4 min"}],["l",[{"$f":11,"$p":"x"}]]]}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        handles_in(&j, &mut out, false);
+        assert_eq!(out, [7, 9, 11]);
+        assert_eq!(handle_form(&j), None);
     }
 }

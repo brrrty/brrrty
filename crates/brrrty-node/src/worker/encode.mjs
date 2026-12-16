@@ -10,7 +10,7 @@
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
-//   class instance {"$printable": ["<text>", <handle>]}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use in a template refused; handed to a function as `{"$f": <handle>}`, it is the object itself)
+//   class instance {"$f": <handle>, "$p": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use in a template refused; it is a handle like a function's, and handed to a function as `{"$f": <handle>}` it is the object itself)
 //   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
@@ -360,7 +360,7 @@ function encodeValue(value, register) {
     }
     const text = classInstanceText(v);
     // 11ty passes an instance as it is, so a second path to it is the same object.
-    if (text !== undefined) return done(v, { $printable: [text, register(v)] }, true);
+    if (text !== undefined) return done(v, { $f: register(v), $p: text }, true);
     return { $x: describeObject(v) };
   }
 
