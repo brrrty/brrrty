@@ -834,7 +834,7 @@ impl State<'_> {
             // run made nothing of its reply.
             true
         } else if r.made || got.made {
-            self.same(&parse(&r.body), &parse(&got.body))
+            self.same(&result(&r.body), &result(&got.body))
         } else {
             same_body(&got.body, &r.body)
         };
@@ -882,14 +882,28 @@ impl State<'_> {
     }
 }
 
-/// Whether two replies are the same. A thrown error is its name and
+/// A reply without what only says which of this worker's objects a call read (`itemReads`,
+/// `itemTraps`: ids each worker numbers as it meets them), which is no part of the result.
+fn result(body: &str) -> Json {
+    let mut j = parse(body);
+    if let Json::Object(o) = &mut j {
+        o.remove("itemReads");
+        o.remove("itemTraps");
+    }
+    j
+}
+
+/// Whether two replies are the same. (A thrown error is its name and
 /// message: its stack names positions in code each worker wraps its own
-/// way, which says nothing about the order the code ran in.
+/// way, which says nothing about the order the code ran in.)
 fn same_body(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let (x, y) = (parse(a), parse(b));
+    let (x, y) = (result(a), result(b));
+    if x == y {
+        return true;
+    }
     let key = |j: &Json| {
         let t = j.get("thrown")?;
         Some((t.get("name").cloned(), t.get("message").cloned()))
@@ -1068,5 +1082,20 @@ mod handle_form_tests {
         handles_in(&j, &mut out, false);
         assert_eq!(out, [7, 9, 11]);
         assert_eq!(handle_form(&j), None);
+    }
+}
+
+#[cfg(test)]
+mod item_reads_tests {
+    use super::*;
+
+    /// Which collection items a call read is numbered by each worker as it meets them, so two
+    /// workers that gave the same result in another order must not differ on it.
+    #[test]
+    fn the_ids_of_items_a_call_read_are_no_part_of_its_result() {
+        let first = r#"{"itemReads":[5480],"ok":"4 min"}"#;
+        assert!(same_body(first, r#"{"itemReads":[2981],"ok":"4 min"}"#));
+        assert!(same_body(first, r#"{"ok":"4 min","itemTraps":[7]}"#));
+        assert!(!same_body(first, r#"{"itemReads":[5480],"ok":"5 min"}"#));
     }
 }
