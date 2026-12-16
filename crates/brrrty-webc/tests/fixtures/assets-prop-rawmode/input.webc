@@ -1,0 +1,2 @@
+<style webc:raw @text="css"></style>
+<script webc:raw @raw="js">go()</script>

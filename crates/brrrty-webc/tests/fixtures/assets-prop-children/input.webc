@@ -1,0 +1,2 @@
+<style @text="raw">body{}</style>
+<script @raw="js">go()</script>
