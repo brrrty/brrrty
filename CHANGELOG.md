@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.116 - 2026-12-16
+
+- In a JavaScript config, an in-place sort filter applied to the result of the JavaScript filter before it in the same Nunjucks chain (`list | byYear(y) | sortDateByKey`) is no longer falsely refused when another page's sort of a shared collection was refused in the same build. That happened only in some page orders. A build that runs again one page at a time (after the replay check finds order-dependent calls) now runs the config's `eleventy.before` handlers in the worker that renders that pass. Before, the build stopped with `Node isn't running` (#742, #744).
+
 ## 0.2.115 - 2026-12-16
 
 - In a JavaScript config, a class instance that a JavaScript filter returns (one with its own `toString()`, such as a Luxon `DateTime`) is now passed to the next JavaScript filter in a Nunjucks chain as the object itself, as in 11ty. So `new Date(obj)` in that filter uses its `valueOf()`. Before, Brrrty refused the page because only the object's text could cross. Built-in filters, property reads and loops on the instance are still refused. The replay check also no longer reports a false difference when two runs read the same collection items in a different order (#737, #741).
