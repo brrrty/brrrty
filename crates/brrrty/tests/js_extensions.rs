@@ -909,15 +909,44 @@ fn render_file_renders_a_custom_extension_file_through_its_compile() {
 }
 
 #[test]
-fn render_file_of_an_empty_custom_extension_file_outputs_nothing() {
+fn render_file_of_an_empty_custom_extension_file_prints_undefined_in_nunjucks() {
     if !has_node() {
         return;
     }
+    // Real 11ty (corpus probe render-empty-ext, 3.1.5): Nunjucks wraps a shortcode's result in
+    // a `SafeString`, so `undefined` prints as the text "undefined".
     let t = render_file_site(r#"<style>{% renderFile "src/empty.css2" %}</style>"#);
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "<style></style>"
+        "<style>undefined</style>"
+    );
+}
+
+#[test]
+fn render_file_of_an_empty_custom_extension_file_fills_a_bundle_with_undefined() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site(
+        r#"<link href="{% getBundleFileUrl 'css', 'a' %}">{% css "a" %}{% renderFile "src/empty.css2" %}{% endcss %}"#,
+    );
+    let cfg = t.path().join("eleventy.config.js");
+    let c = fs::read_to_string(&cfg).unwrap().replace(
+        "eleventyConfig.addPlugin(EleventyRenderPlugin);",
+        "eleventyConfig.addPlugin(EleventyRenderPlugin);\n  eleventyConfig.addBundle(\"css\", { toFileDirectory: \"bundle\" });",
+    );
+    fs::write(&cfg, c).unwrap();
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    // sha256("undefined"), as in the 11ty probe.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        r#"<link href="/bundle/6wRdeNJzEH.css">"#
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/bundle/6wRdeNJzEH.css")).unwrap(),
+        "undefined"
     );
 }
