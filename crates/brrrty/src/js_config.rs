@@ -1471,6 +1471,8 @@ fn events_run(
             let reply = match started {
                 Some(started) => {
                     let mut slot = started.0.lock().unwrap_or_else(|e| e.into_inner());
+                    // The build starts a rerun's worker into the slot before the handlers
+                    // run, so an empty slot here is a lost runtime, never a rerun.
                     let Some(rt) = slot.as_mut() else {
                         return Err(fail("Node isn't running".to_string()));
                     };

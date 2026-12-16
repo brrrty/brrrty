@@ -2980,12 +2980,36 @@ fn build_in_pool(
                 .build()
             {
                 Ok(pool) => pool.install(|| {
-                    build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+                    build_once(
+                        opts,
+                        markdown,
+                        start,
+                        mode,
+                        &found,
+                        &mut again,
+                        (&rerun, reruns > 0),
+                    )
                 }),
-                Err(_) => build_once(opts, markdown, start, mode, &found, &mut again, &rerun),
+                Err(_) => build_once(
+                    opts,
+                    markdown,
+                    start,
+                    mode,
+                    &found,
+                    &mut again,
+                    (&rerun, reruns > 0),
+                ),
             }
         } else {
-            build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+            build_once(
+                opts,
+                markdown,
+                start,
+                mode,
+                &found,
+                &mut again,
+                (&rerun, reruns > 0),
+            )
         };
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
@@ -3015,7 +3039,8 @@ fn build_once(
     mode: Mode,
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
-    rerun: &Arc<std::sync::atomic::AtomicBool>,
+    // The runtime's ask for another pass, and whether this pass is already one.
+    (rerun, is_rerun): (&Arc<std::sync::atomic::AtomicBool>, bool),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     let mut report = BuildReport {
@@ -3140,6 +3165,31 @@ fn build_once(
             }
         },
     };
+    // A rerun renders with a new worker, not the one the first pass took: start it here and
+    // keep it in the slot, so the `before` handlers run in the worker that renders the pass.
+    // An empty slot on the first pass is an error (the handler runner says so).
+    if let Some((_, started)) = events
+        && is_rerun
+        && let Some(starter) = &opts.js.start
+    {
+        // The starter takes from the slot itself: don't hold the lock across it.
+        let empty = started
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none();
+        if empty {
+            match starter(opts.run_mode) {
+                Ok(rt) => *started.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt),
+                Err(why) => {
+                    report.problems.push(
+                        Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."),
+                    );
+                    return finish(report, strict, start);
+                }
+            }
+        }
+    }
     if let Some((e, started)) = events
         && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
     {
