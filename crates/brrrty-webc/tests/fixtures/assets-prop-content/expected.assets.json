@@ -1,1 +1,13 @@
-{}
+{
+  "css": [
+    "",
+    ".t { color: red }"
+  ],
+  "js": [
+    "console.log(1)"
+  ],
+  "buckets": {
+    "css": {},
+    "js": {}
+  }
+}

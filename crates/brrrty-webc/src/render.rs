@@ -1210,11 +1210,13 @@ impl Renderer<'_> {
         if let Some(text) = self.prop_content(el, slots, &mut opts)? {
             if !opts.raw_mode && component.is_some() {
                 default_from_prop = Some(text);
-            } else if self.asset_type(tag, el, &opts).is_some() {
-                return Err(self.unsupported(
-                    &format!("`@html`/`@text`/`@raw` on <{tag}>, which is bundled"),
-                    &opts.closest_parent,
-                ));
+            } else if let Some(kind) = self
+                .asset_type(tag, el, &opts)
+                .filter(|_| !opts.raw_mode && !el.has_attr("webc:keep"))
+            {
+                // The prop's text is the code the bundle gets.
+                self.bundle_asset(kind, tag, el, slots, &opts, &attrs, Some(text))?;
+                definition_has_content = Some(false);
             } else {
                 definition_has_content = Some(!js_trim(&text).is_empty());
                 out.push_str(&text);
@@ -1268,7 +1270,7 @@ impl Renderer<'_> {
                 let unescaped = unescaped_parent(tag);
                 match self.asset_type(tag, el, &opts) {
                     Some(kind) if !opts.raw_mode && !el.has_attr("webc:keep") => {
-                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs)?;
+                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs, None)?;
                     }
                     _ => self.compile_children(&el.children, slots, &opts, unescaped, out)?,
                 }
@@ -1625,6 +1627,7 @@ impl Renderer<'_> {
 
     /// The `getExternalSource` code, or the tag's own text, saved in the
     /// buckets of the component it is written in.
+    #[allow(clippy::too_many_arguments)]
     fn bundle_asset(
         &self,
         kind: &str,
@@ -1633,14 +1636,18 @@ impl Renderer<'_> {
         slots: &Rc<Slots>,
         opts: &Options,
         attrs: &[FinalAttr],
+        prop_content: Option<String>,
     ) -> Result<(), WebcError> {
-        let content = match asset_source(tag, el) {
-            Some(source) => self.read_asset(source, &opts.closest_parent)?,
-            None => {
-                let mut text = String::new();
-                self.compile_children(&el.children, slots, opts, true, &mut text)?;
-                text
-            }
+        let content = match prop_content {
+            Some(text) => text,
+            None => match asset_source(tag, el) {
+                Some(source) => self.read_asset(source, &opts.closest_parent)?,
+                None => {
+                    let mut text = String::new();
+                    self.compile_children(&el.children, slots, opts, true, &mut text)?;
+                    text
+                }
+            },
         };
         let content = if el.has_attr("webc:scoped") && kind == "css" {
             let hash = self

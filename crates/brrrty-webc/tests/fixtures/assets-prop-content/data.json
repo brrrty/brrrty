@@ -1,1 +1,1 @@
-{ "css": ".t { color: red }", "js": "console.log(1)", "cmp": ".c{}" }
+{ "css": "a > b { color: red }", "js": "console.log(1)", "cmp": ".c{}" }
