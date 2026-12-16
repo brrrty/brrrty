@@ -1009,6 +1009,9 @@ const membrane = {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
+    // A Date comes back as itself whatever the property's attributes, so the invariant check
+    // below has nothing to protect; this is the read a date-matching filter makes per item.
+    if (v instanceof OriginalDate) return watch(v);
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     // A collection item's `data` is that page's data, and its `page` the
