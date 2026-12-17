@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.122 - 2026-12-17
+
+- In a JavaScript config, a plugin that calls `addPlugin` while it runs now runs the inner plugin at once, as 11ty does. So what the inner plugin adds (transforms, filters and so on) comes before what the outer plugin adds after that call. For example, an embed plugin's transform added through a plugin pack now runs before the pack's HTML minifier, so the embed's markup is minified as in 11ty. Before, Brrrty ran nested plugins after all the others (#755, #765).
+
 ## 0.2.121 - 2026-12-17
 
 - A template that gives `undefined` (an `addExtension` `compile`, or an `.11ty.js` `render`) is now written with the text `undefined` when 11ty's HTML pass runs on its output, as in 11ty. That pass runs when the page's output is HTML and the bundle plugin, IdAttributePlugin or InputPath-to-URL is on, or when the config has a posthtml plugin for the output's extension. Named transforms after the pass get the text. With no such pass, nothing is written, as before. Brrrty refuses the page only if the config has an integer-named transform, because 11ty hands it a real `undefined`. Before, Brrrty wrote nothing for these pages (#754, #762).
