@@ -4790,10 +4790,10 @@ fn build_once(
                     output_rel.extension().and_then(|e| e.to_str()),
                 )
             {
-                if !opts.config.js_transforms.is_empty() {
+                if opts.config.js_transforms.iter().any(|t| t.early) {
                     let p = Problem::error(
                         codes::JS_DATA_FUNCTION,
-                        "this custom template's `compile` gave `undefined`: 11ty hands that to the config's transforms and then prints it as the text `undefined`, and Brrrty can't run the transforms on `undefined`",
+                        "this custom template's `compile` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it",
                     )
                     .with_path(shown)
                     .with_help("Return a string from `compile`, or `permalink: false` to keep the page out of the output.");
@@ -5911,6 +5911,17 @@ impl TransformFail {
     }
 }
 
+/// Whether Brrrty's own posthtml plugins (bundles, heading ids, links to source files) run on a
+/// page. The one place that decides it: `run_transforms` and `html_pass_runs` both ask here.
+fn native_posthtml(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    is_html: bool,
+) -> bool {
+    is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
+}
+
 /// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: the bundles,
 /// heading ids, links to source files, or a posthtml plugin from the config.
 fn html_pass_runs(
@@ -5920,9 +5931,7 @@ fn html_pass_runs(
     extension: Option<&str>,
 ) -> bool {
     extension == Some("html")
-        && (bundles.is_some()
-            || config.id_attribute
-            || content_map.is_some()
+        && (native_posthtml(config, bundles, content_map, true)
             || config.js_posthtml.as_ref().is_some_and(|js| {
                 js.plugins
                     .iter()
@@ -5997,7 +6006,7 @@ pub(crate) fn run_transforms(
     // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
     // files) run in Rust; the config's run in Node. Each contiguous run of one kind is a
     // group.
-    let native = is_html && (bundles.is_some() || config.id_attribute || content_map.is_some());
+    let native = native_posthtml(config, bundles, content_map, is_html);
     let steps = posthtml_steps(
         config.js_posthtml.as_ref(),
         extension,
