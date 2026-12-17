@@ -894,6 +894,12 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
+  const entries = new WeakMap();
+  // The call running now, if any: `{ written, journal, deleted }`. Writes to an item's `data`
+  // are recorded here, where they happen, whichever way the callback reached the item.
+  let ctx = null;
+  // What a kept trial (one whose result may still be refused) wrote, to undo on rollback.
+  let pending = null;
   // The array each collection last returned, with its order then: 11ty hands every reader the
   // same array, so a later callback that sorts one in place changes the earlier collection too.
   // Brrrty takes each result when its callback returns, so it refuses that rather than write
@@ -910,9 +916,87 @@ function configRecorder() {
     if (collectionNames.has(name)) {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
-    collectionNames.add(name);
-    collectionsAdded[name] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+    collectionNames.add(String(name));
+    collectionsAdded[String(name)] = fn;
+    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit, undatedPaths = [], undatedTags = []) {
+      const store = trial && !commit ? new WeakMap() : entries;
+      // `"keep"`: Brrrty took the kept trial as the answer, so its writes stay.
+      if (items === "keep") {
+        pending = null;
+        return null;
+      }
+      const call = { written: new Map(), journal: [], deleted: [] };
+      const outer = ctx;
+      ctx = call;
+      const undo = (call) => {
+        for (const { target, key, was } of call.journal.reverse()) {
+          if (was) Object.defineProperty(target, key, was);
+          else delete target[key];
+        }
+        call.journal.length = 0;
+      };
+      // A callback may write onto the `data` of the items it is given (the prev/next idiom:
+      // `post[i].data.prevPost = post[i - 1]`). Each item has one copy for the whole config run
+      // (`entries`, made the first time any call sees it), as 11ty has one object: a memo of
+      // items crosses back as the same item, and a write in one call shows in the next. The copy's
+      // `data` is its own, so the writes land there; a copy crosses back as the item it copies
+      // (`$R`), and the keys it gained or changed are sent as writes for Brrrty to put on the
+      // page's own data and on the item. A write deeper in (a list the page shares) is still
+      // noted, and still refused. A trial run works on throwaway clones of those copies.
+      const touched = new Map();
+      const entryOf = (raw) => {
+        let e = store.get(raw);
+        if (e) return e;
+        const from = entries.get(raw);
+        const c = Object.create(Object.getPrototypeOf(raw), Object.getOwnPropertyDescriptors(raw));
+        if (idOf.has(raw)) idOf.set(c, idOf.get(raw));
+        e = { c, raw, data: null, mine: null };
+        // `template` is a guard the callback may use (`template.read()`); it crosses back as
+        // the same unsupported marker the original has, so it is a trap that still answers.
+        const t = Object.getOwnPropertyDescriptor(raw, "template");
+        if (t && "value" in t && t.value !== null && typeof t.value === "object") {
+          const get = () => t.value;
+          trapGetters.add(get);
+          Object.defineProperty(c, "template", { get, set: undefined, enumerable: t.enumerable, configurable: true });
+        }
+        const d = Object.getOwnPropertyDescriptor(raw, "data");
+        if (d && "value" in d && d.value !== null && typeof d.value === "object" && !Array.isArray(d.value)) {
+          const data = unwrapProxy(d.value);
+          e.data = data;
+          const seed = from && from.mine ? from.mine : data;
+          const mine = Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(seed));
+          e.mine = mine;
+          // A write outside a collection call (a later filter) would change nothing Brrrty holds.
+          const note = (t, k, remove) => {
+            const call = ctx;
+            if (!call) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item outside the collection that made it, so change a copy of it instead");
+            call.journal.push({ target: t, key: k, was: Object.getOwnPropertyDescriptor(t, k) });
+            if (remove) call.deleted.push(k);
+            else {
+              let keys = call.written.get(e);
+              if (!keys) call.written.set(e, (keys = new Set()));
+              keys.add(k);
+            }
+          };
+          const view = new Proxy(ownedView(mine), {
+            set: (t, k, v) => (note(t, k), Reflect.set(t, k, v)),
+            defineProperty: (t, k, desc) => (note(t, k), Reflect.defineProperty(t, k, desc)),
+            deleteProperty: (t, k) => (note(t, k, true), Reflect.deleteProperty(t, k)),
+          });
+          targetOf.set(view, mine);
+          Object.defineProperty(c, "data", { ...d, value: view });
+        }
+        store.set(raw, e);
+        return e;
+      };
+      const own = (i) => {
+        let e = touched.get(i);
+        if (!e) {
+          e = entryOf(unwrapProxy(items[i]));
+          touched.set(i, e);
+        }
+        return e.c;
+      };
       // A page Brrrty can't date that a call would return makes its result unknowable: the
       // error carries the page's path back to Brrrty, which refuses only what reads this.
       const checkUndated = (keep, keepItem = () => true) => {
@@ -923,7 +1007,7 @@ function configRecorder() {
         checkUndated(keep, keepItem);
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
-        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
+        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map(own);
       };
       const api = {
         getAll: () => pick(false, () => true),
@@ -943,7 +1027,7 @@ function configRecorder() {
         getSortedByDate: () => {
           checkUndated(() => true);
           if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
-          return byDate.map((i) => items[i]);
+          return byDate.map(own);
         },
       };
       if (process.env.BRRRTY_JS_TRACE) {
@@ -952,20 +1036,75 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
-      const result = fn(api);
-      const check = (value) => {
-        for (const [other, seen] of returnedArrays) {
-          if (other === String(name)) continue;
-          const now = seen.array;
-          if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
-            throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+      let result;
+      let writes;
+      try {
+        try {
+          result = await fn(api);
+          const check = (value) => {
+            for (const [other, seen] of returnedArrays) {
+              if (other === String(name)) continue;
+              const now = seen.array;
+              if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
+                throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+              }
+            }
+            if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
+            else returnedArrays.delete(String(name));
+            return value;
+          };
+          check(result);
+        } finally {
+          ctx = outer;
+        }
+        // What the callback wrote onto items' `data`, recorded as it happened (so a write
+        // through a memo or any other path counts, and a write an earlier call made does not).
+        // A key that is removed, a symbol key or a getter is not something Brrrty can give the
+        // pages. Any other change to an item is refused too.
+        writes = [];
+        const refuse = (what) => {
+          throw new Error(`the function ${what} of an item it was given, which 11ty keeps for later pages and templates; Brrrty can only follow a new or changed key of an item's \`data\`, so return a new value instead`);
+        };
+        if (call.deleted.length) refuse(`removes \`data.${String(call.deleted[0])}\``);
+        for (const [i, e] of touched) {
+          const { raw, data, c } = e;
+          for (const key of new Set([...Reflect.ownKeys(raw), ...Reflect.ownKeys(c)])) {
+            if (key === "data" && data) continue;
+            if (key === "template") continue;
+            const a = Object.getOwnPropertyDescriptor(c, key);
+            const b = Object.getOwnPropertyDescriptor(raw, key);
+            if (!a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set) refuse(`changes \`${String(key)}\``);
           }
         }
-        if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
-        else returnedArrays.delete(String(name));
-        return value;
-      };
-      return result && typeof result.then === "function" ? result.then(check) : check(result);
+        let indexOf = null;
+        for (const [e, keys] of call.written) {
+          indexOf ||= new Map(items.map((x, i) => [unwrapProxy(x), i]));
+          const i = indexOf.get(e.raw);
+          if (i === undefined) refuse("writes `data` on an item that is not one of this collection's pages");
+          for (const key of keys) {
+            if (typeof key !== "string") refuse("sets a symbol key on `data`");
+            const now = Object.getOwnPropertyDescriptor(e.mine, key);
+            if (!now) continue;
+            if (!("value" in now)) refuse(`sets \`data.${key}\` as a getter`);
+            writes.push([i, key, now.value]);
+          }
+        }
+      } catch (e) {
+        ctx = outer;
+        undo(call);
+        throw e;
+      }
+      // A trial that isn't the collection's answer (the flipped order) leaves nothing behind. A
+      // kept trial leaves its writes until Brrrty says whether the two orders agreed.
+      if (trial && !commit) undo(call);
+      else if (trial) {
+        if (pending) undo(pending);
+        pending = call;
+      } else if (pending) {
+        undo(pending);
+        pending = null;
+      }
+      return [result, writes];
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });

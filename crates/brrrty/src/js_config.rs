@@ -1097,7 +1097,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool, commit: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1169,7 +1169,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .collect(),
         );
         let this = Value::Undefined;
-        caller
+        let given = caller
             .call(
                 h,
                 This::Value(&this),
@@ -1181,6 +1181,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     by_date,
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
+                    Value::Bool(commit),
                     undated_paths,
                     undated_tags,
                 ],
@@ -1200,7 +1201,31 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     )
                     .replace("; 11ty stops the whole build here", "");
                 failed(why)
-            })
+            })?;
+        // The worker answers `[result, writes]`, a write being `[item, key, value]`.
+        let Value::Array(pair) = &given else {
+            return Err(failed("the collection gave no result".to_string()));
+        };
+        let result = pair.first().cloned().unwrap_or(Value::Undefined);
+        let mut writes = Vec::new();
+        if let Some(Value::Array(list)) = pair.get(1) {
+            for w in list.iter() {
+                if let Value::Array(w) = w
+                    && let (Some(Value::Number(i)), Some(Value::String(k)), Some(v)) =
+                        (w.first(), w.get(1), w.get(2))
+                {
+                    writes.push(brrrty_core::ItemWrite {
+                        page: *i as usize,
+                        key: k.to_string(),
+                        value: v.clone(),
+                    });
+                }
+            }
+        }
+        Ok(brrrty_core::CollectionOutput {
+            value: result,
+            writes,
+        })
     };
     // When the order 11ty added the pages in is unknown, a callback whose result is the
     // same under two opposite orders (a total sort) doesn't depend on it: run it that way
@@ -1209,13 +1234,22 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     let run = move |input: &brrrty_core::CollectionInput| {
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
-        if input.unordered.is_some()
-            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
-            && same_result(&a, &b)
-        {
-            return Ok(a);
+        if input.unordered.is_some() {
+            let flipped = reversed(input);
+            if let (Ok(a), Ok(b)) = (run_once(input, true, true), run_once(&flipped, true, false))
+                && same_output(input, &a, &flipped, &b)
+            {
+                // The kept trial's writes stay; any other outcome has the worker undo them
+                // before the next call, so a refused guess never reaches a later collection.
+                if let Some(caller) = brrrty_js::functions::installed() {
+                    let this = Value::Undefined;
+                    let keep = Value::String("keep".into());
+                    let _ = caller.call(h, This::Value(&this), &[keep], Settle::Await);
+                }
+                return Ok(a);
+            }
         }
-        run_once(input, false)
+        run_once(input, false, true)
     };
     std::sync::Arc::new(run)
 }
@@ -1242,6 +1276,44 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
         by_date: map(&input.by_date),
         ..input.clone()
     }
+}
+
+/// Whether two runs of a callback gave the same output: the same result, and the same
+/// values written on the same pages. One comparison over the whole [`CollectionOutput`],
+/// so a field can't be left out. Pages are named by input path and place within it, since
+/// their indexes differ between the two orders.
+fn same_output(
+    input_a: &brrrty_core::CollectionInput,
+    a: &brrrty_core::CollectionOutput,
+    input_b: &brrrty_core::CollectionInput,
+    b: &brrrty_core::CollectionOutput,
+) -> bool {
+    let named = |input: &brrrty_core::CollectionInput, out: &brrrty_core::CollectionOutput| {
+        let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+        let ids: Vec<(String, usize)> = input
+            .pages
+            .iter()
+            .map(|p| {
+                let n = seen.entry(p.input_path.as_str()).or_insert(0);
+                *n += 1;
+                (p.input_path.clone(), *n)
+            })
+            .collect();
+        let mut w: Vec<_> = out
+            .writes
+            .iter()
+            .map(|w| (ids.get(w.page).cloned(), w.key.clone(), w.value.clone()))
+            .collect();
+        w.sort_by(|x, y| (&x.0, &x.1).cmp(&(&y.0, &y.1)));
+        w
+    };
+    let (wa, wb) = (named(input_a, a), named(input_b, b));
+    same_result(&a.value, &b.value)
+        && wa.len() == wb.len()
+        && wa
+            .iter()
+            .zip(&wb)
+            .all(|(x, y)| x.0 == y.0 && x.1 == y.1 && same_result(&x.2, &y.2))
 }
 
 /// Whether two results of a collection callback are the same list of the same pages.

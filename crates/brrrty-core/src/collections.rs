@@ -674,6 +674,162 @@ pub(crate) struct Built {
     /// The config's collections that failed, each with its problem. They
     /// are left out of `collections`; a read of one must be refused.
     pub broken: BTreeMap<String, Problem>,
+    /// The keys config collections wrote onto their items.
+    pub links: Links,
+}
+
+/// The `data` of an item.
+pub(crate) type ItemData = Arc<IndexMap<String, Value>>;
+
+/// How many links deep a neighbour link (`prevPost.data.nextPost.data...`) is followed.
+/// 11ty's items are shared objects, so the links go on for ever; Brrrty's values are trees,
+/// so past this depth the link is a trap that refuses the read.
+const LINK_DEPTH: usize = 3;
+
+/// The keys config collections wrote onto the `data` of their items (the prev/next idiom).
+/// 11ty holds those on the shared item, and so on the page's own data, and a link from one
+/// item to another is the other item itself. Brrrty holds a value as a tree with no cycles, so
+/// each written item is made again [`LINK_DEPTH`] times, each version linking to the one before,
+/// and the last link is a trap (see [`Links::traps`]).
+#[derive(Default)]
+pub(crate) struct Links {
+    /// Each item written to, as it was before: by [`brrrty_js::traps::object_id`].
+    base: IndexMap<usize, Value>,
+    /// What each was written, in the order written.
+    writes: IndexMap<usize, IndexMap<String, Value>>,
+    /// Every id an item has been known by, to the id of its base.
+    lineage: HashMap<usize, usize>,
+    /// The version of each written base that holds the writes.
+    latest: HashMap<usize, Value>,
+    /// Every id of an item written to, to its latest version: what holds it is swapped.
+    pub swaps: HashMap<usize, Value>,
+    /// The `data` objects made, with the keys each lacks (to register as the base's `data` was),
+    /// and the keys whose read is the link limit.
+    pub traps: Vec<(ItemData, Vec<String>)>,
+    pub limit_keys: Vec<String>,
+}
+
+impl Links {
+    /// Record `writes` made to the items of `added` and give each written item its new version,
+    /// in `added` too.
+    fn apply(&mut self, added: &mut [Page], writes: Vec<crate::options::ItemWrite>) {
+        use brrrty_js::traps::object_id;
+        for w in writes {
+            let Some(Value::Object(cur)) = added.get(w.page).map(|p| &p.item) else {
+                continue;
+            };
+            let cid = object_id(cur);
+            let base = *self.lineage.entry(cid).or_insert(cid);
+            self.base
+                .entry(base)
+                .or_insert_with(|| added[w.page].item.clone());
+            self.writes
+                .entry(base)
+                .or_default()
+                .insert(w.key.clone(), w.value);
+            if !self.limit_keys.contains(&w.key) {
+                self.limit_keys.push(w.key);
+            }
+        }
+        self.traps.clear();
+        let bases: Vec<usize> = self.writes.keys().copied().collect();
+        // The links a version holds are to the version before it; the first holds the
+        // limit, which reads as a trap.
+        let mut previous: HashMap<usize, Value> = HashMap::new();
+        for &b in &bases {
+            let Value::Object(item) = &self.base[&b] else {
+                continue;
+            };
+            let Some(Value::Object(data)) = item.get("data") else {
+                continue;
+            };
+            let end = Arc::new(data.as_ref().clone());
+            let mut keys: Vec<String> = brrrty_js::traps::withheld_keys(data)
+                .map(|k| k.to_vec())
+                .unwrap_or_default();
+            for k in &self.limit_keys {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
+                }
+            }
+            self.traps.push((end.clone(), keys));
+            let mut copy = item.as_ref().clone();
+            copy.insert("data".to_string(), Value::Object(end));
+            previous.insert(b, Value::Object(Arc::new(copy)));
+        }
+        for _ in 0..LINK_DEPTH {
+            let by_id: HashMap<usize, Value> = self
+                .lineage
+                .iter()
+                .filter_map(|(id, b)| previous.get(b).map(|v| (*id, v.clone())))
+                .collect();
+            let mut next: HashMap<usize, Value> = HashMap::new();
+            let mut memo = SwapMemo::default();
+            for &b in &bases {
+                let Value::Object(item) = &self.base[&b] else {
+                    continue;
+                };
+                let Some(Value::Object(data)) = item.get("data") else {
+                    continue;
+                };
+                let mut data = data.as_ref().clone();
+                for (k, v) in &self.writes[&b] {
+                    let v = swap_items(v, &by_id, &mut memo).unwrap_or_else(|| v.clone());
+                    data.insert(k.clone(), v);
+                }
+                let data = Arc::new(data);
+                if let Some(Value::Object(base_data)) = item.get("data")
+                    && let Some(keys) = brrrty_js::traps::withheld_keys(base_data)
+                {
+                    self.traps.push((data.clone(), keys.to_vec()));
+                }
+                let mut copy = item.as_ref().clone();
+                copy.insert("data".to_string(), Value::Object(data));
+                next.insert(b, Value::Object(Arc::new(copy)));
+            }
+            previous = next;
+        }
+        self.latest = previous;
+        self.swaps.clear();
+        for p in added.iter_mut() {
+            let Value::Object(cur) = &p.item else {
+                continue;
+            };
+            let id = object_id(cur);
+            let Some(&b) = self.lineage.get(&id) else {
+                continue;
+            };
+            let Some(new) = self.latest.get(&b) else {
+                continue;
+            };
+            p.item = new.clone();
+            if let Value::Object(o) = new {
+                self.lineage.insert(object_id(o), b);
+            }
+        }
+        for (id, b) in &self.lineage {
+            if let Some(new) = self.latest.get(b) {
+                self.swaps.insert(*id, new.clone());
+            }
+        }
+    }
+
+    /// What was written to the item `id` (any id it was known by): its keys and values.
+    pub fn written(&self, id: usize) -> Vec<(String, Value)> {
+        let Some(b) = self.lineage.get(&id) else {
+            return Vec::new();
+        };
+        let Some(Value::Object(latest)) = self.latest.get(b) else {
+            return Vec::new();
+        };
+        let Some(Value::Object(data)) = latest.get("data") else {
+            return Vec::new();
+        };
+        self.writes[b]
+            .keys()
+            .filter_map(|k| data.get(k).map(|v| (k.clone(), v.clone())))
+            .collect()
+    }
 }
 
 /// The collection a pagination target `t` reads its data from, if it is
@@ -815,6 +971,7 @@ pub(crate) fn build(
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
+    let mut links = Links::default();
 
     let snapshot = |added: &Vec<Page>, sorted: &mut Vec<usize>, dirty: &mut bool, tag: &str| {
         sort_added(added, sorted, dirty);
@@ -838,10 +995,14 @@ pub(crate) fn build(
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
             match (name.run)(&input) {
-                Ok(v) => {
+                Ok(out) => {
                     poisoned.remove(&key);
                     broken.remove(&key);
-                    data.insert(key, v);
+                    if !out.writes.is_empty() {
+                        links.apply(&mut added, out.writes);
+                        dirty = true;
+                    }
+                    data.insert(key, out.value);
                 }
                 Err(CollectionError::Undated(by)) => {
                     data.shift_remove(&key);
@@ -948,7 +1109,17 @@ pub(crate) fn build(
             }
         }
     }
+    // Every holder of an item a collection wrote to takes its latest version.
+    if !links.swaps.is_empty() {
+        let mut memo = SwapMemo::default();
+        for v in data.values_mut() {
+            if let Some(new) = swap_items(v, &links.swaps, &mut memo) {
+                *v = new;
+            }
+        }
+    }
     Built {
+        links,
         collections: Arc::new(js_top(&data)),
         skipped,
         failed,

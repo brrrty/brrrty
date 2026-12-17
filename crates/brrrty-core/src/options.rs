@@ -975,8 +975,35 @@ impl std::fmt::Debug for ConfigCollection {
 /// Runs a config collection over the pages added so far, as 11ty calls
 /// the function with its `TemplateCollection`.
 pub type CollectionFn = std::sync::Arc<
-    dyn Fn(&CollectionInput) -> Result<brrrty_js::Value, CollectionError> + Send + Sync,
+    dyn Fn(&CollectionInput) -> Result<CollectionOutput, CollectionError> + Send + Sync,
 >;
+
+/// What a config collection gave: its value, and the keys it wrote onto the `data` of the
+/// items it was given (11ty keeps those on the page's own data too).
+#[derive(Debug, Clone)]
+pub struct CollectionOutput {
+    pub value: brrrty_js::Value,
+    pub writes: Vec<ItemWrite>,
+}
+
+impl From<brrrty_js::Value> for CollectionOutput {
+    fn from(value: brrrty_js::Value) -> Self {
+        CollectionOutput {
+            value,
+            writes: Vec::new(),
+        }
+    }
+}
+
+/// A key a collection callback set on the `data` of one of its items.
+#[derive(Debug, Clone)]
+pub struct ItemWrite {
+    /// Index into [`CollectionInput::pages`].
+    pub page: usize,
+    pub key: String,
+    /// May hold the items themselves (a neighbour link), as the callback's own objects did.
+    pub value: brrrty_js::Value,
+}
 
 /// The pages 11ty's `TemplateCollection` holds when it computes a config
 /// collection.
