@@ -12,8 +12,8 @@
 //! (any run of characters within a folder name, dot files included), `?`
 //! (one UTF-16 unit, as picomatch's regular expression has it) and `**` as
 //! a whole folder name (any number of folders). Letters match in any case.
-//! `{a,b}` alternatives (not nested, no ranges, no `/` inside) are
-//! expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
+//! `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives
+//! like `{,**/}` are fine) are expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
 //! or `..` paths, empty or `.` folder names, non-ASCII letters) is refused
 //! with an error rather than guessed. Each rule was checked against
 //! picomatch itself; see the tests.
@@ -48,7 +48,7 @@ pub struct Glob {
 /// Most globs braces may expand to.
 const MAX_EXPANSIONS: usize = 256;
 
-/// Expand `{a,b}` alternatives (not nested, no ranges, no `/` inside) into
+/// Expand `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives are fine) into
 /// the plain globs picomatch's brace expansion would stand for.
 fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
     let refuse = |why: &str| {
@@ -73,13 +73,8 @@ fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
                 "has braces without a comma (a range or a single name), which Brrrty doesn't support",
             );
         }
-        if parts
-            .iter()
-            .any(|p| p.is_empty() || p.contains('/') || p.contains(".."))
-        {
-            return refuse(
-                "has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support",
-            );
+        if parts.iter().any(|p| p.contains("..")) {
+            return refuse("has a `..` alternative in braces, which Brrrty doesn't support");
         }
         if out.len() * parts.len() > MAX_EXPANSIONS {
             return refuse("has too many brace alternatives");
