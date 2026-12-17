@@ -320,17 +320,18 @@ impl Locator<'_> {
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
     ) -> Result<Located, Problem> {
-        self.locate_placed(data, undefined, page, false)
+        self.locate_placed(data, undefined, page, None)
     }
 
     /// [`Locator::locate_in`], where `computed_permalink` says the `permalink` in `data` is the
-    /// result of an `eleventyComputed` entry, not a value of the page's own data.
+    /// result of an `eleventyComputed` function or template string, over the page's own `permalink`
+    /// (inner option).
     pub fn locate_placed(
         &self,
         data: &Data,
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
-        computed_permalink: bool,
+        computed_permalink: Option<Option<&Value>>,
     ) -> Result<Located, Problem> {
         self.locate_inner(data, undefined, page, computed_permalink)
             .map_err(|mut p| {
@@ -347,7 +348,7 @@ impl Locator<'_> {
         data: &Data,
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
-        computed_permalink: bool,
+        computed_permalink: Option<Option<&Value>>,
     ) -> Result<Located, Problem> {
         if data
             .get("permalinkBypassOutputDir")
@@ -361,14 +362,24 @@ impl Locator<'_> {
         }
         // 11ty reads `permalink ?? eleventyComputed.permalink`.
         let value = match data.get("permalink") {
+            // `Some(raw)`: the page's own `permalink` (`raw`), before a computed function or
+            // template string had its say. It is kept when that returned `undefined`, else the
+            // hook gets `undefined`.
+            Some(Value::Null | Value::Undefined) | None
+                if computed_permalink.is_some() && self.hook.is_some() =>
+            {
+                computed_permalink.flatten()
+            }
+            Some(_) if computed_permalink.is_some() && self.hook.is_some() => None,
             None | Some(Value::Null | Value::Undefined) => match data.get("eleventyComputed") {
                 Some(Value::Object(c)) => c.get("permalink"),
                 _ => None,
             },
-            // The computed entry is not in the data 11ty's `_getLink` reads when it places a page
-            // of an extension with a `compileOptions.permalink` function, which gets `undefined`
-            // (probed: corpus `probes/ext-hook-false`): a computed `false` is no `permalink`.
-            Some(Value::Bool(false)) if computed_permalink && self.hook.is_some() => None,
+            // What a computed function (or template string) gives is not in the data 11ty's
+            // `_getLink` reads when it places a page of an extension with a
+            // `compileOptions.permalink` function: the function gets `undefined`, whatever the
+            // computed entry returned (probed: corpus `probes/ext-hook-false`, `ext-hook-computed`).
+            // A literal computed value is in that data.
             v => v,
         };
         // `dynamicPermalink: false` writes the permalink as it is.

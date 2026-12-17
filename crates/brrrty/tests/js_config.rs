@@ -6701,7 +6701,10 @@ fn literal_computed_permalink_false_still_reaches_the_extensions_permalink_funct
         return;
     }
     let t = hook_cases_site(&[
-        ("src/e/e.json", r#"{"eleventyComputed":{"permalink":false}}"#),
+        (
+            "src/e/e.json",
+            r#"{"eleventyComputed":{"permalink":false}}"#,
+        ),
         ("src/e/x.foo", "x{x:x}\n"),
     ]);
     let o = run(t.path(), "build", &[]);
