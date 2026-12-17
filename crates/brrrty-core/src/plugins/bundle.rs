@@ -200,7 +200,7 @@ enum PluckOf {
     Stays,
 }
 
-/// The one rule for whether a matched element is plucked, shared by both [`Pluck`] modes.
+/// The one rule for whether a matched element is plucked, shared by pages and feed entries.
 fn pluck_of(e: &Element) -> PluckOf {
     if attr(e, "eleventy:ignore").is_some() {
         PluckOf::Ignored
@@ -215,15 +215,6 @@ fn pluck_of(e: &Element) -> PluckOf {
     } else {
         PluckOf::Stays
     }
-}
-
-/// What [`Bundles::pluck_tree`] does with an element that moves into a bundle.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Pluck {
-    /// A page: its text goes into the bundle and the element is removed.
-    Collect,
-    /// A feed's entry, which has no bundle of its own to fill: Brrrty doesn't match 11ty here.
-    Refuse,
 }
 
 fn prune_nodes(nodes: &mut Vec<Node>) {
@@ -531,13 +522,12 @@ impl Bundles {
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
     /// 11ty's html-bundle-plucker posthtml plugin does: an element with `eleventy:ignore` stays
     /// (minus the attribute), so does one holding a `getBundle` placeholder or no content.
-    /// With [`Pluck::Refuse`], an element that would be moved is left in the tree and the
-    /// call is `Err`: nothing is collected.
-    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>, mode: Pluck) -> Result<(), String> {
+    /// A feed's entry plucks too (11ty's `renderTransforms` runs the same posthtml pass): its
+    /// code goes into the bundle of the post at `url`, which the post's own page then adds to.
+    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>) {
         for spec in self.specs.iter().filter(|s| s.delayed) {
-            self.pluck_nodes(url, spec, tree, mode)?;
+            self.pluck_nodes(url, spec, tree);
         }
-        Ok(())
     }
 
     /// Whether any bundle moves HTML content out of the page by a selector.
@@ -545,14 +535,7 @@ impl Bundles {
         self.has_delayed()
     }
 
-    fn pluck_nodes(
-        &self,
-        url: &str,
-        spec: &Spec,
-        nodes: &mut Vec<Node>,
-        mode: Pluck,
-    ) -> Result<(), String> {
-        let mut refused = false;
+    fn pluck_nodes(&self, url: &str, spec: &Spec, nodes: &mut Vec<Node>) {
         nodes.retain_mut(|n| {
             let Node::Element(e) = n else { return true };
             if matches_selector(e, &spec.selectors) {
@@ -563,10 +546,6 @@ impl Bundles {
                         }
                     }
                     PluckOf::Moves => {
-                        if mode == Pluck::Refuse {
-                            refused = true;
-                            return true;
-                        }
                         let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
                         for c in &e.content {
                             if let Node::Text(t) = c {
@@ -578,14 +557,9 @@ impl Bundles {
                     PluckOf::Stays => {}
                 }
             }
-            refused |= self.pluck_nodes(url, spec, &mut e.content, mode).is_err();
+            self.pluck_nodes(url, spec, &mut e.content);
             true
         });
-        if refused {
-            Err("has an element that a bundle added with `bundleHtmlContentFromSelector` moves out of the page in 11ty, and Brrrty doesn't take it out of a feed's entry yet".to_string())
-        } else {
-            Ok(())
-        }
     }
 
     /// `entry`: a feed's entry works on the code the post has collected, as 11ty's does (its
