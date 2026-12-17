@@ -8747,3 +8747,42 @@ fn undefined_compile_is_written_as_text_when_a_posthtml_plugin_runs() {
         "undefined"
     );
 }
+
+/// A named transform runs after 11ty's HTML pass, so it gets the text `"undefined"` of a custom
+/// template whose `compile` gave nothing (11ty writes `undefined!`); an integer-named one runs
+/// before and would get a real `undefined`, which Brrrty refuses rather than guess.
+#[test]
+fn undefined_compile_meets_named_and_integer_transforms() {
+    if !has_node() {
+        return;
+    }
+    let cfg = |name: &str| {
+        format!(
+            r#"module.exports = (c) => {{
+  c.htmlTransformer.addPosthtmlPlugin("html", function () {{ return function () {{}}; }});
+  c.addTransform("{name}", (content) => content + "!");
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", {{ read: true, compile() {{ return; }} }});
+  return {{}};
+}};
+"#
+        )
+    };
+    let named = cfg("late");
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", &named), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped/index.html")).expect(&s),
+        "undefined!"
+    );
+    let int = cfg("0");
+    let (_t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", &int), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+}
