@@ -486,20 +486,11 @@ impl Bundles {
 
     /// Whether `html` still holds a `getBundle` placeholder (Brrrty's differs from 11ty's text):
     /// `OPEN`, `g:kind:buckets` with a known `kind`, then `CLOSE`. A lone private-use glyph isn't
-    /// one. With `delayed`, only a placeholder of a bundle with a selector counts.
+    /// one.
     pub fn has_placeholder(&self, html: &str) -> bool {
-        self.has_placeholder_where(html, |_| true)
-    }
-
-    /// [`has_placeholder`](Self::has_placeholder) for the bundles that are swapped in last.
-    pub fn has_delayed_placeholder(&self, html: &str) -> bool {
-        self.has_placeholder_where(html, |s| s.delayed)
-    }
-
-    fn has_placeholder_where(&self, html: &str, keep: impl Fn(&Spec) -> bool) -> bool {
         placeholders(html)
             .iter()
-            .any(|(_, kind, _)| self.spec(kind).is_some_and(&keep))
+            .any(|(_, kind, _)| self.spec(kind).is_some())
     }
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
