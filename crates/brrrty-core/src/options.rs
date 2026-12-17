@@ -912,7 +912,8 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
-    /// `delayed`: swap the placeholders in after the page's transforms. A selector implies it.
+    /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
+    /// it a selector's swap comes after the posthtml pass but before the transforms.
     pub delayed: bool,
 }
 

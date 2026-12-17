@@ -615,16 +615,14 @@ fn delayed_page(bundle: &str, transform_first: bool, page: &str, rewrite: &str) 
     } else {
         format!("{bundle}\n  {tx}")
     };
-    let t = bundle_site(&[
-        ("eleventy.config.js", &config(&add)),
-        ("index.njk", page),
-    ]);
+    let t = bundle_site(&[("eleventy.config.js", &config(&add)), ("index.njk", page)]);
     let o = run(t.path(), "build");
     assert!(o.status.success(), "{}", text(&o));
     fs::read_to_string(t.path().join("_site/index.html")).unwrap()
 }
 
-const SVG_PAGE: &str = "{% svg %}<b></b>{% endsvg %}\n<div>{% getBundle \"svg\" %}</div>\n<b></b>\n";
+const SVG_PAGE: &str =
+    "{% svg %}<b></b>{% endsvg %}\n<div>{% getBundle \"svg\" %}</div>\n<b></b>\n";
 
 /// `addBundle(name, { delayed: true })` is read (11ty's `setDelayed`), not refused: the code goes
 /// in AFTER the config's transforms, whichever order they were registered in, so a transform
