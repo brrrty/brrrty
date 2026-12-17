@@ -5985,8 +5985,8 @@ pub(crate) fn run_transforms(
         _ => String::new(),
     };
     // A feed's entry (`base` is set) has no bundle of its own: it gets the bundles' HTML steps
-    // (pruning, `eleventy:keep`, `eleventy:ignore`) and the code its post collected, but
-    // collects nothing, writes no file and refuses an element 11ty would move into a bundle.
+    // (pruning, `eleventy:keep`, `eleventy:ignore`, the pluck) and the code its post collected,
+    // and what it plucks goes into its post's bundle, ahead of what the post's page adds.
     let entry = base.is_some();
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
@@ -6034,7 +6034,6 @@ pub(crate) fn run_transforms(
     .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     let split_urls = steps.contains(&PosthtmlStep::Urls);
     for step in steps {
-        let mut refused = false;
         let pass: Result<String, String> = match step {
             PosthtmlStep::Node(picked) => match &config.js_posthtml {
                 Some(js) => (js.run)(&html, page, &picked).map_err(|why| {
@@ -6053,13 +6052,7 @@ pub(crate) fn run_transforms(
                     if let Some(b) = bundles.filter(|_| plugins) {
                         crate::plugins::bundle::prune_tree(&mut tree);
                         if is_html {
-                            let mode = if entry {
-                                crate::plugins::bundle::Pluck::Refuse
-                            } else {
-                                crate::plugins::bundle::Pluck::Collect
-                            };
-                            b.pluck_tree(&page_string("url"), &mut tree, mode)
-                                .inspect_err(|_| refused = true)?;
+                            b.pluck_tree(&page_string("url"), &mut tree);
                         }
                     }
                     if plugins && config.id_attribute {
@@ -6077,14 +6070,7 @@ pub(crate) fn run_transforms(
             }
             PosthtmlStep::Native | PosthtmlStep::Urls => continue,
         };
-        html = pass.map_err(|why| {
-            let code = if refused {
-                codes::FEED_UNSUPPORTED
-            } else {
-                codes::PLUGIN_FAILED
-            };
-            TransformFail::new(code, why)
-        })?;
+        html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     }
     // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
     // the feed's base, and under a `pathPrefix` other than `/` for every page with the prefix.
