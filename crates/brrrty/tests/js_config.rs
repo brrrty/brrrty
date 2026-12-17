@@ -1481,6 +1481,51 @@ module.exports = function (c) {
     );
 }
 
+/// 11ty 3.1.8 `UserConfig.addPlugin`: while a plugin runs (`processPlugins` enables plugin
+/// execution), a nested `addPlugin` runs the inner plugin at once, so its transform is added
+/// before the outer plugin's later ones (and a transform replaced by name keeps its place).
+#[test]
+fn a_nested_plugin_runs_at_once_so_its_transform_comes_before_the_outer_plugins_later_ones() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"const outer = require("./plugins/outer.js");
+module.exports = function (c) {
+  c.addPlugin(outer);
+  c.addTransform("direct", (content) => content + "[direct]");
+  return { dir: { input: "src" } };
+};
+"#,
+            ),
+            (
+                "plugins/outer.js",
+                r#"const inner = require("./inner.js");
+module.exports = function (cfg) {
+  cfg.addPlugin(inner);
+  cfg.addTransform("after", (content) => content + "[after]");
+};
+"#,
+            ),
+            (
+                "plugins/inner.js",
+                r#"module.exports = function (cfg) {
+  cfg.addTransform("inner", (content) => content + "[inner]");
+};
+"#,
+            ),
+            ("src/a.njk", "x"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "x[direct][inner][after]");
+}
+
 /// Doctor reports the JS config: mode, config file, each JS function (hottest first, with its
 /// calls and time) and each unsupported method with its place.
 #[test]
