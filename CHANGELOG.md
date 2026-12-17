@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.123 - 2026-12-17
+
+- `getFilteredByGlob` now accepts brace alternatives that are empty or contain `/`, as picomatch does. So `blog/{,**/}*.md` (this folder and every subfolder) matches both `blog/a.md` and `blog/sub/b.md`, and `{a/b,c}/x.md` works. A `..` inside braces is still refused. Before, Brrrty refused the glob and the collection failed (#769, #771).
+
 ## 0.2.122 - 2026-12-17
 
 - In a JavaScript config, a plugin that calls `addPlugin` while it runs now runs the inner plugin at once, as 11ty does. So what the inner plugin adds (transforms, filters and so on) comes before what the outer plugin adds after that call. For example, an embed plugin's transform added through a plugin pack now runs before the pack's HTML minifier, so the embed's markup is minified as in 11ty. Before, Brrrty ran nested plugins after all the others (#755, #765).
