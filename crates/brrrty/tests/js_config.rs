@@ -8786,3 +8786,55 @@ fn undefined_compile_meets_named_and_integer_transforms() {
     );
     assert!(!o.status.success(), "{}", text(&o));
 }
+
+/// brrrty#754: whether 11ty's HTML pass runs is decided by the output's extension, not "html":
+/// a posthtml plugin for `css` makes a custom extension's undefined `compile` write `undefined`
+/// to `dropped.css`.
+#[test]
+fn undefined_compile_meets_a_posthtml_plugin_for_another_extension() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("css", function () { return function () {}; });
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { outputFileExtension: "css", read: true, compile() { return; } });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped.css")).expect(&s),
+        "undefined"
+    );
+}
+
+/// brrrty#754: an `.11ty.js` page whose `render` gives nothing meets the same HTML pass as a
+/// custom template: with a posthtml plugin 11ty writes the text `undefined`.
+#[test]
+fn undefined_render_of_an_11ty_js_page_meets_the_html_pass() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function () { return function () {}; });
+  return {};
+};
+"#;
+    let page = "module.exports = { render() {} };\n";
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("dropped.11ty.js", page)]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped/index.html")).expect(&s),
+        "undefined"
+    );
+}
