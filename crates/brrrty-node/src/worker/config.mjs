@@ -268,8 +268,8 @@ function compileGlob1(glob, expanded) {
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
-async function packageOf(fn, dir) {
-  for (const [name, info] of Object.entries(NATIVE_PACKAGES)) {
+async function loadPackages(dir) {
+  for (const name of Object.keys(NATIVE_PACKAGES)) {
     if (!packageCache.has(name)) {
       let found = null;
       try {
@@ -292,6 +292,12 @@ async function packageOf(fn, dir) {
       }
       packageCache.set(name, found);
     }
+  }
+}
+
+// Which native package `fn` is (after `loadPackages`), or null.
+function packageOf(fn) {
+  for (const [name, info] of Object.entries(NATIVE_PACKAGES)) {
     const f = packageCache.get(name);
     if (!f) continue;
     const mod = f.mod;
@@ -640,6 +646,23 @@ function configRecorder() {
   // called with the config and its options after the config function returns, in the
   // order added, unless `options.immediate` runs it now.
   const queue = [];
+  // 11ty's `processPlugins` turns plugin execution on: an `addPlugin` made while a plugin runs
+  // (nested) runs the inner plugin at once, so what it adds comes before what the outer plugin
+  // adds after the call. Outside, the plugin waits in the queue.
+  let executing = false;
+  const enqueue = (item) => {
+    if (!executing) {
+      queue.push(item);
+      return;
+    }
+    const saved = activeNamespace;
+    activeNamespace = item.namespace;
+    try {
+      return executePlugin(item, false);
+    } finally {
+      activeNamespace = saved;
+    }
+  };
   const runPlugin = (fn, options) => fn(proxy, options);
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
@@ -649,20 +672,52 @@ function configRecorder() {
     const native = nativePlugin(fn);
     // The I18n plugin always has options (`defaultLanguage`): its `page.lang` runs here, its
     // filters (which need 11ty's content map) are Brrrty's own (see `runI18n`).
-    if (native === "i18n") {
-      queue.push({ fn, options, native, namespace: activeNamespace });
-      return;
-    }
+    if (native === "i18n") return enqueue({ fn, options, native, namespace: activeNamespace });
     // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
     // change nothing, so they are the same as none.
     const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
     if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
-      queue.push({ fn, options, native, namespace: activeNamespace });
-      return;
+      return enqueue({ fn, options, native, namespace: activeNamespace });
     }
     if (options && options.immediate) return runPlugin(fn, options);
-    queue.push({ fn, options, namespace: activeNamespace });
+    return enqueue({ fn, options, namespace: activeNamespace });
+  };
+  // Runs one plugin: Brrrty's own version when it has one, else the plugin itself (`top`: from a
+  // fresh macrotask, see `fromMacrotask`; a nested one runs in place, as 11ty's does).
+  const executePlugin = ({ fn, options, native }, top) => {
+    if (native === "i18n") {
+      runI18n(fn, options);
+      return;
+    }
+    // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+    // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
+    const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+    if (native && !otherBase) {
+      (values.nativePlugins ||= []).push(native);
+      (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
+      return;
+    }
+    // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
+    // for the installed version and the options are plain data it reads (`init`, functions
+    // and the rss filters' options are not).
+    const pkg = native ? null : packageOf(fn);
+    if (pkg) {
+      const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+      const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
+      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+      const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
+      if (!pkg.ok(pkg.version)) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+      } else if (unknown !== undefined || twice) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
+      } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+        if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
+        return;
+      }
+    }
+    return top ? fromMacrotask(() => runPlugin(fn, options)) : runPlugin(fn, options);
   };
   // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
   // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
@@ -1271,42 +1326,14 @@ function configRecorder() {
     },
     runInitEvents,
     async runPlugins(configDir) {
+      await loadPackages(configDir);
+      executing = true;
       for (let i = 0; i < queue.length; i++) {
-        const { fn, options, native, namespace } = queue[i];
+        const { namespace } = queue[i];
         activeNamespace = namespace;
-        if (native === "i18n") {
-          runI18n(fn, options);
-          continue;
-        }
-        // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
-        // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
-        const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
-        if (native && !otherBase) {
-          (values.nativePlugins ||= []).push(native);
-          (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
-          continue;
-        }
-        // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
-        // for the installed version and the options are plain data it reads (`init`, functions
-        // and the rss filters' options are not).
-        const pkg = native ? null : await packageOf(fn, configDir);
-        if (pkg) {
-          const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
-          const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-          const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
-          const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
-          if (!pkg.ok(pkg.version)) {
-            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
-          } else if (unknown !== undefined || twice) {
-            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
-          } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-            (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
-            if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
-            continue;
-          }
-        }
-        await fromMacrotask(() => runPlugin(fn, options));
+        await executePlugin(queue[i], true);
       }
+      executing = false;
       activeNamespace = "";
     },
     async done(returned) {
