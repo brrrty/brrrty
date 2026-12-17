@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.124 - 2026-12-17
+
+- A config transform on a page with a bundle added with `bundleHtmlContentFromSelector` (for example a page whose layout calls `getBundle "css"`) now builds. The transform sees the bundle's code already swapped in, as in 11ty. Before, Brrrty refused the page, saying the transform would see 11ty's placeholder text (#770, #773).
+
 ## 0.2.123 - 2026-12-17
 
 - `getFilteredByGlob` now accepts brace alternatives that are empty or contain `/`, as picomatch does. So `blog/{,**/}*.md` (this folder and every subfolder) matches both `blog/a.md` and `blog/sub/b.md`, and `{a/b,c}/x.md` works. A `..` inside braces is still refused. Before, Brrrty refused the glob and the collection failed (#769, #771).
