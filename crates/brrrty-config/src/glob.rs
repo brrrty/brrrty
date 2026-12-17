@@ -257,12 +257,29 @@ mod tests {
         assert!(m("./xay.md", "x{a*,b}y.md"));
     }
 
+    /// Empty alternatives and `/` inside them expand as picomatch does:
+    /// `{,**/}` is "here or in any subfolder".
+    #[test]
+    fn braces_with_empty_or_slash_alternatives() {
+        assert!(m("./blog/a.md", "blog/{,**/}*.md"));
+        assert!(m("./blog/sub/b.md", "blog/{,**/}*.md"));
+        assert!(m("./blog/sub/deep/c.md", "blog/{,**/}*.md"));
+        assert!(!m("./blog/a.txt", "blog/{,**/}*.md"));
+        assert!(!m("./other/a.md", "blog/{,**/}*.md"));
+        assert!(m("./a.md", "{a,}.md"));
+        assert!(m("./.md", "{a,}.md"));
+        assert!(!m("./b.md", "{a,}.md"));
+        assert!(m("./a/b/x.md", "{a/b,c}/x.md"));
+        assert!(m("./c/x.md", "{a/b,c}/x.md"));
+        assert!(!m("./a/x.md", "{a/b,c}/x.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
             "./src/posts/{a}.md",
-            "./src/posts/{a,}.md",
-            "./src/posts/{a,b/c}.md",
+            "./src/posts/{a,..}.md",
+            "./src/posts/{a,../b}.md",
             "./src/posts/{a,{b,c}}.md",
             "./src/posts/{1..3}.md",
             "./src/posts/{a,b.md",

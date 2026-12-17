@@ -6393,6 +6393,37 @@ fn js_get_filtered_by_glob_braces() {
     assert!(!dir.join("en/content/uk/other/b/index.html").exists());
 }
 
+/// `getFilteredByGlob("blog/{,**/}*.md")` (this folder and every subfolder)
+/// matches both a page and a nested page.
+#[test]
+fn js_get_filtered_by_glob_empty_brace_alternative() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("posts", (api) => api.getFilteredByGlob("blog/{,**/}*.md"));
+  return { dir: { input: "." } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("blog/a.md", "---\n---\nA\n"),
+            ("blog/sub/b.md", "---\n---\nB\n"),
+            (
+                "list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.posts %}{{ p.url }}\n{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let list = fs::read_to_string(t.path().join("_site/list.txt")).unwrap();
+    assert!(list.contains("/blog/a/"), "{list}");
+    assert!(list.contains("/blog/sub/b/"), "{list}");
+}
+
 // 11ty merges the config's collections over the built-in ones, so
 // `addCollection("all", ...)` replaces `collections.all`.
 #[test]
