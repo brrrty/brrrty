@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.125 - 2026-12-17
+
+- A template that is left out of the collections (`eleventyExcludeFromCollections: true`) and fails, such as a tag-page template paginating the names in `collections` that Brrrty refuses, no longer blocks every other page that reads `collections`. It adds nothing to the collections, so they aren't missing anything. The failed template is still reported. Before, Brrrty refused all those pages, saying the collections would be missing its pages (#774, #776).
+
 ## 0.2.124 - 2026-12-17
 
 - A config transform on a page with a bundle added with `bundleHtmlContentFromSelector` (for example a page whose layout calls `getBundle "css"`) now builds. The transform sees the bundle's code already swapped in, as in 11ty. Before, Brrrty refused the page, saying the transform would see 11ty's placeholder text (#770, #773).
