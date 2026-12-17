@@ -5956,8 +5956,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
-/// config's in Node, then the URL callbacks), then the rest of the config's transforms and the
-/// bundles' last stage. `page` is the page they are for (`this.page`), `extension` its output
+/// config's in Node, then the URL callbacks), then the bundles' last stage and the rest of the
+/// config's transforms. `page` is the page they are for (`this.page`), `extension` its output
 /// file's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
 /// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
 /// runs last of the URL callbacks.
