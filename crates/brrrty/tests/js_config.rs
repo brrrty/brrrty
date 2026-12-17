@@ -6590,6 +6590,144 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
     assert!(t.path().join("_site/built/f.css").exists());
 }
 
+/// A permalink that only `eleventyComputed` gives, as `false` (a plugin that keeps pages outside
+/// some folders out of the output), does not stop a page of an extension whose
+/// `compileOptions.permalink` is a function: 11ty gives that function `undefined`, and the page
+/// gets its default permalink (probed: corpus `probes/ext-hook-false`). A page the function
+/// gives `false`, or of an extension with no such function, stays unwritten.
+#[test]
+fn computed_permalink_false_does_not_stop_a_page_of_an_extension_with_a_permalink_function() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content.toUpperCase(),
+    compileOptions: {
+      permalink: (contents, inputPath) => {
+        if (inputPath.includes("/_")) return false;
+      },
+    },
+  });
+  eleventyConfig.addTemplateFormats("bar");
+  eleventyConfig.addExtension("bar", {
+    outputFileExtension: "css",
+    compile: (content) => () => content.toUpperCase(),
+  });
+  eleventyConfig.addGlobalData("eleventyComputed.permalink", () => (data) => {
+    return data.page.filePathStem.startsWith("/h1/") ? false : undefined;
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("src/h1/y.foo", "y{z:z}\n"),
+        ("src/h1/_u.foo", "u{u:u}\n"),
+        ("src/h1/w.bar", "w{w:w}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/h1/y.css")).unwrap_or_default(),
+        "Y{Z:Z}\n",
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/h1/_u.css").exists());
+    assert!(!t.path().join("_site/h1/w.css").exists());
+}
+
+const HOOK_CASES_CFG: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    outputFileExtension: "css",
+    compile: (content) => () => content.toUpperCase(),
+    compileOptions: {
+      permalink: (contents, inputPath) => {
+        if (inputPath.includes("/_")) return false;
+      },
+    },
+  });
+  eleventyConfig.addGlobalData("eleventyComputed.permalink", () => (data) => {
+    return data.page.filePathStem.startsWith("/h1/") ? "/computed/h1/y.css" : undefined;
+  });
+  return { dir: { input: "src" } };
+}
+"#;
+
+fn hook_cases_site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", HOOK_CASES_CFG),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// A computed permalink function's result never reaches `compileOptions.permalink`, even when it is
+/// a string: the page takes the default permalink (probed: corpus `probes/ext-hook-computed`).
+#[test]
+fn computed_permalink_function_string_is_not_given_to_the_extensions_permalink_function() {
+    if !has_node() {
+        return;
+    }
+    let t = hook_cases_site(&[("src/h1/y.foo", "y{z:z}\n")]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/h1/y.css")).unwrap_or_default(),
+        "Y{Z:Z}\n",
+        "{}",
+        text(&o)
+    );
+    assert!(!t.path().join("_site/computed").exists());
+}
+
+/// A literal `false` in `eleventyComputed` is not a function's result: it reaches the hook, which
+/// returns `undefined`, so nothing is written.
+#[test]
+fn literal_computed_permalink_false_still_reaches_the_extensions_permalink_function() {
+    if !has_node() {
+        return;
+    }
+    let t = hook_cases_site(&[
+        (
+            "src/e/e.json",
+            r#"{"eleventyComputed":{"permalink":false}}"#,
+        ),
+        ("src/e/x.foo", "x{x:x}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/e/x.css").exists(), "{}", text(&o));
+}
+
+/// A raw `permalink: false` reaches the hook, which returns `undefined`: nothing is written, and
+/// it is not an error.
+#[test]
+fn raw_permalink_false_with_a_hook_returning_undefined_writes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = hook_cases_site(&[
+        ("src/b/b.json", r#"{"permalink":false}"#),
+        ("src/b/x.foo", "x{x:x}\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/b/x.css").exists(), "{}", text(&o));
+}
+
 fn empty_result_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {
     let cfg = r#"export default function (eleventyConfig) {
   eleventyConfig.addTemplateFormats("foo");
