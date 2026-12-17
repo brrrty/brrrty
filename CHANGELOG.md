@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.121 - 2026-12-17
+
+- A template that gives `undefined` (an `addExtension` `compile`, or an `.11ty.js` `render`) is now written with the text `undefined` when 11ty's HTML pass runs on its output, as in 11ty. That pass runs when the page's output is HTML and the bundle plugin, IdAttributePlugin or InputPath-to-URL is on, or when the config has a posthtml plugin for the output's extension. Named transforms after the pass get the text. With no such pass, nothing is written, as before. Brrrty refuses the page only if the config has an integer-named transform, because 11ty hands it a real `undefined`. Before, Brrrty wrote nothing for these pages (#754, #762).
+
 ## 0.2.120 - 2026-12-16
 
 - In a JavaScript config, a page of an `addExtension` extension that has a `compileOptions.permalink` function no longer loses its default permalink to a global `eleventyComputed.permalink` function. 11ty passes `undefined` to the extension's function when the permalink comes from a computed function or template string, whatever that returned, so a computed `false` or string doesn't apply there. A literal computed value, or the page's own `permalink`, still reaches it. A raw `permalink: false` whose extension function returns `undefined` now writes nothing, as in 11ty. Before, Brrrty wrote nothing or stopped with "returned undefined" (#754, #759).
