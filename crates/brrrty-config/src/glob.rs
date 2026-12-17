@@ -12,8 +12,8 @@
 //! (any run of characters within a folder name, dot files included), `?`
 //! (one UTF-16 unit, as picomatch's regular expression has it) and `**` as
 //! a whole folder name (any number of folders). Letters match in any case.
-//! `{a,b}` alternatives (not nested, no ranges, no `/` inside) are
-//! expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
+//! `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives
+//! like `{,**/}` are fine) are expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
 //! or `..` paths, empty or `.` folder names, non-ASCII letters) is refused
 //! with an error rather than guessed. Each rule was checked against
 //! picomatch itself; see the tests.
@@ -48,7 +48,7 @@ pub struct Glob {
 /// Most globs braces may expand to.
 const MAX_EXPANSIONS: usize = 256;
 
-/// Expand `{a,b}` alternatives (not nested, no ranges, no `/` inside) into
+/// Expand `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives are fine) into
 /// the plain globs picomatch's brace expansion would stand for.
 fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
     let refuse = |why: &str| {
@@ -73,13 +73,8 @@ fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
                 "has braces without a comma (a range or a single name), which Brrrty doesn't support",
             );
         }
-        if parts
-            .iter()
-            .any(|p| p.is_empty() || p.contains('/') || p.contains(".."))
-        {
-            return refuse(
-                "has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support",
-            );
+        if parts.iter().any(|p| p.contains("..")) {
+            return refuse("has a `..` alternative in braces, which Brrrty doesn't support");
         }
         if out.len() * parts.len() > MAX_EXPANSIONS {
             return refuse("has too many brace alternatives");
@@ -257,12 +252,29 @@ mod tests {
         assert!(m("./xay.md", "x{a*,b}y.md"));
     }
 
+    /// Empty alternatives and `/` inside them expand as picomatch does:
+    /// `{,**/}` is "here or in any subfolder".
+    #[test]
+    fn braces_with_empty_or_slash_alternatives() {
+        assert!(m("./blog/a.md", "blog/{,**/}*.md"));
+        assert!(m("./blog/sub/b.md", "blog/{,**/}*.md"));
+        assert!(m("./blog/sub/deep/c.md", "blog/{,**/}*.md"));
+        assert!(!m("./blog/a.txt", "blog/{,**/}*.md"));
+        assert!(!m("./other/a.md", "blog/{,**/}*.md"));
+        assert!(m("./a.md", "{a,}.md"));
+        assert!(m("./.md", "{a,}.md"));
+        assert!(!m("./b.md", "{a,}.md"));
+        assert!(m("./a/b/x.md", "{a/b,c}/x.md"));
+        assert!(m("./c/x.md", "{a/b,c}/x.md"));
+        assert!(!m("./a/x.md", "{a/b,c}/x.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
             "./src/posts/{a}.md",
-            "./src/posts/{a,}.md",
-            "./src/posts/{a,b/c}.md",
+            "./src/posts/{a,..}.md",
+            "./src/posts/{a,../b}.md",
             "./src/posts/{a,{b,c}}.md",
             "./src/posts/{1..3}.md",
             "./src/posts/{a,b.md",

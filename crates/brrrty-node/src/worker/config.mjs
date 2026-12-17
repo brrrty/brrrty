@@ -172,7 +172,7 @@ function compileGlob(glob) {
   return compileGlob1(glob, glob);
 }
 
-// `{a,b}` alternatives (not nested, no ranges, no `/` inside) as one plain glob each; mirrors
+// `{a,b}` alternatives (not nested, no ranges, empty and `/` alternatives are fine) as one plain glob each; mirrors
 // `expand_braces` in `brrrty-config/src/glob.rs`.
 function expandBraces(glob) {
   const refuse = (why) => {
@@ -189,7 +189,7 @@ function expandBraces(glob) {
     if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
     const parts = body.split(",");
     if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
-    if (parts.some((p) => p === "" || p.includes("/") || p.includes(".."))) refuse("has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support");
+    if (parts.some((p) => p.includes(".."))) refuse("has a `..` alternative in braces, which Brrrty doesn't support");
     if (out.length * parts.length > 256) refuse("has too many brace alternatives");
     out = out.flatMap((o) => parts.map((p) => o + before + p));
     rest = after.slice(close + 1);
