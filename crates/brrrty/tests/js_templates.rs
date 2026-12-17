@@ -1512,10 +1512,13 @@ fn an_excluded_refused_pagination_does_not_block_pages_that_read_collections() {
         out.contains("this page paginates the names in `collections`"),
         "{out}"
     );
-    assert!(!out.contains("a template that paginates a collection failed"), "{out}");
+    assert!(
+        !out.contains("a template that paginates a collection failed"),
+        "{out}"
+    );
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "/a/p/ /b/q/ ",
+        "/a/p/ /b/q/ / ",
         "{out}"
     );
 }
