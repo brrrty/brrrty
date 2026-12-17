@@ -8883,3 +8883,40 @@ fn undefined_render_of_an_11ty_js_page_meets_the_html_pass() {
         "undefined"
     );
 }
+
+/// A string an extension's `compileOptions.permalink` function returns is the permalink as it is:
+/// 11ty does not run it through the extension's `compile` (probed: corpus `probes/ext-hook-computed`).
+#[test]
+fn a_string_from_an_extension_permalink_function_is_not_compiled() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (c) {
+  c.addTemplateFormats("css2");
+  c.addExtension("css2", {
+    outputFileExtension: "css",
+    useLayouts: false,
+    compile: (t) => async () => t.toUpperCase(),
+    compileOptions: {
+      permalink: (contents, inputPath) => "/from-hook/" + require("path").basename(inputPath) + ".css",
+    },
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("src/f/x.css2", "f{f:f}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/from-hook/x.css2.css")).unwrap(),
+        "F{F:F}"
+    );
+    assert!(!t.path().join("_site/FROM-HOOK").exists());
+}
