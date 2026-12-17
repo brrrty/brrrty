@@ -8705,3 +8705,45 @@ module.exports = function (eleventyConfig) {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// 11ty's HTML pass (posthtml) turns the `undefined` of a custom template whose `compile` gave
+/// nothing into the text `undefined`, and the page is written. With no posthtml plugin the
+/// page is skipped (`compile_returning_undefined_skips_the_file`).
+#[test]
+fn undefined_compile_is_written_as_text_when_a_posthtml_plugin_runs() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function () { return function () {}; });
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", {
+    read: true,
+    compile(content) {
+      if (!content.includes("keep")) return;
+      return () => "kept";
+    },
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[
+            ("eleventy.config.js", cfg),
+            ("kept.txt2", "keep\n"),
+            ("dropped.txt2", "other\n"),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("kept/index.html")).unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("dropped/index.html")).expect(&s),
+        "undefined"
+    );
+}
