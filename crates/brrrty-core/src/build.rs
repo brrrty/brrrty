@@ -6115,23 +6115,8 @@ pub(crate) fn run_transforms(
             crate::plugins::rss::posthtml::Closing::Default,
         );
     }
-    for t in config.js_transforms.iter().filter(|t| !t.early) {
-        if bundles.is_some_and(|b| b.has_delayed_placeholder(&html)) {
-            let mut f = TransformFail::new(
-                codes::JS_DATA_FUNCTION,
-                format!(
-                    "the config transform `{}` runs before 11ty swaps in the code of a bundle added with `bundleHtmlContentFromSelector` and would see 11ty's `/*__EleventyBundle:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
-                    t.name
-                ),
-            );
-            f.help = Some(
-                "This happens on a page, or a layout, that calls `getBundle` or `getBundleFileUrl` for a bundle that moves HTML content into itself.",
-            );
-            return Err(f);
-        }
-        html = run_js(t, &html)?;
-    }
-    // The bundles' last stage: the code of a bundle with a selector goes in.
+    // The bundles' last stage: the code of a bundle with a selector goes in. 11ty has it in
+    // before the config's other transforms run (they see code, never a placeholder).
     if let Some(b) = bundles {
         html = if entry {
             b.finish_entry(&page_string("url"), html)
@@ -6140,6 +6125,9 @@ pub(crate) fn run_transforms(
             b.finish(&page_string("url"), html)
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
+    }
+    for t in config.js_transforms.iter().filter(|t| !t.early) {
+        html = run_js(t, &html)?;
     }
     Ok(html)
 }

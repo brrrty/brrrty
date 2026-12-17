@@ -573,3 +573,30 @@ fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
     assert!(!all.contains("Fix the feed's options"), "{all}");
     assert!(!t.path().join("_site/feed.xml").exists());
 }
+
+/// A config transform runs after 11ty has swapped in the code of a bundle added with
+/// `bundleHtmlContentFromSelector` (a corpus probe on 11ty 3.1.8 printed the swapped code, not a
+/// placeholder, whether the transform was added before or after `addBundle`), so it sees and
+/// edits that code and the page is written.
+#[test]
+fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_swapped_in_code() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));",
+    );
+    let t = bundle_site(&[
+        ("eleventy.config.js", &cfg),
+        (
+            "index.njk",
+            "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "\n<style>a{color:blue}</style>\n<p>y</p>"
+    );
+}
