@@ -661,6 +661,10 @@ pub(crate) struct Built {
     /// failed, and the one that did.
     pub skipped: Vec<usize>,
     pub failed: Vec<(usize, Problem)>,
+    /// A failed or skipped entry would have been in the collections, so
+    /// they are missing its pages. A failed entry that is left out of the
+    /// collections (`eleventyExcludeFromCollections`) adds nothing to them.
+    pub incomplete: bool,
     /// The entries in the order 11ty visits them: the order it renders
     /// their content in.
     pub order: Vec<usize>,
@@ -806,6 +810,7 @@ pub(crate) fn build(
     let mut data: IndexMap<String, Value> = IndexMap::new();
     let mut failed: Vec<(usize, Problem)> = Vec::new();
     let mut skipped: Vec<usize> = Vec::new();
+    let mut incomplete = false;
     let mut order: Vec<usize> = Vec::new();
     // Tags (and `all`) that a poisoned entry added so far is in, with the
     // first such entry; and the collections set while poisoned.
@@ -923,7 +928,7 @@ pub(crate) fn build(
             }
             let pages = match entries[i].pages.take() {
                 Some(p) => p,
-                None if !failed.is_empty() => {
+                None if incomplete => {
                     skipped.push(i);
                     continue;
                 }
@@ -933,6 +938,7 @@ pub(crate) fn build(
                         Ok(p) => p,
                         Err(problem) => {
                             failed.push((i, problem));
+                            incomplete |= !entries[i].all_excluded;
                             continue;
                         }
                     }
@@ -952,6 +958,7 @@ pub(crate) fn build(
         collections: Arc::new(js_top(&data)),
         skipped,
         failed,
+        incomplete,
         order,
         poisoned,
         refused,

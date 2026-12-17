@@ -4120,7 +4120,7 @@ fn build_once(
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
         }
-        let clean = built.failed.is_empty() && built.skipped.is_empty();
+        let clean = !built.incomplete;
         // A config collection that failed is reported once, where the
         // config says.
         report.problems.extend(built.broken.values().cloned());
