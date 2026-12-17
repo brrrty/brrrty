@@ -541,8 +541,13 @@ fn a_to_file_directory_with_a_leading_slash_is_refused_by_name() {
     assert!(!t.path().join("_site/index.html").exists(), "{all}");
 }
 
+/// 11ty 3.1.8 (corpus probe `bundle-order-site-d`, run 50136241781): the RSS plugin's
+/// `renderTransforms` runs the bundle plugin's pluck on each entry, which moves the post's
+/// `<style>` out of the entry and into the post's own bundle, ahead of what the layout adds
+/// when the post is written. So the entry has no `<style>` and the page's bundle starts with
+/// the post's own element.
 #[test]
-fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
+fn a_feed_entry_plucks_into_its_posts_bundle_ahead_of_the_layout() {
     if !has_node() {
         return;
     }
@@ -556,22 +561,21 @@ fn a_feed_entry_with_an_element_a_selector_bundle_plucks_is_refused() {
         ("package.json", "{}"),
         ("eleventy.config.js", &cfg),
         (
+            "_includes/base.njk",
+            "<head><style>.layout{}</style><style>{% getBundle \"css\" %}</style></head><body>{{ content | safe }}</body>",
+        ),
+        (
             "p.md",
-            "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\n<style>p { color: red }</style>\n\nbody",
+            "---\nlayout: base.njk\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\n<style>.page{}</style>\n\nbody",
         ),
     ]);
     let o = run(t.path(), "build");
-    // 11ty plucks the element out of the entry; Brrrty must not write it silently.
-    let all = text(&o);
-    assert!(
-        !o.status.success() && all.contains("bundleHtmlContentFromSelector"),
-        "{all}"
-    );
-    // The refusal names the post, and is not the feed-options help (11ty builds this feed).
-    assert!(all.contains("p.md"), "{all}");
-    assert!(all.contains("feed-unsupported"), "{all}");
-    assert!(!all.contains("Fix the feed's options"), "{all}");
-    assert!(!t.path().join("_site/feed.xml").exists());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    assert!(page.contains("<style>.page{}\n.layout{}</style>"), "{page}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+    assert!(!feed.contains("style"), "{feed}");
+    assert!(feed.contains("&lt;p&gt;body&lt;/p&gt;"), "{feed}");
 }
 
 /// A config transform runs after 11ty has swapped in the code of a bundle added with
