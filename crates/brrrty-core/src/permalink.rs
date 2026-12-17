@@ -320,13 +320,26 @@ impl Locator<'_> {
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
     ) -> Result<Located, Problem> {
-        self.locate_inner(data, undefined, page).map_err(|mut p| {
-            p.path = Some(self.shown.to_path_buf());
-            if p.line.is_none() && self.from.is_none() {
-                p.line = self.line;
-            }
-            p
-        })
+        self.locate_placed(data, undefined, page, false)
+    }
+
+    /// [`Locator::locate_in`], where `computed_permalink` says the `permalink` in `data` is the
+    /// result of an `eleventyComputed` entry, not a value of the page's own data.
+    pub fn locate_placed(
+        &self,
+        data: &Data,
+        undefined: &mut BTreeSet<String>,
+        page: Option<&mut crate::data::JsPage<'_>>,
+        computed_permalink: bool,
+    ) -> Result<Located, Problem> {
+        self.locate_inner(data, undefined, page, computed_permalink)
+            .map_err(|mut p| {
+                p.path = Some(self.shown.to_path_buf());
+                if p.line.is_none() && self.from.is_none() {
+                    p.line = self.line;
+                }
+                p
+            })
     }
 
     fn locate_inner(
@@ -334,6 +347,7 @@ impl Locator<'_> {
         data: &Data,
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
+        computed_permalink: bool,
     ) -> Result<Located, Problem> {
         if data
             .get("permalinkBypassOutputDir")
@@ -351,6 +365,10 @@ impl Locator<'_> {
                 Some(Value::Object(c)) => c.get("permalink"),
                 _ => None,
             },
+            // The computed entry is not in the data 11ty's `_getLink` reads when it places a page
+            // of an extension with a `compileOptions.permalink` function, which gets `undefined`
+            // (probed: corpus `probes/ext-hook-false`): a computed `false` is no `permalink`.
+            Some(Value::Bool(false)) if computed_permalink && self.hook.is_some() => None,
             v => v,
         };
         // `dynamicPermalink: false` writes the permalink as it is.

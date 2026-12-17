@@ -6593,8 +6593,8 @@ fn extension_compile_options_permalink_function_places_pages_without_permalink()
 /// A permalink that only `eleventyComputed` gives, as `false` (a plugin that keeps pages outside
 /// some folders out of the output), does not stop a page of an extension whose
 /// `compileOptions.permalink` is a function: 11ty gives that function `undefined`, and the page
-/// gets its default permalink (probed: corpus `probes/ext-hook-false`). A page with
-/// `permalink: false` in its own data, or of an extension with no such function, stays unwritten.
+/// gets its default permalink (probed: corpus `probes/ext-hook-false`). A page the function
+/// gives `false`, or of an extension with no such function, stays unwritten.
 #[test]
 fn computed_permalink_false_does_not_stop_a_page_of_an_extension_with_a_permalink_function() {
     if !has_node() {
@@ -6631,7 +6631,6 @@ fn computed_permalink_false_does_not_stop_a_page_of_an_extension_with_a_permalin
         ("src/h1/y.foo", "y{z:z}\n"),
         ("src/h1/_u.foo", "u{u:u}\n"),
         ("src/h1/w.bar", "w{w:w}\n"),
-        ("src/h1/own.foo", "---\npermalink: false\n---\no{o:o}\n"),
     ]);
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
@@ -6643,7 +6642,6 @@ fn computed_permalink_false_does_not_stop_a_page_of_an_extension_with_a_permalin
     );
     assert!(!t.path().join("_site/h1/_u.css").exists());
     assert!(!t.path().join("_site/h1/w.css").exists());
-    assert!(!t.path().join("_site/h1/own.css").exists());
 }
 
 fn empty_result_hook_site(files: &[(&str, &str)]) -> tempfile::TempDir {

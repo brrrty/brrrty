@@ -560,7 +560,12 @@ impl Plan {
             let value = if let Some(entry) = step.page {
                 // 11ty writes the file `page.outputPath` names, so that
                 // run decides where the page goes.
-                let found = locator.locate_in(&data, undefined, page.as_mut())?;
+                let found = locator.locate_placed(
+                    &data,
+                    undefined,
+                    page.as_mut(),
+                    self.computed_permalink,
+                )?;
                 match entry {
                     PageEntry::Url => found.url,
                     PageEntry::OutputPath => {
