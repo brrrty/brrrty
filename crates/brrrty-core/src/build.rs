@@ -4769,12 +4769,42 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let rendered = rendered.map_err(|p| {
+            let mut rendered = rendered.map_err(|p| {
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }
                 (p, None)
             })?;
+            // 11ty's HTML pass (posthtml) prints the `undefined` of a custom template as text, so
+            // the page is written with it; without such a pass nothing is written.
+            if matches!(rendered.js, Some(Value::Undefined))
+                && opts
+                    .config
+                    .custom_extensions
+                    .iter()
+                    .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
+                && html_pass_runs(
+                    &opts.config,
+                    bundles.as_deref(),
+                    content_map,
+                    output_rel.extension().and_then(|e| e.to_str()),
+                )
+            {
+                if !opts.config.js_transforms.is_empty() {
+                    let p = Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        "this custom template's `compile` gave `undefined`: 11ty hands that to the config's transforms and then prints it as the text `undefined`, and Brrrty can't run the transforms on `undefined`",
+                    )
+                    .with_path(shown)
+                    .with_help("Return a string from `compile`, or `permalink: false` to keep the page out of the output.");
+                    if let Some(log) = log {
+                        log.problem(shown, &p);
+                    }
+                    return Err(Refused::Page(p, None));
+                }
+                rendered.html = "undefined".to_string();
+                rendered.js = None;
+            }
             // What a JavaScript template or layout gave, when it isn't text.
             if let Some(value) = &rendered.js {
                 if matches!(value, Value::Undefined) {
@@ -5879,6 +5909,25 @@ impl TransformFail {
             help: None,
         }
     }
+}
+
+/// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: the bundles,
+/// heading ids, links to source files, or a posthtml plugin from the config.
+fn html_pass_runs(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    extension: Option<&str>,
+) -> bool {
+    extension == Some("html")
+        && (bundles.is_some()
+            || config.id_attribute
+            || content_map.is_some()
+            || config.js_posthtml.as_ref().is_some_and(|js| {
+                js.plugins
+                    .iter()
+                    .any(|p| p.extensions.iter().any(|e| e == "html"))
+            }))
 }
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
