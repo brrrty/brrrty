@@ -8705,3 +8705,136 @@ module.exports = function (eleventyConfig) {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// 11ty's HTML pass (posthtml) turns the `undefined` of a custom template whose `compile` gave
+/// nothing into the text `undefined`, and the page is written. With no posthtml plugin the
+/// page is skipped (`compile_returning_undefined_skips_the_file`).
+#[test]
+fn undefined_compile_is_written_as_text_when_a_posthtml_plugin_runs() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function () { return function () {}; });
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", {
+    read: true,
+    compile(content) {
+      if (!content.includes("keep")) return;
+      return () => "kept";
+    },
+  });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[
+            ("eleventy.config.js", cfg),
+            ("kept.txt2", "keep\n"),
+            ("dropped.txt2", "other\n"),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("kept/index.html")).unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("dropped/index.html")).expect(&s),
+        "undefined"
+    );
+}
+
+/// A named transform runs after 11ty's HTML pass, so it gets the text `"undefined"` of a custom
+/// template whose `compile` gave nothing (11ty writes `undefined!`); an integer-named one runs
+/// before and would get a real `undefined`, which Brrrty refuses rather than guess.
+#[test]
+fn undefined_compile_meets_named_and_integer_transforms() {
+    if !has_node() {
+        return;
+    }
+    let cfg = |name: &str| {
+        format!(
+            r#"module.exports = (c) => {{
+  c.htmlTransformer.addPosthtmlPlugin("html", function () {{ return function () {{}}; }});
+  c.addTransform("{name}", (content) => content + "!");
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", {{ read: true, compile() {{ return; }} }});
+  return {{}};
+}};
+"#
+        )
+    };
+    let named = cfg("late");
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", &named), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped/index.html")).expect(&s),
+        "undefined!"
+    );
+    let int = cfg("0");
+    let (_t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", &int), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+}
+
+/// brrrty#754: whether 11ty's HTML pass runs is decided by the output's extension, not "html":
+/// a posthtml plugin for `css` makes a custom extension's undefined `compile` write `undefined`
+/// to `dropped.css`.
+#[test]
+fn undefined_compile_meets_a_posthtml_plugin_for_another_extension() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("css", function () { return function () {}; });
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { outputFileExtension: "css", read: true, compile() { return; } });
+  return {};
+};
+"#;
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped.css")).expect(&s),
+        "undefined"
+    );
+}
+
+/// brrrty#754: an `.11ty.js` page whose `render` gives nothing meets the same HTML pass as a
+/// custom template: with a posthtml plugin 11ty writes the text `undefined`.
+#[test]
+fn undefined_render_of_an_11ty_js_page_meets_the_html_pass() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function () { return function () {}; });
+  return {};
+};
+"#;
+    let page = "module.exports = { render() {} };\n";
+    let (t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("dropped.11ty.js", page)]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/dropped/index.html")).expect(&s),
+        "undefined"
+    );
+}

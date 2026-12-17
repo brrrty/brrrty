@@ -4769,12 +4769,38 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let rendered = rendered.map_err(|p| {
+            let mut rendered = rendered.map_err(|p| {
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }
                 (p, None)
             })?;
+            // 11ty's HTML pass (posthtml) prints the `undefined` of a template (a custom extension's
+            // `compile`, an `.11ty.js` `render`) as text, so
+            // the page is written with it; without such a pass nothing is written.
+            if matches!(rendered.js, Some(Value::Undefined))
+                && html_pass_runs(
+                    &opts.config,
+                    bundles.as_deref(),
+                    content_map,
+                    output_rel.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                )
+            {
+                if opts.config.js_transforms.iter().any(|t| t.early) {
+                    let p = Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        "this custom template's `compile` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it",
+                    )
+                    .with_path(shown)
+                    .with_help("Return a string from `compile`, or `permalink: false` to keep the page out of the output.");
+                    if let Some(log) = log {
+                        log.problem(shown, &p);
+                    }
+                    return Err(Refused::Page(p, None));
+                }
+                rendered.html = "undefined".to_string();
+                rendered.js = None;
+            }
             // What a JavaScript template or layout gave, when it isn't text.
             if let Some(value) = &rendered.js {
                 if matches!(value, Value::Undefined) {
@@ -5881,6 +5907,43 @@ impl TransformFail {
     }
 }
 
+/// Whether Brrrty's own posthtml plugins (bundles, heading ids, links to source files) run on a
+/// page. The one place that decides it: `run_transforms` and `html_pass_runs` both ask here.
+fn native_posthtml(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    is_html: bool,
+) -> bool {
+    is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
+}
+
+/// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: Brrrty's own
+/// plugins (on HTML), or a posthtml plugin from the config for that extension. It asks the same
+/// two things `run_transforms` builds its steps from (`native_posthtml`, `plugins_for`).
+fn html_pass_runs(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    extension: &str,
+) -> bool {
+    native_posthtml(config, bundles, content_map, extension == "html")
+        || !plugins_for(config.js_posthtml.as_ref(), extension).is_empty()
+}
+
+/// The config's posthtml plugins (indexes into `JsPosthtml::plugins`) for an output extension.
+fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
+    js.map(|js| {
+        js.plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
+            .map(|(i, _)| i)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
 /// config's in Node, then the URL callbacks), then the rest of the config's transforms and the
@@ -5948,7 +6011,7 @@ pub(crate) fn run_transforms(
     // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
     // files) run in Rust; the config's run in Node. Each contiguous run of one kind is a
     // group.
-    let native = is_html && (bundles.is_some() || config.id_attribute || content_map.is_some());
+    let native = native_posthtml(config, bundles, content_map, is_html);
     let steps = posthtml_steps(
         config.js_posthtml.as_ref(),
         extension,
@@ -6094,16 +6157,7 @@ fn posthtml_steps(
     (native, bundles): (bool, bool),
     urls: bool,
 ) -> Result<Vec<PosthtmlStep>, String> {
-    let mut mine: Vec<usize> = js
-        .map(|js| {
-            js.plugins
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
-                .map(|(i, _)| i)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut mine = plugins_for(js, extension);
     if mine.is_empty() {
         return Ok(vec![PosthtmlStep::Native]);
     }
