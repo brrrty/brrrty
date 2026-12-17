@@ -11,7 +11,7 @@
 //! hash of it), `outputFileExtension`, `hoist`, and `bundleHtmlContentFromSelector`, which moves
 //! the content of matching elements into the bundle (a posthtml step) and makes the bundle
 //! "delayed": its placeholders are swapped in after the page's posthtml pass and transforms,
-//! not before. Not supported (named refusals): `transforms`, `delayed`, `shortcodeName`.
+//! not before. `delayed: true` does the same without a selector. Not supported (named refusals): `transforms`, `shortcodeName`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -355,7 +355,7 @@ impl Bundles {
                         .as_deref()
                         .and_then(|s| parse_selector(s).ok())
                         .unwrap_or_default(),
-                    delayed: b.selector.is_some(),
+                    delayed: b.delayed || b.selector.is_some(),
                 })
                 .collect(),
             ..Default::default()

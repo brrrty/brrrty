@@ -228,6 +228,14 @@ pub fn apply(
                 Some(Value::Bool(b)) => bundle.hoist = *b,
                 Some(_) => return Err(bad("hoist", "Brrrty reads true or false")),
             }
+            // 11ty: `Boolean(delayed)`, whatever it is.
+            bundle.delayed = match get(o, "dl") {
+                None | Some(Value::Undefined) | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(Value::String(s)) => !s.is_empty(),
+                Some(Value::Number(n)) => *n != 0.0 && !n.is_nan(),
+                Some(_) => true,
+            };
             match get(o, "s") {
                 Some(Value::String(selector)) if !selector.is_empty() => {
                     brrrty_core::plugins::bundle::parse_selector(selector)

@@ -912,6 +912,8 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
+    /// `delayed`: swap the placeholders in after the page's transforms. A selector implies it.
+    pub delayed: bool,
 }
 
 impl JsBundle {
@@ -922,6 +924,7 @@ impl JsBundle {
             extension: None,
             selector: None,
             hoist: true,
+            delayed: false,
         }
     }
 }

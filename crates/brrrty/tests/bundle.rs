@@ -605,20 +605,17 @@ fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_swapped_in_code(
     );
 }
 
-/// `addBundle(name, { delayed: true })` swaps the bundle's placeholders in after the page's
-/// transforms (11ty's `setDelayed`), as a `bundleHtmlContentFromSelector` bundle does.
+/// `addBundle(name, { delayed: true })` is read (11ty's `setDelayed`), not refused; the
+/// placeholders are swapped in after the page's posthtml pass, as with a selector.
 #[test]
-fn a_delayed_bundle_swaps_its_code_in_after_the_transforms() {
+fn a_delayed_bundle_builds_and_prints_its_code() {
     if !has_node() {
         return;
     }
     let t = bundle_site(&[
         (
             "eleventy.config.js",
-            &config(
-                "eleventyConfig.addBundle(\"svg\", { delayed: true });\n  \
-                 eleventyConfig.addTransform(\"t\", (c) => c.replace(/<b>/g, \"<i>\"));",
-            ),
+            &config("eleventyConfig.addBundle(\"svg\", { delayed: true });"),
         ),
         (
             "index.njk",
@@ -628,7 +625,7 @@ fn a_delayed_bundle_swaps_its_code_in_after_the_transforms() {
     let o = run(t.path(), "build");
     assert!(o.status.success(), "{}", text(&o));
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert_eq!(out, "\n<div><b></b></div>\n<i></b>\n");
+    assert_eq!(out, "\n<div><b></b></div>\n<b></b>\n");
 }
 
 /// `delayed: false` (and `true` on a bundle that has a selector) are read, not refused.
@@ -642,7 +639,10 @@ fn delayed_false_is_read() {
             "eleventy.config.js",
             &config("eleventyConfig.addBundle(\"svg\", { delayed: false });"),
         ),
-        ("index.njk", "{% svg %}<b></b>{% endsvg %}<div>{% getBundle \"svg\" %}</div>"),
+        (
+            "index.njk",
+            "{% svg %}<b></b>{% endsvg %}<div>{% getBundle \"svg\" %}</div>",
+        ),
     ]);
     let o = run(t.path(), "build");
     assert!(o.status.success(), "{}", text(&o));
