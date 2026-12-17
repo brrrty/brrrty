@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.120 - 2026-12-16
+
+- In a JavaScript config, a page of an `addExtension` extension that has a `compileOptions.permalink` function no longer loses its default permalink to a global `eleventyComputed.permalink` function. 11ty passes `undefined` to the extension's function when the permalink comes from a computed function or template string, whatever that returned, so a computed `false` or string doesn't apply there. A literal computed value, or the page's own `permalink`, still reaches it. A raw `permalink: false` whose extension function returns `undefined` now writes nothing, as in 11ty. Before, Brrrty wrote nothing or stopped with "returned undefined" (#754, #759).
+
 ## 0.2.119 - 2026-12-16
 
 - WebC: `@text`, `@html` and `@raw` on a `<style>` or `<script>` that is bundled now give the bundle its code, as in @11ty/webc 0.11.3. The prop's text goes after the tag's own content and is escaped once more, unless in raw mode; an external `src` ignores it; with `webc:keep` or `webc:raw` it is written into the tag. Before, Brrrty refused the page (#311, #757).
