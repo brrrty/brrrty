@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.126 - 2026-12-17
+
+- A feed entry with an element that a bundle added with `bundleHtmlContentFromSelector` moves (for example a post's own `<style>` with a `css` bundle on `style`) now builds. As in 11ty, the feed's `renderTransforms` moves that code out of the entry and into the post's bundle. So on the post's page, the post's code comes before the code its layout adds. Before, Brrrty refused the feed, and the post's page listed the bundle's code in document order (#777, #779).
+
 ## 0.2.125 - 2026-12-17
 
 - A template that is left out of the collections (`eleventyExcludeFromCollections: true`) and fails, such as a tag-page template paginating the names in `collections` that Brrrty refuses, no longer blocks every other page that reads `collections`. It adds nothing to the collections, so they aren't missing anything. The failed template is still reported. Before, Brrrty refused all those pages, saying the collections would be missing its pages (#774, #776).
