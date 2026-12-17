@@ -1,0 +1,14 @@
+{
+  "css": [
+    "",
+    "a &amp;gt; b { color: red }",
+    "i &gt; p {}"
+  ],
+  "js": [
+    "if (1 &amp;lt; 2 &amp;amp;&amp;amp; 3 &amp;gt; 2) go()"
+  ],
+  "buckets": {
+    "css": {},
+    "js": {}
+  }
+}

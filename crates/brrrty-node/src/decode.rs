@@ -119,6 +119,22 @@ fn value(
             }
             finish(Value::Array(Arc::new(out)), start, d, seen)
         }
+        Json::Object(o) if o.len() == 2 && o.contains_key("$f") => {
+            // A class instance: its handle in the `$f` form every handle reads, and its text.
+            let (Some(Json::Number(h)), Some(Json::String(text))) = (o.get("$f"), o.get("$p"))
+            else {
+                return Err(format!("not a wire form: {json}"));
+            };
+            let h = h
+                .as_u64()
+                .and_then(|h| u32::try_from(h).ok())
+                .ok_or_else(|| format!("not an object handle: {h}"))?;
+            let p = brrrty_js::Printable {
+                text: text.as_str().into(),
+                handle: FnHandle(h),
+            };
+            finish(Value::Printable(p), start, d, seen)
+        }
         Json::Object(o) => {
             let mut it = o.iter();
             let (Some((tag, body)), None) = (it.next(), it.next()) else {
@@ -158,9 +174,6 @@ fn value(
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
                 ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
-                ("$printable", Json::String(s)) => {
-                    finish(Value::Printable(s.as_str().into()), start, d, seen)
-                }
                 ("$i", Json::Number(n)) => {
                     let s = n
                         .as_u64()

@@ -1,0 +1,5 @@
+# A JS filter's returned object (an instance with `toString()` and `valueOf()`) handed to the next
+# JS filter in the chain reaches it as the same object, not its text: `new Date(stamp)` uses `valueOf()`.
+# Expected output written by hand from 11ty's Nunjucks (filters run in one Node).
+node = true
+input = "src"

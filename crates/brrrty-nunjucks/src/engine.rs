@@ -59,6 +59,8 @@ impl Compiled {
 pub struct Engine {
     pub(crate) options: EngineOptions,
     pub(crate) filters: HashMap<String, FilterFn>,
+    /// The filters that are JavaScript functions: they can be handed an object another one returned.
+    pub(crate) js_filters: std::collections::HashSet<String>,
     pub(crate) globals: HashMap<String, Value>,
     /// The tags the config's shortcodes add.
     pub(crate) shortcodes: crate::parser::Shortcodes,
@@ -79,6 +81,7 @@ impl Engine {
         Engine {
             options,
             filters: HashMap::new(),
+            js_filters: Default::default(),
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
             output_limit: OUTPUT_LIMIT,
@@ -94,7 +97,16 @@ impl Engine {
     /// Adds or replaces the filter `name`. It takes the place of a
     /// Nunjucks filter of the same name, as `addFilter` does.
     pub fn register_filter(&mut self, name: &str, f: FilterFn) {
+        self.js_filters.remove(name);
         self.filters.insert(name.to_string(), f);
+    }
+
+    /// [`Engine::register_filter`] for a filter that is a JavaScript function. Another JavaScript
+    /// filter's object result (an instance of a class of the site's own) reaches it as that
+    /// object, as every filter shares one JavaScript runtime in 11ty.
+    pub fn register_js_filter(&mut self, name: &str, f: FilterFn) {
+        self.register_filter(name, f);
+        self.js_filters.insert(name.to_string());
     }
 
     /// Adds a tag `{% name args %}`, or with `paired` `{% name args %}body{% endname %}`, as
@@ -113,13 +125,32 @@ impl Engine {
         self.add_shortcode(name, true, true, f);
     }
 
+    /// Turns on 11ty's `setAsync` tag.
+    pub fn enable_set_async(&mut self) {
+        let end: &'static [&'static str] = &["endsetAsync"];
+        self.shortcodes.insert(
+            "setAsync".to_string(),
+            crate::parser::ShortcodeTag {
+                end: Some(end),
+                raw: false,
+                set_ctx: true,
+            },
+        );
+    }
+
     fn add_shortcode(&mut self, name: &str, paired: bool, raw: bool, f: FilterFn) {
         let end = paired.then(|| {
             let end: &'static str = Box::leak(format!("end{name}").into_boxed_str());
             &*Box::leak(vec![end].into_boxed_slice())
         });
-        self.shortcodes
-            .insert(name.to_string(), crate::parser::ShortcodeTag { end, raw });
+        self.shortcodes.insert(
+            name.to_string(),
+            crate::parser::ShortcodeTag {
+                end,
+                raw,
+                set_ctx: false,
+            },
+        );
         self.filters
             .insert(format!("{}{name}", crate::parser::SHORTCODE_PREFIX), f);
     }

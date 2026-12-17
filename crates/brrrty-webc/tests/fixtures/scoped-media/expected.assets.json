@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".whapfqfke .a{color:red}@media (min-width:600px){.whapfqfke .a{color:blue}}@media screen and (min-width:600px) and (max-width:900px){.whapfqfke .a{color:blue}.whapfqfke b>c{d:e}}@media print{.whapfqfke{display:none}}@media (min-width:600px){}@media screen,print{.whapfqfke .a{b:c}}@media (max-width:100px){@media (min-width:50px){.whapfqfke .a{b:c}}}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".whz0kmlr3 .a{color:red}@page{margin:1cm}@page.whz0kmlr3 :first{margin:2cm;size:a4}@page.whz0kmlr3 :left{margin-left:3cm}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}

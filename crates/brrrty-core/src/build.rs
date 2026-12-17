@@ -136,6 +136,8 @@ struct Source {
     /// The body before any preprocessor changed it, when one did: what 11ty's
     /// `template.read()` gives (`page.rawInput` is the preprocessed text).
     unpreprocessed: Option<String>,
+    /// The page's own front matter, as `template.frontMatter.data` gives it.
+    raw_front: Arc<IndexMap<String, Value>>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -183,6 +185,7 @@ impl Prepared {
                 &self.data,
                 self.page_number,
                 self.source.unpreprocessed.as_deref(),
+                &self.source.raw_front,
             );
         }
         let mut data = self.data.clone();
@@ -193,6 +196,7 @@ impl Prepared {
             &data,
             self.page_number,
             self.source.unpreprocessed.as_deref(),
+            &self.source.raw_front,
         )
     }
 
@@ -1325,6 +1329,9 @@ fn load_page_inner(
             front.insert(k.clone(), v.clone());
         }
     }
+    // What 11ty's `template.frontMatter.data` gives: the front matter alone, before the cascade,
+    // `tags` cleaning or computed data.
+    let raw_front = Arc::new(front.clone());
 
     // 11ty refuses reserved names and bad `tags` anywhere in the data, and
     // additions to its frozen `eleventy` and `pkg`.
@@ -1778,6 +1785,7 @@ fn load_page_inner(
         real: feed.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
+        raw_front,
         body_line: source_body_line,
         engines,
         layouts,
@@ -2428,7 +2436,7 @@ fn collections_problem(
                 codes::DATA_UNSUPPORTED,
                 "this page reads `template` of a collection item, 11ty's internal template object",
             )
-            .with_help("Brrrty supports `template.parsed` only; read the item's `data`, `url` or `inputPath` instead."),
+            .with_help("Brrrty supports `template.parsed` and `template.fileSlugStr` only; read the item's `data`, `url` or `inputPath` instead."),
         );
     }
     if item("rawInput") {
@@ -3003,12 +3011,36 @@ fn build_in_pool(
                 .build()
             {
                 Ok(pool) => pool.install(|| {
-                    build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+                    build_once(
+                        opts,
+                        markdown,
+                        start,
+                        mode,
+                        &found,
+                        &mut again,
+                        (&rerun, reruns > 0),
+                    )
                 }),
-                Err(_) => build_once(opts, markdown, start, mode, &found, &mut again, &rerun),
+                Err(_) => build_once(
+                    opts,
+                    markdown,
+                    start,
+                    mode,
+                    &found,
+                    &mut again,
+                    (&rerun, reruns > 0),
+                ),
             }
         } else {
-            build_once(opts, markdown, start, mode, &found, &mut again, &rerun)
+            build_once(
+                opts,
+                markdown,
+                start,
+                mode,
+                &found,
+                &mut again,
+                (&rerun, reruns > 0),
+            )
         };
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
@@ -3038,7 +3070,8 @@ fn build_once(
     mode: Mode,
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
-    rerun: &Arc<std::sync::atomic::AtomicBool>,
+    // The runtime's ask for another pass, and whether this pass is already one.
+    (rerun, is_rerun): (&Arc<std::sync::atomic::AtomicBool>, bool),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     let mut report = BuildReport {
@@ -3163,6 +3196,31 @@ fn build_once(
             }
         },
     };
+    // A rerun renders with a new worker, not the one the first pass took: start it here and
+    // keep it in the slot, so the `before` handlers run in the worker that renders the pass.
+    // An empty slot on the first pass is an error (the handler runner says so).
+    if let Some((_, started)) = events
+        && is_rerun
+        && let Some(starter) = &opts.js.start
+    {
+        // The starter takes from the slot itself: don't hold the lock across it.
+        let empty = started
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none();
+        if empty {
+            match starter(opts.run_mode) {
+                Ok(rt) => *started.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt),
+                Err(why) => {
+                    report.problems.push(
+                        Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."),
+                    );
+                    return finish(report, strict, start);
+                }
+            }
+        }
+    }
     if let Some((e, started)) = events
         && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
     {
@@ -3334,6 +3392,7 @@ fn build_once(
         autoescape: opts.config.nunjucks_autoescape.unwrap_or(true),
         lex: opts.config.nunjucks_lex,
     });
+    nunjucks.enable_set_async();
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
@@ -4552,11 +4611,13 @@ fn build_once(
         rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
+        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
         root: &root,
         engines: template_engines,
+        custom_extensions: &opts.config.custom_extensions,
     };
     let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let transforms_run = |html: &str, page: &Value, base: &str| {
@@ -4775,12 +4836,48 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let rendered = rendered.map_err(|p| {
+            let mut rendered = rendered.map_err(|p| {
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }
                 (p, None)
             })?;
+            // 11ty's HTML pass (posthtml) prints the `undefined` of a template (a custom extension's
+            // `compile`, an `.11ty.js` `render`) as text, so
+            // the page is written with it; without such a pass nothing is written.
+            if matches!(rendered.js, Some(Value::Undefined))
+                && html_pass_runs(
+                    &opts.config,
+                    bundles.as_deref(),
+                    content_map,
+                    output_rel.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                )
+            {
+                if opts.config.js_transforms.iter().any(|t| t.early) {
+                    let (what, func) = if opts
+                        .config
+                        .custom_extensions
+                        .iter()
+                        .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
+                    {
+                        ("custom template's", "compile")
+                    } else {
+                        ("template's", "render")
+                    };
+                    let p = Problem::error(
+                        codes::JS_DATA_FUNCTION,
+                        format!("this {what} `{func}` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it"),
+                    )
+                    .with_path(shown)
+                    .with_help(format!("Return a string from `{func}`, or `permalink: false` to keep the page out of the output."));
+                    if let Some(log) = log {
+                        log.problem(shown, &p);
+                    }
+                    return Err(Refused::Page(p, None));
+                }
+                rendered.html = "undefined".to_string();
+                rendered.js = None;
+            }
             // What a JavaScript template or layout gave, when it isn't text.
             if let Some(value) = &rendered.js {
                 if matches!(value, Value::Undefined) {
@@ -5096,17 +5193,11 @@ fn build_once(
         Some(_) => crate::passthrough::PassthroughResult {
             copied: 0,
             unchanged: 0,
-            overridden: HashSet::new(),
             files: Vec::new(),
             problems: Vec::new(),
         },
         None => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
     };
-    // A passthrough file that replaced a page means that page was not really written.
-    report.written = report.written.saturating_sub(pt.overridden.len());
-    report
-        .pages
-        .retain(|p| !pt.overridden.contains(&out.join(&p.output)));
     report.passthrough = pt.files;
     if let Some(b) = &bundles {
         report.bundle_files = b.files();
@@ -5896,6 +5987,43 @@ impl TransformFail {
     }
 }
 
+/// Whether Brrrty's own posthtml plugins (bundles, heading ids, links to source files) run on a
+/// page. The one place that decides it: `run_transforms` and `html_pass_runs` both ask here.
+fn native_posthtml(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    is_html: bool,
+) -> bool {
+    is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
+}
+
+/// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: Brrrty's own
+/// plugins (on HTML), or a posthtml plugin from the config for that extension. It asks the same
+/// two things `run_transforms` builds its steps from (`native_posthtml`, `plugins_for`).
+fn html_pass_runs(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    extension: &str,
+) -> bool {
+    native_posthtml(config, bundles, content_map, extension == "html")
+        || !plugins_for(config.js_posthtml.as_ref(), extension).is_empty()
+}
+
+/// The config's posthtml plugins (indexes into `JsPosthtml::plugins`) for an output extension.
+fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
+    js.map(|js| {
+        js.plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
+            .map(|(i, _)| i)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
 /// config's in Node, then the URL callbacks), then the rest of the config's transforms and the
@@ -5963,7 +6091,7 @@ pub(crate) fn run_transforms(
     // callbacks. Brrrty's own (heading ids, the bundles' pruning, links to source
     // files) run in Rust; the config's run in Node. Each contiguous run of one kind is a
     // group.
-    let native = is_html && (bundles.is_some() || config.id_attribute || content_map.is_some());
+    let native = native_posthtml(config, bundles, content_map, is_html);
     let steps = posthtml_steps(
         config.js_posthtml.as_ref(),
         extension,
@@ -6109,16 +6237,7 @@ fn posthtml_steps(
     (native, bundles): (bool, bool),
     urls: bool,
 ) -> Result<Vec<PosthtmlStep>, String> {
-    let mut mine: Vec<usize> = js
-        .map(|js| {
-            js.plugins
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
-                .map(|(i, _)| i)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut mine = plugins_for(js, extension);
     if mine.is_empty() {
         return Ok(vec![PosthtmlStep::Native]);
     }

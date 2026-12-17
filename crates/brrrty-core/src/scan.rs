@@ -627,6 +627,17 @@ mod nunjucks {
                     bind(n.alias.as_ref().unwrap_or(&n.name), f);
                 }
             }
+            Node::SetAsync(s) => {
+                expr(&s.name, f);
+                if let Expr::Literal {
+                    value: Literal::String(name),
+                    ..
+                } = &s.name
+                {
+                    f.bound.insert(name.clone());
+                }
+                nodes(&s.body.body, f);
+            }
             Node::Switch(s) => {
                 expr(&s.expr, f);
                 for c in &s.cases {

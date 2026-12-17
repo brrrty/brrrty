@@ -31,6 +31,32 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty keeps what a transform returns as it is, writes a Buffer as its bytes, and hands the next
+// transform that Buffer. Brrrty passes text between transforms, so a Buffer result becomes its
+// UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
+// transform called on exactly that text for the same output gets a Buffer again.
+let bufferResult = null;
+function bufferTransform(fn) {
+  const wrapped = function (content, outputPath) {
+    const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
+    bufferResult = null;
+    const done = (r) => {
+      if (!Buffer.isBuffer(r)) return r;
+      const text = r.toString("utf8");
+      if (!Buffer.from(text, "utf8").equals(r)) {
+        throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
+      }
+      bufferResult = { path: outputPath, text };
+      return text;
+    };
+    const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);
+    return r && typeof r.then === "function" ? r.then(done) : done(r);
+  };
+  // A refusal names the function the user wrote, not this wrapper.
+  Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
+  return wrapped;
+}
+
 // 11ty hands a Nunjucks async filter a Node-style `callback(err, result)` as its
 // last argument, and Nunjucks waits for that callback whatever the filter
 // returns. Wrap it as a promise-returning function. A rejected promise from the
@@ -146,7 +172,7 @@ function compileGlob(glob) {
   return compileGlob1(glob, glob);
 }
 
-// `{a,b}` alternatives (not nested, no ranges, no `/` inside) as one plain glob each; mirrors
+// `{a,b}` alternatives (not nested, no ranges, empty and `/` alternatives are fine) as one plain glob each; mirrors
 // `expand_braces` in `brrrty-config/src/glob.rs`.
 function expandBraces(glob) {
   const refuse = (why) => {
@@ -163,7 +189,7 @@ function expandBraces(glob) {
     if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
     const parts = body.split(",");
     if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
-    if (parts.some((p) => p === "" || p.includes("/") || p.includes(".."))) refuse("has an empty, `/` or `..` alternative in braces, which Brrrty doesn't support");
+    if (parts.some((p) => p.includes(".."))) refuse("has a `..` alternative in braces, which Brrrty doesn't support");
     if (out.length * parts.length > 256) refuse("has too many brace alternatives");
     out = out.flatMap((o) => parts.map((p) => o + before + p));
     rest = after.slice(close + 1);
@@ -242,8 +268,8 @@ function compileGlob1(glob, expanded) {
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
-async function packageOf(fn, dir) {
-  for (const [name, info] of Object.entries(NATIVE_PACKAGES)) {
+async function loadPackages(dir) {
+  for (const name of Object.keys(NATIVE_PACKAGES)) {
     if (!packageCache.has(name)) {
       let found = null;
       try {
@@ -266,6 +292,12 @@ async function packageOf(fn, dir) {
       }
       packageCache.set(name, found);
     }
+  }
+}
+
+// Which native package `fn` is (after `loadPackages`), or null.
+function packageOf(fn) {
+  for (const [name, info] of Object.entries(NATIVE_PACKAGES)) {
     const f = packageCache.get(name);
     if (!f) continue;
     const mod = f.mod;
@@ -585,19 +617,52 @@ function configRecorder() {
       };
     },
   });
+  // 11ty 3.1.8 `UserConfig.namespace`: while the callback runs, the names that 11ty's
+  // `getNamespacedName` covers (filters, shortcodes, transforms, preprocessors, collections,
+  // global data and Nunjucks globals) are registered as `prefix + name`. Every recorder method
+  // that takes such a name reads it through `namespaced`; none may register a bare name.
+  // 11ty's `namespace` is async: it sets the prefix (a non-empty string only; set, not nested),
+  // awaits the callback and then clears it, so a call that is not awaited keeps the prefix for
+  // the sync code after it. It does not clear on a throw. `addPlugin` keeps the prefix it was
+  // queued under and `runPlugins` restores it (11ty's `processPlugins`).
+  let activeNamespace = "";
+  const namespaced = (name) => activeNamespace + String(name);
+  methods.namespace = async (prefix, fn) => {
+    const valid = prefix && typeof prefix === "string";
+    if (valid) activeNamespace = prefix;
+    await fn(proxy);
+    if (valid) activeNamespace = "";
+  };
   for (const [method, [kind, engine, asyncFlag]] of Object.entries(CONFIG_FUNCTIONS)) {
     methods[method] = (name, fn, flag) => {
       if (typeof fn !== "function") {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: String(name), engine, async: isAsync, fn: method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
   // called with the config and its options after the config function returns, in the
   // order added, unless `options.immediate` runs it now.
   const queue = [];
+  // 11ty's `processPlugins` turns plugin execution on: an `addPlugin` made while a plugin runs
+  // (nested) runs the inner plugin at once, so what it adds comes before what the outer plugin
+  // adds after the call. Outside, the plugin waits in the queue.
+  let executing = false;
+  const enqueue = (item) => {
+    if (!executing) {
+      queue.push(item);
+      return;
+    }
+    const saved = activeNamespace;
+    activeNamespace = item.namespace;
+    try {
+      return executePlugin(item, false);
+    } finally {
+      activeNamespace = saved;
+    }
+  };
   const runPlugin = (fn, options) => fn(proxy, options);
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
@@ -607,20 +672,52 @@ function configRecorder() {
     const native = nativePlugin(fn);
     // The I18n plugin always has options (`defaultLanguage`): its `page.lang` runs here, its
     // filters (which need 11ty's content map) are Brrrty's own (see `runI18n`).
-    if (native === "i18n") {
-      queue.push({ fn, options, native });
-      return;
-    }
+    if (native === "i18n") return enqueue({ fn, options, native, namespace: activeNamespace });
     // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
     // change nothing, so they are the same as none.
     const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
     if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
-      queue.push({ fn, options, native });
-      return;
+      return enqueue({ fn, options, native, namespace: activeNamespace });
     }
     if (options && options.immediate) return runPlugin(fn, options);
-    queue.push({ fn, options });
+    return enqueue({ fn, options, namespace: activeNamespace });
+  };
+  // Runs one plugin: Brrrty's own version when it has one, else the plugin itself (`top`: from a
+  // fresh macrotask, see `fromMacrotask`; a nested one runs in place, as 11ty's does).
+  const executePlugin = ({ fn, options, native }, top) => {
+    if (native === "i18n") {
+      runI18n(fn, options);
+      return;
+    }
+    // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+    // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
+    const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+    if (native && !otherBase) {
+      (values.nativePlugins ||= []).push(native);
+      (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
+      return;
+    }
+    // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
+    // for the installed version and the options are plain data it reads (`init`, functions
+    // and the rss filters' options are not).
+    const pkg = native ? null : packageOf(fn);
+    if (pkg) {
+      const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+      const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
+      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+      const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
+      if (!pkg.ok(pkg.version)) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+      } else if (unknown !== undefined || twice) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
+      } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+        if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
+        return;
+      }
+    }
+    return top ? fromMacrotask(() => runPlugin(fn, options)) : runPlugin(fn, options);
   };
   // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
   // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
@@ -678,7 +775,7 @@ function configRecorder() {
   methods.getFilter = (name) => {
     const found = universal("filter")[name] || javascriptFunctions()[name];
     if (found) return found;
-    if (name !== "slugify") return;
+    if (name !== "slugify") return getFilterOf(name);
     if (builtInSlugify === undefined) {
       let sluggish;
       try {
@@ -690,7 +787,7 @@ function configRecorder() {
       }
       builtInSlugify = typeof sluggish === "function" ? (str, options = {}) => sluggish("" + str, Object.assign({ decamelize: false }, options)) : null;
     }
-    return builtInSlugify === null ? undefined : builtInSlugify;
+    return builtInSlugify === null ? getFilterOf(name) : builtInSlugify;
   };
   methods.addPassthroughCopy = function (input, options = {}) {
     if (typeof input === "string") {
@@ -748,7 +845,7 @@ function configRecorder() {
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {
-    (values.nunjucksGlobals ||= []).push({ name: String(name), value });
+    (values.nunjucksGlobals ||= []).push({ name: namespaced(name), value });
   };
   // `addDateParsing(callback)`: 11ty's `Template.getMappedDate` calls each one with `this = { page }`
   // and the page's `date` (undefined if it has none); a truthy return replaces it for the next.
@@ -780,7 +877,7 @@ function configRecorder() {
   };
   methods.addGlobalData = function (name, data) {
     values.globalData ||= {};
-    values.globalData[name] = data;
+    values.globalData[namespaced(name)] = data;
     return this;
   };
   // `addPreprocessor(name, fileExtensions, callback)`: run in Node by `runPreprocessors` on the
@@ -790,7 +887,7 @@ function configRecorder() {
     const filters = Array.isArray(exts) ? exts : typeof exts === "string" ? exts.split(",") : [];
     if (typeof fn !== "function" || !filters.length || !filters.every((f) => typeof f === "string")) return notedAt("addPreprocessor");
     preprocessors++;
-    functions.push({ kind: "preprocessor", name: String(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
+    functions.push({ kind: "preprocessor", name: namespaced(name), extensions: filters.map((f) => (f[0] === "." || f === "*" ? f : "." + f)), fn });
   };
   // `addCollection(name, callback)`: the callback runs once per build with 11ty's
   // `TemplateCollection` API over the items Brrrty hands it (`items` in the order they
@@ -798,7 +895,11 @@ function configRecorder() {
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
   const entries = new WeakMap();
-  let inCall = 0;
+  // The call running now, if any: `{ written, journal, deleted }`. Writes to an item's `data`
+  // are recorded here, where they happen, whichever way the callback reached the item.
+  let ctx = null;
+  // What a kept trial (one whose result may still be refused) wrote, to undo on rollback.
+  let pending = null;
   // The array each collection last returned, with its order then: 11ty hands every reader the
   // same array, so a later callback that sorts one in place changes the earlier collection too.
   // Brrrty takes each result when its callback returns, so it refuses that rather than write
@@ -811,14 +912,29 @@ function configRecorder() {
     if (typeof fn !== "function") {
       throw new Error(`Unable to add collection "${name}": the callback must be a function (\`addCollection\`)`);
     }
-    if (collectionNames.has(String(name))) {
+    name = namespaced(name);
+    if (collectionNames.has(name)) {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
-    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit) {
+    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit, undatedPaths = [], undatedTags = []) {
       const store = trial && !commit ? new WeakMap() : entries;
-      inCall++;
+      // `"keep"`: Brrrty took the kept trial as the answer, so its writes stay.
+      if (items === "keep") {
+        pending = null;
+        return null;
+      }
+      const call = { written: new Map(), journal: [], deleted: [] };
+      const outer = ctx;
+      ctx = call;
+      const undo = (call) => {
+        for (const { target, key, was } of call.journal.reverse()) {
+          if (was) Object.defineProperty(target, key, was);
+          else delete target[key];
+        }
+        call.journal.length = 0;
+      };
       // A callback may write onto the `data` of the items it is given (the prev/next idiom:
       // `post[i].data.prevPost = post[i - 1]`). Each item has one copy for the whole config run
       // (`entries`, made the first time any call sees it), as 11ty has one object: a memo of
@@ -851,13 +967,21 @@ function configRecorder() {
           const mine = Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(seed));
           e.mine = mine;
           // A write outside a collection call (a later filter) would change nothing Brrrty holds.
-          const spent = () => {
-            if (!inCall) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item outside the collection that made it, so change a copy of it instead");
+          const note = (t, k, remove) => {
+            const call = ctx;
+            if (!call) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item outside the collection that made it, so change a copy of it instead");
+            call.journal.push({ target: t, key: k, was: Object.getOwnPropertyDescriptor(t, k) });
+            if (remove) call.deleted.push(k);
+            else {
+              let keys = call.written.get(e);
+              if (!keys) call.written.set(e, (keys = new Set()));
+              keys.add(k);
+            }
           };
           const view = new Proxy(ownedView(mine), {
-            set: (t, k, v) => (spent(), Reflect.set(t, k, v)),
-            defineProperty: (t, k, desc) => (spent(), Reflect.defineProperty(t, k, desc)),
-            deleteProperty: (t, k) => (spent(), Reflect.deleteProperty(t, k)),
+            set: (t, k, v) => (note(t, k), Reflect.set(t, k, v)),
+            defineProperty: (t, k, desc) => (note(t, k), Reflect.defineProperty(t, k, desc)),
+            deleteProperty: (t, k) => (note(t, k, true), Reflect.deleteProperty(t, k)),
           });
           targetOf.set(view, mine);
           Object.defineProperty(c, "data", { ...d, value: view });
@@ -873,7 +997,14 @@ function configRecorder() {
         }
         return e.c;
       };
+      // A page Brrrty can't date that a call would return makes its result unknowable: the
+      // error carries the page's path back to Brrrty, which refuses only what reads this.
+      const checkUndated = (keep, keepItem = () => true) => {
+        const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
+        if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
+        checkUndated(keep, keepItem);
         if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map(own);
@@ -894,6 +1025,7 @@ function configRecorder() {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
+          checkUndated(() => true);
           if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
           return byDate.map(own);
         },
@@ -905,53 +1037,72 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
       let result;
+      let writes;
       try {
-        result = await fn(api);
-        const check = (value) => {
-          for (const [other, seen] of returnedArrays) {
-            if (other === String(name)) continue;
-            const now = seen.array;
-            if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
-              throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+        try {
+          result = await fn(api);
+          const check = (value) => {
+            for (const [other, seen] of returnedArrays) {
+              if (other === String(name)) continue;
+              const now = seen.array;
+              if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
+                throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
+              }
             }
-          }
-          if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
-          else returnedArrays.delete(String(name));
-          return value;
+            if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
+            else returnedArrays.delete(String(name));
+            return value;
+          };
+          check(result);
+        } finally {
+          ctx = outer;
+        }
+        // What the callback wrote onto items' `data`, recorded as it happened (so a write
+        // through a memo or any other path counts, and a write an earlier call made does not).
+        // A key that is removed, a symbol key or a getter is not something Brrrty can give the
+        // pages. Any other change to an item is refused too.
+        writes = [];
+        const refuse = (what) => {
+          throw new Error(`the function ${what} of an item it was given, which 11ty keeps for later pages and templates; Brrrty can only follow a new or changed key of an item's \`data\`, so return a new value instead`);
         };
-        check(result);
+        if (call.deleted.length) refuse(`removes \`data.${String(call.deleted[0])}\``);
+        for (const [i, e] of touched) {
+          const { raw, data, c } = e;
+          for (const key of new Set([...Reflect.ownKeys(raw), ...Reflect.ownKeys(c)])) {
+            if (key === "data" && data) continue;
+            if (key === "template") continue;
+            const a = Object.getOwnPropertyDescriptor(c, key);
+            const b = Object.getOwnPropertyDescriptor(raw, key);
+            if (!a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set) refuse(`changes \`${String(key)}\``);
+          }
+        }
+        let indexOf = null;
+        for (const [e, keys] of call.written) {
+          indexOf ||= new Map(items.map((x, i) => [unwrapProxy(x), i]));
+          const i = indexOf.get(e.raw);
+          if (i === undefined) refuse("writes `data` on an item that is not one of this collection's pages");
+          for (const key of keys) {
+            if (typeof key !== "string") refuse("sets a symbol key on `data`");
+            const now = Object.getOwnPropertyDescriptor(e.mine, key);
+            if (!now) continue;
+            if (!("value" in now)) refuse(`sets \`data.${key}\` as a getter`);
+            writes.push([i, key, now.value]);
+          }
+        }
       } catch (e) {
-        inCall--;
+        ctx = outer;
+        undo(call);
         throw e;
       }
-      // What the callback changed on its copies: a key of `data` that is new or holds another
-      // value is a write; anything else it changed on an item (a removed key, another property)
-      // is not something Brrrty can give the pages.
-      const writes = [];
-      const refuse = (what) => {
-        throw new Error(`the function ${what} of an item it was given, which 11ty keeps for later pages and templates; Brrrty can only follow a new or changed key of an item's \`data\`, so return a new value instead`);
-      };
-      inCall--;
-      for (const [i, e] of touched) {
-        const { raw, data, c } = e;
-        for (const key of new Set([...Reflect.ownKeys(raw), ...Reflect.ownKeys(c)])) {
-          if (key === "data" && data) continue;
-          if (key === "template") continue;
-          const a = Object.getOwnPropertyDescriptor(c, key);
-          const b = Object.getOwnPropertyDescriptor(raw, key);
-          if (!a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set) refuse(`changes \`${String(key)}\``);
-        }
-        if (!data) continue;
-        const view = e.mine;
-        for (const key of Reflect.ownKeys(data)) if (!Reflect.has(view, key)) refuse(`removes \`data.${String(key)}\``);
-        for (const key of Reflect.ownKeys(view)) {
-          if (typeof key !== "string") refuse("sets a symbol key on `data`");
-          const was = Object.getOwnPropertyDescriptor(data, key);
-          const now = Object.getOwnPropertyDescriptor(view, key);
-          if (was && now && Object.is(was.value, now.value) && was.get === now.get && was.set === now.set) continue;
-          if (!now || !("value" in now)) refuse(`sets \`data.${key}\` as a getter`);
-          writes.push([i, key, now.value]);
-        }
+      // A trial that isn't the collection's answer (the flipped order) leaves nothing behind. A
+      // kept trial leaves its writes until Brrrty says whether the two orders agreed.
+      if (trial && !commit) undo(call);
+      else if (trial) {
+        if (pending) undo(pending);
+        pending = call;
+      } else if (pending) {
+        undo(pending);
+        pending = null;
       }
       return [result, writes];
     };
@@ -1268,18 +1419,27 @@ function configRecorder() {
     };
   };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
+  // The members the proxy models: `get` and `has` both read these tables, so `key in
+  // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
+  // `"getFilter" in eleventyConfig`). Any other string key still answers `get` with a recording
+  // no-op, but is not `in`, as in 11ty.
+  const named = {
+    benchmarkManager: () => benchmark,
+    ignores: () => ignores,
+    htmlTransformer: () => htmlTransformer,
+    // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
+    watchIgnores: () => watchIgnores,
+    // 11ty keeps a flat array of every format added with `addTemplateFormats`.
+    templateFormatsAdded: () => values.templateFormatsAdded || [],
+  };
+  const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || Object.hasOwn(named, key) || CONFIG_PROPS.has(key));
   const proxy = new Proxy(target, {
+    has: (_t, key) => modelsKey(key),
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
-      if (key === "benchmarkManager") return benchmark;
+      if (Object.hasOwn(named, key)) return named[key]();
       if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
-      if (key === "ignores") return ignores;
-      if (key === "htmlTransformer") return htmlTransformer;
-      // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
-      if (key === "watchIgnores") return watchIgnores;
       if (CONFIG_PROPS.has(key)) return t[key];
-      // 11ty keeps a flat array of every format added with `addTemplateFormats`.
-      if (key === "templateFormatsAdded") return values.templateFormatsAdded || [];
       return (...rest) => {
         notedAt(key);
         return;
@@ -1305,41 +1465,15 @@ function configRecorder() {
     },
     runInitEvents,
     async runPlugins(configDir) {
+      await loadPackages(configDir);
+      executing = true;
       for (let i = 0; i < queue.length; i++) {
-        const { fn, options, native } = queue[i];
-        if (native === "i18n") {
-          runI18n(fn, options);
-          continue;
-        }
-        // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
-        // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
-        const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
-        if (native && !otherBase) {
-          (values.nativePlugins ||= []).push(native);
-          (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
-          continue;
-        }
-        // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
-        // for the installed version and the options are plain data it reads (`init`, functions
-        // and the rss filters' options are not).
-        const pkg = native ? null : await packageOf(fn, configDir);
-        if (pkg) {
-          const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
-          const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-          const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
-          const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
-          if (!pkg.ok(pkg.version)) {
-            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
-          } else if (unknown !== undefined || twice) {
-            (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
-          } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-            (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
-            if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
-            continue;
-          }
-        }
-        await fromMacrotask(() => runPlugin(fn, options));
+        const { namespace } = queue[i];
+        activeNamespace = namespace;
+        await executePlugin(queue[i], true);
       }
+      executing = false;
+      activeNamespace = "";
     },
     async done(returned) {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns

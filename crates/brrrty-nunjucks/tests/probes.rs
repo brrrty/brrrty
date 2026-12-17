@@ -167,6 +167,12 @@ fn node(n: &Node) -> String {
                 flag(f.with_context)
             )
         }
+        Node::SetAsync(s) => format!(
+            "SetAsync{}({} {})",
+            at(s.span),
+            expr(&s.name),
+            list(&s.body.body)
+        ),
         Node::Switch(s) => {
             let cases: Vec<String> = s
                 .cases

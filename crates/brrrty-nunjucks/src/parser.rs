@@ -13,7 +13,7 @@
 use crate::ast::{
     Args, BinaryOp, Block, Branch, Capture, Case, CompareOp, CompareOperand, Expr, Extends, For,
     ForKind, FromImport, If, Import, ImportName, Include, Literal, Macro, Node, Output, Pair, Set,
-    SetValue, Span, Switch, Text, UnaryOp,
+    SetAsync, SetValue, Span, Switch, Text, UnaryOp,
 };
 use crate::error::{ErrorKind, Fail};
 use crate::lexer::{Kind, LexOptions, Lexer, Token};
@@ -88,6 +88,8 @@ pub type Shortcodes = std::collections::HashMap<String, ShortcodeTag>;
 pub struct ShortcodeTag {
     pub end: Option<&'static [&'static str]>,
     pub raw: bool,
+    /// 11ty's `setAsync`: the body is stored on the context, not passed to a function.
+    pub set_ctx: bool,
 }
 
 /// What a shortcode's call is named in the tree: a filter of this prefix
@@ -752,7 +754,11 @@ impl Parser<'_> {
     /// plain one an empty string argument when there are none, for a paired one the body up
     /// to `end<name>` as the first argument.
     fn parse_shortcode(&mut self, name: &str) -> Res<Node> {
-        let ShortcodeTag { end: paired, raw } = self.shortcodes[name];
+        let ShortcodeTag {
+            end: paired,
+            raw,
+            set_ctx,
+        } = self.shortcodes[name];
         let tok = self.peek_known()?;
         self.take()?;
         let mut args = self.parse_signature_no_parens()?;
@@ -764,6 +770,24 @@ impl Parser<'_> {
             });
         }
         self.advance_after_block_end(Some(&tok.value))?;
+        if set_ctx {
+            let body = self.parse_until_blocks(paired.unwrap_or(&[]), span)?;
+            self.advance_after_block_end(None)?;
+            // 11ty: `this.ctx[variableName] = content`; a missing name is `undefined`.
+            let name = if args.positional.is_empty() {
+                Expr::Literal {
+                    span,
+                    value: Literal::String("undefined".into()),
+                }
+            } else {
+                args.positional.remove(0)
+            };
+            return Ok(Node::SetAsync(SetAsync {
+                span,
+                name,
+                body: Capture { span, body },
+            }));
+        }
         if let Some(end) = paired {
             if raw {
                 // As Nunjucks reads a `raw` body, the end tag is read with it.

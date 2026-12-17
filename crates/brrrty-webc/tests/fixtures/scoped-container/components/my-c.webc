@@ -1,0 +1,8 @@
+<p class="a"><slot></slot></p>
+<style webc:scoped>
+.a{color:red}
+@container (min-width:400px){.a{b:c}}
+@container card (min-width:400px) and (max-width:900px){.a{b:c}}
+@container  sidebar ( min-width : 20em ){ x { c : d } }
+@container (min-width:400px){@media print{.a{b:c}}}
+</style>

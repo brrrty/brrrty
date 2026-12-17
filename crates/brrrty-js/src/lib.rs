@@ -26,7 +26,7 @@ pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
 };
 pub use tz::Tz;
-pub use value::{FnHandle, Value, array_index};
+pub use value::{FnHandle, Printable, Value, array_index};
 
 /// The 11ty version whose output Brrrty reproduces, reported when the site
 /// has no 11ty installed.
@@ -106,6 +106,18 @@ impl EleventyVersion {
             (0, _) => true,
             (1, Some(p)) => matches!(p, "alpha.1" | "alpha.2"),
             _ => false,
+        }
+    }
+
+    /// The extra keys 11ty gives a layout holding the child's content, besides
+    /// `content`. They are set after the page data, so they win over it.
+    /// `layoutContent` before 3.0.0, and `_layoutContent` before 2.0.0
+    /// (probed on 0.11.1, 1.0.2, 2.0.1 and 3.1.8).
+    pub fn layout_content_keys(&self) -> &'static [&'static str] {
+        match self.major() {
+            0 | 1 => &["layoutContent", "_layoutContent"],
+            2 => &["layoutContent"],
+            _ => &[],
         }
     }
 

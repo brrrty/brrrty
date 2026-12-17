@@ -1108,10 +1108,6 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .with_help("pages that read this collection were not written"),
             )
         };
-        // A page Brrrty can't date might belong in the result, and where it goes is unknowable.
-        if let Some(u) = input.undated.first() {
-            return Err(CollectionError::Undated(u.input_path.clone()));
-        }
         let Some(caller) = brrrty_js::functions::installed() else {
             return Err(failed("Node isn't running".to_string()));
         };
@@ -1149,6 +1145,29 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             .unordered
             .as_ref()
             .map_or(Value::Undefined, |w| Value::String(w.as_str().into()));
+        // A page Brrrty can't date might belong in the result, and where it goes is unknowable:
+        // the callback's own reads decide (the worker throws when one would return such a page).
+        let undated_paths = list(
+            input
+                .undated
+                .iter()
+                .map(|u| Value::String(u.input_path.as_str().into()))
+                .collect(),
+        );
+        let undated_tags = list(
+            input
+                .undated
+                .iter()
+                .map(|u| {
+                    list(
+                        u.tags
+                            .iter()
+                            .map(|t| Value::String(t.as_str().into()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
         let this = Value::Undefined;
         let given = caller
             .call(
@@ -1163,10 +1182,17 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
                     Value::Bool(commit),
+                    undated_paths,
+                    undated_tags,
                 ],
                 Settle::Await,
             )
             .map_err(|why| {
+                if let Some(at) = why.find("brrrty-undated:") {
+                    let rest = &why[at + "brrrty-undated:".len()..];
+                    let path = rest.lines().next().unwrap_or(rest).trim();
+                    return CollectionError::Undated(path.to_string());
+                }
                 let why = why
                     .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
                     .replace(
@@ -1213,6 +1239,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             if let (Ok(a), Ok(b)) = (run_once(input, true, true), run_once(&flipped, true, false))
                 && same_output(input, &a, &flipped, &b)
             {
+                // The kept trial's writes stay; any other outcome has the worker undo them
+                // before the next call, so a refused guess never reaches a later collection.
+                if let Some(caller) = brrrty_js::functions::installed() {
+                    let this = Value::Undefined;
+                    let keep = Value::String("keep".into());
+                    let _ = caller.call(h, This::Value(&this), &[keep], Settle::Await);
+                }
                 return Ok(a);
             }
         }
@@ -1510,6 +1543,8 @@ fn events_run(
             let reply = match started {
                 Some(started) => {
                     let mut slot = started.0.lock().unwrap_or_else(|e| e.into_inner());
+                    // The build starts a rerun's worker into the slot before the handlers
+                    // run, so an empty slot here is a lost runtime, never a rerun.
                     let Some(rt) = slot.as_mut() else {
                         return Err(fail("Node isn't running".to_string()));
                     };

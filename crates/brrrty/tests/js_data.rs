@@ -3155,7 +3155,7 @@ fn a_class_instance_whose_to_string_changes_between_calls_is_refused() {
 }
 
 #[test]
-fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
+fn a_class_instance_handed_to_a_function_reaches_it_as_the_object() {
     if !has_node() {
         return;
     }
@@ -3173,14 +3173,9 @@ fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
         ("src/index.njk", "{{ t }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert!(!o.status.success(), "{}", text(&o));
-    let out = text(&o);
-    assert!(
-        out.contains("an object from JavaScript data that has a `toString()`"),
-        "{out}"
-    );
-    assert!(!out.contains("Brrrty a URL"), "{out}");
-    assert!(!t.path().join("_site/index.html").exists());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(page.trim(), "r");
 }
 
 const R_CLASS: &str = "class R { constructor() { this.css = \"a\"; this.n = 2; } toString() { return \"TXT\"; } }\n\

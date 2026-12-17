@@ -745,7 +745,7 @@ fn length(val: Val, ops: Ops) -> R<Val> {
             Val::Obj(o) => o.props.borrow().len(),
             Val::V(Value::Object(o)) => {
                 brrrty_js::traps::keys(o);
-                o.len()
+                brrrty_js::traps::visible_len(o)
             }
             _ => 0,
         };

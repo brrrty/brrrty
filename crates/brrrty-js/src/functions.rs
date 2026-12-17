@@ -98,25 +98,6 @@ pub fn take_safe_result() -> bool {
 }
 
 thread_local! {
-    static SAFE_ARGS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Run `f`, a call whose arguments at `positions` are Nunjucks `SafeString`s: the call it makes
-/// carries them (see [`take_safe_args`]), so the function is handed `SafeString` objects.
-pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
-    SAFE_ARGS.with(|s| *s.borrow_mut() = positions);
-    let out = f();
-    SAFE_ARGS.with(|s| s.borrow_mut().clear());
-    out
-}
-
-/// The positions of the arguments of the call being made that are `SafeString`s, taken: the
-/// call that asks carries them, no other.
-pub fn take_safe_args() -> Vec<usize> {
-    SAFE_ARGS.with(|s| std::mem::take(&mut *s.borrow_mut()))
-}
-
-thread_local! {
     static CALLER: RefCell<Option<Arc<dyn Caller>>> = const { RefCell::new(None) };
     static UNIT: RefCell<Option<Unit>> = const { RefCell::new(None) };
     static CALLING: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -155,7 +136,16 @@ pub struct Link {
 }
 
 thread_local! {
-    static LINK: std::cell::Cell<Link> = const { std::cell::Cell::new(Link { keep: None, owned: None }) };
+    static CONTEXT: RefCell<CallContext> = RefCell::new(CallContext::default());
+}
+
+/// What the call being made carries beyond its arguments: its link, and which arguments are
+/// Nunjucks `SafeString`s. One value, so a request built again gets all of it back or none.
+#[derive(Clone, Debug, Default)]
+pub struct CallContext {
+    pub link: Link,
+    /// The positions of the arguments that are `SafeString`s.
+    pub safe_args: Vec<usize>,
 }
 
 static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -167,15 +157,36 @@ pub fn new_link() -> u64 {
 
 /// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
 pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -> T {
-    LINK.with(|l| l.set(Link { keep, owned }));
+    CONTEXT.with(|c| c.borrow_mut().link = Link { keep, owned });
     let out = f();
-    LINK.with(|l| l.set(Link::default()));
+    CONTEXT.with(|c| c.borrow_mut().link = Link::default());
     out
 }
 
-/// The link of the call being made, taken: the call that asks carries it, no other.
-pub fn take_link() -> Link {
-    LINK.with(|l| l.take())
+/// Run `f`, a call whose arguments at `positions` are Nunjucks `SafeString`s: the call it makes
+/// carries them, so the function is handed `SafeString` objects.
+pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
+    CONTEXT.with(|c| c.borrow_mut().safe_args = positions);
+    let out = f();
+    CONTEXT.with(|c| c.borrow_mut().safe_args.clear());
+    out
+}
+
+/// The context of the call being made, left in place. An operation reads it once, before
+/// building its request; a request built again (the worker answered `stale`) starts from this
+/// copy through [`restore_context`].
+pub fn peek_context() -> CallContext {
+    CONTEXT.with(|c| c.borrow().clone())
+}
+
+/// Make `context` the call being made's, for a request that is built again.
+pub fn restore_context(context: &CallContext) {
+    CONTEXT.with(|c| *c.borrow_mut() = context.clone());
+}
+
+/// The context of the call being made, taken: the call that asks carries it, no other.
+pub fn take_context() -> CallContext {
+    CONTEXT.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 thread_local! {
@@ -351,6 +362,17 @@ pub fn check_filter_args_with<'a>(
     values: impl IntoIterator<Item = &'a Value>,
     map_ok: &[&str],
 ) {
+    check_filter_args_live(name, values, map_ok, false);
+}
+
+/// [`check_filter_args_with`], where `live_objects` says the filter is a JavaScript function in
+/// the same runtime that made an object with a `toString()`, so it is handed the object itself.
+pub fn check_filter_args_live<'a>(
+    name: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+    map_ok: &[&str],
+    live_objects: bool,
+) {
     let mut function = false;
     let mut map = false;
     let mut url = false;
@@ -364,7 +386,7 @@ pub fn check_filter_args_with<'a>(
     if url {
         used_url(&format!("passes to the `{name}` filter"));
     }
-    if printable {
+    if printable && !live_objects {
         used_printable(&format!("passes to the `{name}` filter"));
     }
     if function && !FILTERS_FOR_FUNCTIONS.contains(&name) {

@@ -10,6 +10,7 @@ use std::rc::Rc;
 use crate::assets::Collected;
 use crate::dom::{self, Attr, Element, Node};
 use crate::graph::DepGraph;
+use crate::scoped;
 use brrrty_js::Value;
 use indexmap::IndexMap;
 
@@ -24,9 +25,6 @@ const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
-
-/// Attributes Brrrty can't render yet, and what to call them in the error.
-const UNSUPPORTED_ATTRS: &[&str] = &["webc:type", "webc:scoped"];
 
 /// Where `webc:bucket` code goes when a component names none.
 const DEFAULT_BUCKET: &str = "default";
@@ -171,6 +169,8 @@ struct Component {
     ignore_root_tag: bool,
     root_mode: Option<String>,
     root_attrs: Vec<Attr>,
+    /// `scopedStyleHash`: the class `<style webc:scoped>` is prefixed with.
+    scoped_hash: Option<String>,
     slot_targets: HashSet<String>,
     /// The text of the first top-level `webc:setup` element.
     setup: Option<String>,
@@ -497,6 +497,38 @@ fn top_level_nodes(nodes: &[Rc<Node>]) -> Vec<Rc<Node>> {
     out
 }
 
+/// `getScopedStyleHash`: the `webc:scoped` override, else a hash of the text
+/// of every top level `<style webc:scoped>`.
+fn scoped_style_hash(top: &[&Element]) -> Option<String> {
+    let styles: Vec<&&Element> = top
+        .iter()
+        .filter(|e| e.has_attr("webc:scoped") && tag_name(e) == "style")
+        .collect();
+    if let Some(over) = styles
+        .iter()
+        .find_map(|e| e.attr("webc:scoped").filter(|v| !v.is_empty()))
+    {
+        return Some(over.to_string());
+    }
+    if styles.is_empty() {
+        return None;
+    }
+    let texts: Vec<String> = styles
+        .iter()
+        .map(|e| {
+            e.children
+                .iter()
+                .filter_map(|c| match &**c {
+                    Node::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    Some(scoped::hash_of_all(&refs))
+}
+
 fn has_text_content(el: &Element) -> bool {
     el.children
         .iter()
@@ -723,6 +755,18 @@ fn camel_case(name: &str) -> String {
 
 // ---- the renderer -----------------------------------------------------------
 
+/// The text of `@html`/`@text`/`@raw` on a bundled tag: a trailing child
+/// with no parent, so it is escaped once more unless in raw mode.
+fn push_prop_child(text: Option<String>, opts: &Options, out: &mut String) {
+    if let Some(text) = text {
+        if opts.raw_mode {
+            out.push_str(&text);
+        } else {
+            out.push_str(&escape_text(&text));
+        }
+    }
+}
+
 impl Renderer<'_> {
     fn location(&self, key: &str) -> String {
         if key == FAKE_FS_PATH {
@@ -737,6 +781,60 @@ impl Renderer<'_> {
             construct: construct.to_string(),
             location: self.location(key),
         }
+    }
+
+    /// `<template webc:type="css:scoped">` is the only `webc:type` written:
+    /// `render` and `js` run JavaScript, and a type on any other element
+    /// transforms its text nodes.
+    fn check_type_css_scoped(
+        &self,
+        el: &Element,
+        types: &str,
+        opts: &Options,
+    ) -> Result<(), WebcError> {
+        if types != "css:scoped" || el.template.is_none() || el.has_attr("webc:raw") {
+            return Err(self.unsupported(
+                &format!("`webc:type=\"{types}\"` (only `<template webc:type=\"css:scoped\">`)"),
+                &opts.closest_parent,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `css:scoped` transform of a template's raw text. The text is
+    /// `webc`'s source slice, which is what the parser read only when it has
+    /// no tags, entities, CR or NUL in it: anything else is refused.
+    fn type_css_scoped(&self, content: &[Rc<Node>], opts: &Options) -> Result<String, WebcError> {
+        let mut text = String::new();
+        for node in content {
+            match &**node {
+                Node::Text(t) if !t.contains(['&', '\r', '\0']) => text.push_str(t),
+                _ => {
+                    return Err(self.unsupported(
+                        "`<template webc:type=\"css:scoped\">` with tags, entities or comments",
+                        &opts.closest_parent,
+                    ));
+                }
+            }
+        }
+        // The hash of the file the template was written in, as
+        // `authoredInComponent`: slotted content keeps its author's.
+        let authored = self.authored_in_component(opts);
+        let hash = authored
+            .as_ref()
+            .and_then(|c| c.scoped_hash.clone())
+            .ok_or_else(|| {
+                WebcError::Invalid(format!(
+                    "Could not find any top level <style webc:scoped> in component: {}",
+                    authored.as_ref().map_or(&opts.closest_parent, |c| &c.key)
+                ))
+            })?;
+        scoped::prefix_css(&text, &hash).map_err(|what| {
+            self.unsupported(
+                &format!("{what} in `<template webc:type=\"css:scoped\">`"),
+                &opts.closest_parent,
+            )
+        })
     }
 
     /// `WebC.getContent` and `ComponentManager.parse`.
@@ -768,11 +866,15 @@ impl Renderer<'_> {
             root_mode.as_deref(),
             has_declarative_shadow_child(&nodes),
         );
-        let root_attrs = top_elements
+        let scoped_hash = scoped_style_hash(&top_elements);
+        let mut root_attrs: Vec<Attr> = top_elements
             .iter()
             .filter(|e| e.has_attr("webc:root"))
             .flat_map(|e| e.attrs.iter().filter(|(n, _)| n != "webc:root").cloned())
             .collect();
+        if let Some(hash) = &scoped_hash {
+            root_attrs.push(("class".to_string(), hash.clone()));
+        }
         let setup = top
             .iter()
             .find_map(|n| match &**n {
@@ -804,6 +906,7 @@ impl Renderer<'_> {
             ignore_root_tag,
             root_mode,
             root_attrs,
+            scoped_hash,
             slot_targets,
             setup,
         })
@@ -814,8 +917,9 @@ impl Renderer<'_> {
         for node in top_level_nodes(&component.nodes) {
             if let Node::Element(el) = &*node
                 && el.has_attr("webc:scoped")
+                && tag_name(el) != "style"
             {
-                return Err(self.unsupported("`webc:scoped`", &component.key));
+                return Err(self.unsupported("`webc:scoped` on a <link>", &component.key));
             }
         }
         Ok(())
@@ -1013,7 +1117,7 @@ impl Renderer<'_> {
         if !bundled && (el.has_attr("@html") || el.has_attr("@text")) {
             return Ok(false);
         }
-        if bundled {
+        if bundled || el.has_attr("webc:type") {
             return Ok(true);
         }
         let found;
@@ -1055,10 +1159,16 @@ impl Renderer<'_> {
             self.loop_content(el, slots, &opts, out)?;
             return Ok(Meta::default());
         }
-        for attr in UNSUPPORTED_ATTRS {
-            if el.has_attr(attr) {
-                return Err(self.unsupported(&format!("`{attr}`"), &opts.closest_parent));
-            }
+        if let Some(types) = el.attr("webc:type") {
+            self.check_type_css_scoped(el, types, &opts)?;
+        }
+        if el.has_attr("webc:scoped")
+            && (tag_name(el) != "style" || el.has_attr("webc:keep") || el.has_attr("webc:nobundle"))
+        {
+            return Err(self.unsupported(
+                "`webc:scoped` outside a bundled <style>",
+                &opts.closest_parent,
+            ));
         }
         if el.has_attr("webc:raw") {
             opts.raw_mode = true;
@@ -1109,14 +1219,14 @@ impl Renderer<'_> {
         // the content of any other element.
         let mut definition_has_content: Option<bool> = None;
         let mut default_from_prop = None;
+        let mut asset_prop = None;
         if let Some(text) = self.prop_content(el, slots, &mut opts)? {
             if !opts.raw_mode && component.is_some() {
                 default_from_prop = Some(text);
             } else if self.asset_type(tag, el, &opts).is_some() {
-                return Err(self.unsupported(
-                    &format!("`@html`/`@text`/`@raw` on <{tag}>, which is bundled"),
-                    &opts.closest_parent,
-                ));
+                // webc makes the prop one more child of the tag, after the
+                // real ones, whatever `webc:keep` or `webc:raw` say.
+                asset_prop = Some(text);
             } else {
                 definition_has_content = Some(!js_trim(&text).is_empty());
                 out.push_str(&text);
@@ -1158,17 +1268,27 @@ impl Renderer<'_> {
                 opts.is_slottable_content = true;
                 self.slot_content(el, slots, &mut opts, out)?;
             } else if let Some(content) = &el.template {
-                self.compile_children(content, slots, &opts, true, out)?;
-            } else if !el.children.is_empty() || asset_source(tag, el).is_some() {
+                if el.has_attr("webc:type") {
+                    out.push_str(&self.type_css_scoped(content, &opts)?);
+                } else {
+                    self.compile_children(content, slots, &opts, true, out)?;
+                }
+            } else if !el.children.is_empty()
+                || asset_source(tag, el).is_some()
+                || asset_prop.is_some()
+            {
                 if definition_has_content == Some(false) {
                     opts.is_slottable_content = true;
                 }
                 let unescaped = unescaped_parent(tag);
                 match self.asset_type(tag, el, &opts) {
                     Some(kind) if !opts.raw_mode && !el.has_attr("webc:keep") => {
-                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs)?;
+                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs, asset_prop)?;
                     }
-                    _ => self.compile_children(&el.children, slots, &opts, unescaped, out)?,
+                    _ => {
+                        self.compile_children(&el.children, slots, &opts, unescaped, out)?;
+                        push_prop_child(asset_prop, &opts, out);
+                    }
                 }
             }
         }
@@ -1412,9 +1532,14 @@ impl Renderer<'_> {
             attrs.extend(c.root_attrs.iter().cloned());
         }
         let parent = self.cache.borrow().get(&opts.closest_parent).cloned();
-        if parent.is_some_and(|p| p.ignore_root_tag)
+        if parent.as_ref().is_some_and(|p| p.ignore_root_tag)
             && root_mode_of(el).as_deref() == Some("override")
         {
+            // `renderStartTag` gives the override root the scoped class
+            // before the host's attributes are merged in.
+            if let Some(hash) = parent.as_ref().and_then(|p| p.scoped_hash.clone()) {
+                attrs.push(("class".to_string(), hash));
+            }
             attrs.extend(opts.host_attrs.iter().cloned());
         }
         let shown = (opts.raw_mode && !el.has_attr("webc:nokeep"))
@@ -1518,6 +1643,7 @@ impl Renderer<'_> {
 
     /// The `getExternalSource` code, or the tag's own text, saved in the
     /// buckets of the component it is written in.
+    #[allow(clippy::too_many_arguments)]
     fn bundle_asset(
         &self,
         kind: &str,
@@ -1526,14 +1652,38 @@ impl Renderer<'_> {
         slots: &Rc<Slots>,
         opts: &Options,
         attrs: &[FinalAttr],
+        prop_content: Option<String>,
     ) -> Result<(), WebcError> {
+        // An external `src` makes webc ignore every child, the prop included.
         let content = match asset_source(tag, el) {
             Some(source) => self.read_asset(source, &opts.closest_parent)?,
             None => {
                 let mut text = String::new();
                 self.compile_children(&el.children, slots, opts, true, &mut text)?;
+                push_prop_child(prop_content, opts, &mut text);
                 text
             }
+        };
+        let content = if el.has_attr("webc:scoped") && kind == "css" {
+            let hash = self
+                .cache
+                .borrow()
+                .get(&opts.closest_parent)
+                .and_then(|c| c.scoped_hash.clone())
+                .ok_or_else(|| {
+                    WebcError::Invalid(format!(
+                        "Could not find any top level <style webc:scoped> in component: {}",
+                        opts.closest_parent
+                    ))
+                })?;
+            scoped::prefix_css(&content, &hash).map_err(|what| {
+                self.unsupported(
+                    &format!("{what} in `<style webc:scoped>`"),
+                    &opts.closest_parent,
+                )
+            })?
+        } else {
+            content
         };
         let mut buckets = match &opts.inherited_buckets {
             Some(inherited) => inherited.borrow().clone(),

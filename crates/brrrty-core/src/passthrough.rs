@@ -13,8 +13,6 @@ use crate::problem::{Problem, codes};
 pub(crate) struct PassthroughResult {
     pub copied: usize,
     pub unchanged: usize,
-    /// Rendered-page output paths that a passthrough file replaced.
-    pub overridden: HashSet<PathBuf>,
     /// Each file now in place: its source relative to the project folder, and its
     /// destination relative to the folder written to.
     pub files: Vec<(PathBuf, PathBuf)>,
@@ -33,15 +31,13 @@ struct Copier<'a> {
     plan: Vec<(PathBuf, PathBuf)>,
     copied: usize,
     unchanged: usize,
-    overridden: HashSet<PathBuf>,
     files: Vec<(PathBuf, PathBuf)>,
     problems: Vec<Problem>,
 }
 
-/// Copies every `opts.passthrough` entry into the output folder. Passthrough files may override
-/// any destination in `pages`
-/// (absolute output path -> template input path): the file wins and a
-/// `passthrough-overrides-page` warning is reported.
+/// Copies every `opts.passthrough` entry into the output folder. A passthrough file whose
+/// destination is in `pages` (absolute output path -> template input path) is not copied: the
+/// rendered template stays and a `passthrough-overrides-page` warning is reported.
 ///
 /// `copies` are the files `templateFormats` copies by extension, relative to the input folder
 /// as discovery found them; each goes to the same path in the output.
@@ -68,7 +64,6 @@ pub(crate) fn copy_passthrough_avoiding(
             return PassthroughResult {
                 copied: 0,
                 unchanged: 0,
-                overridden: HashSet::new(),
                 files: Vec::new(),
                 problems: vec![p],
             };
@@ -82,7 +77,6 @@ pub(crate) fn copy_passthrough_avoiding(
         plan: Vec::new(),
         copied: 0,
         unchanged: 0,
-        overridden: HashSet::new(),
         files: Vec::new(),
         problems: Vec::new(),
     };
@@ -202,22 +196,20 @@ pub(crate) fn copy_passthrough_avoiding(
         collect_entry(&input.join(rel), &out.join(rel), &mut c);
     }
     if dry_run {
-        let dests: HashSet<&PathBuf> = c.plan.iter().map(|(_, d)| d).collect();
-        c.copied = dests.len();
-        // A file that would replace a page means the page isn't really written. Whether it
-        // is worth a warning depends on the bytes the page would have, so none is given.
-        c.overridden = dests
-            .into_iter()
-            .filter(|d| c.pages.contains_key(*d))
-            .cloned()
+        // A file that would land on a page's path is not copied.
+        let dests: HashSet<&PathBuf> = c
+            .plan
+            .iter()
+            .map(|(_, d)| d)
+            .filter(|d| !c.pages.contains_key(*d))
             .collect();
+        c.copied = dests.len();
     } else {
         copy_planned(&mut c);
     }
     PassthroughResult {
         copied: c.copied,
         unchanged: c.unchanged,
-        overridden: c.overridden,
         files: c.files,
         problems: c.problems,
     }
@@ -453,9 +445,6 @@ fn copy_planned(c: &mut Copier) {
     }
     let outcomes = outcomes.into_iter().flatten();
     for outcome in outcomes {
-        if outcome.overrides_page {
-            c.overridden.insert(outcome.dest);
-        }
         c.problems.extend(outcome.problems);
         match outcome.placed {
             Some((placed, true)) => {
@@ -520,8 +509,6 @@ fn fold(name: &str) -> String {
 
 /// What happened to one passthrough file.
 struct Copied {
-    dest: PathBuf,
-    overrides_page: bool,
     /// The file's `(source, destination)` as reported, and whether it was
     /// copied (rather than already up to date); `None` if it failed.
     placed: Option<((PathBuf, PathBuf), bool)>,
@@ -536,8 +523,6 @@ fn copy_file(
     pages: &HashMap<PathBuf, PathBuf>,
 ) -> Copied {
     let mut done = Copied {
-        dest: dest.to_path_buf(),
-        overrides_page: false,
         placed: None,
         problems: Vec::new(),
     };
@@ -554,36 +539,38 @@ fn copy_file(
             return done;
         }
     };
-    let overrides_page = pages.get(dest);
-    if let Some(page) = overrides_page {
-        done.overrides_page = true;
-        // The same bytes landing on the same path is not worth a warning.
+    // 11ty writes both at once and the last to finish wins, so the result varies by version and
+    // timing. Brrrty always keeps the rendered template, which is what 11ty gives when the
+    // template is slower to render (layouts, transforms).
+    if let Some(page) = pages.get(dest) {
+        // The same bytes on the same path is not worth a warning.
         let identical = matches!(
             (fs::read(source), fs::read(dest)),
             (Ok(a), Ok(b)) if a == b
         );
         if !identical {
             done.problems.push(
-            Problem::warning(
-                codes::PASSTHROUGH_OVERRIDES_PAGE,
-                format!(
-                    "passthrough file {} replaces the output of template {}",
-                    source.display(),
-                    page.display()
+                Problem::warning(
+                    codes::PASSTHROUGH_OVERRIDES_PAGE,
+                    format!(
+                        "passthrough file {} is not copied: template {} writes the same output path",
+                        source.display(),
+                        page.display()
+                    ),
+                )
+                .with_path(page)
+                .with_help(
+                    "11ty writes both and which one ends up in the output depends on timing. Brrrty always keeps the rendered template, which is what 11ty gives when the template takes longer to render. Move the file out of the passthrough folder if you meant it to be copied as is.",
                 ),
-            )
-            .with_path(page)
-            .with_help(
-                "11ty copies passthrough files over rendered pages. Move the file out of the passthrough folder if you meant it to be a template.",
-            ),
             );
         }
+        return done;
     }
     let placed = (
         root_relative(root, source),
         dest.strip_prefix(out).unwrap_or(dest).to_path_buf(),
     );
-    if overrides_page.is_none() && is_up_to_date(&meta, dest) {
+    if is_up_to_date(&meta, dest) {
         done.placed = Some((placed, false));
         return done;
     }

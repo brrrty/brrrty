@@ -468,6 +468,13 @@ impl<'a> Renderer<'a> {
                 }
                 Ok(())
             }
+            Stmt::SetAsync { name, body, .. } => {
+                let name = self.eval(name, scope)?;
+                let name = jsops::to_string(&name, self.ops())?;
+                let v = Val::str(self.capture(body, scope)?);
+                scope.tpl.context.set_variable(&name, v);
+                Ok(())
+            }
             Stmt::Switch {
                 expr,
                 cases,
@@ -971,6 +978,7 @@ fn stmt_span(s: &Stmt) -> Option<Span> {
         Stmt::Output { span, .. }
         | Stmt::If { span, .. }
         | Stmt::Set { span, .. }
+        | Stmt::SetAsync { span, .. }
         | Stmt::Block { span, .. }
         | Stmt::Extends { span, .. }
         | Stmt::Include { span, .. }

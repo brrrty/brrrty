@@ -1,0 +1,9 @@
+{
+  "css": [
+    ".wm_aapmxq .a{color:red}@container (min-width:400px){.wm_aapmxq .a{b:c}}@container card (min-width:400px) and (max-width:900px){.wm_aapmxq .a{b:c}}@container sidebar ( min-width : 20em ){.wm_aapmxq x{c:d}}@container (min-width:400px){@media print{.wm_aapmxq .a{b:c}}}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}

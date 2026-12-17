@@ -46,6 +46,20 @@ pub const TRAP_KEYS: [&str; 5] = [
 /// Not an 11ty property: the worker's `template.read()` uses it and the item shows no such key.
 pub const UNPREPROCESSED: &str = "$unpreprocessed";
 
+/// The key an item holds its own front matter under (`template.frontMatter.data`).
+/// Not an 11ty property: the worker's `template` uses it and the item shows no such key.
+pub const FRONT_MATTER: &str = "$frontMatter";
+
+/// How many keys `o` shows: its length, without the hidden keys a collection item carries for
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
+    o.len()
+        - [UNPREPROCESSED, FRONT_MATTER]
+            .iter()
+            .filter(|k| o.contains_key(**k))
+            .count()
+}
+
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 
@@ -580,7 +594,8 @@ fn item_member(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
 }
 
 /// What an item's `template` gives when read: an object with `parsed`
-/// (Node's `path.parse` of the item's `inputPath`), which traps any other
+/// (Node's `path.parse` of the item's `inputPath`) and `fileSlugStr` (the
+/// item's `fileSlug`), which traps any other
 /// member. `None` when `item` has no `inputPath`.
 fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     let Some(Value::String(input)) = item.get("inputPath") else {
@@ -616,6 +631,9 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
     }
     let mut t = IndexMap::new();
     t.insert("parsed".to_string(), Value::Object(Arc::new(parsed)));
+    if let Some(Value::String(slug)) = item.get("fileSlug") {
+        t.insert("fileSlugStr".to_string(), Value::String(slug.clone()));
+    }
     t.insert(TEMPLATE_GUARD.to_string(), Value::Bool(true));
     Some(Value::Object(Arc::new(t)))
 }

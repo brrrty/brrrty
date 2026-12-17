@@ -1,0 +1,7 @@
+# 11ty's `setAsync` paired tag: the body (awaiting an async shortcode) is stored on the template
+# context, so it is visible after an `if`, in an include, and prints escaped. A set inside an include
+# stays in the include (it gets a copy of its parent's context).
+# Expected output written by hand from 11ty 3.1.8's Nunjucks.js (`this.ctx[variableName] = content`);
+# refresh it with fixtures-refresh to confirm against real 11ty.
+node = true
+input = "src"

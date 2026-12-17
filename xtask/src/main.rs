@@ -4,6 +4,7 @@ mod clock;
 mod compat;
 mod corpus;
 mod corpus_report;
+mod doc_displaced;
 mod fixtures;
 mod settings;
 mod upstream;
@@ -129,6 +130,12 @@ enum Cmd {
     CorpusReport { results: PathBuf },
     /// Fail on a wildcard arm (`_ =>`, `other =>`) in a `match` on `brrrty_js::Value`.
     CheckValueMatches,
+    /// Fail when a diff inserts an item between an unchanged `///` doc comment and its item.
+    CheckDocDisplaced {
+        /// The branch or commit the diff starts from (`<base>...HEAD`).
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
 }
 
 /// The repository root: the parent of this crate's folder.
@@ -213,6 +220,7 @@ fn main() -> ExitCode {
         Cmd::UpstreamImport { artifact } => upstream::run(&artifact, &root),
         Cmd::CorpusReport { results } => corpus_report::run_report(&results),
         Cmd::CheckValueMatches => value_match::run(&root),
+        Cmd::CheckDocDisplaced { base } => doc_displaced::run(&root, &base),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

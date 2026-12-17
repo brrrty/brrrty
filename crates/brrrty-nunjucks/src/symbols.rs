@@ -116,6 +116,7 @@ impl Walk {
                     }
                 }
             }
+            Node::SetAsync(n) => self.expr(&n.name),
             Node::Switch(n) => {
                 self.expr(&n.expr);
                 if let Some(d) = &n.default {

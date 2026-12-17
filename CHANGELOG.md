@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.2.123 - 2026-12-17
+
+- `getFilteredByGlob` now accepts brace alternatives that are empty or contain `/`, as picomatch does. So `blog/{,**/}*.md` (this folder and every subfolder) matches both `blog/a.md` and `blog/sub/b.md`, and `{a/b,c}/x.md` works. A `..` inside braces is still refused. Before, Brrrty refused the glob and the collection failed (#769, #771).
+
+## 0.2.122 - 2026-12-17
+
+- In a JavaScript config, a plugin that calls `addPlugin` while it runs now runs the inner plugin at once, as 11ty does. So what the inner plugin adds (transforms, filters and so on) comes before what the outer plugin adds after that call. For example, an embed plugin's transform added through a plugin pack now runs before the pack's HTML minifier, so the embed's markup is minified as in 11ty. Before, Brrrty ran nested plugins after all the others (#755, #765).
+
+## 0.2.121 - 2026-12-17
+
+- A template that gives `undefined` (an `addExtension` `compile`, or an `.11ty.js` `render`) is now written with the text `undefined` when 11ty's HTML pass runs on its output, as in 11ty. That pass runs when the page's output is HTML and the bundle plugin, IdAttributePlugin or InputPath-to-URL is on, or when the config has a posthtml plugin for the output's extension. Named transforms after the pass get the text. With no such pass, nothing is written, as before. Brrrty refuses the page only if the config has an integer-named transform, because 11ty hands it a real `undefined`. Before, Brrrty wrote nothing for these pages (#754, #762).
+
+## 0.2.120 - 2026-12-16
+
+- In a JavaScript config, a page of an `addExtension` extension that has a `compileOptions.permalink` function no longer loses its default permalink to a global `eleventyComputed.permalink` function. 11ty passes `undefined` to the extension's function when the permalink comes from a computed function or template string, whatever that returned, so a computed `false` or string doesn't apply there. A literal computed value, or the page's own `permalink`, still reaches it. A raw `permalink: false` whose extension function returns `undefined` now writes nothing, as in 11ty. Before, Brrrty wrote nothing or stopped with "returned undefined" (#754, #759).
+
+## 0.2.119 - 2026-12-16
+
+- WebC: `@text`, `@html` and `@raw` on a `<style>` or `<script>` that is bundled now give the bundle its code, as in @11ty/webc 0.11.3. The prop's text goes after the tag's own content and is escaped once more, unless in raw mode; an external `src` ignores it; with `webc:keep` or `webc:raw` it is written into the tag. Before, Brrrty refused the page (#311, #757).
+
+## 0.2.118 - 2026-12-16
+
+- In Nunjucks, `{% renderFile %}` of a file whose `addExtension` `compile` (or the function it returns) gives `undefined` or `null` now prints `undefined` or `null`, as 11ty does (it wraps shortcode results in a `SafeString`). So a `{% css %}` bucket filled only by such a file (an empty `.scss`) writes its bundle file and `getBundleFileUrl` gives its URL, as in 11ty. Before, Brrrty printed nothing, so the bucket was empty and the page got an empty URL with no warning. Liquid still prints nothing, as in 11ty (#750, #753).
+
+## 0.2.117 - 2026-12-16
+
+- In a JavaScript config with the RenderPlugin, `{% renderFile %}` of a file whose extension the config registered with `addExtension` (such as `.scss`) now renders it through that extension's `compile`, with the data argument, `page` and `eleventy` passed as for other engines. When `compile` (or the function it returns) gives `undefined`, as the usual empty-file guard does, the shortcode outputs nothing, as in 11ty. Before, Brrrty refused the page with `Unknown engine` (#748, #749).
+
+## 0.2.116 - 2026-12-16
+
+- In a JavaScript config, an in-place sort filter applied to the result of the JavaScript filter before it in the same Nunjucks chain (`list | byYear(y) | sortDateByKey`) is no longer falsely refused when another page's sort of a shared collection was refused in the same build. That happened only in some page orders. A build that runs again one page at a time (after the replay check finds order-dependent calls) now runs the config's `eleventy.before` handlers in the worker that renders that pass. Before, the build stopped with `Node isn't running` (#742, #744).
+
+## 0.2.115 - 2026-12-16
+
+- In a JavaScript config, a class instance that a JavaScript filter returns (one with its own `toString()`, such as a Luxon `DateTime`) is now passed to the next JavaScript filter in a Nunjucks chain as the object itself, as in 11ty. So `new Date(obj)` in that filter uses its `valueOf()`. Before, Brrrty refused the page because only the object's text could cross. Built-in filters, property reads and loops on the instance are still refused. The replay check also no longer reports a false difference when two runs read the same collection items in a different order (#737, #741).
+
+## 0.2.114 - 2026-12-15
+
+- Nunjucks: 11ty's `{% setAsync "name" %}...{% endsetAsync %}` tag now works as in 11ty 3.1.8. The body is rendered (awaiting async shortcodes inside it) and stored on the page's context under the name, so it can be printed later in the page, after an `{% if %}`, and in includes; it prints escaped unless marked `safe`. Before, Brrrty refused every page that used it (#736, #739).
+
+## 0.2.113 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.namespace(prefix, callback)` now works as in 11ty 3.1.8. Filters, shortcodes, paired shortcodes, transforms, preprocessors, collections, global data and Nunjucks globals registered in the callback get the prefix, and so do plugins added there. Before, Brrrty refused the whole config, so third-party plugins that namespace their filters blocked every page (#732, #733).
+- WebC `<style webc:scoped>` now also prefixes rules inside `@container`, and keeps `@page`, `@counter-style`, `@starting-style`, `@property`, `@import` and `@namespace` as @11ty/webc 0.11.3 writes them (#312).
+
+## 0.2.112 - 2026-12-15
+
+- WebC `<style webc:scoped>` now also handles rules inside `@media`, `@supports` and `@layer` (prefixed), and copies `@keyframes` and `@font-face`, as in @11ty/webc 0.11.3. Dotted `@layer` names are refused by name instead of guessed (#312).
+- WebC `<template webc:type="css:scoped">` writes its CSS prefixed with the scoped hash of the file it was written in, and drops the `<template>` tag, as in @11ty/webc 0.11.3. The other `webc:type` values (`render`, `js`, ...) are still refused, and the error now names the type. Refusals from scoped CSS now say whether the CSS came from a `<style webc:scoped>` or a css:scoped template (#312).
+
+## 0.2.111 - 2026-12-15
+
+- WebC `<style webc:scoped>` in components and pages: the component's root gets the hashed `w…` class (`webc:scoped="name"` sets it), and plain rules are prefixed with it, as in @11ty/webc 0.11.3. Scoped CSS that Brrrty can't write exactly as webc does (at-rules, `:not()`, `calc()`, custom properties, Raw selectors, unknown value token pairs) is refused by name instead of guessed. Pages whose components collect CSS or JS are still refused until page bundles land (#312, #374).
+
+## 0.2.110 - 2026-12-15
+
+- A collection item's `template` now has `fileSlugStr`, the item's file slug (the same value as `page.fileSlug`), as in 11ty. Before, Brrrty refused any page that read it (#715, #716).
+
+## 0.2.109 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.getFilter("slugify")` called while the config loads now always returns 11ty's own `slugify`, as in 11ty. Before, on Node versions that can't `require` the ESM-only `@sindresorhus/slugify` (before 22.12), Brrrty returned `undefined`, and a collection that called it failed along with every page reading it (#712, #713).
+
+## 0.2.108 - 2026-12-15
+
+- `brrrty init` no longer gives up on a package.json script like `BUILD_DATE=$(date ...) eleventy` (a leading env var set by a command substitution, with no flags or only `--serve`). Before it left a TODO and Brrrty built nothing; substitutions in arguments or in sensitive variables such as `TZ` still get the TODO (#709, #710).
+
+## 0.2.107 - 2026-12-15
+
+- A JavaScript config collection is now refused for a page Brrrty can't date only when its own reads (`getAll`, a tag, a glob) would include that page. Before, any such page made every JS collection, and every page reading one, refuse with a wrong 'date can't read' reason, so a site with one failing collection lost most of its pages (#705, #706).
+
+## 0.2.106 - 2026-12-15
+
+- In a JavaScript config, `eleventyConfig.getFilter(name)` called while the config loads now returns 11ty's own filter for `url`, `slug`, `log`, `inputPathToUrl`, `renderTransforms` and the collection-item filters, as in 11ty. A plugin can capture it once and call it at render time, and it stays 11ty's own even if the config later adds a filter with the same name. Before, Brrrty returned `undefined` (#696, #703).
+
+## 0.2.105 - 2026-12-14
+
+- On a site that installs 11ty older than 3.0, layouts now also get the child's content as `layoutContent`, and before 2.0 as `_layoutContent` too. As in those versions, these keys win over page data with the same name. 3.x is unchanged. Before, Brrrty left them empty, so layouts that used them wrote no body (#695, #701).
+
+## 0.2.104 - 2026-12-14
+
+- A JS filter can now read `template.frontMatter` of a collection item: `data` is the page's own front matter (before the data cascade or computed data) and `content` is the body after it, as in 11ty 0.11 and 2.x. Before, Brrrty refused the page. Other members of `template`, and `template.read().data`, are still refused (#690, #698).
+
+## 0.2.103 - 2026-12-14
+
+- A filter or shortcode that calls a helper with `eleventyConfig` as `this` (as `@11ty/eleventy-navigation` does for `eleventyNavigationToHtml`) now finds 11ty's `url` filter. `"getFilter" in eleventyConfig` is now true, and `eleventyConfig.getFilter("url")` returns 11ty's url filter at render time. Before, the plugin failed with `Could not find a url filter`. `key in eleventyConfig` now agrees with `eleventyConfig[key]` for every member Brrrty models, and a filter's own `this` has no `getFilter`, as in 11ty (#689, #694).
+
+## 0.2.102 - 2026-12-14
+
+- When a passthrough copy and a template write the same output path, Brrrty now keeps the rendered template instead of the raw copy. 11ty writes both and the result depends on timing; keeping the template matches what 11ty gives on real sites, where the template is slower to render. The `passthrough-overrides-page` warning now says the copy was skipped (#581, #691).
+
+## 0.2.101 - 2026-12-14
+
+- A config transform that returns a Buffer (as `@minify-html/node` does) now works: the page gets the Buffer's bytes, and the next transform gets a Buffer, as in 11ty. It was refused before. A Buffer that isn't valid UTF-8 is still refused, with a message that says so (#682, #686).
+
 ## 0.2.100 - 2026-12-14
 
 - A regular expression in a template with `\-` outside a character class (for example `r/([0-9][0-9]\-)/g` in Nunjucks) now matches a literal hyphen, as in JavaScript. It was refused before. With the `u` flag it is still refused, as JavaScript rejects it there too (#681, #683).

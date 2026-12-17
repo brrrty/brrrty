@@ -464,8 +464,14 @@ pub(crate) struct Page {
 
 impl Page {
     /// The item for a page with `data` (which has its `page` filled in).
-    /// `number` is the page's number when pagination made it.
-    pub fn new(data: &Data, number: Option<usize>, unpreprocessed: Option<&str>) -> Page {
+    /// `number` is the page's number when pagination made it; `front` is the
+    /// page's own front matter, kept for the worker's `template.frontMatter`.
+    pub fn new(
+        data: &Data,
+        number: Option<usize>,
+        unpreprocessed: Option<&str>,
+        front: &Arc<Data>,
+    ) -> Page {
         let page = match data.get("page") {
             Some(Value::Object(p)) => p.clone(),
             _ => Arc::new(IndexMap::new()),
@@ -518,6 +524,11 @@ impl Page {
                 Value::String(raw.into()),
             );
         }
+        // Not a 11ty key: the worker's `template.frontMatter.data`, dropped from the item.
+        item.insert(
+            brrrty_js::traps::FRONT_MATTER.to_string(),
+            Value::Object(front.clone()),
+        );
         Page {
             item: Value::Object(Arc::new(item)),
             date_ms,

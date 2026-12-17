@@ -1,0 +1,12 @@
+{
+  "css": [
+    "body{}i &amp;gt; p {}"
+  ],
+  "js": [
+    "go()x &lt; y"
+  ],
+  "buckets": {
+    "css": {},
+    "js": {}
+  }
+}

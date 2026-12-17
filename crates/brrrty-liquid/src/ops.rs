@@ -241,7 +241,7 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
     match v.to_value() {
         Value::Array(a) => a.len(),
         Value::String(s) if !s.is_empty() => 1,
-        Value::Object(o) => o.len(),
+        Value::Object(o) => brrrty_js::traps::visible_len(&o),
         Value::Map(m) => m.len(),
         Value::Printable(_) => {
             brrrty_js::functions::used_printable("loops over");
@@ -347,7 +347,7 @@ fn size_of(v: &Value) -> Value {
     match v {
         Value::Array(a) => Value::Number(a.len() as f64),
         Value::String(s) => Value::Number(s.encode_utf16().count() as f64),
-        Value::Object(o) => Value::Number(o.len() as f64),
+        Value::Object(o) => Value::Number(brrrty_js::traps::visible_len(o) as f64),
         Value::Map(m) => Value::Number(m.len() as f64),
         Value::Date(_) => Value::Number(0.0),
         _ => Value::Undefined,

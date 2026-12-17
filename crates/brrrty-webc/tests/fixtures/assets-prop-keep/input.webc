@@ -1,0 +1,3 @@
+<style @text="css" webc:keep></style>
+<script @raw="js" webc:keep></script>
+<style @html="raw" webc:keep></style>

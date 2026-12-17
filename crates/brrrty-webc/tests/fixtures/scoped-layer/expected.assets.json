@@ -1,0 +1,9 @@
+{
+  "css": [
+    "@layer base{.wosly97ra .a{color:red}}@layer theme,x{.wosly97ra .a:hover{color:blue}}@layer ui{@layer inner{.wosly97ra .a{margin:0}}}@layer{.wosly97ra .a{padding:0}}"
+  ],
+  "js": [],
+  "buckets": {
+    "css": {}
+  }
+}
