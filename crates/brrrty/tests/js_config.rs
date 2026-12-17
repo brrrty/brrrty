@@ -8832,6 +8832,41 @@ fn undefined_compile_meets_named_and_integer_transforms() {
     assert!(!o.status.success(), "{}", text(&o));
 }
 
+/// brrrty#763: the refusal for an undefined result under an integer-named transform names the
+/// function that gave it: `render` for an `.11ty.js` page, `compile` for a custom extension.
+#[test]
+fn undefined_result_refusal_names_the_right_function() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  c.htmlTransformer.addPosthtmlPlugin("html", function () { return function () {}; });
+  c.addTransform("0", (content) => content);
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { read: true, compile() { return; } });
+  return {};
+};
+"#;
+    let (_t, o) = build_with(
+        &with_stub(&[
+            ("eleventy.config.js", cfg),
+            ("dropped.11ty.js", "module.exports = { render() {} };\n"),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("`render` gave `undefined`"), "{s}");
+    assert!(!s.contains("`compile` gave"), "{s}");
+    let (_t, o) = build_with(
+        &with_stub(&[("eleventy.config.js", cfg), ("dropped.txt2", "x\n")]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("`compile` gave `undefined`"), "{s}");
+}
+
 /// brrrty#754: whether 11ty's HTML pass runs is decided by the output's extension, not "html":
 /// a posthtml plugin for `css` makes a custom extension's undefined `compile` write `undefined`
 /// to `dropped.css`.

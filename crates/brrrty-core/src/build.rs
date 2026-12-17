@@ -4787,12 +4787,22 @@ fn build_once(
                 )
             {
                 if opts.config.js_transforms.iter().any(|t| t.early) {
+                    let (what, func) = if opts
+                        .config
+                        .custom_extensions
+                        .iter()
+                        .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
+                    {
+                        ("custom template's", "compile")
+                    } else {
+                        ("template's", "render")
+                    };
                     let p = Problem::error(
                         codes::JS_DATA_FUNCTION,
-                        "this custom template's `compile` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it",
+                        format!("this {what} `{func}` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it"),
                     )
                     .with_path(shown)
-                    .with_help("Return a string from `compile`, or `permalink: false` to keep the page out of the output.");
+                    .with_help(format!("Return a string from `{func}`, or `permalink: false` to keep the page out of the output."));
                     if let Some(log) = log {
                         log.problem(shown, &p);
                     }
