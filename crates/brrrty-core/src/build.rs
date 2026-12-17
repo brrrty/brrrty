@@ -4775,19 +4775,15 @@ fn build_once(
                 }
                 (p, None)
             })?;
-            // 11ty's HTML pass (posthtml) prints the `undefined` of a custom template as text, so
+            // 11ty's HTML pass (posthtml) prints the `undefined` of a template (a custom extension's
+            // `compile`, an `.11ty.js` `render`) as text, so
             // the page is written with it; without such a pass nothing is written.
             if matches!(rendered.js, Some(Value::Undefined))
-                && opts
-                    .config
-                    .custom_extensions
-                    .iter()
-                    .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
                 && html_pass_runs(
                     &opts.config,
                     bundles.as_deref(),
                     content_map,
-                    output_rel.extension().and_then(|e| e.to_str()),
+                    output_rel.extension().and_then(|e| e.to_str()).unwrap_or(""),
                 )
             {
                 if opts.config.js_transforms.iter().any(|t| t.early) {
@@ -5922,21 +5918,30 @@ fn native_posthtml(
     is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
 }
 
-/// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: the bundles,
-/// heading ids, links to source files, or a posthtml plugin from the config.
+/// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: Brrrty's own
+/// plugins (on HTML), or a posthtml plugin from the config for that extension. It asks the same
+/// two things `run_transforms` builds its steps from (`native_posthtml`, `plugins_for`).
 fn html_pass_runs(
     config: &crate::options::ConfigOptions,
     bundles: Option<&crate::plugins::bundle::Bundles>,
     content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
-    extension: Option<&str>,
+    extension: &str,
 ) -> bool {
-    extension == Some("html")
-        && (native_posthtml(config, bundles, content_map, true)
-            || config.js_posthtml.as_ref().is_some_and(|js| {
-                js.plugins
-                    .iter()
-                    .any(|p| p.extensions.iter().any(|e| e == "html"))
-            }))
+    native_posthtml(config, bundles, content_map, extension == "html")
+        || !plugins_for(config.js_posthtml.as_ref(), extension).is_empty()
+}
+
+/// The config's posthtml plugins (indexes into `JsPosthtml::plugins`) for an output extension.
+fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
+    js.map(|js| {
+        js.plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
+            .map(|(i, _)| i)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
@@ -6152,16 +6157,7 @@ fn posthtml_steps(
     (native, bundles): (bool, bool),
     urls: bool,
 ) -> Result<Vec<PosthtmlStep>, String> {
-    let mut mine: Vec<usize> = js
-        .map(|js| {
-            js.plugins
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.extensions.iter().any(|e| e == extension))
-                .map(|(i, _)| i)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut mine = plugins_for(js, extension);
     if mine.is_empty() {
         return Ok(vec![PosthtmlStep::Native]);
     }
