@@ -6101,8 +6101,9 @@ pub(crate) fn run_transforms(
             crate::plugins::rss::posthtml::Closing::Default,
         );
     }
-    // The bundles' last stage: the code of a bundle with a selector goes in. 11ty has it in
-    // before the config's other transforms run (they see code, never a placeholder).
+    // The bundles' next stage: the code of a bundle with a selector goes in. 11ty has it in
+    // before the config's transforms run (they see code, never a placeholder), unless the
+    // bundle is `delayed`: that one goes in after them.
     if let Some(b) = bundles {
         html = if entry {
             b.finish_entry(&page_string("url"), html)
@@ -6114,6 +6115,11 @@ pub(crate) fn run_transforms(
     }
     for t in config.js_transforms.iter().filter(|t| !t.early) {
         html = run_js(t, &html)?;
+    }
+    if let Some(b) = bundles {
+        html = b
+            .finish_delayed(&page_string("url"), html, entry)
+            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
     }
     Ok(html)
 }

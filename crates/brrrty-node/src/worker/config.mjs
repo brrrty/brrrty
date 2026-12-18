@@ -1117,9 +1117,9 @@ function configRecorder() {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) return;
     values.bundles.push(name);
-    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, ...r } = o || {};
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, ...r } = o || {};
     for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
-    (values.bundleOptions ||= {})[name] = { d, s, e, h };
+    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl };
   };
   // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
   // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).

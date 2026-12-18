@@ -912,6 +912,9 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
+    /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
+    /// it a selector's swap comes after the posthtml pass but before the transforms.
+    pub delayed: bool,
 }
 
 impl JsBundle {
@@ -922,6 +925,7 @@ impl JsBundle {
             extension: None,
             selector: None,
             hoist: true,
+            delayed: false,
         }
     }
 }

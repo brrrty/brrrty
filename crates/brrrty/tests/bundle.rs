@@ -604,3 +604,95 @@ fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_swapped_in_code(
         "\n<style>a{color:blue}</style>\n<p>y</p>"
     );
 }
+
+/// Builds `page` with the bundle options and a transform that rewrites and echoes its input.
+fn delayed_page(bundle: &str, transform_first: bool, page: &str, rewrite: &str) -> String {
+    let tx = format!(
+        "eleventyConfig.addTransform(\"seen\", (c) => c.replace({rewrite}) + \"\\n\" + c.replace(/</g, \"&lt;\"));"
+    );
+    let add = if transform_first {
+        format!("{tx}\n  {bundle}")
+    } else {
+        format!("{bundle}\n  {tx}")
+    };
+    let t = bundle_site(&[("eleventy.config.js", &config(&add)), ("index.njk", page)]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+const SVG_PAGE: &str =
+    "{% svg %}<b></b>{% endsvg %}\n<div>{% getBundle \"svg\" %}</div>\n<b></b>\n";
+
+/// `addBundle(name, { delayed: true })` is read (11ty's `setDelayed`), not refused: the code goes
+/// in AFTER the config's transforms, whichever order they were registered in, so a transform
+/// sees the placeholder, not the code (real 11ty 3.1.8 probes `bundle-delayed-tx-after` and
+/// `-tx-before` in brrrty/corpus).
+#[test]
+fn a_delayed_bundle_swaps_its_code_in_after_the_transforms() {
+    if !has_node() {
+        return;
+    }
+    let want = "\n<div><b></b></div>\n<i></i>\n\n\n&lt;div><b></b>&lt;/div>\n&lt;b>&lt;/b>\n";
+    for first in [false, true] {
+        let out = delayed_page(
+            "eleventyConfig.addBundle(\"svg\", { delayed: true });",
+            first,
+            SVG_PAGE,
+            "/<b><\\/b>/g, \"<i></i>\"",
+        );
+        assert_eq!(out, want, "transform first: {first}");
+    }
+}
+
+/// A truthy `delayed` is `Boolean(delayed)` (probe `bundle-delayed-truthy`).
+#[test]
+fn a_truthy_delayed_is_delayed() {
+    if !has_node() {
+        return;
+    }
+    let out = delayed_page(
+        "eleventyConfig.addBundle(\"svg\", { delayed: \"yes\" });",
+        false,
+        SVG_PAGE,
+        "/<b><\\/b>/g, \"<i></i>\"",
+    );
+    assert_eq!(
+        out,
+        "\n<div><b></b></div>\n<i></i>\n\n\n&lt;div><b></b>&lt;/div>\n&lt;b>&lt;/b>\n"
+    );
+}
+
+/// `delayed: true` together with a selector: the content is still plucked, but the code goes in
+/// after the transforms, which don't see it (probe `bundle-delayed-selector`).
+#[test]
+fn delayed_wins_over_a_selector() {
+    if !has_node() {
+        return;
+    }
+    let out = delayed_page(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\", delayed: true });",
+        false,
+        "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>\n",
+        "/red/g, \"blue\"",
+    );
+    assert_eq!(
+        out,
+        "\n<style>a{color:red}</style>\n<p>x</p>\n\n\n&lt;style>a{color:red}&lt;/style>\n&lt;p>x&lt;/p>\n"
+    );
+}
+
+/// `delayed: false` is read, not refused, and swaps early like any bundle.
+#[test]
+fn delayed_false_is_read() {
+    if !has_node() {
+        return;
+    }
+    let out = delayed_page(
+        "eleventyConfig.addBundle(\"svg\", { delayed: false });",
+        false,
+        SVG_PAGE,
+        "/<b><\\/b>/g, \"<i></i>\"",
+    );
+    assert!(out.contains("<div><i></i></div>"), "{out}");
+}
