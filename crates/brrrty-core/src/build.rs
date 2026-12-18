@@ -5780,7 +5780,10 @@ mod tests {
     /// 11ty's one posthtml pass, split into Brrrty's groups and the config's.
     #[test]
     fn posthtml_groups_follow_priority_and_order_added() {
-        use PosthtmlStep::{Native, Node, Urls};
+        use PosthtmlStep::{Native, Node};
+        let all = NativeParts::ALL;
+        let urls = NativeParts::URLS;
+        let parts = |prune, ids, urls| Native(NativeParts { prune, ids, urls });
         // Only Node plugins: priority, then order added; the URL callbacks (if any) last.
         let j = js(
             &[
@@ -5793,20 +5796,20 @@ mod tests {
         );
         assert_eq!(
             posthtml_steps(Some(&j), "html", (false, false), false),
-            Ok(vec![Node(vec![1, 3, 0]), Native])
+            vec![Node(vec![1, 3, 0]), Native(urls)]
         );
         assert_eq!(
             posthtml_steps(Some(&j), "css", (false, false), false),
-            Ok(vec![Node(vec![2, 1]), Native])
+            vec![Node(vec![2, 1]), Native(urls)]
         );
         // Nothing for this extension: Brrrty's pass alone, as before.
         assert_eq!(
             posthtml_steps(Some(&j), "xml", (true, false), true),
-            Ok(vec![Native])
+            vec![Native(all)]
         );
         assert_eq!(
             posthtml_steps(None, "html", (true, false), true),
-            Ok(vec![Native])
+            vec![Native(all)]
         );
         // Heading ids at seq 2: seq 1 and priority 5 before, seq 3 and priority -1 after.
         let j = js(
@@ -5820,21 +5823,41 @@ mod tests {
         );
         assert_eq!(
             posthtml_steps(Some(&j), "html", (true, false), false),
-            Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3])])
+            vec![
+                Node(vec![1]),
+                Node(vec![0]),
+                parts(false, true, false),
+                Node(vec![2, 3])
+            ]
         );
-        // The link rewriting runs after every plugin, so a Node plugin after the ids sits
-        // between two of Brrrty's passes: the native pass splits around it (the parse and print
-        // is a fixed point on its own output).
+        // The link rewriting runs after every plugin: a pass of its own after the last Node.
         assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, false), true),
-            Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3]), Urls])
+            posthtml_steps(Some(&j), "html", (true, false), true).last(),
+            Some(&Native(urls))
         );
-        // The bundles' pruning has no place of its own: a plugin at priority 0 is refused.
-        assert!(posthtml_steps(Some(&j), "html", (true, true), false).is_err());
+        // With the bundles: the pruning runs first at priority 0, then the config's priority-0
+        // plugins added before the ids (11ty 3.1.8 probes `posthtml-prune-order-ids`), then the
+        // ids, then the rest.
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), false),
+            vec![
+                Node(vec![1]),
+                parts(true, false, false),
+                Node(vec![0]),
+                parts(false, true, false),
+                Node(vec![2, 3])
+            ]
+        );
         let j = js(&[("html", 3.0, 0)], None);
         assert_eq!(
             posthtml_steps(Some(&j), "html", (true, true), true),
-            Ok(vec![Node(vec![0]), Native])
+            vec![Node(vec![0]), parts(true, true, true)]
+        );
+        // 11ty 3.1.8 probes: the pruning (priority 0) runs before a config's priority-0 plugin.
+        let j = js(&[("html", 0.0, 0)], None);
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), false),
+            vec![parts(true, true, false), Node(vec![0])]
         );
     }
 
@@ -6058,9 +6081,7 @@ pub(crate) fn run_transforms(
             bundles.is_some(),
         ),
         is_html && content_map.is_some(),
-    )
-    .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-    let split_urls = steps.contains(&PosthtmlStep::Urls);
+    );
     for step in steps {
         let pass: Result<String, String> = match step {
             PosthtmlStep::Node(picked) => match &config.js_posthtml {
@@ -6071,23 +6092,20 @@ pub(crate) fn run_transforms(
                 }),
                 None => Ok(html.clone()),
             },
-            PosthtmlStep::Native | PosthtmlStep::Urls if native => {
-                let plugins = !matches!(step, PosthtmlStep::Urls);
-                // Split around Node plugins, the URL callbacks have a step of their own.
-                let urls = !plugins || !split_urls;
+            PosthtmlStep::Native(parts) if native => {
                 let input_path = page_string("inputPath");
                 crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
-                    if let Some(b) = bundles.filter(|_| plugins) {
+                    if let Some(b) = bundles.filter(|_| parts.prune) {
                         crate::plugins::bundle::prune_tree(&mut tree);
                         if is_html {
                             b.pluck_tree(&page_string("url"), &mut tree);
                         }
                     }
-                    if plugins && config.id_attribute {
+                    if parts.ids && config.id_attribute {
                         crate::plugins::id_attribute::apply(&mut tree, &input_path)?;
                     }
                     // The URL callbacks run after the posthtml plugins.
-                    if let Some(map) = content_map.filter(|_| urls) {
+                    if let Some(map) = content_map.filter(|_| parts.urls) {
                         crate::plugins::input_path_to_url::apply(&mut tree, map, &input_path)?;
                     }
                     Ok(crate::plugins::rss::posthtml::render(
@@ -6096,7 +6114,7 @@ pub(crate) fn run_transforms(
                     ))
                 })
             }
-            PosthtmlStep::Native | PosthtmlStep::Urls => continue,
+            PosthtmlStep::Native(_) => continue,
         };
         html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     }
@@ -6152,32 +6170,55 @@ pub(crate) fn run_transforms(
     Ok(html)
 }
 
+/// Which of Brrrty's own plugins a [`PosthtmlStep::Native`] step runs.
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct NativeParts {
+    /// The bundles' pruning (priority 0, first in 11ty's list).
+    prune: bool,
+    /// The heading ids (priority 0, where the config added the IdAttributePlugin).
+    ids: bool,
+    /// The URL callbacks (after every plugin).
+    urls: bool,
+}
+
+impl NativeParts {
+    const ALL: NativeParts = NativeParts {
+        prune: true,
+        ids: true,
+        urls: true,
+    };
+    const URLS: NativeParts = NativeParts {
+        prune: false,
+        ids: false,
+        urls: true,
+    };
+}
+
 /// One group of 11ty's posthtml pass for a page.
 #[derive(Debug, PartialEq)]
 enum PosthtmlStep {
-    /// Brrrty's own plugins and URL callbacks, in Rust.
-    Native,
+    /// Some of Brrrty's own plugins and URL callbacks, in Rust.
+    Native(NativeParts),
     /// The config's plugins (indexes into `JsPosthtml::plugins`), in Node, in 11ty's order.
     Node(Vec<usize>),
-    /// Only the URL callbacks, in Rust, when Node plugins sit between them and Brrrty's plugins.
-    Urls,
 }
 
 /// The groups of a page's posthtml pass, in order. `native` is whether Brrrty has plugins of its
 /// own here (heading ids or the bundles' pruning; with the bundles' flag), `urls` whether it has
-/// URL callbacks (they run after every plugin). Brrrty's plugins sit at priority 0, the
-/// IdAttributePlugin at the place the config added it; the bundles' pruning has no place, so a
-/// Node plugin at priority 0 next to it is refused. `Err` names the page's order Brrrty can't
-/// split (a Node plugin between two of its own).
+/// URL callbacks (they run after every plugin). 11ty's list at priority 0 reads: the bundles'
+/// pruning first (added by the default config), then the config's plugins in the order added,
+/// the IdAttributePlugin among them where the config added it. Positive priorities run before
+/// all of that.
 fn posthtml_steps(
     js: Option<&JsPosthtml>,
     extension: &str,
     (native, bundles): (bool, bool),
     urls: bool,
-) -> Result<Vec<PosthtmlStep>, String> {
+) -> Vec<PosthtmlStep> {
+    use PosthtmlStep::{Native, Node};
     let mut mine = plugins_for(js, extension);
     if mine.is_empty() {
-        return Ok(vec![PosthtmlStep::Native]);
+        return vec![Native(NativeParts::ALL)];
     }
     let js = js.expect("some plugins");
     let plugin = |i: usize| &js.plugins[i];
@@ -6191,31 +6232,55 @@ fn posthtml_steps(
     });
     if !native {
         // Only the URL callbacks, if any, are Brrrty's: they run last.
-        return Ok(vec![PosthtmlStep::Node(mine), PosthtmlStep::Native]);
+        return vec![Node(mine), Native(NativeParts::URLS)];
     }
-    let before = |i: usize| {
-        let p = plugin(i);
-        p.priority > 0.0
-            || (p.priority == 0.0 && js.id_attribute_seq.is_some_and(|seq| p.seq < seq))
+    let high = mine
+        .iter()
+        .take_while(|i| plugin(**i).priority > 0.0)
+        .count();
+    let mut rest = mine.split_off(high);
+    // Priority-0 plugins added before the IdAttributePlugin run between the pruning and the ids.
+    let between = match js.id_attribute_seq {
+        Some(seq) => rest
+            .iter()
+            .take_while(|i| plugin(**i).priority == 0.0 && plugin(**i).seq < seq)
+            .count(),
+        None => 0,
     };
-    if bundles && mine.iter().any(|i| plugin(*i).priority == 0.0) {
-        return Err("a posthtml plugin from the JS config runs at the same priority as the bundles' pruning, and Brrrty can't tell which of them 11ty runs first".to_string());
-    }
-    let split = mine.iter().take_while(|i| before(**i)).count();
-    let after = mine.split_off(split);
+    let after = rest.split_off(between);
     let mut steps = Vec::new();
     if !mine.is_empty() {
-        steps.push(PosthtmlStep::Node(mine));
+        steps.push(Node(mine));
     }
-    steps.push(PosthtmlStep::Native);
+    if between == 0 {
+        steps.push(Native(NativeParts {
+            prune: bundles,
+            ids: true,
+            urls: after.is_empty(),
+        }));
+    } else {
+        if bundles {
+            steps.push(Native(NativeParts {
+                prune: true,
+                ids: false,
+                urls: false,
+            }));
+        }
+        steps.push(Node(rest));
+        steps.push(Native(NativeParts {
+            prune: false,
+            ids: true,
+            urls: after.is_empty(),
+        }));
+    }
     if !after.is_empty() {
-        steps.push(PosthtmlStep::Node(after));
+        steps.push(Node(after));
         // The URL callbacks run after every plugin: a pass of their own.
         if urls {
-            steps.push(PosthtmlStep::Urls);
+            steps.push(Native(NativeParts::URLS));
         }
     }
-    Ok(steps)
+    steps
 }
 
 /// The text of `file` when it opens with `---` and a letter (a front matter language), read
