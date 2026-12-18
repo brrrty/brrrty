@@ -9454,5 +9454,32 @@ fn a_function_with_its_own_conversion_is_refused_in_a_nunjucks_compare() {
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
     assert!(!t.path().join("_site/b/index.html").exists(), "{s}");
-    assert!(s.contains("valueOf") || s.contains("toString"), "{s}");
+    assert!(s.contains("function"), "{s}");
+}
+
+/// A function with its own `toString` is still a function Brrrty can call: as a `permalink`
+/// function and as a helper a Nunjucks template calls. Only converting it refuses.
+#[test]
+fn a_function_with_its_own_tostring_can_still_be_called() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", "export default () => ({});\n"),
+            (
+                "a.11tydata.js",
+                "const f = (data) => \"/x/\"; f.toString = () => \"custom\";\nconst h = (s) => s + \"!\"; h.toString = () => \"h\";\nexport default { permalink: f, h };\n",
+            ),
+            ("a.njk", "---\ntitle: a\n---\n{{ h('hi') }}"),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/x/index.html")).expect(&s),
+        "hi!"
+    );
 }
