@@ -9369,3 +9369,29 @@ fn liquid_user_shortcodes_replace_built_in_tags_of_the_same_name() {
     let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(a, "before\n<!-- comment -->\nE\nafter");
 }
+
+/// A site that adds the syntaxhighlight plugin and also its own paired `highlight` shortcode:
+/// the site's own shortcode is registered last, so it receives the evaluated `'xml'` -> `xml`.
+#[test]
+fn a_user_paired_highlight_shortcode_beside_the_plugin_gets_the_evaluated_language() {
+    if !has_node() {
+        return;
+    }
+    let mut files =
+        hl_stub("module.exports = function () { throw new Error('the package ran as JS'); };\n");
+    files.push((
+        "eleventy.config.js".into(),
+        "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => {\n  c.addPlugin(hl);\n  c.addPairedShortcode('highlight', (content, lang) => '```' + lang + content + '\\n```\\n');\n};\n".into(),
+    ));
+    files.push((
+        "a.md".into(),
+        "{% highlight 'xml' %}\n<a b=\"c\">x</a>\n{% endhighlight %}\n".into(),
+    ));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).expect(&s);
+    assert!(html.contains("language-xml"), "{html}");
+    assert!(!html.contains("language-'xml'"), "{html}");
+    assert!(html.contains("token"), "{html}");
+}
