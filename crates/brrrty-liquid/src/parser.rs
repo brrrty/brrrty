@@ -830,10 +830,17 @@ fn raw(src: &Source<'_>, t: &TagToken, stream: &mut Stream) -> Res<TagKind> {
     Err(not_closed(src, t))
 }
 
-/// A shortcode's arguments, as 11ty's legacy argument parsing reads them: values separated by
-/// commas or blanks.
+/// A shortcode's arguments, as 11ty's legacy argument parsing reads them. 11ty splits the text
+/// with a `moo` lexer (`Liquid.argumentLexerOptions`), the first rule that matches winning:
+/// a number `[0-9]+\.*[0-9]*`, a double or single quoted string, a keyword `[a-zA-Z0-9.\-_]+`,
+/// and separators `[, \t]+`. So `2017-05-14-x` is the number `2017` followed by the keyword
+/// `-05-14-x`. Each token is then evaluated as a LiquidJS value. If the lexer cannot read every
+/// byte of the tag's arguments (11ty throws there, for example on `arr[0]`), the whole tag is
+/// read as LiquidJS values, so the two readings never mix in one tag.
 fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
+    let spans = moo_spans(c.input, c.p, c.n);
     let mut args = Vec::new();
+    let mut next = spans.as_ref().map(|s| s.iter());
     loop {
         while c.peek().is_some_and(|ch| ch == ',' || is_blank(ch)) {
             c.advance();
@@ -841,7 +848,26 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
         if c.end() {
             break;
         }
-        match c.read_value()? {
+        let value = match next.as_mut() {
+            Some(tokens) => match tokens.next() {
+                Some(&(from, to)) => {
+                    c.p = from;
+                    let mut token = c.sub(from, to);
+                    let value = token.read_value()?;
+                    // `evalValue` parses a whole value: text left in the token is an error.
+                    if value.is_some() && !token.end() {
+                        return Err(token
+                            .error(ErrorKind::Syntax, "expected \"|\" before filter", token.p)
+                            .into());
+                    }
+                    c.p = to;
+                    value
+                }
+                None => None,
+            },
+            None => c.read_value()?,
+        };
+        match value {
             Some(e) => args.push(e),
             None => {
                 return Err(c
@@ -855,6 +881,54 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
         }
     }
     Ok(args)
+}
+
+/// The spans of the argument tokens `moo` reads in `p..n`, or `None` if any byte matches no rule
+/// and is not a separator.
+fn moo_spans(input: &str, mut p: usize, n: usize) -> Option<Vec<(usize, usize)>> {
+    let b = &input.as_bytes()[..n];
+    let mut spans = Vec::new();
+    while p < n {
+        if matches!(b[p], b',' | b' ' | b'\t') {
+            p += 1;
+            continue;
+        }
+        let end = moo_token_end(b, p)?;
+        spans.push((p, end));
+        p = end;
+    }
+    Some(spans)
+}
+
+/// The end of the argument token `moo` reads at `p` (not a separator), or `None` if no rule matches.
+fn moo_token_end(b: &[u8], p: usize) -> Option<usize> {
+    let n = b.len();
+    let run = |from: usize, f: &dyn Fn(u8) -> bool| {
+        from + b[from..].iter().take_while(|&&x| f(x)).count()
+    };
+    let first = *b.get(p)?;
+    if first.is_ascii_digit() {
+        let mut e = run(p, &|x| x.is_ascii_digit());
+        e = run(e, &|x| x == b'.');
+        return Some(run(e, &|x| x.is_ascii_digit()));
+    }
+    if first == b'"' || first == b'\'' {
+        let mut i = p + 1;
+        while i < n {
+            match b[i] {
+                x if x == first => return Some(i + 1),
+                b'\n' => return None,
+                b'\\' if matches!(b.get(i + 1), Some(&y) if y == first || y == b'\\') => i += 2,
+                b'\\' => return None,
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let e = run(p, &|x| {
+        x.is_ascii_alphanumeric() || matches!(x, b'.' | b'-' | b'_')
+    });
+    (e > p).then_some(e)
 }
 
 /// A raw block tag: every token up to the first `end<name>` tag, as
@@ -996,4 +1070,34 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+#[cfg(test)]
+mod shortcode_arg_tests {
+    use crate::parse_checked;
+
+    fn parse_all(args: &str) -> Result<(), String> {
+        let src = format!("{{% all {args} %}}");
+        parse_checked("t", &src, None, &[], &[("all".to_string(), false)], &[])
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
+
+    /// 11ty evaluates each moo token with `evalValue`, which throws when the value does not use
+    /// up the token; the rest of a token is never dropped.
+    #[test]
+    fn a_token_the_value_reader_does_not_finish_is_refused() {
+        for args in ["1..5", "a..b", "x 1..5"] {
+            let err = parse_all(args).expect_err(args);
+            assert!(
+                err.contains("expected \"|\" before filter"),
+                "{args}: {err}"
+            );
+        }
+        // moo reads `1.2` then the keyword `.`; that stays a refusal, not a value.
+        parse_all("1.2.").expect_err("1.2.");
+        for args in ["2017-05-14-x", "1.5", "a.b", "'q' 3"] {
+            parse_all(args).unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
+    }
 }

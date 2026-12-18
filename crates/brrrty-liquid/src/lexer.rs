@@ -430,6 +430,17 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// A cursor over `p..n` of the same input, building expressions the same way.
+    pub fn sub(&self, p: usize, n: usize) -> Cursor<'a> {
+        Cursor {
+            input: self.input,
+            p,
+            n,
+            spans: self.spans,
+            depth: 0,
+        }
+    }
+
     /// A cursor that reads names and positions but never builds expressions.
     fn bare(input: &'a str, p: usize, n: usize) -> Cursor<'a> {
         Cursor {
