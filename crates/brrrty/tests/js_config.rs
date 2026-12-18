@@ -9395,3 +9395,30 @@ fn a_user_paired_highlight_shortcode_beside_the_plugin_gets_the_evaluated_langua
     assert!(!html.contains("language-'xml'"), "{html}");
     assert!(html.contains("token"), "{html}");
 }
+
+/// A function from JavaScript data compared with `!=` / `==` against a boolean or number is
+/// decided without printing it: JavaScript never equals a function to `false` or a number.
+#[test]
+fn a_function_from_js_data_compares_with_a_boolean_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("a.11tydata.js", "export default { permalink: () => \"/x/\" };\n"),
+            ("a.njk", "---\ntitle: a\n---\nA"),
+            (
+                "b.njk",
+                "---\npermalink: /b/\n---\n{% for p in collections.all %}{% if p.data.permalink != false %}Y{% else %}N{% endif %}{% if p.data.permalink == false %}E{% endif %}{% if p.data.permalink == 0 %}Z{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/b/index.html")).expect(&s),
+        "YY"
+    );
+}
