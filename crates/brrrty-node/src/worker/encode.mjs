@@ -110,6 +110,14 @@ function unseen(v, isArray) {
 // The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
 // `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
 // can print it as 11ty does; every other use of it is refused, as its parts don't cross.
+function convertsItsOwnWay(f) {
+  try {
+    return Symbol.toPrimitive in f || f.valueOf !== Object.prototype.valueOf || f.toString !== Function.prototype.toString;
+  } catch {
+    return true;
+  }
+}
+
 function classInstanceText(v) {
   try {
     // Every class on the chain is JavaScript code: a subclass of a built-in (a `String`, an
@@ -239,6 +247,10 @@ function encodeValue(value, register) {
       case "symbol":
         return { $x: "a Symbol" };
       case "function":
+        // `f == false` runs the function's own conversion (`Symbol.toPrimitive`, `valueOf`,
+        // `toString`), which doesn't cross; only a function that converts the default way (to its
+        // source text) is a handle Brrrty can compare without it.
+        if (convertsItsOwnWay(v)) return { $x: "a function with its own valueOf, toString or Symbol.toPrimitive" };
         return { $f: register(v) };
     }
     if (v === null) return null;
