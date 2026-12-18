@@ -5083,6 +5083,65 @@ fn custom_markdown_engine_with_identity_compile_builds_permalinks() {
     assert!(t.path().join("_site/d/x.html").exists(), "{out}");
 }
 
+/// An engine whose `compile` copies its data object builds permalink pages: the copy reads
+/// every key but never looks inside `collections`.
+#[test]
+fn custom_markdown_engine_that_copies_its_data_builds_permalinks() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addExtension("vto", { key: "vto", compile: (c) => (d) => { const all = { ...d }; return c; } });
+  return { markdownTemplateEngine: "vto" };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("package.json", "{}"),
+        ("404.md", "---\ntitle: T\npermalink: /404.html\n---\nhi\n"),
+        ("d/d.json", "{\"permalink\": \"/d/x.html\"}"),
+        ("d/x.md", "hi\n"),
+        ("a.md", "hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(t.path().join("_site/404.html").exists(), "{out}");
+    assert!(t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(t.path().join("_site/d/x.html").exists(), "{out}");
+}
+
+/// An engine that reads inside `collections` in a permalink is still refused, not given a
+/// guess.
+#[test]
+fn custom_markdown_engine_that_reads_collections_in_a_permalink_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addExtension("vto", { key: "vto", compile: (c) => (d) => String(d.collections.all.length) });
+  return { markdownTemplateEngine: "vto" };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("package.json", "{}"),
+        ("404.md", "---\ntitle: T\npermalink: /404.html\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(!t.path().join("_site/404.html").exists(), "{out}");
+    assert!(out.contains("collections"), "{out}");
+}
+
 /// The same for a plain `eleventyComputed` string on a `.md` page: it goes through `compile`.
 #[test]
 fn custom_markdown_engine_runs_a_plain_md_computed_string_through_compile() {
