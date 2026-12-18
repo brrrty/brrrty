@@ -875,7 +875,7 @@ fn uniform(keys: &[Val], dates: bool) -> Option<Keys> {
         return Some(Keys::Numbers(
             keys.iter()
                 .map(|k| match k {
-                    Val::V(Value::Date(d)) => d.timestamp_millis() as f64,
+                    Val::V(Value::Date(d)) => d.millis(),
                     Val::V(Value::Number(n)) => *n,
                     _ => 0.0,
                 })

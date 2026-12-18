@@ -18,7 +18,7 @@ const REFUSE: &str = brrrty_js::REFUSAL_PREFIX;
 /// `new Date(ms)` as data. Brrrty's dates are always valid.
 fn date_value(ms: f64) -> Result<Value, String> {
     DateTime::from_timestamp_millis(ms as i64)
-        .map(|d| Value::Date(d.fixed_offset()))
+        .map(|d| Value::Date(d.fixed_offset().into()))
         .ok_or_else(|| format!("{REFUSE}can't make a date from {ms} milliseconds"))
 }
 
@@ -42,7 +42,7 @@ fn date_to_rfc3339_filter(
     let Value::Date(d) = input else {
         return Err(type_error_not_a_function(input, "toISOString"));
     };
-    date_to_rfc3339(d.timestamp_millis() as f64).map(|s| Value::String(s.into()))
+    date_to_rfc3339(d.millis()).map(|s| Value::String(s.into()))
 }
 
 /// `dateToRfc822(value, timeZone = undefined)`: `new Date(value)` in the
@@ -65,7 +65,7 @@ fn date_to_rfc822_in_version(
         ));
     }
     let ms = match input {
-        Value::Date(d) => d.timestamp_millis() as f64,
+        Value::Date(d) => d.millis(),
         Value::Number(n) => *n,
         // `new Date(null)` is the epoch and `new Date(true)` is 1 ms.
         Value::Null => 0.0,

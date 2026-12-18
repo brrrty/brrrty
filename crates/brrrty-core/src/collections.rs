@@ -480,8 +480,7 @@ impl Page {
         let field = |k: &str| page.get(k).cloned().unwrap_or(Value::Undefined);
         let date = field("date");
         let date_ms = match &date {
-            Value::Date(d) => Some(d.timestamp_millis()),
-            Value::InvalidDate => None,
+            Value::Date(d) => d.time().map(|t| t.timestamp_millis()),
             _ => Some(0),
         };
         let input_path = match field("inputPath") {
@@ -704,6 +703,10 @@ pub(crate) struct Built {
     /// The config's collections that failed, each with its problem. They
     /// are left out of `collections`; a read of one must be refused.
     pub broken: BTreeMap<String, Problem>,
+    /// The add order of the templates isn't known and a page has an Invalid Date, whose date
+    /// comparison is not a consistent order: the sorted collections depend on the add order, so
+    /// none of them can be given.
+    pub order_blind: bool,
 }
 
 /// The collection a pagination target `t` reads its data from, if it is
@@ -982,7 +985,9 @@ pub(crate) fn build(
             }
         }
     }
+    let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
     Built {
+        order_blind,
         collections: Arc::new(js_top(&data)),
         skipped,
         failed,

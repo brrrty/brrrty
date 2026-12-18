@@ -1255,8 +1255,8 @@ enum PageDate {
 impl PageDate {
     fn value(self) -> Value {
         match self {
-            PageDate::At(d) => Value::Date(d.fixed_offset()),
-            PageDate::Invalid => Value::InvalidDate,
+            PageDate::At(d) => Value::Date(d.fixed_offset().into()),
+            PageDate::Invalid => Value::Date(brrrty_js::JsDate::INVALID),
         }
     }
 
@@ -1568,7 +1568,7 @@ fn load_page_inner(
             }
         }
     }
-    let resolved = if matches!(dated.get("date"), Some(Value::InvalidDate)) {
+    let resolved = if matches!(dated.get("date"), Some(Value::Date(d)) if d.time().is_none()) {
         // 11ty keeps an Invalid Date as the page's date.
         Ok(None)
     } else {
@@ -4251,7 +4251,13 @@ fn build_once(
                 );
             }
         }
-        if clean {
+        if clean && built.order_blind {
+            gap = Some(Gap {
+                why: "an Invalid Date makes the date sort depend on the order 11ty adds templates in, which on this site is file-read timing (a .11ty.js template), so the collections' order can't be known".to_string(),
+                follows: false,
+                help: Some("Give the pages with an Invalid Date a valid date (an `addDateParsing` callback that returns undefined for them), or remove the .11ty.js templates."),
+            });
+        } else if clean {
             brrrty_js::traps::set_collection_lists(&built.collections);
             collections_value = Some(built.collections);
         } else {
@@ -5488,8 +5494,8 @@ fn js_kind(v: &Value) -> String {
         Value::Number(_) => format!("a number ({})", v.to_js_string()),
         Value::Array(_) => "an array".to_string(),
         Value::Object(_) => "an object".to_string(),
+        Value::Date(d) if d.time().is_none() => "an Invalid Date".to_string(),
         Value::Date(_) => "a Date".to_string(),
-        Value::InvalidDate => "an Invalid Date".to_string(),
         Value::Map(_) => "a Map".to_string(),
         Value::Function(_) => "a function".to_string(),
         Value::Url(_) => "a URL".to_string(),

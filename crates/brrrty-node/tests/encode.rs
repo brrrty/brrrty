@@ -96,7 +96,9 @@ fn dates_cross_to_the_millisecond() {
         panic!()
     };
     assert_eq!(
-        date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        date.time()
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "2026-02-03T04:05:06.007Z"
     );
 }
@@ -142,7 +144,10 @@ fn an_invalid_date_crosses() {
         return;
     };
     assert!(d.refused.is_empty(), "{:?}", d.refused);
-    assert_eq!(get(&d.value, "bad"), &Value::InvalidDate);
+    assert_eq!(
+        get(&d.value, "bad"),
+        &Value::Date(brrrty_js::JsDate::INVALID)
+    );
     assert!(matches!(get(&d.value, "ok"), Value::Date(_)));
 }
 

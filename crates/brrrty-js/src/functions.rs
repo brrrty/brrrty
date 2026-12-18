@@ -342,7 +342,6 @@ fn holds_map(v: &Value) -> bool {
             | Value::Number(_)
             | Value::String(_)
             | Value::Date(_)
-            | Value::InvalidDate
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_) => false,

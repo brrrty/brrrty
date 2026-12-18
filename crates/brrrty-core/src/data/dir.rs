@@ -582,7 +582,6 @@ fn anonymous(v: &Value) -> Value {
         | Value::Number(_)
         | Value::String(_)
         | Value::Date(_)
-        | Value::InvalidDate
         | Value::Url(_)
         | Value::Printable(_) => v.clone(),
     }

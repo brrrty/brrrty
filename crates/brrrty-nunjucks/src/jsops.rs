@@ -65,7 +65,7 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
         }
         Val::V(Value::Map(_)) => Value::String("[object Map]".into()),
         Val::V(Value::Date(d)) => {
-            let ms = d.timestamp_millis() as f64;
+            let ms = d.millis();
             if hint == Hint::Number {
                 Value::Number(ms)
             } else {
@@ -1012,7 +1012,7 @@ pub(crate) fn call_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<V
             _ => object_method(this, name, args, ops),
         },
         Val::V(Value::Array(_)) | Val::Arr(_) => array_method(this, name, args, ops),
-        Val::V(Value::Date(d)) => date_method(this, d.timestamp_millis() as f64, name, args, ops),
+        Val::V(Value::Date(d)) => date_method(this, d.millis(), name, args, ops),
         Val::V(Value::Map(m)) => match name {
             "get" | "has" => {
                 let key = arg(args, 0);
@@ -1742,6 +1742,8 @@ fn date_method(this: &Val, ms: f64, name: &str, args: &[Val], ops: Ops) -> R<Val
         "toString" => Ok(Val::str(brrrty_js::tz::date_to_string(ops.tz, ms))),
         "toUTCString" | "toGMTString" => Ok(Val::str(brrrty_js::tz::utc_string(ms))),
         "toLocaleDateString" => locale_date_string(ms, args, ops),
+        // `toJSON` of an Invalid Date is `null`.
+        "toJSON" if ms.is_nan() => Ok(Val::V(Value::Null)),
         "toISOString" | "toJSON" => brrrty_js::tz::iso_string(ms)
             .map(Val::str)
             .ok_or_else(|| js_err("RangeError", "Invalid time value")),

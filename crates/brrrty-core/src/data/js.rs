@@ -1361,9 +1361,7 @@ pub(crate) fn first_difference(
                 || (x == y && x.is_sign_negative() == y.is_sign_negative());
             (!same).then(|| (at.clone(), "value"))
         }
-        (Value::Date(x), Value::Date(y)) => {
-            (x.timestamp_millis() != y.timestamp_millis()).then(|| (at.clone(), "value"))
-        }
+        (Value::Date(x), Value::Date(y)) => (x != y).then(|| (at.clone(), "value")),
         (x, y) => (x != y).then(|| (at.clone(), "value")),
     }
 }

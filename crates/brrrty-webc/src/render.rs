@@ -1587,7 +1587,6 @@ impl Renderer<'_> {
                 Value::String(_)
                 | Value::Array(_)
                 | Value::Date(_)
-                | Value::InvalidDate
                 | Value::Map(_)
                 | Value::Function(_)
                 | Value::Url(_)

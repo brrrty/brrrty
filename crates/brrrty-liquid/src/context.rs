@@ -208,8 +208,7 @@ pub fn json(v: &Value) -> Option<String> {
             brrrty_js::functions::used_printable("serializes");
             return None;
         }
-        // `toJSON` of an Invalid Date is `null`.
-        Value::Null | Value::InvalidDate => "null".into(),
+        Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) if n.is_finite() => js_number_to_string(*n),
         Value::Number(_) => "null".into(),
@@ -230,9 +229,11 @@ pub fn json(v: &Value) -> Option<String> {
                 .collect();
             format!("{{{}}}", items.join(","))
         }
+        // `toJSON` of an Invalid Date is `null`.
+        Value::Date(d) if d.time().is_none() => "null".into(),
         Value::Date(d) => {
             // `toISOString`: a year outside 0-9999 has a sign and six digits.
-            let utc = d.with_timezone(&chrono::Utc);
+            let utc = d.time().expect("a valid Date").with_timezone(&chrono::Utc);
             let year = chrono::Datelike::year(&utc);
             let year = if (0..=9999).contains(&year) {
                 format!("{year:04}")

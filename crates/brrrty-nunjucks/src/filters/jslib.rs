@@ -365,8 +365,7 @@ fn json_value(
             out.push_str("{}");
             Ok(true)
         }
-        // `toJSON` of an Invalid Date is `null`.
-        Val::V(Value::Null | Value::InvalidDate) => {
+        Val::V(Value::Null) => {
             out.push_str("null");
             Ok(true)
         }

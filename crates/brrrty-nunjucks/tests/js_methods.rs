@@ -74,7 +74,7 @@ fn date_to_utc_string_is_rfc_7231() {
     ] {
         m.insert(
             k.to_string(),
-            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap()),
+            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap().into()),
         );
     }
     let tpl = e
@@ -104,7 +104,7 @@ fn date_to_locale_date_string_en_us_and_en_gb() {
     for (k, s) in [("d", "2024-03-05T00:00:00Z"), ("s", "2024-09-05T00:00:00Z")] {
         m.insert(
             k.to_string(),
-            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap()),
+            Value::Date(chrono::DateTime::parse_from_rfc3339(s).unwrap().into()),
         );
     }
     let data = Value::Object(std::sync::Arc::new(m));
@@ -179,7 +179,11 @@ fn date_to_locale_date_string_ar_eg() {
     let mut m = indexmap::IndexMap::new();
     m.insert(
         "d".to_string(),
-        Value::Date(chrono::DateTime::parse_from_rfc3339("2024-03-05T00:00:00Z").unwrap()),
+        Value::Date(
+            chrono::DateTime::parse_from_rfc3339("2024-03-05T00:00:00Z")
+                .unwrap()
+                .into(),
+        ),
     );
     let data = Value::Object(std::sync::Arc::new(m));
     let run = |tpl: &str| {

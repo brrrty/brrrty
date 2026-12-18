@@ -203,7 +203,7 @@ fn value(
                         .filter(|m| m.fract() == 0.0)
                         .ok_or_else(|| format!("not a time: {ms}"))?;
                     match chrono::DateTime::from_timestamp_millis(ms as i64) {
-                        Some(t) => Value::Date(t.fixed_offset()),
+                        Some(t) => Value::Date(t.fixed_offset().into()),
                         None => {
                             d.refused.push((
                                 path.clone(),
@@ -213,7 +213,7 @@ fn value(
                         }
                     }
                 }
-                ("$D", Json::Number(_)) => Value::InvalidDate,
+                ("$D", Json::Number(_)) => Value::Date(brrrty_js::JsDate::INVALID),
                 ("$f", Json::Number(h)) => {
                     let h = h
                         .as_u64()

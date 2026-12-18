@@ -3295,8 +3295,10 @@ pub fn encode(v: &Value) -> Json {
         Value::Object(o) => {
             json!({"$o": o.iter().map(|(k, v)| json!([k, encode(v)])).collect::<Vec<_>>()})
         }
-        Value::Date(d) => json!({"$d": d.timestamp_millis()}),
-        Value::InvalidDate => json!({"$D": 1}),
+        Value::Date(d) => match d.time() {
+            Some(t) => json!({"$d": t.timestamp_millis()}),
+            None => json!({"$D": 1}),
+        },
         Value::Map(m) => {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }

@@ -227,7 +227,7 @@ fn global_data_from_now_uses_the_fixed_clock() {
     let Value::Date(d) = &build["when"] else {
         panic!("{:?}", build["when"]);
     };
-    assert_eq!(d.timestamp_millis(), EPOCH_MS);
+    assert_eq!(d.millis(), EPOCH_MS as f64);
     assert_eq!(
         c.global_data["list"],
         Value::Array(
