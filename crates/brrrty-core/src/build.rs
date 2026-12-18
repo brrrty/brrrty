@@ -6177,8 +6177,8 @@ enum PosthtmlStep {
 /// The groups of a page's posthtml pass, in order. `native` is whether Brrrty has plugins of its
 /// own here (heading ids or the bundles' pruning; with the bundles' flag), `urls` whether it has
 /// URL callbacks (they run after every plugin). Brrrty's plugins sit at priority 0, the
-/// IdAttributePlugin at the place the config added it; the bundles' pruning has no place, so a
-/// Node plugin at priority 0 next to it is refused. `Err` names the page's order Brrrty can't
+/// IdAttributePlugin at the place the config added it; the bundles' pruning runs before the
+/// config's priority-0 plugins; a Node plugin at priority 0 added before the ids is refused. `Err` names the page's order Brrrty can't
 /// split (a Node plugin between two of its own).
 fn posthtml_steps(
     js: Option<&JsPosthtml>,
@@ -6209,8 +6209,16 @@ fn posthtml_steps(
         p.priority > 0.0
             || (p.priority == 0.0 && js.id_attribute_seq.is_some_and(|seq| p.seq < seq))
     };
-    if bundles && mine.iter().any(|i| plugin(*i).priority == 0.0) {
-        return Err("a posthtml plugin from the JS config runs at the same priority as the bundles' pruning, and Brrrty can't tell which of them 11ty runs first".to_string());
+    // The pruning runs before the config's priority-0 plugins (11ty 3.1.8 probes). Next to the
+    // IdAttributePlugin that's one native group, so a priority-0 plugin added before the ids
+    // would sit between the two: that order is not probed.
+    if bundles
+        && js.id_attribute_seq.is_some_and(|seq| {
+            mine.iter()
+                .any(|i| plugin(*i).priority == 0.0 && plugin(*i).seq < seq)
+        })
+    {
+        return Err("a posthtml plugin from the JS config runs at the same priority as the bundles' pruning and the heading ids, and Brrrty can't tell which of them 11ty runs first".to_string());
     }
     let split = mine.iter().take_while(|i| before(**i)).count();
     let after = mine.split_off(split);
