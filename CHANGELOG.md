@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.131 - 2026-12-18
+
+- A JS config's posthtml plugin at the default priority (0) now builds next to the bundles' pruning, as in 11ty 3.1.8. The empty bundle tags are pruned first, then the config's priority-0 plugins added before the IdAttributePlugin run, then the heading ids, then the rest. So such a plugin no longer sees an empty `<style>` or `<script>`, and a plugin added before the IdAttributePlugin doesn't see the heading ids yet. Before, Brrrty refused these pages, saying it couldn't tell which of them 11ty runs first (#791, #796).
+
 ## 0.2.130 - 2026-12-18
 
 - A JS config's `getShortcodes()` and `getPairedShortcodes()` now list the bundle plugin's shortcodes, as in 11ty: `getBundle` and `getBundleFileUrl`, plus a paired shortcode for each `addBundle` name. So a template engine plugin that turns these lists into tags (such as eleventy-plugin-vento) can compile `{{ getBundle "css" }}`, and the bundle's code is swapped in as in 11ty. Calling a bundle's paired shortcode from a custom engine's template is refused with the bundle's name. Before, the lists were empty, and those layouts failed with a syntax error (#790, #794).
