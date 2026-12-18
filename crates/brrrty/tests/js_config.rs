@@ -9346,3 +9346,26 @@ fn a_string_from_an_extension_permalink_function_is_not_compiled() {
     );
     assert!(!t.path().join("_site/FROM-HOOK").exists());
 }
+
+#[test]
+fn liquid_user_shortcodes_replace_built_in_tags_of_the_same_name() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  c.addPairedShortcode(\"comment\", () => \"<!-- comment -->\");\n  c.addShortcode(\"echo\", () => \"E\");\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            (
+                "src/a.liquid",
+                "before\n{% comment %}hidden{% endcomment %}\n{% echo \"x\" %}\nafter",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(a, "before\n<!-- comment -->\nE\nafter");
+}
