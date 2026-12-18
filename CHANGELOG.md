@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.130 - 2026-12-18
+
+- A JS config's `getShortcodes()` and `getPairedShortcodes()` now list the bundle plugin's shortcodes, as in 11ty: `getBundle` and `getBundleFileUrl`, plus a paired shortcode for each `addBundle` name. So a template engine plugin that turns these lists into tags (such as eleventy-plugin-vento) can compile `{{ getBundle "css" }}`, and the bundle's code is swapped in as in 11ty. Calling a bundle's paired shortcode from a custom engine's template is refused with the bundle's name. Before, the lists were empty, and those layouts failed with a syntax error (#790, #794).
+- A refusal inside a custom engine's permalink render now names the extension, not Brrrty's internal wrapper (#789, #793).
+
 ## 0.2.129 - 2026-12-17
 
 - A custom `markdownTemplateEngine` or `htmlTemplateEngine` (from `addExtension`) whose `compile` copies its data (`{ ...data }`, `Object.assign`) now builds pages with a `permalink` or `eleventyComputed` strings. In those strings, `collections` is an object that is refused only when it is used (a property read, a key listing), not when it is copied. As in 11ty, `typeof` gives `"object"` and it is truthy. Before, Brrrty refused the page as soon as the copy touched `collections` (#786, #788).
