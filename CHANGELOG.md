@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.134 - 2026-12-18
+
+- In Liquid, a shortcode's unquoted arguments are now split the way 11ty's legacy argument lexer splits them: a number (`[0-9]+\.*[0-9]*`), a quoted string, or a keyword (`[a-zA-Z0-9.\-_]+`), the first rule that matches winning, and each token is then read as a LiquidJS value. So `{% shortcode 2017-05-14-x %}` passes `2017`, then `-05-14-x`, as in 11ty, instead of `undefined`. A token whose value doesn't use up the whole token (`1..5`) is refused with `expected "|" before filter`. A tag whose arguments the lexer can't read (`arr[0]`, where 11ty throws) keeps the LiquidJS reading for the whole tag (#803, #809).
+
 ## 0.2.133 - 2026-12-18
 
 - In Liquid, a shortcode, paired shortcode or raw tag from the config now replaces a built-in tag with the same name, as LiquidJS's `registerTag` does. For example, `addPairedShortcode('comment', ...)` now runs for `{% comment %}...{% endcomment %}` instead of the built-in comment tag, and `addShortcode('echo', ...)` replaces `echo`. Before, the built-in tag won and the user's shortcode never ran (#802, #807).
