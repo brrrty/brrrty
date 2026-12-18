@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.135 - 2026-12-18
+
+- With the syntax highlighting plugin added, a config's own paired `highlight` shortcode now replaces the plugin's Liquid `{% highlight %}` tag, as in 11ty. The shortcode gets the evaluated language (`'xml'` becomes `xml`), and the code fence it returns is highlighted by the Markdown highlighter. Before, the plugin's tag won and wrote `language-'xml'` with no highlighting (#804, #811).
+
 ## 0.2.134 - 2026-12-18
 
 - In Liquid, a shortcode's unquoted arguments are now split the way 11ty's legacy argument lexer splits them: a number (`[0-9]+\.*[0-9]*`), a quoted string, or a keyword (`[a-zA-Z0-9.\-_]+`), the first rule that matches winning, and each token is then read as a LiquidJS value. So `{% shortcode 2017-05-14-x %}` passes `2017`, then `-05-14-x`, as in 11ty, instead of `undefined`. A token whose value doesn't use up the whole token (`1..5`) is refused with `expected "|" before filter`. A tag whose arguments the lexer can't read (`arr[0]`, where 11ty throws) keeps the LiquidJS reading for the whole tag (#803, #809).
