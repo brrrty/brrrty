@@ -181,6 +181,16 @@ impl<'f> Parser<'f> {
     fn parse_tag(&mut self, src: &Source<'_>, t: &TagToken, stream: &mut Stream) -> Res<TagKind> {
         let c = Cursor::new(src.input, t.args_begin, t.content.1, &src.spans);
         match t.name.as_str() {
+            // Registered by the site's config: like LiquidJS's `registerTag`, these replace a
+            // built-in tag of the same name.
+            name if self.raw_blocks.iter().any(|b| b == name) => raw_block(src, t, stream),
+            name if self.raw_shortcodes.iter().any(|b| b == name) => {
+                self.raw_shortcode(src, t, c, stream)
+            }
+            name if self.shortcodes.iter().any(|(b, _)| b == name) => {
+                let paired = self.shortcodes.iter().any(|(b, p)| b == name && *p);
+                self.shortcode(src, t, c, stream, paired)
+            }
             "assign" => assign(c, self.check),
             "for" => self.for_tag(src, t, c, stream),
             "capture" => self.capture(src, t, c, stream),
@@ -206,14 +216,6 @@ impl<'f> Parser<'f> {
             "echo" => echo(c, self.check),
             "liquid" => self.liquid(src, c),
             "#" => inline_comment(src, t),
-            name if self.raw_blocks.iter().any(|b| b == name) => raw_block(src, t, stream),
-            name if self.raw_shortcodes.iter().any(|b| b == name) => {
-                self.raw_shortcode(src, t, c, stream)
-            }
-            name if self.shortcodes.iter().any(|(b, _)| b == name) => {
-                let paired = self.shortcodes.iter().any(|(b, p)| b == name && *p);
-                self.shortcode(src, t, c, stream, paired)
-            }
             _ => Err(unknown_tag(&t.name)),
         }
     }
