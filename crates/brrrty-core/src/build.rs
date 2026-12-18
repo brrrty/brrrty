@@ -5824,12 +5824,23 @@ mod tests {
         assert_eq!(
             posthtml_steps(Some(&j), "html", (true, false), false),
             vec![
-                Node(vec![1]),
-                Node(vec![0]),
+                Node(vec![1, 0]),
                 parts(false, true, false),
                 Node(vec![2, 3])
             ]
         );
+        // Never two Node steps in a row: each is a round trip into Node.
+        for ext in ["html", "css", "xml"] {
+            for flags in [(true, true), (true, false), (false, true), (false, false)] {
+                for urls in [true, false] {
+                    let steps = posthtml_steps(Some(&j), ext, flags, urls);
+                    assert!(
+                        !steps.windows(2).any(|w| matches!(w, [Node(_), Node(_)])),
+                        "{ext} {flags:?} {urls}: {steps:?}"
+                    );
+                }
+            }
+        }
         // The link rewriting runs after every plugin: a pass of its own after the last Node.
         assert_eq!(
             posthtml_steps(Some(&j), "html", (true, false), true).last(),
@@ -6249,6 +6260,10 @@ fn posthtml_steps(
     };
     let after = rest.split_off(between);
     let mut steps = Vec::new();
+    // Without the pruning between them, `mine` and `rest` are one posthtml pass.
+    if between > 0 && !bundles {
+        mine.extend(std::mem::take(&mut rest));
+    }
     if !mine.is_empty() {
         steps.push(Node(mine));
     }
@@ -6266,7 +6281,9 @@ fn posthtml_steps(
                 urls: false,
             }));
         }
-        steps.push(Node(rest));
+        if !rest.is_empty() {
+            steps.push(Node(rest));
+        }
         steps.push(Native(NativeParts {
             prune: false,
             ids: true,
