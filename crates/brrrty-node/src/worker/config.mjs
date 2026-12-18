@@ -1284,6 +1284,8 @@ function configRecorder() {
     get output() { return norm(dirValue("output") ?? "_site"); },
   };
   const watchIgnores = new Set();
+  // Serverless-only in 11ty (front-matter keys kept in the data cascade); a build ignores it.
+  const dataFilterSelectors = new Set();
   // 11ty 3.1.8's I18n plugin, run for what it sets up in the config: the `page.lang` computed
   // data and its options. It listens for 11ty's events and adds `locale_url`, `locale_links`
   // and `locale_page`, which Brrrty runs itself (they read 11ty's content map), so those calls
@@ -1316,6 +1318,7 @@ function configRecorder() {
     htmlTransformer: () => htmlTransformer,
     // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
     watchIgnores: () => watchIgnores,
+    dataFilterSelectors: () => dataFilterSelectors,
     // 11ty keeps a flat array of every format added with `addTemplateFormats`.
     templateFormatsAdded: () => values.templateFormatsAdded || [],
   };
