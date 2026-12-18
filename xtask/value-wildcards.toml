@@ -65,7 +65,7 @@
 "crates/brrrty-node/tests/templates.rs" = 1
 "crates/brrrty-node/tests/worker.rs" = 4
 "crates/brrrty-nunjucks/src/context.rs" = 2
-"crates/brrrty-nunjucks/src/filters/builtin.rs" = 8
+"crates/brrrty-nunjucks/src/filters/builtin.rs" = 7
 "crates/brrrty-nunjucks/src/filters/jslib.rs" = 3
 "crates/brrrty-nunjucks/src/filters/mod.rs" = 2
 "crates/brrrty-nunjucks/src/jsops.rs" = 17

@@ -125,7 +125,7 @@ fn js_less(a: &Value, b: &Value, tz: Tz) -> Option<bool> {
 fn to_primitive_number(v: &Value, tz: Tz) -> Value {
     match v {
         Value::Array(_) | Value::Object(_) => Value::String(to_js_string(v, tz).into()),
-        Value::Date(d) => Value::Number(d.timestamp_millis() as f64),
+        Value::Date(d) => Value::Number(d.millis()),
         other => other.clone(),
     }
 }

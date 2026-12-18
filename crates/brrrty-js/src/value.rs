@@ -18,7 +18,7 @@ pub enum Value {
     String(Arc<str>),
     Array(Arc<Vec<Value>>),
     Object(Arc<IndexMap<String, Value>>),
-    Date(DateTime<FixedOffset>),
+    Date(JsDate),
     /// A JavaScript `Map` from data, as its entries in insertion order.
     /// Keys are compared as `SameValueZero` does.
     Map(Arc<Vec<(Value, Value)>>),
@@ -35,6 +35,34 @@ pub enum Value {
     /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
     /// is not a `Url`: a URL has no keys of its own, an instance does.
     Printable(Printable),
+}
+
+/// A JavaScript `Date`: a moment, or an Invalid Date (`new Date(NaN)`), whose time is `NaN`. An
+/// Invalid Date is still a Date object (it has `getTime`, is not `empty`, and so on); only code
+/// that reads the time has to handle it, and it can't without going through [`JsDate::time`] or
+/// [`JsDate::millis`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsDate(Option<DateTime<FixedOffset>>);
+
+impl JsDate {
+    /// The Invalid Date.
+    pub const INVALID: JsDate = JsDate(None);
+
+    /// The moment, or `None` for an Invalid Date.
+    pub fn time(&self) -> Option<&DateTime<FixedOffset>> {
+        self.0.as_ref()
+    }
+
+    /// `getTime()`: milliseconds since the epoch, `NaN` for an Invalid Date.
+    pub fn millis(&self) -> f64 {
+        self.0.map_or(f64::NAN, |d| d.timestamp_millis() as f64)
+    }
+}
+
+impl From<DateTime<FixedOffset>> for JsDate {
+    fn from(d: DateTime<FixedOffset>) -> Self {
+        JsDate(Some(d))
+    }
 }
 
 /// An instance of a class of the site's own: its `toString()` text, and the handle of the live
@@ -66,7 +94,8 @@ impl Value {
             (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
             (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
-            (Value::Date(a), Value::Date(b)) => a == b,
+            // An Invalid Date's time is NaN, which equals nothing.
+            (Value::Date(a), Value::Date(b)) => a.time().is_some() && a == b,
             (Value::Function(a), Value::Function(b)) => a == b,
             // One JavaScript object: the same allocation. Two instances with equal text are two
             // objects.
@@ -157,7 +186,8 @@ impl Value {
                 .join(","),
             Value::Object(_) => "[object Object]".into(),
             Value::Map(_) => "[object Map]".into(),
-            Value::Date(d) => crate::tz::date_to_string(tz, d.timestamp_millis() as f64),
+            Value::Date(d) if d.time().is_none() => "Invalid Date".into(),
+            Value::Date(d) => crate::tz::date_to_string(tz, d.millis()),
             // JavaScript prints the function's source text.
             Value::Function(_) => {
                 crate::functions::used_as_value("prints");
@@ -182,7 +212,7 @@ impl Value {
             Value::Array(_) | Value::Object(_) | Value::Map(_) => {
                 js_string_to_number(&self.to_js_string())
             }
-            Value::Date(d) => d.timestamp_millis() as f64,
+            Value::Date(d) => d.millis(),
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
                 f64::NAN
@@ -343,7 +373,11 @@ mod tests {
         ))
     }
     fn date() -> Value {
-        Value::Date(DateTime::parse_from_rfc3339("1970-01-01T00:00:00+00:00").unwrap())
+        Value::Date(
+            DateTime::parse_from_rfc3339("1970-01-01T00:00:00+00:00")
+                .unwrap()
+                .into(),
+        )
     }
 
     #[test]

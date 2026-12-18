@@ -616,9 +616,12 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Bool(false) => out.push_str("false"),
         Value::Number(n) => number(out, *n),
         Value::String(s) => string(out, s),
-        Value::Date(d) => {
-            let _ = write!(out, "{{\"$d\":{}}}", d.timestamp_millis());
-        }
+        Value::Date(d) => match d.time() {
+            Some(t) => {
+                let _ = write!(out, "{{\"$d\":{}}}", t.timestamp_millis());
+            }
+            None => out.push_str("{\"$D\":1}"),
+        },
         Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }

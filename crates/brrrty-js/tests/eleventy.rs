@@ -83,7 +83,8 @@ fn date(ms: i64) -> Value {
     Value::Date(
         chrono::DateTime::from_timestamp_millis(ms)
             .unwrap()
-            .fixed_offset(),
+            .fixed_offset()
+            .into(),
     )
 }
 

@@ -338,7 +338,7 @@ mod tests {
         Value::Number(x)
     }
     fn date(rfc3339: &str) -> Value {
-        Value::Date(DateTime::parse_from_rfc3339(rfc3339).unwrap())
+        Value::Date(DateTime::parse_from_rfc3339(rfc3339).unwrap().into())
     }
     /// The value of `v:` in front matter.
     fn v(text: &str) -> Value {

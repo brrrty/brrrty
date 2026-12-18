@@ -127,7 +127,7 @@ fn revive(v: &serde_json::Value) -> brrrty_js::Value {
     match v {
         serde_json::Value::Object(o) if o.len() == 1 && o.contains_key("$date") => {
             let text = o["$date"].as_str().unwrap();
-            brrrty_js::Value::Date(chrono::DateTime::parse_from_rfc3339(text).unwrap())
+            brrrty_js::Value::Date(chrono::DateTime::parse_from_rfc3339(text).unwrap().into())
         }
         serde_json::Value::Object(o) => brrrty_js::Value::Object(Arc::new(
             o.iter().map(|(k, v)| (k.clone(), revive(v))).collect(),
