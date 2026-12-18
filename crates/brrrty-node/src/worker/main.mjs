@@ -2057,6 +2057,11 @@ function sameList(a, b) {
 // through a getter by its shape only, since a getter may build it anew),
 // prototype, and every own key with its kind, attributes and value; a
 // getter is read, and what it gives is recorded too.
+// How many entries a record may hold: a value past this is refused, as an
+// array of more than V8 can hold (about 134 million) would crash the worker.
+const RECORD_LIMIT = Number(process.env.BRRRTY_JS_RECORD_LIMIT) || 100_000_000;
+class RecordTooLarge extends Error {}
+
 function completeRecord(v, mark, byShape = false) {
   const out = [];
   const seen = new Map();
@@ -2076,6 +2081,7 @@ function completeRecord(v, mark, byShape = false) {
       continue;
     }
     seen.set(x, -1 - seen.size);
+    if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
@@ -4235,14 +4241,24 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
+      let tooLarge = false;
       if (root !== null && typeof root === "object" && !loadedRoots.has(root)) {
-        loadedRoots.set(root, req.path);
-        loadRecords.set(root, completeRecord(root, false));
+        try {
+          const record = completeRecord(root, false);
+          loadedRoots.set(root, req.path);
+          loadRecords.set(root, record);
+        } catch (e) {
+          if (!(e instanceof RecordTooLarge)) throw e;
+          // Brrrty can't tell whether a function changes it later, so no page may read it.
+          tooLarge = true;
+        }
       }
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(encodeValue(root, register));
+      const text = JSON.stringify(
+        tooLarge ? { $x: "a value too large to check for changes (class instances that link to each other many times over)" } : encodeValue(root, register),
+      );
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
