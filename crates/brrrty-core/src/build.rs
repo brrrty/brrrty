@@ -301,6 +301,7 @@ struct Deferred {
     permalink_line: Option<usize>,
     output_ext: Option<String>,
     custom: Option<String>,
+    pre: Option<(String, PathBuf)>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -1192,6 +1193,26 @@ fn load_page(shared: &Shared<'_>, rel: &Path) -> Result<Loaded, Problem> {
     }
 }
 
+/// The custom extension that renders the Markdown or HTML page at `rel` first (see
+/// [`pre_extension`]) and the page's file, where its permalink and computed strings are
+/// rendered with that extension's `compile`.
+fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBuf)> {
+    use crate::options::FormatEngine::Custom;
+    let ext = rel.extension()?.to_str()?.to_ascii_lowercase();
+    let Custom(i) = (match ext.as_str() {
+        "md" => shared.template_engines.markdown,
+        "html" => shared.template_engines.html,
+        _ => return None,
+    }) else {
+        return None;
+    };
+    let full = shared.input.join(rel);
+    Some((
+        shared.custom_extensions[i].name.clone(),
+        full.canonicalize().unwrap_or(full),
+    ))
+}
+
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
 /// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
 fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
@@ -1459,6 +1480,7 @@ fn load_page_inner(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let over = data.get("templateEngineOverride");
+    let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
@@ -1706,6 +1728,9 @@ fn load_page_inner(
             let full = shared.input.join(rel);
             (c.name.clone(), full.canonicalize().unwrap_or(full))
         });
+    // A page under a custom `markdownTemplateEngine` or `htmlTemplateEngine` renders its
+    // permalink and computed strings through that engine's `compile` the same way.
+    let extension = extension.or_else(|| pre_ext.clone());
     let plan = if renders_render_data(&shared.global, data.contains_key("pagination"))
         && data.contains_key("renderData")
     {
@@ -1758,6 +1783,7 @@ fn load_page_inner(
         output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
+        pre: pre_ext.clone(),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
@@ -1912,6 +1938,7 @@ fn load_page_inner(
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
             custom: locator.custom.map(str::to_string),
+            pre: locator.pre.clone(),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -2271,6 +2298,7 @@ impl Deferred {
             output_ext: self.output_ext.as_deref(),
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
+            pre: self.pre.clone(),
         };
         let place = Place {
             shared,
