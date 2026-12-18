@@ -3370,3 +3370,36 @@ fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
     assert!(!out.contains("rendered one at a time"), "{out}");
     assert!(out.contains("All 2 pages will build"), "{out}");
 }
+
+#[test]
+fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
+    if !has_node() {
+        return;
+    }
+    // A graph of class instances that all point at each other: the record
+    // Brrrty keeps to see whether a function changes the data has an entry
+    // for every link. The limit is lowered so the test stays quick.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/big.js",
+            "class N { constructor() { this.all = null; } }\n\
+             const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+             for (const x of n) x.all = n.slice();\n\
+             module.exports = { nodes: n };",
+        ),
+        ("src/_data/fine.js", "module.exports = { ok: 1 };"),
+        ("src/reads.njk", "{{ big.nodes.length }}"),
+        ("src/other.njk", "{{ fine.ok }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(out.contains("too large to check"), "{out}");
+    assert!(!t.path().join("_site/reads/index.html").exists());
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
+        "1"
+    );
+}
