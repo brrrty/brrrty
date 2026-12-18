@@ -428,17 +428,18 @@ pub(crate) fn loose_eq(a: &Val, b: &Val, ops: Ops) -> R<bool> {
 /// A property read of a function from the data comes back as a `Method` of its owner: the
 /// function it names is the one that decides.
 fn converts_by_default(obj: &Val) -> bool {
-    match obj {
-        Val::V(Value::Function(FnHandle(_, plain))) => *plain,
-        Val::Func(f) => match &**f {
-            Func::Method { this, name } => match raw_function(this, name) {
-                Some(Val::V(Value::Function(FnHandle(_, plain)))) => plain,
-                _ => true,
-            },
-            _ => true,
-        },
-        _ => false,
+    if let Val::V(Value::Function(FnHandle(_, plain))) = obj {
+        return *plain;
     }
+    let Val::Func(f) = obj else {
+        return false;
+    };
+    if let Func::Method { this, name } = &**f
+        && let Some(Val::V(Value::Function(FnHandle(_, plain)))) = raw_function(this, name)
+    {
+        return plain;
+    }
+    true
 }
 
 fn prim_loose_eq(x: &Value, y: &Value) -> bool {
