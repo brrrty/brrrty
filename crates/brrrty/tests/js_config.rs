@@ -4684,6 +4684,35 @@ fn watch_ignores_is_a_set_so_add_does_not_throw() {
     assert!(t.path().join("_site/index.html").exists());
 }
 
+/// `eleventyConfig.dataFilterSelectors` is a `Set`, as in 11ty (serverless-only; a build ignores it).
+#[test]
+fn data_filter_selectors_is_a_set() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.dataFilterSelectors.add("headers");
+  if (!eleventyConfig.dataFilterSelectors.has("headers") || eleventyConfig.dataFilterSelectors.size !== 1) {
+    throw new Error("not a Set");
+  }
+  return { dir: { input: "src", output: "_site" } };
+};"#,
+            ),
+            ("src/index.html", "<p>hi</p>"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        std::fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>hi</p>"
+    );
+}
+
 /// `setUseGitIgnore(false)` in a config that runs in Node: files a `.gitignore` lists build.
 #[test]
 fn use_git_ignore_false_builds_files_a_gitignore_lists() {
