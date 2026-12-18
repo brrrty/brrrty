@@ -9426,3 +9426,33 @@ fn a_function_from_js_data_compares_with_a_boolean_in_nunjucks() {
         "YY"
     );
 }
+
+/// A function with its own `valueOf`, or a class with a `static toString`, converts to a
+/// primitive by that code (`f == false` is true when `f.valueOf` gives 0), so the compare
+/// can't be decided without it: Brrrty refuses rather than writing the wrong answer.
+#[test]
+fn a_function_with_its_own_conversion_is_refused_in_a_nunjucks_compare() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", "export default () => ({});\n"),
+            (
+                "a.11tydata.js",
+                "const f = () => \"/x/\"; f.valueOf = () => 0;\nclass K { static toString() { return \"1\"; } }\nexport default { permalink: f, k: K };\n",
+            ),
+            ("a.njk", "---\ntitle: a\n---\nA"),
+            (
+                "b.njk",
+                "---\npermalink: /b/\n---\n{% for p in collections.all %}{% if p.data.permalink == false %}E{% endif %}{% if p.data.k == true %}T{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(!t.path().join("_site/b/index.html").exists(), "{s}");
+    assert!(s.contains("valueOf") || s.contains("toString"), "{s}");
+}
