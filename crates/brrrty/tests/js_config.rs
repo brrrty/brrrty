@@ -1726,6 +1726,56 @@ fn add_date_parsing_callbacks_set_page_dates() {
     assert_eq!(read("plain/index.html"), "2018-07-08T00:00:00.000Z");
 }
 
+/// An `addDateParsing` callback that returns an Invalid Date (a luxon `DateTime` that failed to
+/// parse, here a `new Date(NaN)`) gives the page an Invalid Date as `page.date`, as 11ty does: the
+/// page still builds, a permalink function reads the date, and the page prints `Invalid Date`.
+#[test]
+fn add_date_parsing_invalid_date_becomes_page_date() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addDateParsing(function (v) { return typeof v === "string" && v.startsWith("bad") ? new Date(NaN) : undefined; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/src.11tydata.js",
+                r#"module.exports = { permalink: (data) => (isNaN(data.page.date.getTime()) ? "Invalid/" + data.page.fileSlug + ".html" : data.page.fileSlug + "/index.html") };"#,
+            ),
+            ("src/a.njk", "---
+date: bad 1
+---
+{{ page.date }}"),
+            (
+                "src/b.njk",
+                "---
+date: 2019-01-01
+---
+{{ page.date.toISOString() }}",
+            ),
+            (
+                "src/c.njk",
+                "---
+date: 2018-01-01
+---
+{% for p in collections.all %}{{ p.inputPath }}|{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    let read = |p: &str| fs::read_to_string(out.join(p)).unwrap();
+    assert_eq!(read("Invalid/a.html"), "Invalid Date");
+    assert_eq!(read("b/index.html"), "2019-01-01T00:00:00.000Z");
+    assert_eq!(read("c/index.html"), "./src/a.njk|./src/c.njk|./src/b.njk|");
+}
+
 /// `addDateParsing` together with `addPreprocessor`: the date callback sees `this.page` with the
 /// `addPage` keys (`templateSyntax`, no `date` yet), and the preprocessor gets the page as the build
 /// has it by then, `date` and `templateSyntax` included, so the page builds.
