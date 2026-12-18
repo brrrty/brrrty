@@ -6826,7 +6826,7 @@ fn an_extension_can_call_the_bundle_shortcode_from_get_shortcodes() {
             "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
         ),
         ("eleventy.config.js", cfg),
-        ("l.vto", "<style>BUNDLE</style>|"),
+        ("_includes/l.vto", "<style>BUNDLE</style>|"),
         (
             "index.njk",
             "---\nlayout: l.vto\n---\n{% css %}a{b:c}{% endcss %}",
