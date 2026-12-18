@@ -576,7 +576,6 @@ impl Locator<'_> {
         }
     }
 
-    /// Render a permalink with the page's extension, as its `compileOptions.permalink` says.
     /// A permalink string rendered by the `compile` of the custom extension the page runs
     /// through first.
     fn render_pre(
@@ -608,6 +607,7 @@ impl Locator<'_> {
         }
     }
 
+    /// Render a permalink with the page's extension, as its `compileOptions.permalink` says.
     fn render_hook(&self, template: &str, data: &Data) -> Result<String, Problem> {
         let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
             unreachable!("a hook has an extension");

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.128 - 2026-12-17
+
+- A Markdown or HTML page under a custom `markdownTemplateEngine` or `htmlTemplateEngine` (from `addExtension`) now builds when it has a `permalink` or `eleventyComputed` strings, set on the page or in directory or layout data. As in 11ty, each string goes through the engine's `compile`, even a plain one with no template syntax, so an engine that changes its text changes the permalink too. Before, Brrrty refused these pages (#782, #785).
+
 ## 0.2.127 - 2026-12-17
 
 - A bundle added with `delayed: true` (for example by `@11ty/font-awesome`) now builds. As in 11ty, its code is swapped in after the config's transforms, whatever order they were added in, so a transform sees the bundle's placeholder, not its code. Any truthy `delayed` counts, and `delayed` also wins over `bundleHtmlContentFromSelector`: the content is still moved into the bundle, but it goes in after the transforms. Before, Brrrty refused every page (#781, #783).
