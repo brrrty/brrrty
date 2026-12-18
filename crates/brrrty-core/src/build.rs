@@ -5835,9 +5835,7 @@ mod tests {
                 for urls in [true, false] {
                     let steps = posthtml_steps(Some(&j), ext, flags, urls);
                     assert!(
-                        !steps
-                            .windows(2)
-                            .any(|w| matches!(w, [Node(_), Node(_)])),
+                        !steps.windows(2).any(|w| matches!(w, [Node(_), Node(_)])),
                         "{ext} {flags:?} {urls}: {steps:?}"
                     );
                 }
@@ -6262,6 +6260,10 @@ fn posthtml_steps(
     };
     let after = rest.split_off(between);
     let mut steps = Vec::new();
+    // Without the pruning between them, `mine` and `rest` are one posthtml pass.
+    if between > 0 && !bundles {
+        mine.extend(std::mem::take(&mut rest));
+    }
     if !mine.is_empty() {
         steps.push(Node(mine));
     }
@@ -6279,7 +6281,9 @@ fn posthtml_steps(
                 urls: false,
             }));
         }
-        steps.push(Node(rest));
+        if !rest.is_empty() {
+            steps.push(Node(rest));
+        }
         steps.push(Native(NativeParts {
             prune: false,
             ids: true,
