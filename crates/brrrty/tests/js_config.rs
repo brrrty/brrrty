@@ -1779,6 +1779,94 @@ date: 2018-01-01
     assert_eq!(read("c/index.html"), "./src/a.njk|./src/c.njk|./src/b.njk|");
 }
 
+/// An Invalid Date is a Date object everywhere: a Nunjucks method call reads `NaN`, Liquid's
+/// `empty` and `size` treat it as they treat any Date, and a shortcode that returns it prints
+/// `Invalid Date`.
+#[test]
+fn invalid_date_page_date_is_a_date_in_every_engine() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addDateParsing(function (v) { return typeof v === "string" && v.startsWith("bad") ? new Date(NaN) : undefined; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/src.11tydata.js",
+                r#"module.exports = { permalink: (data) => data.page.fileSlug + "/index.html" };"#,
+            ),
+            (
+                "src/a.njk",
+                "---
+date: bad 1
+---
+{{ page.date.getTime() }}|{{ page.date.getFullYear() }}",
+            ),
+            (
+                "src/b.liquid",
+                "---
+date: bad 1
+---
+{% if page.date == empty %}empty{% else %}full{% endif %}|{{ page.date.size }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    let read = |p: &str| fs::read_to_string(out.join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "NaN|NaN");
+    assert_eq!(read("b/index.html"), "empty|0");
+}
+
+/// With a `.11ty.js` template the order 11ty adds templates in is file-read timing; an Invalid Date
+/// makes the date sort depend on that order, so a read of a sorted collection is refused.
+#[test]
+fn invalid_date_with_unknown_add_order_refuses_collection_reads() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addDateParsing(function (v) { return typeof v === "string" && v.startsWith("bad") ? new Date(NaN) : undefined; });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/t.11ty.js",
+                "module.exports = { data: { date: '2024-02-01' }, render: () => 'js' };\n",
+            ),
+            (
+                "src/a.njk",
+                "---
+date: bad 1
+---
+A",
+            ),
+            (
+                "src/c.njk",
+                "---
+date: 2018-01-01
+---
+{% for p in collections.all %}{{ p.inputPath }}|{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("Invalid Date"), "{out}");
+    assert!(!t.path().join("_site/c/index.html").exists(), "{out}");
+}
+
 /// `addDateParsing` together with `addPreprocessor`: the date callback sees `this.page` with the
 /// `addPage` keys (`templateSyntax`, no `date` yet), and the preprocessor gets the page as the build
 /// has it by then, `date` and `templateSyntax` included, so the page builds.
