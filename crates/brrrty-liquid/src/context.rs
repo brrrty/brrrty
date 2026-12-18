@@ -208,7 +208,8 @@ pub fn json(v: &Value) -> Option<String> {
             brrrty_js::functions::used_printable("serializes");
             return None;
         }
-        Value::Null => "null".into(),
+        // `toJSON` of an Invalid Date is `null`.
+        Value::Null | Value::InvalidDate => "null".into(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) if n.is_finite() => js_number_to_string(*n),
         Value::Number(_) => "null".into(),

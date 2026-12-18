@@ -307,7 +307,7 @@ pub(crate) fn json_text(v: &Value) -> String {
     fn to_json(v: &Value) -> serde_json::Value {
         use serde_json::Value as J;
         match v {
-            Value::Undefined | Value::Null | Value::Function(_) => J::Null,
+            Value::Undefined | Value::Null | Value::Function(_) | Value::InvalidDate => J::Null,
             Value::Bool(b) => J::Bool(*b),
             Value::Number(n) => serde_json::Number::from_f64(*n).map_or(J::Null, J::Number),
             Value::String(s) | Value::Url(s) => J::String(s.to_string()),

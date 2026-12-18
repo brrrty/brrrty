@@ -213,6 +213,7 @@ fn value(
                         }
                     }
                 }
+                ("$D", Json::Number(_)) => Value::InvalidDate,
                 ("$f", Json::Number(h)) => {
                     let h = h
                         .as_u64()

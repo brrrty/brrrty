@@ -619,6 +619,7 @@ fn scalar(out: &mut String, v: &Value) {
         Value::Date(d) => {
             let _ = write!(out, "{{\"$d\":{}}}", d.timestamp_millis());
         }
+        Value::InvalidDate => out.push_str("{\"$D\":1}"),
         Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }

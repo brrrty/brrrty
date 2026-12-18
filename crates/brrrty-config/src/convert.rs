@@ -75,6 +75,9 @@ pub(crate) fn to_value_at(v: &Dynamic, depth: usize) -> Result<Value, String> {
         return Ok(Value::Function(f.0));
     }
     if let Some(d) = v.read_lock::<JsDate>() {
+        if d.0.is_nan() {
+            return Ok(Value::InvalidDate);
+        }
         return date_value(d.0)
             .ok_or_else(|| "an invalid date can't be data in Brrrty yet".to_string());
     }
@@ -103,6 +106,7 @@ pub fn to_dynamic(v: &Value) -> Dynamic {
         Value::Array(a) => Dynamic::from_array(a.iter().map(to_dynamic).collect()),
         Value::Object(o) => Dynamic::from(JsObject::Shared(o.clone())),
         Value::Date(d) => Dynamic::from(JsDate(d.timestamp_millis() as f64)),
+        Value::InvalidDate => Dynamic::from(JsDate(f64::NAN)),
         // A Map has no Rhai form: it reads as the entries, as [key, value] pairs.
         Value::Map(m) => Dynamic::from_array(
             m.iter()

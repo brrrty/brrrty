@@ -2700,6 +2700,8 @@ function fromMarker(w, tag, def) {
       return Number(w.$n);
     case "$d":
       return new Date(w.$d);
+    case "$D":
+      return new Date(NaN);
     case "$m":
       return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
     case "$f":

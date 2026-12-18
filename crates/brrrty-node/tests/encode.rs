@@ -137,10 +137,19 @@ fn strings_cross_whole() {
 }
 
 #[test]
+fn an_invalid_date_crosses() {
+    let Some(d) = through_node(r#"{bad: new Date("x"), ok: new Date(0)}"#) else {
+        return;
+    };
+    assert!(d.refused.is_empty(), "{:?}", d.refused);
+    assert_eq!(get(&d.value, "bad"), &Value::InvalidDate);
+    assert!(matches!(get(&d.value, "ok"), Value::Date(_)));
+}
+
+#[test]
 fn values_that_cannot_cross_are_refused_with_their_path() {
     let Some(d) = through_node(
         r#"{
-            bad: new Date("x"),
             m: new Set(),
             foo: new (class Foo {})(),
             big: 10n,
@@ -162,7 +171,6 @@ fn values_that_cannot_cross_are_refused_with_their_path() {
     assert_eq!(
         refused,
         vec![
-            (vec![key("bad")], "an invalid Date"),
             (vec![key("m")], "a Set object"),
             (vec![key("foo")], "a Foo object"),
             (vec![key("big")], "a BigInt"),

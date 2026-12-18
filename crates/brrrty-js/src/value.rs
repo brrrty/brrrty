@@ -19,6 +19,9 @@ pub enum Value {
     Array(Arc<Vec<Value>>),
     Object(Arc<IndexMap<String, Value>>),
     Date(DateTime<FixedOffset>),
+    /// A JavaScript `Invalid Date` (`new Date(NaN)`): a Date whose time is `NaN`. It prints as
+    /// `Invalid Date`, is `NaN` as a number, and is never equal to anything.
+    InvalidDate,
     /// A JavaScript `Map` from data, as its entries in insertion order.
     /// Keys are compared as `SameValueZero` does.
     Map(Arc<Vec<(Value, Value)>>),
@@ -67,6 +70,8 @@ impl Value {
             (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
             (Value::Date(a), Value::Date(b)) => a == b,
+            // Its time is NaN, which equals nothing.
+            (Value::InvalidDate, _) => false,
             (Value::Function(a), Value::Function(b)) => a == b,
             // One JavaScript object: the same allocation. Two instances with equal text are two
             // objects.
@@ -123,6 +128,7 @@ impl Value {
             Value::Array(_)
             | Value::Object(_)
             | Value::Date(_)
+            | Value::InvalidDate
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
@@ -158,6 +164,7 @@ impl Value {
             Value::Object(_) => "[object Object]".into(),
             Value::Map(_) => "[object Map]".into(),
             Value::Date(d) => crate::tz::date_to_string(tz, d.timestamp_millis() as f64),
+            Value::InvalidDate => "Invalid Date".into(),
             // JavaScript prints the function's source text.
             Value::Function(_) => {
                 crate::functions::used_as_value("prints");
@@ -183,6 +190,7 @@ impl Value {
                 js_string_to_number(&self.to_js_string())
             }
             Value::Date(d) => d.timestamp_millis() as f64,
+            Value::InvalidDate => f64::NAN,
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
                 f64::NAN

@@ -84,6 +84,7 @@ fn set_key(v: &Value) -> Option<SetKey> {
         Value::Array(_)
         | Value::Object(_)
         | Value::Date(_)
+        | Value::InvalidDate
         | Value::Map(_)
         | Value::Function(_)
         | Value::Url(_)

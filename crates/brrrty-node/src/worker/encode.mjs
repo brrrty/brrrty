@@ -6,6 +6,7 @@
 //   array hole     {"$hole": 1}
 //   -0, NaN, +-Inf {"$n": "-0" | "NaN" | "Infinity" | "-Infinity"}
 //   Date           {"$d": <ms since 1970>}
+//   Invalid Date   {"$D": 1}
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
@@ -273,7 +274,7 @@ function encodeValue(value, register) {
       const extra = Object.keys(v);
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
       const ms = Date.prototype.getTime.call(v);
-      return Number.isNaN(ms) ? { $x: "an invalid Date" } : { $d: ms };
+      return Number.isNaN(ms) ? { $D: 1 } : { $d: ms };
     }
     if (proto === Map.prototype && !Object.keys(v).length && !unseen(v, false).length) {
       if (stack.length >= MAX_DEPTH) {

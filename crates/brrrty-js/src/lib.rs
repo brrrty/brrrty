@@ -10,6 +10,7 @@ pub mod locale;
 mod number;
 pub mod runtime;
 pub mod serial;
+pub mod timsort;
 pub mod traps;
 pub mod tz;
 mod value;

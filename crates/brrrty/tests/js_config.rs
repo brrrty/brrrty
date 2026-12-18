@@ -1747,10 +1747,13 @@ fn add_date_parsing_invalid_date_becomes_page_date() {
                 "src/src.11tydata.js",
                 r#"module.exports = { permalink: (data) => (isNaN(data.page.date.getTime()) ? "Invalid/" + data.page.fileSlug + ".html" : data.page.fileSlug + "/index.html") };"#,
             ),
-            ("src/a.njk", "---
+            (
+                "src/a.njk",
+                "---
 date: bad 1
 ---
-{{ page.date }}"),
+{{ page.date }}",
+            ),
             (
                 "src/b.njk",
                 "---

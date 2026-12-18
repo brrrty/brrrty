@@ -78,6 +78,7 @@ fn type_of(v: &Value) -> &'static str {
         | Value::Array(_)
         | Value::Object(_)
         | Value::Date(_)
+        | Value::InvalidDate
         | Value::Map(_)
         | Value::Url(_)
         | Value::Printable(_) => "object",

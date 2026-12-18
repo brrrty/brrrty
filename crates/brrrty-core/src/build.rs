@@ -1244,6 +1244,33 @@ fn custom_ext_name<'a>(shared: &'a Shared<'_>, rel: &Path) -> Option<&'a str> {
         .map(|c| c.name.as_str())
 }
 
+/// A page's date: a moment, or the Invalid Date an `addDateParsing` callback (or the page's data)
+/// gave it, which 11ty accepts as it is.
+#[derive(Clone, Copy)]
+enum PageDate {
+    At(chrono::DateTime<chrono::Utc>),
+    Invalid,
+}
+
+impl PageDate {
+    fn value(self) -> Value {
+        match self {
+            PageDate::At(d) => Value::Date(d.fixed_offset()),
+            PageDate::Invalid => Value::InvalidDate,
+        }
+    }
+
+    /// The same moment at whole milliseconds, as JavaScript holds it.
+    fn whole_ms(self) -> PageDate {
+        match self {
+            PageDate::At(d) => PageDate::At(
+                chrono::DateTime::from_timestamp_millis(d.timestamp_millis()).unwrap_or(d),
+            ),
+            PageDate::Invalid => PageDate::Invalid,
+        }
+    }
+}
+
 /// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
 /// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
@@ -1254,7 +1281,7 @@ fn add_page_keys(
     syntax: &str,
     output_ext: &str,
     custom: Option<&str>,
-    date: Option<chrono::DateTime<chrono::Utc>>,
+    date: Option<PageDate>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
         Some(Value::Object(own)) => js_object(own),
@@ -1270,7 +1297,7 @@ fn add_page_keys(
     page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
     if let Some(date) = date {
-        page.insert("date".into(), Value::Date(date.fixed_offset()));
+        page.insert("date".into(), date.value());
     }
     page
 }
@@ -1541,10 +1568,17 @@ fn load_page_inner(
             }
         }
     }
-    let (date, date_problem) = match resolve_date(&dated, &shown, created, changed, &|w| {
-        crate::page::git_date(&full, w)
-    }) {
-        Ok(d) => (d, None),
+    let resolved = if matches!(dated.get("date"), Some(Value::InvalidDate)) {
+        // 11ty keeps an Invalid Date as the page's date.
+        Ok(None)
+    } else {
+        resolve_date(&dated, &shown, created, changed, &|w| {
+            crate::page::git_date(&full, w)
+        })
+        .map(Some)
+    };
+    let (date, date_problem) = match resolved {
+        Ok(d) => (d.map_or(PageDate::Invalid, PageDate::At), None),
         Err(p) => {
             let p = p.with_path(&shown);
             let p = if front.get("date").is_some_and(Value::js_truthy) {
@@ -1561,7 +1595,10 @@ fn load_page_inner(
             } else {
                 p
             };
-            (chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, Some(p))
+            (
+                PageDate::At(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH),
+                Some(p),
+            )
         }
     };
     if let Some(log) = shared.survey {
@@ -1625,8 +1662,7 @@ fn load_page_inner(
             // `outputPath`), so the preprocessors read them.
             let own_page = data.get("page").cloned();
             // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
-            let ms = date.timestamp_millis();
-            let date_ms = chrono::DateTime::from_timestamp_millis(ms).unwrap_or(date);
+            let date_ms = date.whole_ms();
             let given_page = add_page_keys(
                 &data,
                 &input_name,
@@ -5453,6 +5489,7 @@ fn js_kind(v: &Value) -> String {
         Value::Array(_) => "an array".to_string(),
         Value::Object(_) => "an object".to_string(),
         Value::Date(_) => "a Date".to_string(),
+        Value::InvalidDate => "an Invalid Date".to_string(),
         Value::Map(_) => "a Map".to_string(),
         Value::Function(_) => "a function".to_string(),
         Value::Url(_) => "a URL".to_string(),

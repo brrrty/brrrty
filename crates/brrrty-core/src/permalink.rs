@@ -110,6 +110,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Object(_) => "a map",
         Value::Undefined => "undefined",
         Value::Date(_) => "a date",
+        Value::InvalidDate => "an Invalid Date",
         Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
         Value::Url(_) => "a URL",
@@ -565,6 +566,7 @@ impl Locator<'_> {
             | Value::Number(_)
             | Value::Array(_)
             | Value::Date(_)
+            | Value::InvalidDate
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
@@ -628,6 +630,7 @@ impl Locator<'_> {
             | Value::Object(_)
             | Value::Undefined
             | Value::Date(_)
+            | Value::InvalidDate
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
