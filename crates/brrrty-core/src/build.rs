@@ -5829,12 +5829,23 @@ mod tests {
             posthtml_steps(Some(&j), "html", (true, false), true),
             Ok(vec![Node(vec![1, 0]), Native, Node(vec![2, 3]), Urls])
         );
-        // The bundles' pruning has no place of its own: a plugin at priority 0 is refused.
+        // The pruning's place next to the heading ids is not probed: a priority-0 plugin
+        // added before the ids is refused.
         assert!(posthtml_steps(Some(&j), "html", (true, true), false).is_err());
         let j = js(&[("html", 3.0, 0)], None);
         assert_eq!(
             posthtml_steps(Some(&j), "html", (true, true), true),
             Ok(vec![Node(vec![0]), Native])
+        );
+        // 11ty 3.1.8 probes: the pruning (priority 0) runs before a config's priority-0 plugin.
+        let j = js(&[("html", 0.0, 0)], None);
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), false),
+            Ok(vec![Native, Node(vec![0])])
+        );
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), true),
+            Ok(vec![Native, Node(vec![0]), Urls])
         );
     }
 
