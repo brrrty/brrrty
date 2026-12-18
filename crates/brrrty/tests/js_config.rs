@@ -5036,31 +5036,79 @@ fn custom_markdown_engine_refuses_a_md_permalink_with_syntax() {
 }
 
 /// 11ty runs the engine's `compile` on every `.md` permalink, plain or not (`/abc/` is
-/// `/ABC/` here), so Brrrty refuses it rather than keep the text as written.
+/// `/ABC/` here): Brrrty runs it through the extension too.
 #[test]
-fn custom_markdown_engine_refuses_a_plain_md_permalink() {
+fn custom_markdown_engine_runs_a_plain_md_permalink_through_compile() {
     if !has_node() {
         return;
     }
     let (t, o) = custom_md_site(&[("a.md", "---\npermalink: /abc/\n---\nbody\n")]);
     let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(t.path().join("_site/ABC/index.html").exists(), "{out}");
     assert!(!t.path().join("_site/abc/index.html").exists(), "{out}");
-    assert!(out.contains("markdownTemplateEngine"), "{out}");
 }
 
-/// The same for a plain `eleventyComputed` string on a `.md` page.
+/// An engine that returns its text as it is leaves a plain permalink alone, and a
+/// permalink from a directory data file goes through it the same way.
 #[test]
-fn custom_markdown_engine_refuses_a_plain_md_computed_string() {
+fn custom_markdown_engine_with_identity_compile_builds_permalinks() {
     if !has_node() {
         return;
     }
-    let (t, o) = custom_md_site(&[(
-        "a.md",
-        "---\neleventyComputed:\n  title: plain\n---\nbody\n",
-    )]);
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addExtension("vto", { key: "vto", compile: (c) => (d) => c });
+  return { markdownTemplateEngine: "vto" };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("package.json", "{}"),
+        ("404.md", "---\ntitle: T\npermalink: /404.html\n---\nhi\n"),
+        ("d/d.json", "{\"permalink\": \"/d/{{ page.fileSlug }}.html\"}"),
+        ("d/x.md", "hi\n"),
+        ("a.md", "hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
     let out = text(&o);
-    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
-    assert!(out.contains("markdownTemplateEngine"), "{out}");
+    assert!(o.status.success(), "{out}");
+    assert!(t.path().join("_site/404.html").exists(), "{out}");
+    assert!(t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(t.path().join("_site/d/x.html").exists(), "{out}");
+}
+
+/// The same for a plain `eleventyComputed` string on a `.md` page: it goes through `compile`.
+#[test]
+fn custom_markdown_engine_runs_a_plain_md_computed_string_through_compile() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"export default function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", { compile: (src) => async (data) => src.toUpperCase() + (data.title || "") });
+  return { markdownTemplateEngine: "vto" };
+}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg),
+        ("a.md", "---\neleventyComputed:\n  title: plain\n---\nbody\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>BODY\nPLAIN</p>\n",
+        "{out}"
+    );
 }
 
 const CUSTOM_HTML_CONFIG: &str = r#"export default function (eleventyConfig) {
