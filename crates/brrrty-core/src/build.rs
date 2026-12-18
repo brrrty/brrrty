@@ -3379,8 +3379,17 @@ fn build_once(
         p.with_mutations(&all)
     });
     // `{% highlight %}`, from the syntax highlighting plugin.
+    // A paired `highlight` shortcode of the site's own replaces the plugin's tag, as the later
+    // registration does in 11ty: it gets the evaluated language, and the fence it returns is
+    // what the Markdown highlighter then highlights.
+    let user_highlight = opts
+        .config
+        .js_liquid_shortcodes
+        .iter()
+        .any(|s| s.paired && s.name == "highlight");
     if let Some(plugin) = &highlight
         && plugin.options.has_format("liquid")
+        && !user_highlight
     {
         let plugin = Arc::new(plugin.clone());
         engine.register_raw_block(

@@ -9377,7 +9377,8 @@ fn a_user_paired_highlight_shortcode_beside_the_plugin_gets_the_evaluated_langua
     if !has_node() {
         return;
     }
-    let mut files = hl_stub("module.exports = function () { throw new Error('the package ran as JS'); };\n");
+    let mut files =
+        hl_stub("module.exports = function () { throw new Error('the package ran as JS'); };\n");
     files.push((
         "eleventy.config.js".into(),
         "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => {\n  c.addPlugin(hl);\n  c.addPairedShortcode('highlight', (content, lang) => '```' + lang + content + '\\n```\\n');\n};\n".into(),
