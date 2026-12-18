@@ -296,6 +296,10 @@ pub(crate) struct Locator<'a> {
     /// The page's source file, when its extension's `compileOptions.permalink` is a function:
     /// the permalink renders the way that function says.
     pub hook: Option<PathBuf>,
+    /// The custom extension a Markdown or HTML page runs through first
+    /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
+    /// permalink string.
+    pub pre: Option<(String, PathBuf)>,
 }
 
 impl Locator<'_> {
@@ -393,6 +397,9 @@ impl Locator<'_> {
             }
             if self.hook.is_some() {
                 return self.render_hook(s, data).map(Some);
+            }
+            if let Some((ext, file)) = &self.pre {
+                return self.render_pre(ext, file, s, data).map(Some);
             }
             if self.data_engine.compiles(s, self.computed)? {
                 return self.render(s, data, undefined).map(Some);
@@ -570,6 +577,36 @@ impl Locator<'_> {
     }
 
     /// Render a permalink with the page's extension, as its `compileOptions.permalink` says.
+    /// A permalink string rendered by the `compile` of the custom extension the page runs
+    /// through first.
+    fn render_pre(
+        &self,
+        ext: &str,
+        file: &Path,
+        template: &str,
+        data: &Data,
+    ) -> Result<String, Problem> {
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink is rendered by the custom template engine's `compile`, and JavaScript data isn't running",
+            )
+            .with_path(self.shown)
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        match calls.render_string(ext, file, template, &scope, self.traps, self.shown)? {
+            Value::String(s) => Ok(s.to_string()),
+            other => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!(
+                    "the custom template engine's permalink rendered {}",
+                    kind(&other)
+                ),
+            )
+            .with_help("11ty needs a string here.")),
+        }
+    }
+
     fn render_hook(&self, template: &str, data: &Data) -> Result<String, Problem> {
         let (Some(ext), Some(file)) = (self.custom, self.hook.as_deref()) else {
             unreachable!("a hook has an extension");
