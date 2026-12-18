@@ -596,6 +596,7 @@ impl Locator<'_> {
         let scope = Value::Object(Arc::new(data.clone()));
         match calls.render_string(ext, file, template, &scope, self.traps, self.shown)? {
             Value::String(s) => Ok(s.to_string()),
+            // value-wildcard-ok: any value that is not a string is the same error
             other => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!(
