@@ -1,0 +1,10 @@
+{
+  "name": "js-config-feed-transforms-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@11ty/eleventy": "3.1.8",
+    "@11ty/eleventy-plugin-rss": "3.1.0"
+  }
+}
