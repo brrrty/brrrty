@@ -3123,9 +3123,15 @@ function customInstance(ext, inputPath, content, layout = false) {
   let compiled;
   let inner;
   let innerTrapped = false;
+  let userFn;
   return {
     get aliasedRender() {
       return inner?.render;
+    },
+    // What a refusal names: the extension's own `compile` and the function it returned, not this wrapper.
+    get describedRender() {
+      const place = userFn ? fnPlace(userFn) : "";
+      return `the \`${String(ext).toLowerCase()}\` extension's compiled render function${place ? ` (${place})` : ""}`;
     },
     async render(data) {
       if (!compiled) {
@@ -3153,6 +3159,7 @@ function customInstance(ext, inputPath, content, layout = false) {
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
+          userFn = fn;
           return fn.bind({ defaultRenderer });
         });
       }
@@ -3182,11 +3189,21 @@ async function renderPermalinkValue(ext, file, value, data) {
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
   }
-  return customInstance(ext, inputPath, made).render(data);
+  const inst = customInstance(ext, inputPath, made);
+  if (made !== undefined) lastCustomRender = inst;
+  return inst.render(data);
 }
 
+// The instance the latest permalink string was rendered by, for the refusal's wording.
+let lastCustomRender = null;
+
 function customPermalinkInstance(ext, file, permalink) {
-  return { render: (data) => renderPermalinkValue(ext, file, permalink, data) };
+  return {
+    get describedRender() {
+      return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
+    },
+    render: (data) => renderPermalinkValue(ext, file, permalink, data),
+  };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3417,6 +3434,7 @@ async function renderTemplate(t, data, first) {
 }
 
 function describeRender(inst) {
+  if (inst.aliasedRender === undefined && typeof inst.describedRender === "string") return inst.describedRender;
   // A custom extension's instance describes the aliased file's render, not its own wrapper.
   const render = inst.aliasedRender ?? inst.render;
   return typeof render === "function" ? describeFn(render) : "the template's render";

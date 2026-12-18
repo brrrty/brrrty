@@ -5167,6 +5167,8 @@ fn custom_markdown_engine_that_reads_collections_in_a_permalink_is_refused() {
     let out = text(&o);
     assert!(!t.path().join("_site/404.html").exists(), "{out}");
     assert!(out.contains("collections"), "{out}");
+    assert!(out.contains("`vto` extension"), "{out}");
+    assert!(!out.contains("brrrty-worker-source"), "{out}");
 }
 
 /// The same for a plain `eleventyComputed` string on a `.md` page: it goes through `compile`.
