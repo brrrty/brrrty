@@ -830,8 +830,12 @@ fn raw(src: &Source<'_>, t: &TagToken, stream: &mut Stream) -> Res<TagKind> {
     Err(not_closed(src, t))
 }
 
-/// A shortcode's arguments, as 11ty's legacy argument parsing reads them: values separated by
-/// commas or blanks.
+/// A shortcode's arguments, as 11ty's legacy argument parsing reads them. 11ty splits the text
+/// with a `moo` lexer (`Liquid.argumentLexerOptions`), the first rule that matches winning:
+/// a number `[0-9]+\.*[0-9]*`, a double or single quoted string, a keyword `[a-zA-Z0-9.\-_]+`,
+/// and separators `[, \t]+`. So `2017-05-14-x` is the number `2017` followed by the keyword
+/// `-05-14-x`. Each token is then evaluated as a LiquidJS value. Text no rule matches (11ty
+/// throws there) is read as a LiquidJS value, as before.
 fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
     let mut args = Vec::new();
     loop {
@@ -841,7 +845,16 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
         if c.end() {
             break;
         }
-        match c.read_value()? {
+        let value = match moo_token_end(c.input, c.p, c.n) {
+            Some(end) => {
+                let mut token = c.sub(c.p, end);
+                let value = token.read_value()?;
+                c.p = end;
+                value
+            }
+            None => c.read_value()?,
+        };
+        match value {
             Some(e) => args.push(e),
             None => {
                 return Err(c
@@ -855,6 +868,37 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
         }
     }
     Ok(args)
+}
+
+/// The end of the argument token `moo` reads at `p` (not a separator), or `None` if no rule matches.
+fn moo_token_end(input: &str, p: usize, n: usize) -> Option<usize> {
+    let b = &input.as_bytes()[..n];
+    let run = |from: usize, f: &dyn Fn(u8) -> bool| {
+        from + b[from..].iter().take_while(|&&x| f(x)).count()
+    };
+    let first = *b.get(p)?;
+    if first.is_ascii_digit() {
+        let mut e = run(p, &|x| x.is_ascii_digit());
+        e = run(e, &|x| x == b'.');
+        return Some(run(e, &|x| x.is_ascii_digit()));
+    }
+    if first == b'"' || first == b'\'' {
+        let mut i = p + 1;
+        while i < n {
+            match b[i] {
+                x if x == first => return Some(i + 1),
+                b'\n' => return None,
+                b'\\' if matches!(b.get(i + 1), Some(&y) if y == first || y == b'\\') => i += 2,
+                b'\\' => return None,
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let e = run(p, &|x| {
+        x.is_ascii_alphanumeric() || matches!(x, b'.' | b'-' | b'_')
+    });
+    (e > p).then_some(e)
 }
 
 /// A raw block tag: every token up to the first `end<name>` tag, as
