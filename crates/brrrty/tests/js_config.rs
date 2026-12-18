@@ -9407,7 +9407,10 @@ fn a_function_from_js_data_compares_with_a_boolean_in_nunjucks() {
         &[
             ("package.json", "{\"type\":\"module\"}\n"),
             ("eleventy.config.js", "export default () => ({});\n"),
-            ("a.11tydata.js", "export default { permalink: () => \"/x/\" };\n"),
+            (
+                "a.11tydata.js",
+                "export default { permalink: () => \"/x/\" };\n",
+            ),
             ("a.njk", "---\ntitle: a\n---\nA"),
             (
                 "b.njk",

@@ -414,6 +414,13 @@ pub(crate) fn loose_eq(a: &Val, b: &Val, ops: Ops) -> R<bool> {
     if matches!(p, Value::Undefined | Value::Null) {
         return Ok(false);
     }
+    // A function's source text is never a number, so `f == false` and `f == 3` are false
+    // without printing it (a string still needs the source, which is refused below).
+    if matches!(obj, Val::Func(_) | Val::V(Value::Function(_)))
+        && matches!(p, Value::Bool(_) | Value::Number(_))
+    {
+        return Ok(false);
+    }
     let op = to_primitive(obj, Hint::Default, ops)?;
     Ok(prim_loose_eq(&op, p))
 }
