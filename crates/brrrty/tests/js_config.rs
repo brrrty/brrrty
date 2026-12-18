@@ -5115,6 +5115,33 @@ fn custom_markdown_engine_that_copies_its_data_builds_permalinks() {
     assert!(t.path().join("_site/d/x.html").exists(), "{out}");
 }
 
+/// What the engine sees as `collections` has the type 11ty's `{}` has: an object, not a function
+/// (11ty 3.1.8 writes `404-object.html`).
+#[test]
+fn custom_markdown_engine_sees_collections_as_an_object_in_a_permalink() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addExtension("vto", { key: "vto", compile: (c) => (d) => c.replace(".html", "-" + typeof d.collections + (Array.isArray(d.collections) ? "-arr" : "") + ".html") });
+  return { markdownTemplateEngine: "vto" };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("package.json", "{}"),
+        ("404.md", "---\ntitle: T\npermalink: /404.html\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let out = text(&o);
+    assert!(t.path().join("_site/404-object.html").exists(), "{out}");
+    assert!(!t.path().join("_site/404-function.html").exists(), "{out}");
+}
+
 /// An engine that reads inside `collections` in a permalink is still refused, not given a
 /// guess.
 #[test]
