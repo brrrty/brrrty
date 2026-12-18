@@ -3403,3 +3403,29 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
         "1"
     );
 }
+
+#[test]
+fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
+    if !has_node() {
+        return;
+    }
+    // The same graph, but in a JavaScript template's `data`, which loads
+    // through another path than a global data file.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/big.11ty.js",
+            "class N { constructor() { this.all = null; } }\n\
+             const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+             for (const x of n) x.all = n.slice();\n\
+             module.exports = { data() { return { nodes: n }; }, render(d) { return String(d.nodes.length); } };",
+        ),
+        ("src/other.njk", "1"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(!out.contains("js-data-error"), "{out}");
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(out.contains("too large to check"), "{out}");
+}
