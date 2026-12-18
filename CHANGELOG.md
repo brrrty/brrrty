@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.136 - 2026-12-18
+
+- In Nunjucks, a function from JavaScript data compared with `==` or `!=` against a boolean or number (`{% if page.data.permalink != false %}`) now gives JavaScript's answer: a function never equals `false` or a number. Before, Brrrty refused the page with `a function can't be printed or turned into a string or number`. A function with its own `valueOf`, `toString` or `Symbol.toPrimitive` can still be called (as a `permalink` function or a template helper), but comparing or converting it still refuses, because its own conversion can't be reproduced (#805, #813).
+
 ## 0.2.135 - 2026-12-18
 
 - With the syntax highlighting plugin added, a config's own paired `highlight` shortcode now replaces the plugin's Liquid `{% highlight %}` tag, as in 11ty. The shortcode gets the evaluated language (`'xml'` becomes `xml`), and the code fence it returns is highlighted by the Markdown highlighter. Before, the plugin's tag won and wrote `language-'xml'` with no highlighting (#804, #811).
