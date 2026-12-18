@@ -6763,6 +6763,84 @@ fn extension_compile_options_permalink_function_places_pages() {
     );
 }
 
+/// 11ty's bundle plugin registers `getBundle` and `getBundleFileUrl` as universal shortcodes, and
+/// a paired shortcode per `addBundle` name: `getShortcodes()` and `getPairedShortcodes()` list
+/// them (probed in 11ty 3.1.8: corpus `probes/shortcodes-list` and `shortcodes-list-bundle`).
+#[test]
+fn get_shortcodes_lists_the_bundle_plugins_shortcodes() {
+    if !has_node() {
+        return;
+    }
+    for (first, want) in [
+        ("", "getBundle,getBundleFileUrl|"),
+        (
+            "eleventyConfig.addBundle(\"css\");\n  ",
+            "getBundle,getBundleFileUrl|css",
+        ),
+    ] {
+        let cfg = format!(
+            r#"module.exports = function (eleventyConfig) {{
+  {first}const single = Object.keys(eleventyConfig.getShortcodes()).sort().join(",");
+  const paired = Object.keys(eleventyConfig.getPairedShortcodes()).sort().join(",");
+  eleventyConfig.addGlobalData("seen", single + "|" + paired);
+}};
+"#
+        );
+        let t = site(&[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("eleventy.config.js", &cfg),
+            ("index.njk", "{{ seen }}"),
+            ("package.json", "{}"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            want
+        );
+    }
+}
+
+/// An engine that reads `getShortcodes()` while the config loads (eleventy-plugin-vento) and calls
+/// `getBundle` while rendering prints what the page collected, as 11ty does.
+#[test]
+fn an_extension_can_call_the_bundle_shortcode_from_get_shortcodes() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addBundle("css");
+  const tags = eleventyConfig.getShortcodes();
+  eleventyConfig.addTemplateFormats("vto");
+  eleventyConfig.addExtension("vto", {
+    compile: (src) => async (data) => src.replace("BUNDLE", String(tags.getBundle("css"))),
+  });
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("_includes/l.vto", "<style>BUNDLE</style>|"),
+        (
+            "index.njk",
+            "---\nlayout: l.vto\n---\n{% css %}a{b:c}{% endcss %}",
+        ),
+        ("package.json", "{}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{b:c}</style>|"
+    );
+}
+
 /// An `addExtension` `compileOptions.permalink` function is also called for a page with no
 /// `permalink`, with `undefined` and the input path: a string it returns is the page's permalink,
 /// `undefined` leaves the default, and a function it returns is called with the page's data.

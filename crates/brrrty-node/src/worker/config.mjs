@@ -1130,8 +1130,34 @@ function configRecorder() {
   };
   // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
   // name of the universal ones registered so far (a later registration of a name replaces an earlier one).
+  // 11ty's bundle plugin adds `getBundle` and `getBundleFileUrl` as universal shortcodes and a
+  // paired one per `addBundle` name, before the config runs. Brrrty runs bundles natively, so
+  // the two single ones return the placeholder Brrrty swaps for the bundle's code once the page
+  // is rendered (the same swap 11ty does); the paired ones can't add code to the page from
+  // here and refuse by name when called.
+  const bundleShortcodes = (kind) => {
+    const out = Object.create(null);
+    if (kind === "shortcode") {
+      for (const [name, tag] of [["getBundle", "g"], ["getBundleFileUrl", "f"]]) {
+        out[name] = (bundle, bucket) => {
+          const b = String(bundle);
+          if (!(values.bundles || []).includes(b)) {
+            throw new Error(`Brrrty \`${name}\` asks for the bundle \`${b}\`, which the config doesn't add (\`addBundle\`)`);
+          }
+          return `\uE000${tag}:${b}:${bucket === undefined || bucket === null || bucket === "" ? "default" : bucket}\uE001`;
+        };
+      }
+    } else if (kind === "pairedShortcode") {
+      for (const b of values.bundles || []) {
+        out[b] = () => {
+          throw new Error(`Brrrty doesn't support calling the \`${b}\` bundle's paired shortcode from a custom engine's template yet`);
+        };
+      }
+    }
+    return out;
+  };
   for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
-    methods[method] = () => ({ ...universal(kind) });
+    methods[method] = () => ({ ...bundleShortcodes(kind), ...universal(kind) });
   }
   methods.versionCheck = () => {};
   // `on(event, handler)` and `once`: the handlers of the two events a build emits around
