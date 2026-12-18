@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.127 - 2026-12-17
+
+- A bundle added with `delayed: true` (for example by `@11ty/font-awesome`) now builds. As in 11ty, its code is swapped in after the config's transforms, whatever order they were added in, so a transform sees the bundle's placeholder, not its code. Any truthy `delayed` counts, and `delayed` also wins over `bundleHtmlContentFromSelector`: the content is still moved into the bundle, but it goes in after the transforms. Before, Brrrty refused every page (#781, #783).
+
 ## 0.2.126 - 2026-12-17
 
 - A feed entry with an element that a bundle added with `bundleHtmlContentFromSelector` moves (for example a post's own `<style>` with a `css` bundle on `style`) now builds. As in 11ty, the feed's `renderTransforms` moves that code out of the entry and into the post's bundle. So on the post's page, the post's code comes before the code its layout adds. Before, Brrrty refused the feed, and the post's page listed the bundle's code in document order (#777, #779).
