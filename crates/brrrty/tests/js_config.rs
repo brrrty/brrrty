@@ -9395,3 +9395,91 @@ fn a_user_paired_highlight_shortcode_beside_the_plugin_gets_the_evaluated_langua
     assert!(!html.contains("language-'xml'"), "{html}");
     assert!(html.contains("token"), "{html}");
 }
+
+/// A function from JavaScript data compared with `!=` / `==` against a boolean or number is
+/// decided without printing it: JavaScript never equals a function to `false` or a number.
+#[test]
+fn a_function_from_js_data_compares_with_a_boolean_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", "export default () => ({});\n"),
+            (
+                "a.11tydata.js",
+                "export default { permalink: () => \"/x/\" };\n",
+            ),
+            ("a.njk", "---\ntitle: a\n---\nA"),
+            (
+                "b.njk",
+                "---\npermalink: /b/\n---\n{% for p in collections.all %}{% if p.data.permalink != false %}Y{% else %}N{% endif %}{% if p.data.permalink == false %}E{% endif %}{% if p.data.permalink == 0 %}Z{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/b/index.html")).expect(&s),
+        "YY"
+    );
+}
+
+/// A function with its own `valueOf`, or a class with a `static toString`, converts to a
+/// primitive by that code (`f == false` is true when `f.valueOf` gives 0), so the compare
+/// can't be decided without it: Brrrty refuses rather than writing the wrong answer.
+#[test]
+fn a_function_with_its_own_conversion_is_refused_in_a_nunjucks_compare() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", "export default () => ({});\n"),
+            (
+                "a.11tydata.js",
+                "const f = () => \"/x/\"; f.valueOf = () => 0;\nclass K { static toString() { return \"1\"; } }\nexport default { permalink: f, k: K };\n",
+            ),
+            ("a.njk", "---\ntitle: a\n---\nA"),
+            (
+                "b.njk",
+                "---\npermalink: /b/\n---\n{% for p in collections.all %}{% if p.data.permalink == false %}E{% endif %}{% if p.data.k == true %}T{% endif %}{% endfor %}",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(!t.path().join("_site/b/index.html").exists(), "{s}");
+    assert!(s.contains("function"), "{s}");
+}
+
+/// A function with its own `toString` is still a function Brrrty can call: as a `permalink`
+/// function and as a helper a Nunjucks template calls. Only converting it refuses.
+#[test]
+fn a_function_with_its_own_tostring_can_still_be_called() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", "export default () => ({});\n"),
+            (
+                "a.11tydata.js",
+                "const f = (data) => \"/x/\"; f.toString = () => \"custom\";\nconst h = (s) => s + \"!\"; h.toString = () => \"h\";\nexport default { permalink: f, h };\n",
+            ),
+            ("a.njk", "---\ntitle: a\n---\n{{ h('hi') }}"),
+        ],
+        &["--js-data=node"],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/x/index.html")).expect(&s),
+        "hi!"
+    );
+}

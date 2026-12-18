@@ -5,3 +5,6 @@
 # written by the js-config-events-before fixture's eleventy.before handler
 tests/fixtures/js-config-events-before/site/src/gen.md
 tests/fixtures/js-config-events-before/site/src/_data/
+# build output from running brrrty at the repo root
+/out/
+/_site/

@@ -229,12 +229,12 @@ fn functions_are_handles() {
     assert_eq!(
         d.functions,
         vec![
-            (vec![key("f")], FnHandle(0)),
-            (vec![key("nested"), key("g")], FnHandle(1)),
-            (vec![key("c")], FnHandle(2)),
+            (vec![key("f")], FnHandle(0, true)),
+            (vec![key("nested"), key("g")], FnHandle(1, true)),
+            (vec![key("c")], FnHandle(2, true)),
         ]
     );
-    assert_eq!(get(&d.value, "f"), &Value::Function(FnHandle(0)));
+    assert_eq!(get(&d.value, "f"), &Value::Function(FnHandle(0, true)));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn a_function_at_the_root_is_a_handle_at_the_root() {
     let Some(d) = through_node("function () {}") else {
         return;
     };
-    assert_eq!(d.functions, vec![(vec![], FnHandle(0))]);
+    assert_eq!(d.functions, vec![(vec![], FnHandle(0, true))]);
 }
 
 #[test]

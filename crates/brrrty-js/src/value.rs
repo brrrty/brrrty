@@ -74,9 +74,11 @@ pub struct Printable {
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
-/// later.
+/// later. The `bool` says whether it converts to a primitive the default way (to its source text):
+/// false for one with its own `valueOf`, `toString` or `Symbol.toPrimitive`, which can still be
+/// called but whose conversion can't be reproduced, so a conversion of it refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FnHandle(pub u32);
+pub struct FnHandle(pub u32, pub bool);
 
 impl Value {
     /// JavaScript's `===`, the one place object identity is decided.
@@ -392,11 +394,11 @@ mod tests {
             obj(&[]),
             date(),
             Value::Map(Arc::new(vec![])),
-            Value::Function(FnHandle(1)),
+            Value::Function(FnHandle(1, true)),
             Value::Url("https://x/".into()),
             Value::Printable(Printable {
                 text: "t".into(),
-                handle: FnHandle(1),
+                handle: FnHandle(1, true),
             }),
         ];
         for v in &all {
@@ -406,7 +408,7 @@ mod tests {
         let one = |h| {
             Value::Printable(Printable {
                 text: "t".into(),
-                handle: FnHandle(h),
+                handle: FnHandle(h, true),
             })
         };
         assert!(!one(1).strict_equals(&one(2)));

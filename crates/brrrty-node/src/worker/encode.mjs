@@ -8,7 +8,7 @@
 //   Date           {"$d": <ms since 1970>}
 //   Invalid Date   {"$D": 1}
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
-//   function       {"$f": <handle>}
+//   function       {"$f": <handle>}  (plus "$c": 0 when it has its own valueOf, toString or Symbol.toPrimitive: callable, but a conversion of it refuses)
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
 //   class instance {"$f": <handle>, "$p": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use in a template refused; it is a handle like a function's, and handed to a function as `{"$f": <handle>}` it is the object itself)
@@ -105,6 +105,14 @@ function unseen(v, isArray) {
   });
   const known = symbols.filter((s) => WELL_KNOWN.has(s)).map((s) => s.description);
   return [...hidden, ...known];
+}
+
+function convertsItsOwnWay(f) {
+  try {
+    return Symbol.toPrimitive in f || f.valueOf !== Object.prototype.valueOf || f.toString !== Function.prototype.toString;
+  } catch {
+    return true;
+  }
 }
 
 // The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
@@ -239,6 +247,10 @@ function encodeValue(value, register) {
       case "symbol":
         return { $x: "a Symbol" };
       case "function":
+        // `f == false` runs the function's own conversion (`Symbol.toPrimitive`, `valueOf`,
+        // `toString`), which doesn't cross: such a function is still a callable handle, marked
+        // `$c` so a conversion of it refuses. Only a plain one compares without converting.
+        if (convertsItsOwnWay(v)) return { $f: register(v), $c: 0 };
         return { $f: register(v) };
     }
     if (v === null) return null;
