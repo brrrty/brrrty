@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.132 - 2026-12-18
+
+- An `addDateParsing` callback that returns an Invalid Date (for example a luxon `DateTime` that failed to parse) now becomes `page.date`, as in 11ty, instead of refusing the page. An Invalid Date is a Date object in every engine: it prints `Invalid Date`, `getTime()` gives `NaN`, and it is `null` in JSON. Collections sort a page with an Invalid Date by the input path, the way V8's TimSort does. When 11ty's add order depends on file-read timing (a `.11ty.js` template) and a page has an Invalid Date, Brrrty refuses collection reads, because that order can't be known. Nunjucks `sort` and RSS `eleventyFeedSortByDate` refuse a list with an Invalid Date, and `dateToRfc3339` raises 11ty's `RangeError: Invalid time value` (#800, #801).
+
 ## 0.2.131 - 2026-12-18
 
 - A JS config's posthtml plugin at the default priority (0) now builds next to the bundles' pruning, as in 11ty 3.1.8. The empty bundle tags are pruned first, then the config's priority-0 plugins added before the IdAttributePlugin run, then the heading ids, then the rest. So such a plugin no longer sees an empty `<style>` or `<script>`, and a plugin added before the IdAttributePlugin doesn't see the heading ids yet. Before, Brrrty refused these pages, saying it couldn't tell which of them 11ty runs first (#791, #796).
