@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.133 - 2026-12-18
+
+- In Liquid, a shortcode, paired shortcode or raw tag from the config now replaces a built-in tag with the same name, as LiquidJS's `registerTag` does. For example, `addPairedShortcode('comment', ...)` now runs for `{% comment %}...{% endcomment %}` instead of the built-in comment tag, and `addShortcode('echo', ...)` replaces `echo`. Before, the built-in tag won and the user's shortcode never ran (#802, #807).
+
 ## 0.2.132 - 2026-12-18
 
 - An `addDateParsing` callback that returns an Invalid Date (for example a luxon `DateTime` that failed to parse) now becomes `page.date`, as in 11ty, instead of refusing the page. An Invalid Date is a Date object in every engine: it prints `Invalid Date`, `getTime()` gives `NaN`, and it is `null` in JSON. Collections sort a page with an Invalid Date by the input path, the way V8's TimSort does. When 11ty's add order depends on file-read timing (a `.11ty.js` template) and a page has an Invalid Date, Brrrty refuses collection reads, because that order can't be known. Nunjucks `sort` and RSS `eleventyFeedSortByDate` refuse a list with an Invalid Date, and `dateToRfc3339` raises 11ty's `RangeError: Invalid time value` (#800, #801).
