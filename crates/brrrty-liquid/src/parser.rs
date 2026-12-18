@@ -1065,3 +1065,33 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
     }
     row[b.len()]
 }
+
+#[cfg(test)]
+mod shortcode_arg_tests {
+    use crate::parse_checked;
+
+    fn parse_all(args: &str) -> Result<(), String> {
+        let src = format!("{{% all {args} %}}");
+        parse_checked("t", &src, None, &[], &[("all".to_string(), false)], &[])
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
+
+    /// 11ty evaluates each moo token with `evalValue`, which throws when the value does not use
+    /// up the token; the rest of a token is never dropped.
+    #[test]
+    fn a_token_the_value_reader_does_not_finish_is_refused() {
+        for args in ["1..5", "a..b", "x 1..5"] {
+            let err = parse_all(args).expect_err(args);
+            assert!(
+                err.contains("expected \"|\" before filter"),
+                "{args}: {err}"
+            );
+        }
+        // moo reads `1.2` then the keyword `.`; that stays a refusal, not a value.
+        parse_all("1.2.").expect_err("1.2.");
+        for args in ["2017-05-14-x", "1.5", "a.b", "'q' 3"] {
+            parse_all(args).unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
+    }
+}
