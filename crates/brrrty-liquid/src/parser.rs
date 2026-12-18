@@ -854,6 +854,12 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
                     c.p = from;
                     let mut token = c.sub(from, to);
                     let value = token.read_value()?;
+                    // `evalValue` parses a whole value: text left in the token is an error.
+                    if value.is_some() && !token.end() {
+                        return Err(token
+                            .error(ErrorKind::Syntax, "expected \"|\" before filter", token.p)
+                            .into());
+                    }
                     c.p = to;
                     value
                 }
