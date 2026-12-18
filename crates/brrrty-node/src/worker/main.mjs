@@ -3571,12 +3571,14 @@ function trapKey(o, k, why) {
   });
 }
 
-// A key whose value refuses any use (a read, a listing, a call) but not the read of the key.
+// A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
+// a plain object with no `apply`/`construct` traps, so `typeof` and `Array.isArray` match the `{}`
+// 11ty hands a custom engine's permalink render by construction.
 function trapOnUse(o, k, why) {
   const fail = () => {
     throw refuse(why);
   };
-  const placeholder = new Proxy(function () {}, {
+  const placeholder = new Proxy({}, {
     get: fail,
     set: fail,
     has: fail,
@@ -3585,8 +3587,6 @@ function trapOnUse(o, k, why) {
     getOwnPropertyDescriptor: fail,
     ownKeys: fail,
     getPrototypeOf: fail,
-    apply: fail,
-    construct: fail,
   });
   Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
 }
