@@ -834,10 +834,13 @@ fn raw(src: &Source<'_>, t: &TagToken, stream: &mut Stream) -> Res<TagKind> {
 /// with a `moo` lexer (`Liquid.argumentLexerOptions`), the first rule that matches winning:
 /// a number `[0-9]+\.*[0-9]*`, a double or single quoted string, a keyword `[a-zA-Z0-9.\-_]+`,
 /// and separators `[, \t]+`. So `2017-05-14-x` is the number `2017` followed by the keyword
-/// `-05-14-x`. Each token is then evaluated as a LiquidJS value. Text no rule matches (11ty
-/// throws there) is read as a LiquidJS value, as before.
+/// `-05-14-x`. Each token is then evaluated as a LiquidJS value. If the lexer cannot read every
+/// byte of the tag's arguments (11ty throws there, for example on `arr[0]`), the whole tag is
+/// read as LiquidJS values, so the two readings never mix in one tag.
 fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
+    let spans = moo_spans(c.input, c.p, c.n);
     let mut args = Vec::new();
+    let mut next = spans.as_ref().map(|s| s.iter());
     loop {
         while c.peek().is_some_and(|ch| ch == ',' || is_blank(ch)) {
             c.advance();
@@ -845,13 +848,17 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
         if c.end() {
             break;
         }
-        let value = match moo_token_end(c.input, c.p, c.n) {
-            Some(end) => {
-                let mut token = c.sub(c.p, end);
-                let value = token.read_value()?;
-                c.p = end;
-                value
-            }
+        let value = match next.as_mut() {
+            Some(tokens) => match tokens.next() {
+                Some(&(from, to)) => {
+                    c.p = from;
+                    let mut token = c.sub(from, to);
+                    let value = token.read_value()?;
+                    c.p = to;
+                    value
+                }
+                None => None,
+            },
             None => c.read_value()?,
         };
         match value {
@@ -870,9 +877,26 @@ fn shortcode_args(t: &TagToken, mut c: Cursor<'_>) -> Res<Vec<Expr>> {
     Ok(args)
 }
 
-/// The end of the argument token `moo` reads at `p` (not a separator), or `None` if no rule matches.
-fn moo_token_end(input: &str, p: usize, n: usize) -> Option<usize> {
+/// The spans of the argument tokens `moo` reads in `p..n`, or `None` if any byte matches no rule
+/// and is not a separator.
+fn moo_spans(input: &str, mut p: usize, n: usize) -> Option<Vec<(usize, usize)>> {
     let b = &input.as_bytes()[..n];
+    let mut spans = Vec::new();
+    while p < n {
+        if matches!(b[p], b',' | b' ' | b'\t') {
+            p += 1;
+            continue;
+        }
+        let end = moo_token_end(b, p)?;
+        spans.push((p, end));
+        p = end;
+    }
+    Some(spans)
+}
+
+/// The end of the argument token `moo` reads at `p` (not a separator), or `None` if no rule matches.
+fn moo_token_end(b: &[u8], p: usize) -> Option<usize> {
+    let n = b.len();
     let run = |from: usize, f: &dyn Fn(u8) -> bool| {
         from + b[from..].iter().take_while(|&&x| f(x)).count()
     };
