@@ -197,3 +197,38 @@ fn date_to_locale_date_string_ar_eg() {
     let err = run(r#"{{ d.toLocaleDateString("ar-EG", { month: "long" }) }}"#).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
 }
+
+#[test]
+fn sort_of_dates_with_an_invalid_date_is_refused() {
+    // V8's TimSort orders `[3, 1, NaN, 2]` by an inconsistent comparator; Rust's
+    // sort would give some other order silently. Brrrty refuses, as for a NaN number.
+    use brrrty_js::JsDate;
+    let d = |ms: i64| {
+        Value::Date(
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .fixed_offset()
+                .into(),
+        )
+    };
+    let e = Engine::new(EngineOptions {
+        timezone: Tz::Utc,
+        autoescape: true,
+        lex: Default::default(),
+    });
+    let mut data = indexmap::IndexMap::new();
+    data.insert(
+        "d".to_string(),
+        Value::Array(std::sync::Arc::new(vec![
+            d(3),
+            d(1),
+            Value::Date(JsDate::INVALID),
+            d(2),
+        ])),
+    );
+    let t = e
+        .compile("t", "{% for x in d | sort %}{{ x.getTime() }},{% endfor %}")
+        .unwrap();
+    let out = e.render(&t, &Value::Object(std::sync::Arc::new(data)), &NoIncludes);
+    assert!(out.is_err(), "expected a refusal, got {out:?}");
+}
