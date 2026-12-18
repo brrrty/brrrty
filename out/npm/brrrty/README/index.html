@@ -1,0 +1,52 @@
+<h1>Brrrty</h1>
+<p><strong>Eleventy, but make it go brrr.</strong></p>
+<p>Brrrty is a fast, independent static site generator written in Rust that aims to build your existing 11ty site unchanged. Three Rs, like &quot;go brrr&quot;.</p>
+<p>Early (0.0.x), and already building brrrty.com and a 2,272-file blog. See the <a href="https://github.com/brrrty/brrrty">repository</a> for benchmarks and what works today.</p>
+<h2>Install</h2>
+<p>In your 11ty site's folder:</p>
+<pre><code class="language-sh">npx brrrty init
+</code></pre>
+<p><code>brrrty init</code> adds <code>brrrty</code> to <code>devDependencies</code>, sets the <code>build</code> and <code>start</code> scripts, and writes <code>brrrty.config.rhai</code> from your 11ty config, with a <code>// TODO(brrrty):</code> for each part it can't port; Brrrty builds no pages until those are ported and deleted. It shows the changes as a diff and asks first. Then run <code>npm install</code> and <code>npm run build</code>. See <a href="https://brrrty.com/docs/getting-started/">Getting started</a>.</p>
+<p>To set it up by hand instead:</p>
+<pre><code class="language-sh">npm install --save-dev brrrty
+</code></pre>
+<p>Then point your scripts at it:</p>
+<pre><code class="language-json">&quot;scripts&quot;: {
+  &quot;build&quot;: &quot;brrrty build&quot;,
+  &quot;start&quot;: &quot;brrrty serve&quot;
+}
+</code></pre>
+<p>Or run it once with <code>npx brrrty build</code>.</p>
+<h2>How it is installed</h2>
+<p>This package is a small launcher. The Brrrty binary comes prebuilt in a package for your platform, which npm picks from this package's optional dependencies:</p>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Package</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS, Apple Silicon</td>
+<td><code>@brrrty/darwin-arm64</code></td>
+</tr>
+<tr>
+<td>macOS, Intel</td>
+<td><code>@brrrty/darwin-x64</code></td>
+</tr>
+<tr>
+<td>Linux, arm64</td>
+<td><code>@brrrty/linux-arm64-musl</code></td>
+</tr>
+<tr>
+<td>Linux, x64</td>
+<td><code>@brrrty/linux-x64-musl</code></td>
+</tr>
+</tbody>
+</table>
+<p>The Linux binaries are static, so they run on Alpine and on glibc distributions alike. Nothing is downloaded or compiled at install time and there are no install scripts, so <code>npm ci --ignore-scripts</code> works. Installs that skip optional dependencies (<code>--omit=optional</code>) leave the binary out, and <code>brrrty</code> says so when it runs.</p>
+<p>On other platforms, build Brrrty from source with <code>cargo install brrrty</code>.</p>
+<p>The launcher passes arguments, input and output through unchanged and exits with the binary's exit status. Ctrl-C, Ctrl-\ and SIGTERM reach the binary, so <code>brrrty serve</code> stops cleanly under <code>npm run</code> and <code>npx</code>, and if the launcher itself is killed, <code>brrrty serve</code> stops on its own. Ctrl-Z suspends npm and the launcher but not <code>brrrty serve</code>, which keeps serving until you resume and stop it.</p>
+<h2>License</h2>
+<p>MIT</p>

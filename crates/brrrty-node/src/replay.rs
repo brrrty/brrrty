@@ -461,13 +461,13 @@ fn handles_in(j: &Json, out: &mut Vec<u64>, fields: bool) {
     }
 }
 
-/// The handle in a function's `{"$f": 3}` or a class instance's `{"$f": 3, "$p": text}`: the one
+/// The handle in a function's `{"$f": 3}` a class instance's `{"$f": 3, "$p": text}` or a function with its own conversion's `{"$f": 3, "$c": 0}`: the one
 /// form a handle has, so every walker that finds, renames or compares handles reads both here.
 fn handle_form(j: &Json) -> Option<u64> {
     let o = j.as_object()?;
     match o.len() {
         1 => {}
-        2 if o.contains_key("$p") => {}
+        2 if o.contains_key("$p") || o.contains_key("$c") => {}
         _ => return None,
     }
     o.get("$f")?.as_u64()

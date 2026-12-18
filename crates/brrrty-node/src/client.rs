@@ -3495,7 +3495,7 @@ mod guard_once {
         let mut text = |this: This<'_>| {
             let (reqs, ..) = w
                 .op_requests(Op::Call {
-                    f: FnHandle(0),
+                    f: FnHandle(0, true),
                     this,
                     args: &[Value::String("a".into())],
                     settle: Settle::AsIs,

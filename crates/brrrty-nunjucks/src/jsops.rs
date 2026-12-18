@@ -10,7 +10,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use brrrty_js::{Tz, Value, js_number_to_string, js_string_to_number};
+use brrrty_js::{FnHandle, Tz, Value, js_number_to_string, js_string_to_number};
 
 use crate::error::ErrorKind;
 use crate::render::{R, RenderErr};
@@ -415,14 +415,30 @@ pub(crate) fn loose_eq(a: &Val, b: &Val, ops: Ops) -> R<bool> {
         return Ok(false);
     }
     // A function's source text is never a number, so `f == false` and `f == 3` are false
-    // without printing it (a string still needs the source, which is refused below).
-    if matches!(obj, Val::Func(_) | Val::V(Value::Function(_)))
-        && matches!(p, Value::Bool(_) | Value::Number(_))
-    {
+    // without printing it (a string still needs the source, which is refused below). Only for one
+    // that converts the default way: one with its own conversion falls through and refuses.
+    if converts_by_default(obj) && matches!(p, Value::Bool(_) | Value::Number(_)) {
         return Ok(false);
     }
     let op = to_primitive(obj, Hint::Default, ops)?;
     Ok(prim_loose_eq(&op, p))
+}
+
+/// Whether `obj` is a function that converts to a primitive the default way, to its source text.
+/// A property read of a function from the data comes back as a `Method` of its owner: the
+/// function it names is the one that decides.
+fn converts_by_default(obj: &Val) -> bool {
+    match obj {
+        Val::V(Value::Function(FnHandle(_, plain))) => *plain,
+        Val::Func(f) => match &**f {
+            Func::Method { this, name } => match raw_function(this, name) {
+                Some(Val::V(Value::Function(FnHandle(_, plain)))) => plain,
+                _ => true,
+            },
+            _ => true,
+        },
+        _ => false,
+    }
 }
 
 fn prim_loose_eq(x: &Value, y: &Value) -> bool {

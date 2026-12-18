@@ -566,7 +566,7 @@ fn fingerprint(d: &brrrty_js::runtime::Decoded) -> String {
 /// already part of the fingerprint.
 fn anonymous(v: &Value) -> Value {
     match v {
-        Value::Function(_) => Value::Function(brrrty_js::FnHandle(0)),
+        Value::Function(_) => Value::Function(brrrty_js::FnHandle(0, true)),
         Value::Array(a) => Value::Array(std::sync::Arc::new(a.iter().map(anonymous).collect())),
         Value::Object(o) => Value::Object(std::sync::Arc::new(
             o.iter().map(|(k, v)| (k.clone(), anonymous(v))).collect(),
