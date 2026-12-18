@@ -3550,6 +3550,7 @@ function fillContent(req) {
   }
 }
 
+const trapWhys = new WeakMap();
 function trapKey(o, k, why) {
   const get = () => {
     if (CONTENT_KEY_NAMES.has(k)) {
@@ -3559,6 +3560,7 @@ function trapKey(o, k, why) {
     throw refuse(why);
   };
   trapGetters.add(get);
+  trapWhys.set(get, why);
   Object.defineProperty(o, k, {
     get,
     set(v) {
@@ -3567,6 +3569,26 @@ function trapKey(o, k, why) {
     enumerable: true,
     configurable: true,
   });
+}
+
+// A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
+// a plain object with no `apply`/`construct` traps, so `typeof` and `Array.isArray` match the `{}`
+// 11ty hands a custom engine's permalink render by construction.
+function trapOnUse(o, k, why) {
+  const fail = () => {
+    throw refuse(why);
+  };
+  const placeholder = new Proxy({}, {
+    get: fail,
+    set: fail,
+    has: fail,
+    deleteProperty: fail,
+    defineProperty: fail,
+    getOwnPropertyDescriptor: fail,
+    ownKeys: fail,
+    getPrototypeOf: fail,
+  });
+  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
 }
 
 // `this` for a call where 11ty passes something Brrrty doesn't model.
@@ -4646,6 +4668,10 @@ async function handle(req) {
       }
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
+      // A copy of the data (`{ ...d }`) reads every key and never looks inside, so
+      // `collections` refuses on use, not on the key read.
+      const held = Object.getOwnPropertyDescriptor(data, "collections");
+      if (held && held.get && trapWhys.has(held.get)) trapOnUse(data, "collections", trapWhys.get(held.get));
       return renderTemplate(t, data, undefined);
     }
     case "resetDefs":
