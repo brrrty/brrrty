@@ -183,7 +183,10 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("data.posts[1].when (from src/_data/stuff.js) is a Set object"), "{out}");
+    assert!(
+        out.contains("data.posts[1].when (from src/_data/stuff.js) is a Set object"),
+        "{out}"
+    );
     assert!(!t.path().join("_site/reads/index.html").exists());
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
