@@ -808,7 +808,14 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
             }
         }
     }
-    // Includes, layouts and data: a folder relative to the input folder.
+    normalize_folders(&mut dir)?;
+    Ok((dir, engines, formats))
+}
+
+/// Includes, layouts and data are folders relative to the input folder: write
+/// them plainly, or refuse one Brrrty can't read. Every path that sets them
+/// (the Rhai config, the JS config) goes through this.
+pub fn normalize_folders(dir: &mut DirOptions) -> Result<(), Vec<Problem>> {
     for (name, value) in [
         ("data", &mut dir.data),
         ("includes", &mut dir.includes),
@@ -843,7 +850,7 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
             }
         }
     }
-    Ok((dir, engines, formats))
+    Ok(())
 }
 
 /// `folder`, relative to the input folder, written plainly (`./parts/` is

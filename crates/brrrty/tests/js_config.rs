@@ -9756,3 +9756,52 @@ fn a_sync_11ty_js_render_buffer_is_lossy_text() {
         "a\u{fffd}b".as_bytes()
     );
 }
+
+const JS_ONLY_DIRS: &str = r#"module.exports = () => ({ dir: { input: "./src", includes: "/_includes", data: "/_data", output: "_site" } });
+"#;
+
+#[test]
+fn js_only_dir_folders_are_joined_onto_the_input_folder() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "#{}"),
+            (".eleventy.js", JS_ONLY_DIRS),
+            ("src/_data/x.json", r#"{"a":"hello"}"#),
+            ("src/_includes/p.njk", "[inc]"),
+            ("src/index.njk", r#"{{ x.a }}{% include "p.njk" %}"#),
+        ],
+        &["--js-config", "node"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hello[inc]"
+    );
+    assert!(!t.path().join("_site/_includes").exists());
+}
+
+#[test]
+fn js_only_dir_that_contains_the_input_is_refused_like_rhai() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = () => ({ dir: { input: "src", data: ".." } });
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "#{}"),
+            (".eleventy.js", cfg),
+            ("src/index.njk", "x"),
+        ],
+        &["--js-config", "node"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("a folder that contains the input folder"),
+        "{}",
+        text(&o)
+    );
+}
