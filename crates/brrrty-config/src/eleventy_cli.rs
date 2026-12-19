@@ -1983,6 +1983,32 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_set_prefix_is_an_env_prefix() {
+        let t = site();
+        // cmd.exe's `set NAME=value &` passes no flags: nothing to port.
+        for cmd in [
+            "set ELEVENTY_PRODUCTION=true & npm run eleventy",
+            "set ELEVENTY_PRODUCTION=true& npm run eleventy",
+            "set A=\"x y\" & npx @11ty/eleventy",
+        ] {
+            let c = find(
+                &json!({ "scripts": { "eleventy": "npx @11ty/eleventy", "w": cmd } }),
+                t.path(),
+            )
+            .unwrap();
+            assert!(c.todos.is_empty(), "{cmd}: {:?}", c.todos);
+        }
+        // Flags after the prefix are still read.
+        let c = find(
+            &json!({ "scripts": { "w": "set X=1 & npx @11ty/eleventy --input=src" } }),
+            t.path(),
+        )
+        .unwrap();
+        assert!(c.todos.is_empty(), "{:?}", c.todos);
+        assert_eq!(c.input.as_deref(), Some("src"));
+    }
+
+    #[test]
     fn a_script_that_mentions_11ty_but_cant_be_read_is_a_todo() {
         let t = site();
         for cmd in [
