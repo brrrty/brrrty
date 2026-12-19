@@ -3981,7 +3981,7 @@ function callRefusal(fn) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
     return {
-      refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead`,
+      refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
       dropShared: true,
     };
   }

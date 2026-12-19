@@ -4419,6 +4419,25 @@ fn an_in_place_sort_of_anything_else_is_still_refused() {
     }
 }
 
+// The refusal for a filter that sorts its argument in place says how to fix it.
+#[test]
+fn an_in_place_sort_refusal_names_sorting_a_copy() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", CHAIN_CFG),
+            ("src/p.njk", "{{ list | sortIt | join2 }}"),
+            ("src/_data/list.js", "module.exports = [3, 1, 2];\n"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("[...arr].sort("), "{out}");
+}
+
 const KEPT_CFG: &str = r#"module.exports = (c) => {
   const cache = [3, 1, 2];
   let last = null;
