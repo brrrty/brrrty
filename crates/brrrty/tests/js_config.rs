@@ -4685,6 +4685,32 @@ fn watch_ignores_is_a_set_so_add_does_not_throw() {
     assert!(t.path().join("_site/index.html").exists());
 }
 
+/// `eleventyConfig.browserSyncConfig = {...}` is read only by 11ty's dev server: a build ignores it.
+#[test]
+fn browser_sync_config_assignment_is_a_build_no_op() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) {
+  c.browserSyncConfig = { https: true };
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.html", "<h1>hi</h1>"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        std::fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<h1>hi</h1>"
+    );
+}
+
 /// `eleventyConfig.dataFilterSelectors` is a `Set`, as in 11ty (serverless-only; a build ignores it).
 #[test]
 fn data_filter_selectors_is_a_set() {
