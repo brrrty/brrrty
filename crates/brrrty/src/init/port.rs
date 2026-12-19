@@ -5388,6 +5388,16 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn browser_sync_config_assignment_is_left_out_not_unportable() {
+        let src = "module.exports = function (c) {\n  c.browserSyncConfig = { https: true };\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, ".eleventy.js");
+        let t = &p.text;
+        assert!(!t.contains("could change any setting"), "{t}");
+        assert!(t.contains("// Left out: this is for 11ty's watcher"), "{t}");
+        assert!(t.contains("c.browserSyncConfig"), "{t}");
+    }
+
+    #[test]
     fn code_after_return_is_a_todo() {
         let src = "module.exports = function (c) {\n  return { dir: { output: \"out\" } };\n  c.addPassthroughCopy(\"secret\");\n};\n";
         let p = port(src, "eleventy.config.js");
