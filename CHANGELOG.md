@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.143 - 2026-12-19
+
+- `eleventyConfig.browserSyncConfig = {...}` in a JavaScript config no longer blocks `brrrty init` or the build. Only 11ty's dev server reads it, so init leaves it out with a note instead of refusing the file with `config-todo` (#838, #841).
+
 ## 0.2.142 - 2026-12-19
 
 - `setFrontMatterParsingOptions({ delimiters })` (or `delims`) in a JavaScript config now works for pages and layouts, as in 11ty: a string or a pair of strings sets the lines that fence front matter, and one string fences both ends. Under custom delimiters a `---` block is plain page text, as gray-matter reads it. Before, Brrrty refused every page with `config-todo`. Custom delimiters together with a custom `engines.yaml` are still refused (#837, #839).
