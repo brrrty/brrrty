@@ -200,6 +200,33 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
 }
 
 #[test]
+fn a_message_about_a_value_that_cannot_cross_refuses_it_instead_of_calling_it_null() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "module.exports = { title: \"Hello\", set: new Set([1, 2]) };",
+        ),
+        (
+            "src/c.njk",
+            "---\npagination:\n  data: computed.set\n  size: 1\npermalink: \"set/{{ pagination.pageNumber }}/\"\n---\n{{ pagination.items | length }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(
+        out.contains("data.set (from src/_data/computed.js) is a Set object"),
+        "{out}"
+    );
+    assert!(!out.contains("found null"), "{out}");
+}
+
+#[test]
 fn a_data_file_that_exits_stops_the_build_with_its_status() {
     if !has_node() {
         return;

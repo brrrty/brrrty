@@ -2170,7 +2170,16 @@ impl Place<'_, '_> {
             || matches!(values.get("eleventyComputed"), Some(Value::Object(c))
                 if c.get("permalink").is_some_and(Value::js_truthy));
 
-        let paging = spec.expand(expand_from.unwrap_or(values))?;
+        let paging = match spec.expand(expand_from.unwrap_or(values)) {
+            Ok(paging) => paging,
+            Err(problem) => {
+                // A message that printed a part that can't cross recorded the
+                // refusal: that is the problem to report, not the message.
+                let hits: BTreeSet<String> = traps::take().into_iter().collect();
+                self.check_undefined(&hits)?;
+                return Err(problem);
+            }
+        };
         let base = paging.base(values);
         let on_page = |n: usize| {
             move |mut p: Problem| {
