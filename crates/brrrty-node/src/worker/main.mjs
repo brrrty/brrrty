@@ -3445,10 +3445,10 @@ async function renderTemplate(t, data, first) {
     }
     Object.assign(inst, filterFunctions(inst));
     value = inst.render.call(inst, wdata);
-    if (Buffer.isBuffer(value)) value = bufferText(value);
+    if (Buffer.isBuffer(value)) value = value.toString();
     if (value && typeof value.then === "function") {
       value = await value;
-      if (Buffer.isBuffer(value)) value = bufferText(value);
+      if (Buffer.isBuffer(value)) value = bufferToText(value, wdata.page && wdata.page.outputPath);
     }
   } catch (e) {
     S().liveRoot = before;
@@ -3467,16 +3467,6 @@ async function renderTemplate(t, data, first) {
     throw e;
   }
   return { okText: text };
-}
-
-// 11ty writes a Buffer's bytes; Brrrty passes text, so a Buffer is its UTF-8 text, refused when
-// the bytes aren't valid UTF-8 (text can't hold them exactly).
-function bufferText(buf) {
-  const text = buf.toString("utf8");
-  if (!Buffer.from(text, "utf8").equals(buf)) {
-    throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
-  }
-  return text;
 }
 
 function describeRender(inst) {
