@@ -9650,3 +9650,124 @@ fn exists_cache_members_shared_with_11tys_own_lookups_are_named() {
         text(&o)
     );
 }
+
+// 11ty keeps the Buffer an `addExtension` render function resolves to and writes its bytes.
+#[test]
+fn an_extension_render_function_resolving_to_a_buffer_writes_its_bytes() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (config) {
+  config.addTemplateFormats("txx");
+  config.addExtension("txx", {
+    outputFileExtension: "css",
+    compile: function (input) {
+      return async function () { return Buffer.from(input.toUpperCase()); };
+    },
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("src/a.txx", "a { color: red }"),
+        ("src/index.md", "x"),
+    ]);
+    let o = run(t.path(), "build", &["--input", "src"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read(t.path().join("_site/a.css")).unwrap(),
+        b"A { COLOR: RED }"
+    );
+}
+
+// 11ty hands an extension render's Buffer to the transforms as a Buffer (no layout). Brrrty
+// passes pages as text and can't carry that per page, so with a transform and several Buffer
+// pages (one not rendered last) it refuses each of them, naming the cause, instead of writing
+// `str:` where 11ty writes `buf:`.
+#[test]
+fn an_extension_render_buffer_with_a_transform_is_refused_for_every_buffer_page() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (config) {
+  config.addTemplateFormats("txx");
+  config.addExtension("txx", {
+    outputFileExtension: "css",
+    compile: function (input) {
+      return async function () { return Buffer.from(input); };
+    },
+  });
+  config.addTransform("t", function (c) { return (Buffer.isBuffer(c) ? "buf:" : "str:") + c; });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("src/a.txx", "a{}"),
+        ("src/p1.txx", "b{}"),
+        ("src/p2.txx", "c{}"),
+        ("src/index.md", "x"),
+    ]);
+    let o = run(t.path(), "build", &["--input", "src"]);
+    let s = text(&o);
+    for page in ["a.txx", "p1.txx", "p2.txx"] {
+        assert!(
+            s.contains(page),
+            "{page} should be named in the refusal: {s}"
+        );
+    }
+    assert!(
+        s.contains("resolves to a Buffer") && s.contains("transform"),
+        "{s}"
+    );
+    for f in ["a.css", "p1.css", "p2.css"] {
+        assert!(
+            !t.path().join("_site").join(f).exists() || {
+                // never written as `str:` text
+                !fs::read(t.path().join("_site").join(f))
+                    .unwrap()
+                    .starts_with(b"str:")
+            },
+            "{f} written wrong"
+        );
+    }
+}
+
+// 11ty's JavaScript.normalize turns a sync Buffer into toString(): invalid bytes become U+FFFD.
+#[test]
+fn a_sync_11ty_js_render_buffer_is_lossy_text() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (config) {
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        (
+            "src/b.11ty.js",
+            "module.exports = { render() { return Buffer.from([0x61, 0xff, 0x62]); } };",
+        ),
+        ("src/index.md", "x"),
+    ]);
+    let o = run(t.path(), "build", &["--input", "src"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read(t.path().join("_site/b/index.html")).unwrap(),
+        "a\u{fffd}b".as_bytes()
+    );
+}

@@ -36,19 +36,30 @@ const CONFIG_FUNCTIONS = {
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
+// How many transforms the config registered: a page whose render resolves to a Buffer can't be
+// handed to them as one (see `renderTemplate`).
+let transformCount = 0;
+// A Buffer's UTF-8 text, refused when the bytes aren't valid UTF-8 (text can't hold them).
+function utf8Text(buf) {
+  const text = buf.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(buf)) {
+    throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
+  }
+  return text;
+}
+// A transform's Buffer result: its text, remembered against the output path so the next
+// transform called on exactly that text gets a Buffer again.
+function bufferToText(buf, outputPath) {
+  const text = utf8Text(buf);
+  bufferResult = { path: outputPath, text };
+  return text;
+}
 function bufferTransform(fn) {
+  transformCount++;
   const wrapped = function (content, outputPath) {
     const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
     bufferResult = null;
-    const done = (r) => {
-      if (!Buffer.isBuffer(r)) return r;
-      const text = r.toString("utf8");
-      if (!Buffer.from(text, "utf8").equals(r)) {
-        throw refuse("returns a Buffer that isn't valid UTF-8 text, which Brrrty can't write exactly");
-      }
-      bufferResult = { path: outputPath, text };
-      return text;
-    };
+    const done = (r) => (Buffer.isBuffer(r) ? bufferToText(r, outputPath) : r);
     const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);
     return r && typeof r.then === "function" ? r.then(done) : done(r);
   };

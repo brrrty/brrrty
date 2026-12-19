@@ -3449,7 +3449,13 @@ async function renderTemplate(t, data, first) {
     if (value && typeof value.then === "function") {
       value = await value;
       if (Buffer.isBuffer(value)) {
-        throw refuse("returns a promise of a Buffer, which 11ty keeps as a Buffer");
+        // 11ty hands the page's transforms this Buffer as it is (when no layout wraps it), and a
+        // transform can treat a Buffer and its text differently. Brrrty passes pages as text and
+        // doesn't carry that flag with the page, so with a transform registered it can't match.
+        if (transformCount > 0) {
+          throw refuse("resolves to a Buffer, and the config has a transform, which 11ty calls with that Buffer (not text) when no layout wraps the page; Brrrty can't pass a page's Buffer on to a transform yet");
+        }
+        value = utf8Text(value);
       }
     }
   } catch (e) {
