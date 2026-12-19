@@ -3429,3 +3429,67 @@ fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
     assert!(out.contains("js-data-value"), "{out}");
     assert!(out.contains("too large to check"), "{out}");
 }
+
+const NODE_CLASS: &str = "class Node { constructor(n){this.name=n;this.links=[];} }\nmodule.exports = async () => {\n  const nodes = [];\n  for (let i = 0; i < 300; i++) nodes.push(new Node(\"n\" + i));\n  for (const a of nodes) for (const b of nodes) a.links.push(b);\n  return { title: \"Hello\", nodes };\n};\n";
+
+/// A data file that holds class instances (which can't cross) next to plain
+/// values: a page that reads only the plain values builds, as in 11ty.
+#[test]
+fn a_page_reading_only_plain_keys_builds_beside_instances_that_cannot_cross() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/computed.js", NODE_CLASS),
+        ("src/index.njk", "<p>{{ computed.title }}</p>"),
+        ("src/second.njk", "{% if computed.title %}<b>{{ computed.title | upper }}</b>{% endif %}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>Hello</p>"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/second/index.html")).unwrap(),
+        "<b>HELLO</b>"
+    );
+}
+
+/// A page that prints or loops over an instance that can't cross is still
+/// refused, with the clear `js-data-value` message, and writes nothing.
+#[test]
+fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    for (name, page) in [
+        ("print", "{{ computed.nodes[0] }}"),
+        ("loop", "{% for n in computed.nodes %}x{% endfor %}"),
+        ("whole", "{{ computed.nodes | length }}"),
+        ("prop", "{{ computed.nodes[0].name }}"),
+        ("test", "{% if computed.nodes[0] %}y{% endif %}"),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/computed.js", NODE_CLASS),
+            ("src/index.njk", "<p>{{ computed.title }}</p>"),
+            (&format!("src/{name}.njk"), page),
+        ]);
+        let o = build(t.path(), &[], &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains("js-data-value"), "{name}: {out}");
+        assert!(out.contains("a Node object"), "{name}: {out}");
+        assert!(
+            !t.path().join(format!("_site/{name}/index.html")).exists(),
+            "{name}"
+        );
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "<p>Hello</p>",
+            "{name}"
+        );
+    }
+}
