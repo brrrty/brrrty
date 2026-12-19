@@ -9539,3 +9539,23 @@ fn a_function_with_its_own_tostring_can_still_be_called() {
         "hi!"
     );
 }
+
+#[test]
+fn the_eleventy_config_event_models_exists_cache() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"cached\", (p) => String(cfg.existsCache.exists(p)));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/a.njk", "{{ 'src/a.njk' | cached }} {{ 'src/nope.njk' | cached }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(html.trim(), "true false");
+}
