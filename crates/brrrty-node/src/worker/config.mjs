@@ -1204,11 +1204,29 @@ function configRecorder() {
         throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
       },
     });
+  // 11ty's ExistsCache: `exists(path)` is `fs.existsSync` remembered per path; `markExists`
+  // records a path (and its parent directories) as present or absent without asking the disk.
+  const existsCacheMap = new Map();
+  const existsCache = {
+    exists(target) {
+      const p = String(target);
+      if (!existsCacheMap.has(p)) existsCacheMap.set(p, fs.existsSync(p));
+      return existsCacheMap.get(p);
+    },
+    markExists(target, exists = true) {
+      const p = String(target);
+      existsCacheMap.set(p, exists);
+      if (exists) {
+        for (let d = path.dirname(p); d && d !== "." && d !== "/" && !existsCacheMap.get(d); d = path.dirname(d)) existsCacheMap.set(d, true);
+      }
+    },
+  };
   const runInitEvents = async () => {
     const templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,
       get inputDir() { return directories.input; },
       getPathPrefix: () => proxy.pathPrefix,
+      existsCache,
     });
     // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
     // key, from 11ty's table of built-ins plus the `addExtension` entries (a key with no

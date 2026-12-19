@@ -9551,7 +9551,10 @@ fn the_eleventy_config_event_models_exists_cache() {
                 "eleventy.config.js",
                 "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"cached\", (p) => String(cfg.existsCache.exists(p)));\n  return { dir: { input: \"src\" } };\n};\n",
             ),
-            ("src/a.njk", "{{ 'src/a.njk' | cached }} {{ 'src/nope.njk' | cached }}"),
+            (
+                "src/a.njk",
+                "{{ 'src/a.njk' | cached }} {{ 'src/nope.njk' | cached }}",
+            ),
         ],
         &[],
     );
