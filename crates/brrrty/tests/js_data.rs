@@ -907,6 +907,28 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
 }
 
 #[test]
+fn a_value_that_cannot_cross_nested_deep_does_not_refuse_functions_that_never_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "class Node{constructor(n){this.name=n}} module.exports = { title: \"Hello\", deep: [[new Node(\"a\")]] };",
+        ),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { greeting: () => \"hi\" };",
+        ),
+        ("src/index.njk", "<p>{{ greeting }}</p>"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<p>hi</p>"));
+}
+
+#[test]
 fn functions_where_11ty_builds_differently_stay_refused() {
     if !has_node() {
         return;
