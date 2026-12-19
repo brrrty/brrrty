@@ -2057,6 +2057,43 @@ function sameList(a, b) {
 // through a getter by its shape only, since a getter may build it anew),
 // prototype, and every own key with its kind, attributes and value; a
 // getter is read, and what it gives is recorded too.
+// How many entries a record may hold: a value past this is refused, as an
+// array of more than V8 can hold (about 134 million) would crash the worker.
+const RECORD_LIMIT = Number(process.env.BRRRTY_JS_RECORD_LIMIT) || 100_000_000;
+class RecordTooLarge extends Error {
+  constructor() {
+    super("a value too large to check for changes (class instances that link to each other many times over)");
+  }
+}
+const TOO_LARGE_TEXT = new RecordTooLarge().message;
+
+// The one place a loaded root is recorded, so a change to it can be seen
+// later. Gives false (and records nothing) where the root is too large: the
+// caller must then refuse every read of it, as no function can be checked.
+function recordRoot(root, file) {
+  try {
+    const record = completeRecord(root, false);
+    loadedRoots.set(root, file);
+    loadRecords.set(root, record);
+    return true;
+  } catch (e) {
+    if (!(e instanceof RecordTooLarge)) throw e;
+    return false;
+  }
+}
+
+// A root's record again, for comparing with the one taken at load. A root
+// that has grown past the limit since is never the same: a fresh list that
+// matches nothing, so it is reported as changed.
+function recheckRecord(v, mark = false, byShape = false) {
+  try {
+    return completeRecord(v, mark, byShape);
+  } catch (e) {
+    if (!(e instanceof RecordTooLarge)) throw e;
+    return [{}];
+  }
+}
+
 function completeRecord(v, mark, byShape = false) {
   const out = [];
   const seen = new Map();
@@ -2076,6 +2113,7 @@ function completeRecord(v, mark, byShape = false) {
       continue;
     }
     seen.set(x, -1 - seen.size);
+    if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
@@ -2212,7 +2250,7 @@ function quickSame(rec) {
         const was = vals[i];
         if (gi < getters.length && getters[gi] === i) {
           gi++;
-          if (!sameList(completeRecord(readGetter(x, keys[i]), false, true), was)) return false;
+          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true), was)) return false;
           continue;
         }
         const now = x[keys[i]];
@@ -2286,7 +2324,7 @@ function checkAfterCall(labelOf) {
   unwalked = [];
   unwalkedMore = false;
   for (const [v, rec] of quickRecords) {
-    const changed = complete ? !sameList(completeRecord(v, false), loadRecords.get(v)) : !quickSame(rec);
+    const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
       const names = [...new Set(named.map((f) => f()))];
       const label = names.length === 1 && !more ? names[0] : `a function from the data (one of ${names.join(", ")}${more ? ", ..." : ""})`;
@@ -3007,10 +3045,9 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    loadedRoots.set(root, req.path);
-    loadRecords.set(root, completeRecord(root, false));
+    const ok = recordRoot(root, req.path);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-    return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+    return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
   }
   const early = preloaded.get(req.path);
   if (early) {
@@ -3022,10 +3059,9 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  loadedRoots.set(root, req.path);
-  loadRecords.set(root, completeRecord(root, false));
+  const ok = recordRoot(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+  return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -4235,14 +4271,14 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      if (root !== null && typeof root === "object" && !loadedRoots.has(root)) {
-        loadedRoots.set(root, req.path);
-        loadRecords.set(root, completeRecord(root, false));
-      }
+      // Brrrty can't tell whether a function changes a too large root later, so no page may read it.
+      const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(encodeValue(root, register));
+      const text = JSON.stringify(
+        tooLarge ? { $x: TOO_LARGE_TEXT } : encodeValue(root, register),
+      );
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
@@ -4448,7 +4484,7 @@ async function handle(req) {
       let protos = false;
       if (!replaying) {
         for (const [v, file] of loadedRoots) {
-          if (!sameList(completeRecord(v, false), loadRecords.get(v))) changed.push(relFile(file));
+          if (!sameList(recheckRecord(v), loadRecords.get(v))) changed.push(relFile(file));
         }
         protos = !sameList(protosRecord(), startProtos);
         // Freeze where the worker can vouch for every function, and a
@@ -4465,7 +4501,7 @@ async function handle(req) {
             loadRecords.delete(v);
             continue;
           }
-          loadRecords.set(v, completeRecord(v, true));
+          loadRecords.set(v, recheckRecord(v, true));
         }
         if (!freezing) quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v)]));
       }
@@ -4485,7 +4521,7 @@ async function handle(req) {
       // will see them, where one file changed another's.
       const out = [];
       for (const [v, file] of loadedRoots) {
-        const now = completeRecord(v, false);
+        const now = recheckRecord(v);
         if (!sameList(now, loadRecords.get(v))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
@@ -4527,7 +4563,7 @@ async function handle(req) {
       if (quickRecords === null) return { ok: null };
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
-        if (!sameList(completeRecord(v, false), loadRecords.get(v))) {
+        if (!sameList(recheckRecord(v), loadRecords.get(v))) {
           return {
             refused: `a function from the data changes the data ${relFile(file)} gives (a property it defines, or one with a symbol key), which 11ty's templates then show changed; Brrrty's templates show the data as it loaded, so the pages would differ`,
             impure: true,
