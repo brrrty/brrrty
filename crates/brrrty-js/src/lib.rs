@@ -122,6 +122,28 @@ impl EleventyVersion {
         }
     }
 
+    /// `eleventy.generator`: `Eleventy v<version>`, or from 4.0.0-alpha.8
+    /// (read at the 11ty tags) `Eleventy (Build Awesome) v<version>`.
+    pub fn generator(&self) -> String {
+        let long = match self.major() {
+            0..=3 => false,
+            4 => match self.raw.split_once('-').map(|(_, p)| p) {
+                Some(pre) => match pre.strip_prefix("alpha.") {
+                    Some(n) => n.parse::<u64>().map_or(true, |n| n >= 8),
+                    None => true,
+                },
+                None => true,
+            },
+            _ => true,
+        };
+        let name = if long {
+            "Eleventy (Build Awesome)"
+        } else {
+            "Eleventy"
+        };
+        format!("{name} v{}", self.coerced)
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw

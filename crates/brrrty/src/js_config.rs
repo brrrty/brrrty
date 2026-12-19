@@ -725,9 +725,10 @@ fn add_filters(
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
     };
+    let version = brrrty_js::eleventy_version(root);
     let eleventy = Value::from_json(&serde_json::json!({
-        "version": "3.1.8",
-        "generator": "Eleventy v3.1.8",
+        "version": version.coerced(),
+        "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
     let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
