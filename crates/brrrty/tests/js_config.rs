@@ -9572,21 +9572,18 @@ fn exists_cache_models_the_eleventy_members_and_names_the_rest() {
         &[
             (
                 "eleventy.config.js",
-                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"dir\", (p) => String(cfg.existsCache.isDirectory(p)));\n  c.addFilter(\"has\", (p) => String(cfg.existsCache.has(p)));\n  c.addFilter(\"ex\", (p) => String(cfg.existsCache.exists(p)));\n  c.addFilter(\"set\", (p) => { cfg.existsCache.set(p, true); return String(cfg.existsCache.has(\"./\" + p)); });\n  c.addFilter(\"size\", () => String(cfg.existsCache.size));\n  return { dir: { input: \"src\" } };\n};\n",
+                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"dir\", (p) => String(cfg.existsCache.isDirectory(p)));\n  c.addFilter(\"ex\", (p) => String(cfg.existsCache.exists(p)));\n  c.addFilter(\"set\", (p) => { cfg.existsCache.set(p, true); return String(cfg.existsCache.exists(\"./\" + p)); });\n  return { dir: { input: \"src\" } };\n};\n",
             ),
             (
                 "src/a.njk",
-                "{{ 'src' | dir }} {{ 'src/a.njk' | dir }} {{ 'src/zzz' | dir }} {{ 'src/c' | has }} {{ 'src/c' | ex }} {{ 'src/c' | has }} {{ 'fake' | set }} {{ 'fake' | ex }} {{ '' | size }}",
+                "{{ 'src' | dir }} {{ 'src/a.njk' | dir }} {{ 'src/zzz' | dir }} {{ 'src/c' | ex }} {{ 'fake' | set }} {{ 'fake' | ex }}",
             ),
         ],
         &[],
     );
     assert!(o.status.success(), "{}", text(&o));
     let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
-    assert_eq!(
-        html.trim(),
-        "true false false false false true true false 6"
-    );
+    assert_eq!(html.trim(), "true false false false true false");
 }
 
 #[test]
@@ -9607,6 +9604,29 @@ fn exists_cache_members_brrrty_does_not_model_are_named() {
     assert!(!o.status.success());
     assert!(
         text(&o).contains("existsCache: `markExists` is not supported by Brrrty yet"),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn exists_cache_members_shared_with_11tys_own_lookups_are_named() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"bad\", () => [cfg.existsCache.has(\"x\"), cfg.existsCache.size, cfg.existsCache.lookupCount].join());\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/a.njk", "{{ 1 | bad }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("existsCache: `has` is not supported by Brrrty yet"),
         "{}",
         text(&o)
     );
