@@ -1924,9 +1924,9 @@ fn an_unlisted_output_changing_method_blocks_the_build() {
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
-/// A method that leaves the pages alone stays a warning.
+/// `addWatchTarget` only feeds 11ty's watcher, so a build neither warns nor changes output.
 #[test]
-fn a_harmless_unsupported_method_only_warns() {
+fn add_watch_target_builds_without_a_warning() {
     if !has_node() {
         return;
     }
@@ -1942,7 +1942,8 @@ fn a_harmless_unsupported_method_only_warns() {
     );
     let s = text(&o);
     assert!(o.status.success(), "{s}");
-    assert!(s.contains("addWatchTarget"), "{s}");
+    assert!(!s.contains("addWatchTarget"), "{s}");
+    assert!(!s.contains("config-unsupported"), "{s}");
     assert!(t.path().join("_site/index.html").exists(), "{s}");
 }
 
