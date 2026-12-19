@@ -379,6 +379,33 @@ fn eleventy_generator_drops_the_prerelease_tag() {
 }
 
 #[test]
+fn eleventy_generator_names_build_awesome_from_4_0_0_alpha_8() {
+    for (raw, want) in [
+        ("4.0.0-alpha.12", "Eleventy (Build Awesome) v4.0.0|4.0.0"),
+        ("4.0.0-alpha.8", "Eleventy (Build Awesome) v4.0.0|4.0.0"),
+        ("4.0.0", "Eleventy (Build Awesome) v4.0.0|4.0.0"),
+        ("4.0.0-alpha.7", "Eleventy v4.0.0|4.0.0"),
+        ("3.1.6", "Eleventy v3.1.6|3.1.6"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "src/index.njk",
+            "{{ eleventy.generator }}|{{ eleventy.version }}",
+        );
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{raw}"}}"#),
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+        assert_eq!(read(root, "index.html"), want, "{raw}");
+    }
+}
+
+#[test]
 fn eleventy_version_is_found_in_a_parent_node_modules() {
     let tmp = tempfile::tempdir().unwrap();
     let top = tmp.path();
