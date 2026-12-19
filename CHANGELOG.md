@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.140 - 2026-12-19
+
+- A JavaScript config that adds the bundle plugin itself (`addPlugin(require("@11ty/eleventy-plugin-bundle"))`, version 3.x, no options) now gets the default `css`, `js` and `html` bundles, as in 11ty. Before, Brrrty ran the package's source as config and refused every page over `eleventyConfig.htmlTransformer.remove`, and `{% getBundle "css" %}` failed with `Invalid bundle type`. With options, or with another major version, the package still runs as before (#830, #831).
+
 ## 0.2.139 - 2026-12-18
 
 - `eleventyConfig.addWatchTarget(...)` in a JavaScript config no longer prints a `config-unsupported` warning that pages may differ from 11ty's. It only feeds 11ty's watcher and dev server, so a build ignores it (#826, #827).
