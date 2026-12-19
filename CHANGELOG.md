@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.142 - 2026-12-19
+
+- `setFrontMatterParsingOptions({ delimiters })` (or `delims`) in a JavaScript config now works for pages and layouts, as in 11ty: a string or a pair of strings sets the lines that fence front matter, and one string fences both ends. Under custom delimiters a `---` block is plain page text, as gray-matter reads it. Before, Brrrty refused every page with `config-todo`. Custom delimiters together with a custom `engines.yaml` are still refused (#837, #839).
+
 ## 0.2.141 - 2026-12-19
 
 - `eleventy.generator` now matches the installed 11ty version: `Eleventy (Build Awesome) v<version>` from 11ty 4.0.0-alpha.8 on, `Eleventy v<version>` before. `this.eleventy` in JavaScript config filters and shortcodes now reports the installed version too, instead of a fixed 3.1.8 (#833, #835).
