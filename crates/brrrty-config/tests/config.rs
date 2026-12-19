@@ -135,12 +135,13 @@ fn includes_and_layouts_folders_are_read() {
         "{}",
         p.message
     );
-    let p = err(r#"#{ dir: #{ data: "/abs" } }"#);
+    let p = err(r#"#{ dir: #{ data: "a\\b" } }"#);
     assert!(p.help.unwrap_or_default().contains("`_data`"));
     for (v, part) in [
         ("..", "contains the input folder"),
         ("../a/../b", "inside the input folder"),
-        ("/abs", "inside the input folder"),
+        ("/..", "contains the input folder"),
+        ("/", "inside the input folder"),
         ("", "inside the input folder"),
         (".", "inside the input folder"),
         ("a/../b", "inside the input folder"),
@@ -150,6 +151,15 @@ fn includes_and_layouts_folders_are_read() {
         assert_eq!(p.code, codes::CONFIG_UNSUPPORTED, "{v}");
         assert!(p.message.contains(part), "{v}: {}", p.message);
     }
+}
+
+/// 11ty joins the folder onto the input folder, so a leading `/` is harmless.
+#[test]
+fn a_leading_slash_is_input_relative() {
+    let c = ok(r#"#{ dir: #{ data: "/_data", includes: "//inc/", layouts: "/l" } }"#);
+    assert_eq!(c.dir.data.as_deref(), Some("_data"));
+    assert_eq!(c.dir.includes.as_deref(), Some("inc"));
+    assert_eq!(c.dir.layouts.as_deref(), Some("l"));
 }
 
 /// 11ty's `addLayoutAlias`: a later alias of the same name wins.

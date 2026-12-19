@@ -848,10 +848,11 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
 
 /// `folder`, relative to the input folder, written plainly (`./parts/` is
 /// `parts`); it may lead out of the input folder with leading `..` parts, as
-/// 11ty allows (`../src`). `None` for an absolute path, a backslash, an empty
-/// folder, or a `..` after a name.
+/// 11ty allows (`../src`). A leading `/` is ignored: 11ty joins the folder
+/// onto the input folder, so `/_data` is `<input>/_data`. `None` for a
+/// backslash, an empty folder, or a `..` after a name.
 fn inside_input(folder: &str) -> Option<String> {
-    if folder.starts_with('/') || folder.contains('\\') {
+    if folder.contains('\\') {
         return None;
     }
     let parts: Vec<&str> = folder

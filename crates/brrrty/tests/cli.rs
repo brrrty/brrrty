@@ -1063,6 +1063,25 @@ fn data_folder_outside_the_input_folder_builds() {
     assert!(!dir.path().join("_site/site.json").exists());
 }
 
+/// A leading `/` in `dir.data` / `dir.includes` is input-relative, as 11ty
+/// joins them onto the input folder.
+#[test]
+fn leading_slash_data_and_includes_are_input_relative() {
+    let dir = site(&[
+        ("src/_data/x.json", "{\"a\":\"hello\"}"),
+        ("src/_includes/p.njk", "[inc]"),
+        ("src/index.njk", "{{ x.a }}{% include \"p.njk\" %}\n"),
+        (
+            "brrrty.config.rhai",
+            r#"#{ dir: #{ input: "src", data: "/_data", includes: "/_includes", output: "_site" } }"#,
+        ),
+    ]);
+    let out = run_in(dir.path(), &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let index = std::fs::read_to_string(dir.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "hello[inc]\n");
+}
+
 /// A data folder that contains the input folder is still refused.
 #[test]
 fn data_folder_containing_the_input_folder_is_refused() {
