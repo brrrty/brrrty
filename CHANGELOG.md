@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.2.144 - 2026-12-19
+## 0.2.145 - 2026-12-19
 
-- `existsCache` on the `eleventy.config` event argument now works in a JavaScript config, as in 11ty 3.1.x: `exists(path)`, `isDirectory(path)` and `set(path, isExist)`. Before, Brrrty refused every page that used it. `has`, `size` and `lookupCount` are still refused by name, since in 11ty they also count 11ty's own layout and data-file lookups (#843, #844).
+- An `addExtension` compile function whose render function resolves to a Buffer (and an async `11ty.js` render that resolves to a Buffer) now writes that Buffer's bytes, as in 11ty. Before, Brrrty refused the page. A Buffer that isn't valid UTF-8 is refused by name. While the config has a transform, these pages are still refused, because 11ty hands the transform the Buffer itself (#847, #848, follow-up #849).
 
 ## 0.2.144 - 2026-12-19
 
