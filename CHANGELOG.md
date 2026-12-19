@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.147 - 2026-12-19
+
+- A leading `/` in `dir.data`, `dir.includes` or `dir.layouts` now means a folder inside the input folder, as in 11ty, which joins these onto the input folder (`/_data` is `<input>/_data`). Before, Brrrty refused the whole build (#853, #854).
+
 ## 0.2.146 - 2026-12-19
 
 - A page whose `addExtension` render function (or async `11ty.js` render) resolves to a Buffer now builds while the config has a transform: the page's first transform gets the Buffer itself when no layout wraps the page, and text when a layout does, as in 11ty. Before, Brrrty refused these pages whenever the config had a transform (#849, #851).
