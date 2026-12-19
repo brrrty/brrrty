@@ -371,6 +371,7 @@ fn local_override(input: &Path, input_rel: &Path, rel: &Path) -> bool {
 
 /// Marks every file a read template could include, or name as its
 /// layout, as read by both languages, until no more are.
+/// `delimiters` are the config's front matter fences.
 fn includes(
     files: &mut [File],
     g: &Global,
@@ -641,6 +642,7 @@ fn variable(args: &str) -> Option<&str> {
 /// project sets that name gives literal strings and at least one does;
 /// None when anything else (a template, a script, a computed value, a
 /// global data file, an assignment in a template) could set it.
+/// `delimiters` are the config's front matter fences.
 fn variable_files(
     files: &[File],
     g: &Global,

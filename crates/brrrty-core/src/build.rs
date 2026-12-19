@@ -6396,6 +6396,7 @@ fn posthtml_steps(
 /// The text of `file` when it opens with `---` and a letter (a front matter language), read
 /// without the cost of reading every file whole. `any_block`: any `---` opener (the config
 /// parses plain YAML blocks too).
+/// `delimiters` are the config's front matter fences.
 fn read_if_script_front_matter(
     file: &Path,
     any_block: bool,

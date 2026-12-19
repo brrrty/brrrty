@@ -93,6 +93,7 @@ pub fn split_front_matter_body<'a>(
 
 /// The code of a `---js` block at the top of `source` (gray-matter's `js` and `javascript`
 /// languages), for the runtime to evaluate.
+/// `d` is the config's fences.
 pub fn front_matter_script<'a>(source: &'a str, d: &FrontMatterDelimiters) -> Option<&'a str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
@@ -107,6 +108,7 @@ pub fn front_matter_script<'a>(source: &'a str, d: &FrontMatterDelimiters) -> Op
 /// (plain `---` or `---yaml`), for the config's own YAML parser to read. The text is what
 /// gray-matter calls `file.matter`: it starts with the newline that ends the opener line and
 /// stops before the newline of the closing `---`; a block with no lines is empty.
+/// `d` is the config's fences.
 pub fn front_matter_yaml_block<'a>(source: &'a str, d: &FrontMatterDelimiters) -> Option<&'a str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
@@ -145,6 +147,7 @@ fn is_script_language(lang: &str) -> bool {
 
 /// The text up to the closing `---` line (or the end of the file, as gray-matter reads an
 /// unclosed block) and the body after it.
+/// `d` is the config's fences.
 fn block_to_delimiter<'a>(rest: &'a str, d: &FrontMatterDelimiters) -> (&'a str, &'a str) {
     let mut offset = 0;
     let mut remaining = rest;
