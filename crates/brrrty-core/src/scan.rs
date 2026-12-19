@@ -69,6 +69,7 @@ pub(crate) struct Scanner<'a> {
     root: &'a Path,
     /// Global data key to the JavaScript file that sets it.
     js_keys: &'a BTreeMap<String, PathBuf>,
+    delimiters: &'a crate::options::FrontMatterDelimiters,
     cache: HashMap<(PathBuf, Lang, bool), Arc<FileScan>>,
 }
 
@@ -78,12 +79,14 @@ impl<'a> Scanner<'a> {
         engines: TemplateEngines,
         root: &'a Path,
         js_keys: &'a BTreeMap<String, PathBuf>,
+        delimiters: &'a crate::options::FrontMatterDelimiters,
     ) -> Self {
         Scanner {
             langs,
             engines,
             root,
             js_keys,
+            delimiters,
             cache: HashMap::new(),
         }
     }
@@ -226,7 +229,7 @@ impl<'a> Scanner<'a> {
             return out;
         };
         let (body, offset) = if front {
-            match split_front_matter(&text, false) {
+            match split_front_matter(&text, false, self.delimiters) {
                 Ok((_, body)) => (body, body_line(&text, body)),
                 Err(_) => return out,
             }

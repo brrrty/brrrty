@@ -424,6 +424,11 @@ pub fn apply(
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
+        && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
+    {
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters { open, close };
+    }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
         lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),

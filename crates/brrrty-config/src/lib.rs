@@ -280,6 +280,7 @@ impl SiteConfig {
             custom_extensions: Vec::new(),
             data_extensions: Vec::new(),
             front_matter_yaml_js: false,
+            front_matter_delimiters: Default::default(),
             nunjucks_lex: Default::default(),
             nunjucks_autoescape: None,
             liquid_timezone_offset: None,

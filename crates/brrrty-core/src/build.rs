@@ -3391,6 +3391,7 @@ fn build_once(
                 layouts: Path::new(opts.config.layouts_dir()),
                 data: Path::new(opts.config.data_dir()),
                 yaml_engine: opts.config.front_matter_yaml_js,
+                delimiters: &opts.config.front_matter_delimiters,
             },
         );
         all.extend(found.iter().cloned());
@@ -3764,7 +3765,10 @@ fn build_once(
     }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
-    let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js);
+    let mut front_js = FrontJs::new(
+        opts.config.front_matter_yaml_js,
+        opts.config.front_matter_delimiters.clone(),
+    );
     if js_wanted {
         let pages = loadable
             .iter()
@@ -3773,7 +3777,11 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(&full, yaml_engine) else {
+            let Some(text) = read_if_script_front_matter(
+                &full,
+                yaml_engine,
+                &opts.config.front_matter_delimiters,
+            ) else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -3792,7 +3800,12 @@ fn build_once(
                 }
             };
             // The config's own YAML parser reads a plain front matter block.
-            if yaml_engine && let Some(block) = crate::frontmatter::front_matter_yaml_block(&text) {
+            if yaml_engine
+                && let Some(block) = crate::frontmatter::front_matter_yaml_block(
+                    &text,
+                    &opts.config.front_matter_delimiters,
+                )
+            {
                 let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
                     Some(r) => {
@@ -3802,7 +3815,10 @@ fn build_once(
                     None => break,
                 }
             }
-            let Some(code) = crate::frontmatter::front_matter_script(&text) else {
+            let Some(code) = crate::frontmatter::front_matter_script(
+                &text,
+                &opts.config.front_matter_delimiters,
+            ) else {
                 continue;
             };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
@@ -5270,8 +5286,14 @@ fn build_once(
                 }
             }
         }
-        crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys)
-            .add_findings(&mut templates);
+        crate::scan::Scanner::new(
+            &langs,
+            template_engines,
+            &root,
+            &js_keys,
+            &opts.config.front_matter_delimiters,
+        )
+        .add_findings(&mut templates);
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
@@ -6374,8 +6396,32 @@ fn posthtml_steps(
 /// The text of `file` when it opens with `---` and a letter (a front matter language), read
 /// without the cost of reading every file whole. `any_block`: any `---` opener (the config
 /// parses plain YAML blocks too).
-fn read_if_script_front_matter(file: &Path, any_block: bool) -> Option<String> {
+/// `delimiters` are the config's front matter fences.
+fn read_if_script_front_matter(
+    file: &Path,
+    any_block: bool,
+    delimiters: &crate::options::FrontMatterDelimiters,
+) -> Option<String> {
     use std::io::Read;
+    if delimiters.is_custom() {
+        // A custom fence: check the opener plus a language or space after it.
+        let open = delimiters.open.as_bytes();
+        let mut head = vec![0u8; open.len() + 4];
+        let mut f = fs::File::open(file).ok()?;
+        let mut n = 0;
+        while n < head.len() {
+            match f.read(&mut head[n..]).ok()? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        let head = &head[..n];
+        let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(head);
+        if !(head.starts_with(open) || any_block) {
+            return None;
+        }
+        return fs::read_to_string(file).ok();
+    }
     let mut head = [0u8; 8];
     let mut f = fs::File::open(file).ok()?;
     let n = f.read(&mut head).ok()?;

@@ -1028,7 +1028,24 @@ function configRecorder() {
   methods.setFrontMatterParsingOptions = (options) => {
     const yaml = options?.engines?.yaml;
     const parse = typeof yaml === "function" ? yaml : yaml?.parse;
-    const others = Object.keys(options || {}).filter((k) => k !== "engines");
+    // gray-matter: `[].concat(opts.delims || opts.delimiters || "---")`, one delimiter doing for
+    // both fences. Strings only; a later call replaces an earlier one.
+    delete values.frontMatterDelimiters;
+    let delimitersOk = true;
+    const fence = options?.delims || options?.delimiters;
+    if (fence !== undefined && fence !== null && fence !== "" && !(Array.isArray(fence) && fence.length === 0)) {
+      const list = [].concat(fence);
+      if (list.length > 2 || !list.every((d) => typeof d === "string" && d !== "")) {
+        delimitersOk = false;
+      } else if (list.length === 1 || list[0] !== "---" || list[1] !== "---") {
+        values.frontMatterDelimiters = [list[0], list[1] ?? list[0]];
+        if (typeof parse === "function") delimitersOk = false;
+      }
+    }
+    const others = Object.keys(options || {}).filter(
+      (k) => k !== "engines" && !((k === "delimiters" || k === "delims") && delimitersOk),
+    );
+    if (!delimitersOk) delete values.frontMatterDelimiters;
     const engines = Object.keys(options?.engines || {}).filter((k) => k !== "yaml");
     if (typeof parse === "function") {
       // gray-matter wraps a function engine as `{ parse: fn }` and calls `engine.parse(str, opts)`.
