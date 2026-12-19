@@ -88,6 +88,7 @@ const JS_HARMLESS: &[&str] = &[
     "setServerOptions",
     "setServerPassthroughCopyBehavior",
     "setBrowserSyncConfig",
+    "browserSyncConfig",
     "setQuietMode",
     "setFreezeReservedData",
     "addLinter",
@@ -2223,6 +2224,28 @@ impl<'o, 'l> Reader<'o, 'l> {
                 }
                 return ported;
             }
+        }
+        // `config.browserSyncConfig = value`: only 11ty's dev server reads it.
+        if b > start + 4
+            && t[start]
+                .ident()
+                .is_some_and(|n| matches!(scope.vars.get(n), Some(Val::Config)))
+            && t[start + 1].is(".")
+            && t[start + 2].is_ident("browserSyncConfig")
+            && t[start + 3].is("=")
+            && !self.mentions_config(scope, start + 4, b)
+        {
+            if js::literal(t, start + 4, b).is_some() {
+                self.left_out(
+                    a,
+                    b,
+                    "this is for 11ty's watcher and dev server and doesn't change the files 11ty writes, and Brrrty's `serve` has no setting for it",
+                    "https://brrrty.com/docs/serve/",
+                );
+            } else {
+                self.todo(a, b, "port this code", PORTING);
+            }
+            return true;
         }
         if self.mentions_config(scope, start, b) {
             if let Some(r) = self.for_each(scope, start, b, kind) {
