@@ -9685,12 +9685,10 @@ fn an_extension_render_function_resolving_to_a_buffer_writes_its_bytes() {
     );
 }
 
-// 11ty hands an extension render's Buffer to the transforms as a Buffer (no layout). Brrrty
-// passes pages as text and can't carry that per page, so with a transform and several Buffer
-// pages (one not rendered last) it refuses each of them, naming the cause, instead of writing
-// `str:` where 11ty writes `buf:`.
+// 11ty hands an extension render's Buffer to the page's first transform as a Buffer when no
+// layout wraps the page; a page with a layout gets the layout's text.
 #[test]
-fn an_extension_render_buffer_with_a_transform_is_refused_for_every_buffer_page() {
+fn an_extension_render_buffer_reaches_the_first_transform_as_a_buffer_without_a_layout() {
     if !has_node() {
         return;
     }
@@ -9715,31 +9713,18 @@ fn an_extension_render_buffer_with_a_transform_is_refused_for_every_buffer_page(
         ("src/a.txx", "a{}"),
         ("src/p1.txx", "b{}"),
         ("src/p2.txx", "c{}"),
+        ("src/l.txx", "---\nlayout: l.njk\n---\nl{}"),
+        ("src/_includes/l.njk", "[{{ content | safe }}]"),
         ("src/index.md", "x"),
     ]);
     let o = run(t.path(), "build", &["--input", "src"]);
-    let s = text(&o);
-    for page in ["a.txx", "p1.txx", "p2.txx"] {
-        assert!(
-            s.contains(page),
-            "{page} should be named in the refusal: {s}"
-        );
-    }
-    assert!(
-        s.contains("resolves to a Buffer") && s.contains("transform"),
-        "{s}"
-    );
-    for f in ["a.css", "p1.css", "p2.css"] {
-        assert!(
-            !t.path().join("_site").join(f).exists() || {
-                // never written as `str:` text
-                !fs::read(t.path().join("_site").join(f))
-                    .unwrap()
-                    .starts_with(b"str:")
-            },
-            "{f} written wrong"
-        );
-    }
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("a.css"), "buf:a{}");
+    assert_eq!(read("p1.css"), "buf:b{}");
+    assert_eq!(read("p2.css"), "buf:c{}");
+    assert_eq!(read("l.css"), "str:[l{}]");
+    assert_eq!(read("index.html"), "str:<p>x</p>\n");
 }
 
 // 11ty's JavaScript.normalize turns a sync Buffer into toString(): invalid bytes become U+FFFD.
