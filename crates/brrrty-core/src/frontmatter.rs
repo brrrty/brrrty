@@ -82,6 +82,7 @@ pub fn split_front_matter_js<'a>(
 /// The body after the front matter, whatever language it is in: for scans that read only the
 /// body. A `---js` block's data is left empty.
 /// With `yaml_engine`, a YAML block is an error: the config's engine reads it, not Brrrty.
+/// `delimiters` are the lines that fence the block.
 pub fn split_front_matter_body<'a>(
     source: &'a str,
     yaml_engine: bool,
