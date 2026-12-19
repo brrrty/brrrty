@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.137 - 2026-12-18
+
+- A JavaScript data value too large for Brrrty to check for changes (for example, a large graph of class instances that link to each other many times over) is now refused with a clear `js-data-value` error for the pages that read it, and other pages still build. Before, the Node worker crashed with `Fatal JavaScript invalid size error` and the build failed with `js-worker-failed`. This covers global data files, JavaScript template `data` and custom-extension data (#815, #818).
+
 ## 0.2.136 - 2026-12-18
 
 - In Nunjucks, a function from JavaScript data compared with `==` or `!=` against a boolean or number (`{% if page.data.permalink != false %}`) now gives JavaScript's answer: a function never equals `false` or a number. Before, Brrrty refused the page with `a function can't be printed or turned into a string or number`. A function with its own `valueOf`, `toString` or `Symbol.toPrimitive` can still be called (as a `permalink` function or a template helper), but comparing or converting it still refuses, because its own conversion can't be reproduced (#805, #813).
