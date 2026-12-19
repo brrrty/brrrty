@@ -4627,6 +4627,7 @@ fn build_once(
             page,
             &extension,
             Some((base, url.as_deref())),
+            false,
         )
         .map_err(|f| {
             if f.code == codes::FEED_UNSUPPORTED {
@@ -4981,6 +4982,9 @@ fn build_once(
                 .extension()
                 .map(|e| e.to_string_lossy().to_string())
                 .unwrap_or_default();
+            // 11ty hands the page's first transform the Buffer its render resolved to, unless a
+            // layout wrapped it.
+            let buffer = p.layouts().is_empty() && contents.buffered(i);
             let html = run_transforms(
                 &opts.config,
                 bundles.as_deref(),
@@ -4989,6 +4993,7 @@ fn build_once(
                 &page,
                 &extension,
                 None,
+                buffer,
             )
             .map_err(|f| {
                 let mut problem = Problem::error(f.code, f.message).with_path(shown);
@@ -6116,6 +6121,7 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 /// file's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
 /// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
 /// runs last of the URL callbacks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_transforms(
     config: &crate::options::ConfigOptions,
     bundles: Option<&crate::plugins::bundle::Bundles>,
@@ -6124,9 +6130,12 @@ pub(crate) fn run_transforms(
     page: &Value,
     extension: &str,
     base: Option<(&str, Option<&str>)>,
+    mut buffer: bool,
 ) -> Result<String, TransformFail> {
-    let run_js = |t: &crate::options::JsConfigTransform, html: &str| {
-        (t.run)(html, page).map_err(|why| {
+    // `buffer`: the content is a Buffer 11ty hands the first transform as it is; what a transform
+    // returns is text from then on.
+    let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
+        (t.run)(html, page, std::mem::take(&mut buffer)).map_err(|why| {
             TransformFail::new(
                 codes::JS_DATA_FUNCTION,
                 why.strip_prefix(brrrty_js::REFUSAL_PREFIX)

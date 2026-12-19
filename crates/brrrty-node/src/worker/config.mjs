@@ -36,9 +36,6 @@ const CONFIG_FUNCTIONS = {
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
-// How many transforms the config registered: a page whose render resolves to a Buffer can't be
-// handed to them as one (see `renderTemplate`).
-let transformCount = 0;
 // A Buffer's UTF-8 text, refused when the bytes aren't valid UTF-8 (text can't hold them).
 function utf8Text(buf) {
   const text = buf.toString("utf8");
@@ -55,9 +52,10 @@ function bufferToText(buf, outputPath) {
   return text;
 }
 function bufferTransform(fn) {
-  transformCount++;
-  const wrapped = function (content, outputPath) {
-    const buffered = bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content;
+  // A third argument `true` is Brrrty's: the page's render resolved to a Buffer no layout wrapped,
+  // which 11ty hands the page's first transform as it is. 11ty passes two arguments.
+  const wrapped = function (content, outputPath, pageBuffer) {
+    const buffered = pageBuffer === true || (bufferResult !== null && bufferResult.path === outputPath && bufferResult.text === content);
     bufferResult = null;
     const done = (r) => (Buffer.isBuffer(r) ? bufferToText(r, outputPath) : r);
     const r = fn.call(this, buffered ? Buffer.from(content, "utf8") : content, outputPath);

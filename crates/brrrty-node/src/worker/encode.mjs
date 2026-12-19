@@ -10,6 +10,7 @@
 //   Map            {"$m": [[key, value], ...]}  (insertion order)
 //   function       {"$f": <handle>}  (plus "$c": 0 when it has its own valueOf, toString or Symbol.toPrimitive: callable, but a conversion of it refuses)
 //   SafeString     {"$s": "<text>"}  (a Nunjucks filter's result only, never inside a value)
+//   Buffer         {"$b": <the page's text>}  (a template render's reply only: the render resolved to a Buffer)
 //   URL            {"$url": "<href>"}  (a Nunjucks or Liquid filter's result only: printed as its text, any other use refused)
 //   class instance {"$f": <handle>, "$p": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use in a template refused; it is a handle like a function's, and handed to a function as `{"$f": <handle>}` it is the object itself)
 //   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:

@@ -1281,7 +1281,7 @@ fn transform(
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.display().to_string());
     let n = name.clone();
-    let run = std::sync::Arc::new(move |content: &str, page: &Value| {
+    let run = std::sync::Arc::new(move |content: &str, page: &Value, buffer: bool| {
         let fail = |why: String| {
             format!(
                 "{}the transform `{n}` (from {shown}) failed: {why}",
@@ -1300,7 +1300,11 @@ fn transform(
         o.insert("page".to_string(), page.clone());
         o.insert("baseHref".to_string(), Value::Undefined);
         let this = Value::Object(std::sync::Arc::new(o));
-        let args = [Value::String(content.into()), output];
+        let mut args = vec![Value::String(content.into()), output];
+        // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
+        if buffer {
+            args.push(Value::Bool(true));
+        }
         let started = std::time::Instant::now();
         let called = caller.call(h, This::Value(&this), &args, Settle::Await);
         stats.record(started.elapsed());
