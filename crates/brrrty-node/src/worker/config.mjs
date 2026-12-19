@@ -1204,36 +1204,26 @@ function configRecorder() {
         throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
       },
     });
-  // Follows 11ty's src/Util/ExistsCache.js (3.1.x): `exists` is `fs.existsSync` remembered per
-  // path, `isDirectory` is `exists` then a remembered `statSync`, `set` stores under a
-  // `./`-prefixed key (TemplatePath.addLeadingDotSlash), `has` looks a key up as given.
+  // Follows 11ty's src/Util/ExistsCache.js (3.1.x), only the members whose result depends on the
+  // filesystem alone: `exists` is `fs.existsSync` remembered per path, `isDirectory` is `exists`
+  // then a remembered `statSync`, `set` stores under a `./`-prefixed key
+  // (TemplatePath.addLeadingDotSlash). `has`, `size` and `lookupCount` are left out on purpose:
+  // 11ty's cache is shared with its own layout and data-file lookups, so what they report
+  // depends on state Brrrty doesn't have; they give `modelled()`'s named refusal.
   const existsMap = new Map();
   const dirMap = new Map();
   const existsCache = modelled("eleventy.config event argument existsCache", {
-    lookupCount: 0,
-    get size() { return existsMap.size; },
-    has: (p) => existsMap.has(p),
     set(p, isExist) {
-      const k = p === "." || p === ".." || p.startsWith("./") || p.startsWith("../") || path.isAbsolute(p) ? p : `./${p}`;
+      const k = p === "." || p === ".." ? `${p}/` : p.startsWith("./") || p.startsWith("../") || path.isAbsolute(p) ? p : `./${p}`;
       existsMap.set(k, Boolean(isExist));
     },
     exists(p) {
-      if (!existsMap.has(p)) {
-        const e = fs.existsSync(p);
-        this.lookupCount++;
-        existsMap.set(p, Boolean(e));
-        return e;
-      }
+      if (!existsMap.has(p)) existsMap.set(p, Boolean(fs.existsSync(p)));
       return existsMap.get(p);
     },
     isDirectory(p) {
       if (!this.exists(p)) return false;
-      if (!dirMap.has(p)) {
-        const d = fs.statSync(p).isDirectory();
-        this.lookupCount++;
-        dirMap.set(p, d);
-        return d;
-      }
+      if (!dirMap.has(p)) dirMap.set(p, fs.statSync(p).isDirectory());
       return dirMap.get(p);
     },
   });
