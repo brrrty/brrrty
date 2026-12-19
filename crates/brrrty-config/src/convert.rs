@@ -124,6 +124,10 @@ pub fn to_dynamic(v: &Value) -> Dynamic {
             brrrty_js::functions::used_printable("hands to a Rhai filter");
             Dynamic::UNIT
         }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(what, "hands to a Rhai filter");
+            Dynamic::UNIT
+        }
     }
 }
 

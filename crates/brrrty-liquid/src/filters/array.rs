@@ -192,6 +192,10 @@ pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
             brrrty_js::functions::used_printable("reads the size of");
             Value::Undefined
         }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(&what, "reads the size of");
+            Value::Undefined
+        }
         _ => Value::Undefined,
     };
     Ok(if len.js_truthy() {

@@ -1488,20 +1488,42 @@ pub(crate) fn value_problem(keys: &str, file: &Path, at: &[PathPart], what: &str
 /// `permalink`, and anywhere outside the keys that change how a page is
 /// built, where templates call them.
 pub(crate) fn first_unusable(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
-    first_unusable_in(d, &[])
+    first_unusable_in(d, &[], false)
 }
 
-/// [`first_unusable`] for a global data file whose key is `file_key`. The
+/// [`first_unusable`] for a global data file whose key is `file_key`; with `lazy`, a refused part
+/// that doesn't change how pages are built is left to the pages that read it. The
 /// file `eleventyDataSchema` has its schema function at the root, and every
 /// function in `eleventyComputed` is allowed, wherever its file puts it
 /// (`eleventyComputed.js` exporting `date` is the key `eleventyComputed.date`).
 pub(crate) fn first_unusable_in(
     d: &Decoded,
     file_key: &[String],
+    lazy: bool,
 ) -> Option<(Vec<PathPart>, String)> {
     let whole = file_key == ["eleventyDataSchema"];
     let computed = file_key.first().map(String::as_str) == Some("eleventyComputed");
-    let refused = d.refused.first().cloned();
+    // A refused part of a global data file is an opaque value a page can still avoid: only the
+    // ones that change how pages are built (the file's own key, or a key like `layout` or `tags`
+    // inside it) stop every page.
+    let file_builds = file_key.first().is_some_and(|k| {
+        super::BUILD_KEYS.contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k))
+    });
+    let refused = d
+        .refused
+        .iter()
+        .find(|(p, _)| {
+            !lazy
+                || file_builds
+                || p.iter().any(|x| matches!(x, PathPart::Entry(_)))
+                || match p.first() {
+                    None => true,
+                    Some(PathPart::Key(k)) => super::BUILD_KEYS
+                        .contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k)),
+                    Some(_) => false,
+                }
+        })
+        .cloned();
     let function = d
         .functions
         .iter()
@@ -1511,6 +1533,35 @@ pub(crate) fn first_unusable_in(
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),
         (r, f) => r.or(f),
     }
+}
+
+/// A global data file's value with each refused part (which [`first_unusable_in`] let through,
+/// with `lazy`) as an opaque [`Value::Refused`]: a page that never touches it builds, and one that
+/// does is refused. `None` when a path can't be followed, so the caller refuses as before.
+pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
+    fn put(v: &mut Value, path: &[PathPart], with: Value) -> bool {
+        match (path.split_first(), v) {
+            (None, v) => {
+                *v = with;
+                true
+            }
+            (Some((PathPart::Key(k), rest)), Value::Object(o)) => Arc::make_mut(o)
+                .get_mut(k)
+                .is_some_and(|x| put(x, rest, with)),
+            (Some((PathPart::Index(i), rest)), Value::Array(a)) => Arc::make_mut(a)
+                .get_mut(*i)
+                .is_some_and(|x| put(x, rest, with)),
+            _ => false,
+        }
+    }
+    let mut value = d.value.clone();
+    for (path, what) in &d.refused {
+        let text = format!("{} (from {}) is {what}", path_text(path), file.display());
+        if !put(&mut value, path, Value::Refused(text.into())) {
+            return None;
+        }
+    }
+    Some(value)
 }
 
 /// Whether a function at `path` of a data file's value is one a build can

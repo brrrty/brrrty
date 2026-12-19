@@ -639,7 +639,8 @@ fn type_of(v: &Value) -> &'static str {
         | Value::Date(_)
         | Value::Map(_)
         | Value::Url(_)
-        | Value::Printable(_) => "object",
+        | Value::Printable(_)
+        | Value::Refused(_) => "object",
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",
         Value::String(_) => "string",

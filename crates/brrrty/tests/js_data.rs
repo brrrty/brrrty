@@ -175,18 +175,24 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
             "module.exports = { posts: [{ title: \"a\" }, { when: new Set() }] };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
-        ("src/reads.njk", "{{ stuff.posts[0].title }}"),
+        ("src/reads.njk", "{{ stuff.posts[1].when }}"),
         ("src/other.njk", "{{ fine.ok }}"),
+        ("src/plain.njk", "{{ stuff.posts[0].title }}"),
     ]);
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("data.posts[1].when is a Set object"), "{out}");
+    assert!(out.contains("data.posts[1].when (from src/_data/stuff.js) is a Set object"), "{out}");
     assert!(!t.path().join("_site/reads/index.html").exists());
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
         "1"
+    );
+    // The page that reads only the plain part builds.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "a"
     );
 }
 
@@ -392,6 +398,8 @@ fn a_process_a_data_file_leaves_running_does_not_keep_the_build_open() {
 /// a pagination alias and a permalink over the items.
 fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
     let config = if on { ON } else { "" };
+    // With Node the data file runs, and only a read of the part that can't cross is refused.
+    let k = if on { "m" } else { "t" };
     let t = site(&[
         ("brrrty.config.rhai", config),
         (
@@ -400,16 +408,22 @@ fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
         ),
         (
             "src/index.njk",
-            "---\ntags: post\n---\n{% for p in collections.post %}[{{ p.data.v.t }}]{% endfor %}",
+            &format!(
+                "---\ntags: post\n---\n{{% for p in collections.post %}}[{{{{ p.data.v.{k} }}}}]{{% endfor %}}"
+            ),
         ),
         ("src/other.md", "---\ntags: post\nlayout: false\n---\nhi"),
         (
             "src/pg.njk",
-            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"pg/{{ pagination.pageNumber }}/\"\n---\n[{{ it.data.v.t }}]",
+            &format!(
+                "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"pg/{{{{ pagination.pageNumber }}}}/\"\n---\n[{{{{ it.data.v.{k} }}}}]"
+            ),
         ),
         (
             "src/link.njk",
-            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"link/{{ it.data.v.t }}{{ pagination.pageNumber }}/\"\n---\nlink",
+            &format!(
+                "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"link/{{{{ it.data.v.{k} }}}}{{{{ pagination.pageNumber }}}}/\"\n---\nlink"
+            ),
         ),
         (
             "src/fine.njk",
@@ -869,7 +883,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
         ("src/_data/odd.js", "module.exports = { m: new Set() };"),
         (
             "src/_data/f.js",
-            "module.exports = { size: (d) => { try { return typeof d.odd; } catch { return 'caught'; } } };",
+            "module.exports = { size: (d) => { try { return typeof d.odd.m; } catch { return 'caught'; } } };",
         ),
         (
             "src/p/p.11tydata.js",
@@ -877,14 +891,14 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
         ),
         (
             "src/p/helper.js",
-            "module.exports = (d) => { try { return Object.keys(d.odd).length; } catch { return -1; } };",
+            "module.exports = (d) => { try { return Object.keys(d.odd.m).length; } catch { return -1; } };",
         ),
         ("src/p/page.njk", "{{ s }}"),
     ]);
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = text(&o);
-    assert!(out.contains("reads `odd`"), "{out}");
+    assert!(out.contains("reads a value whose data.m"), "{out}");
     assert!(out.contains("a Set object"), "{out}");
     assert_eq!(written(&t, "p/page/index.html"), None);
 }
@@ -3443,7 +3457,10 @@ fn a_page_reading_only_plain_keys_builds_beside_instances_that_cannot_cross() {
         ("brrrty.config.rhai", ON),
         ("src/_data/computed.js", NODE_CLASS),
         ("src/index.njk", "<p>{{ computed.title }}</p>"),
-        ("src/second.njk", "{% if computed.title %}<b>{{ computed.title | upper }}</b>{% endif %}"),
+        (
+            "src/second.njk",
+            "{% if computed.title %}<b>{{ computed.title | upper }}</b>{% endif %}",
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert!(o.status.success(), "{}", text(&o));
@@ -3466,8 +3483,8 @@ fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
     }
     for (name, page) in [
         ("print", "{{ computed.nodes[0] }}"),
-        ("loop", "{% for n in computed.nodes %}x{% endfor %}"),
-        ("whole", "{{ computed.nodes | length }}"),
+        ("loop", "{% for n in computed.nodes %}{{ n }}{% endfor %}"),
+        ("whole", "{{ computed.nodes | join(\",\") }}"),
         ("prop", "{{ computed.nodes[0].name }}"),
         ("test", "{% if computed.nodes[0] %}y{% endif %}"),
     ] {

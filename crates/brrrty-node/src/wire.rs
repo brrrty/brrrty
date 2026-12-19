@@ -306,6 +306,18 @@ fn is_trap(k: &str, x: &Value) -> bool {
     matches!(x, Value::Undefined) && brrrty_js::traps::TRAP_KEYS.contains(&k)
 }
 
+/// What a value that can't cross is, when `v` is one or a list holding one directly.
+fn refused_in(v: &Value) -> Option<&str> {
+    match v {
+        Value::Refused(what) => Some(what),
+        Value::Array(a) => a.iter().find_map(|x| match x {
+            Value::Refused(what) => Some(&**what),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 fn withheld_reason(k: &str) -> String {
     format!("reads `{k}` of another page's `data`, which Brrrty can't supply")
 }
@@ -351,6 +363,12 @@ impl Writer<'_> {
             // Only its `href` is known here: a function handed it would read a different object.
             return Err(String::from(
                 "a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
+            ));
+        }
+        if let Value::Refused(what) = v {
+            // Nothing of it is known here: a function handed it would read a different value.
+            return Err(format!(
+                "a value whose {what}, which can't cross from JavaScript to Brrrty, can't be handed to another function"
             ));
         }
         if let Value::Map(entries) = v {
@@ -579,6 +597,14 @@ impl Writer<'_> {
                 && !(top && brrrty_js::traps::CONTENT_KEYS.contains(&k.as_str()))
             {
                 trap(out, &trap_reason(k));
+            } else if let Some(what) = refused_in(x) {
+                // Reading it in the function refuses the page, as reading a withheld key does.
+                trap(
+                    out,
+                    &format!(
+                        "reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly"
+                    ),
+                );
             } else {
                 flags |= self.value(x, place, out)?;
             }
@@ -626,7 +652,9 @@ fn scalar(out: &mut String, v: &Value) {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
         // Refused before it gets here (see `Writer::value`).
-        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) => out.push_str("null"),
+        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) | Value::Refused(_) => {
+            out.push_str("null")
+        }
     }
 }
 
