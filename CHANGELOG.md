@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.146 - 2026-12-19
+
+- A page whose `addExtension` render function (or async `11ty.js` render) resolves to a Buffer now builds while the config has a transform: the page's first transform gets the Buffer itself when no layout wraps the page, and text when a layout does, as in 11ty. Before, Brrrty refused these pages whenever the config had a transform (#849, #851).
+
 ## 0.2.145 - 2026-12-19
 
 - An `addExtension` compile function whose render function resolves to a Buffer (and an async `11ty.js` render that resolves to a Buffer) now writes that Buffer's bytes, as in 11ty. Before, Brrrty refused the page. A Buffer that isn't valid UTF-8 is refused by name. While the config has a transform, these pages are still refused, because 11ty hands the transform the Buffer itself (#847, #848, follow-up #849).
