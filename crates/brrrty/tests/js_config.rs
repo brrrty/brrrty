@@ -9650,3 +9650,37 @@ fn exists_cache_members_shared_with_11tys_own_lookups_are_named() {
         text(&o)
     );
 }
+
+// 11ty keeps the Buffer an `addExtension` render function resolves to and writes its bytes.
+#[test]
+fn an_extension_render_function_resolving_to_a_buffer_writes_its_bytes() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = function (config) {
+  config.addTemplateFormats("txx");
+  config.addExtension("txx", {
+    outputFileExtension: "css",
+    compile: function (input) {
+      return async function () { return Buffer.from(input.toUpperCase()); };
+    },
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", cfg),
+        ("src/a.txx", "a { color: red }"),
+        ("src/index.md", "x"),
+    ]);
+    let o = run(t.path(), "build", &["--input", "src"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read(t.path().join("_site/a.css")).unwrap(),
+        b"A { COLOR: RED }"
+    );
+}
