@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.138 - 2026-12-18
+
+- A global JavaScript data file that holds parts that can't cross from JavaScript to Brrrty exactly (a class instance with no `toString()`, a Set, a far-off Date) next to plain values no longer refuses every page that reads the file. A page that reads only the plain parts builds, as in 11ty. A page that prints, loops over, tests, compares, filters or reads a property of such a part is still refused with `js-data-value`, which now names where the part is and which data file it comes from. Parts that change how pages are built (`layout`, `tags`, ...), Map entries, template and directory data, and data too large to check for changes are still refused as before (#820, #822).
+
 ## 0.2.137 - 2026-12-18
 
 - A JavaScript data value too large for Brrrty to check for changes (for example, a large graph of class instances that link to each other many times over) is now refused with a clear `js-data-value` error for the pages that read it, and other pages still build. Before, the Node worker crashed with `Fatal JavaScript invalid size error` and the build failed with `js-worker-failed`. This covers global data files, JavaScript template `data` and custom-extension data (#815, #818).
