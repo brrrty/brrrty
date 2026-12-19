@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.144 - 2026-12-19
+
+- `existsCache` on the `eleventy.config` event argument now works in a JavaScript config, as in 11ty 3.1.x: `exists(path)`, `isDirectory(path)` and `set(path, isExist)`. Before, Brrrty refused every page that used it. `has`, `size` and `lookupCount` are still refused by name, since in 11ty they also count 11ty's own layout and data-file lookups (#843, #844).
+
+## 0.2.144 - 2026-12-19
+
+- `existsCache` on the `eleventy.config` event argument now works in a JavaScript config, as in 11ty 3.1.x: `exists(path)`, `isDirectory(path)` and `set(path, isExist)`. Before, Brrrty refused every page that used it. `has`, `size` and `lookupCount` are still refused by name, since in 11ty they also count 11ty's own layout and data-file lookups (#843, #844).
+
 ## 0.2.143 - 2026-12-19
 
 - `eleventyConfig.browserSyncConfig = {...}` in a JavaScript config no longer blocks `brrrty init` or the build. Only 11ty's dev server reads it, so init leaves it out with a note instead of refusing the file with `config-todo` (#838, #841).
