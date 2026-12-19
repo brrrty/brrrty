@@ -1204,23 +1204,39 @@ function configRecorder() {
         throw new Error(`${name}: \`${String(key)}\` is not supported by Brrrty yet`);
       },
     });
-  // 11ty's ExistsCache: `exists(path)` is `fs.existsSync` remembered per path; `markExists`
-  // records a path (and its parent directories) as present or absent without asking the disk.
-  const existsCacheMap = new Map();
-  const existsCache = {
-    exists(target) {
-      const p = String(target);
-      if (!existsCacheMap.has(p)) existsCacheMap.set(p, fs.existsSync(p));
-      return existsCacheMap.get(p);
+  // Follows 11ty's src/Util/ExistsCache.js (3.1.x): `exists` is `fs.existsSync` remembered per
+  // path, `isDirectory` is `exists` then a remembered `statSync`, `set` stores under a
+  // `./`-prefixed key (TemplatePath.addLeadingDotSlash), `has` looks a key up as given.
+  const existsMap = new Map();
+  const dirMap = new Map();
+  const existsCache = modelled("eleventy.config event argument existsCache", {
+    lookupCount: 0,
+    get size() { return existsMap.size; },
+    has: (p) => existsMap.has(p),
+    set(p, isExist) {
+      const k = p === "." || p === ".." || p.startsWith("./") || p.startsWith("../") || path.isAbsolute(p) ? p : `./${p}`;
+      existsMap.set(k, Boolean(isExist));
     },
-    markExists(target, exists = true) {
-      const p = String(target);
-      existsCacheMap.set(p, exists);
-      if (exists) {
-        for (let d = path.dirname(p); d && d !== "." && d !== "/" && !existsCacheMap.get(d); d = path.dirname(d)) existsCacheMap.set(d, true);
+    exists(p) {
+      if (!existsMap.has(p)) {
+        const e = fs.existsSync(p);
+        this.lookupCount++;
+        existsMap.set(p, Boolean(e));
+        return e;
       }
+      return existsMap.get(p);
     },
-  };
+    isDirectory(p) {
+      if (!this.exists(p)) return false;
+      if (!dirMap.has(p)) {
+        const d = fs.statSync(p).isDirectory();
+        this.lookupCount++;
+        dirMap.set(p, d);
+        return d;
+      }
+      return dirMap.get(p);
+    },
+  });
   const runInitEvents = async () => {
     const templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,

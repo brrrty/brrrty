@@ -9562,3 +9562,52 @@ fn the_eleventy_config_event_models_exists_cache() {
     let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(html.trim(), "true false");
 }
+
+#[test]
+fn exists_cache_models_the_eleventy_members_and_names_the_rest() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"dir\", (p) => String(cfg.existsCache.isDirectory(p)));\n  c.addFilter(\"has\", (p) => String(cfg.existsCache.has(p)));\n  c.addFilter(\"ex\", (p) => String(cfg.existsCache.exists(p)));\n  c.addFilter(\"set\", (p) => { cfg.existsCache.set(p, true); return String(cfg.existsCache.has(\"./\" + p)); });\n  c.addFilter(\"size\", () => String(cfg.existsCache.size));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            (
+                "src/a.njk",
+                "{{ 'src' | dir }} {{ 'src/a.njk' | dir }} {{ 'src/zzz' | dir }} {{ 'src/c' | has }} {{ 'src/c' | ex }} {{ 'src/c' | has }} {{ 'fake' | set }} {{ 'fake' | ex }} {{ '' | size }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(
+        html.trim(),
+        "true false false false false true true false 6"
+    );
+}
+
+#[test]
+fn exists_cache_members_brrrty_does_not_model_are_named() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  let cfg;\n  c.on(\"eleventy.config\", (x) => { cfg = x; });\n  c.addFilter(\"bad\", () => String(cfg.existsCache.markExists(\"x\")));\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            ("src/a.njk", "{{ 1 | bad }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("existsCache: `markExists` is not supported by Brrrty yet"),
+        "{}",
+        text(&o)
+    );
+}
