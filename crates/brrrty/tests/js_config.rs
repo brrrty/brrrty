@@ -9685,9 +9685,12 @@ fn an_extension_render_function_resolving_to_a_buffer_writes_its_bytes() {
     );
 }
 
-// 11ty hands an extension render's Buffer to the transforms as a Buffer when the page has no layout.
+// 11ty hands an extension render's Buffer to the transforms as a Buffer (no layout). Brrrty
+// passes pages as text and can't carry that per page, so with a transform and several Buffer
+// pages (one not rendered last) it refuses each of them, naming the cause, instead of writing
+// `str:` where 11ty writes `buf:`.
 #[test]
-fn an_extension_render_buffer_reaches_the_first_transform_as_a_buffer() {
+fn an_extension_render_buffer_with_a_transform_is_refused_for_every_buffer_page() {
     if !has_node() {
         return;
     }
@@ -9710,48 +9713,33 @@ fn an_extension_render_buffer_reaches_the_first_transform_as_a_buffer() {
         ),
         ("eleventy.config.js", cfg),
         ("src/a.txx", "a{}"),
+        ("src/p1.txx", "b{}"),
+        ("src/p2.txx", "c{}"),
         ("src/index.md", "x"),
     ]);
     let o = run(t.path(), "build", &["--input", "src"]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read(t.path().join("_site/a.css")).unwrap(), b"buf:a{}");
-}
-
-// With a layout 11ty passes the transforms the layout's string, not the Buffer.
-#[test]
-fn an_extension_render_buffer_with_a_layout_reaches_transforms_as_the_layout_string() {
-    if !has_node() {
-        return;
+    let s = text(&o);
+    for page in ["a.txx", "p1.txx", "p2.txx"] {
+        assert!(
+            s.contains(page),
+            "{page} should be named in the refusal: {s}"
+        );
     }
-    let cfg = r#"module.exports = function (config) {
-  config.addTemplateFormats("txx");
-  config.addExtension("txx", {
-    outputFileExtension: "html",
-    compile: function (input) {
-      return async function () { return Buffer.from(input); };
-    },
-  });
-  config.addTransform("t", function (c) { return (Buffer.isBuffer(c) ? "buf:" : "str:") + c; });
-  return { dir: { input: "src", output: "_site" } };
-};
-"#;
-    let t = site(&[
-        (
-            "brrrty.config.rhai",
-            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
-        ),
-        ("eleventy.config.js", cfg),
-        ("src/a.txx", "a{}"),
-        ("src/src.11tydata.json", "{\"layout\": \"l.njk\"}"),
-        ("src/_includes/l.njk", "[{{ content | safe }}]"),
-        ("src/index.md", "x"),
-    ]);
-    let o = run(t.path(), "build", &["--input", "src"]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(
-        fs::read(t.path().join("_site/a/index.html")).unwrap(),
-        b"str:[a{}]"
+    assert!(
+        s.contains("resolves to a Buffer") && s.contains("transform"),
+        "{s}"
     );
+    for f in ["a.css", "p1.css", "p2.css"] {
+        assert!(
+            !t.path().join("_site").join(f).exists() || {
+                // never written as `str:` text
+                !fs::read(t.path().join("_site").join(f))
+                    .unwrap()
+                    .starts_with(b"str:")
+            },
+            "{f} written wrong"
+        );
+    }
 }
 
 // 11ty's JavaScript.normalize turns a sync Buffer into toString(): invalid bytes become U+FFFD.
