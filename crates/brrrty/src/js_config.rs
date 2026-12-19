@@ -616,6 +616,7 @@ pub fn apply(
             dir.layouts = theirs.layouts;
         }
     }
+    brrrty_config::normalize_folders(dir)?;
     config.includes = dir.includes.clone();
     config.layouts = dir.layouts.clone();
     config.data_folder = dir.data.clone();
