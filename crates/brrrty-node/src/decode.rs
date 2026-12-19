@@ -21,6 +21,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         functions: Vec::new(),
         refused: Vec::new(),
         safe: false,
+        buffer: false,
     };
     // A Nunjucks filter's SafeString result: its text, marked safe.
     if let Json::Object(o) = json
@@ -29,6 +30,15 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
     {
         d.value = Value::String(s.as_str().into());
         d.safe = true;
+        return Ok(d);
+    }
+    // A page render's Buffer: its text, marked.
+    if let Json::Object(o) = json
+        && o.len() == 1
+        && let Some(inner) = o.get("$b")
+    {
+        let mut d = decode_with(inner, refs)?;
+        d.buffer = true;
         return Ok(d);
     }
     // A `URL` a filter returned: its `href`, which a template may print and nothing else.

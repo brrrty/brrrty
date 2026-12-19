@@ -873,7 +873,7 @@ impl JsCalls {
 
     /// Render the JavaScript template `t` with `data` (see
     /// [`JsRuntime::render`]) for the page `shown`: what its `render` gave,
-    /// or why the page is refused.
+    /// (and whether that was a Buffer's text), or why the page is refused.
     pub fn render(
         &self,
         t: TemplateId,
@@ -881,7 +881,7 @@ impl JsCalls {
         first: Option<&Value>,
         traps: &[(String, String)],
         shown: &Path,
-    ) -> Result<Value, Problem> {
+    ) -> Result<(Value, bool), Problem> {
         self.finish_render(
             Op::Render {
                 template: t,
@@ -966,9 +966,10 @@ impl JsCalls {
             },
             shown,
         )
+        .map(|(value, _)| value)
     }
 
-    fn finish_render(&self, op: Op<'_>, shown: &Path) -> Result<Value, Problem> {
+    fn finish_render(&self, op: Op<'_>, shown: &Path) -> Result<(Value, bool), Problem> {
         let (mut results, _) = self.run(op);
         let r = results
             .pop()
@@ -1020,7 +1021,7 @@ impl JsCalls {
             .with_path(shown)
             .with_help("Return a string."));
         }
-        Ok(d.value)
+        Ok((d.value, d.buffer))
     }
 }
 

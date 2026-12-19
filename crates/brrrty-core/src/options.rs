@@ -756,9 +756,10 @@ pub struct JsConfigTransform {
     pub run: TransformFn,
 }
 
-/// `(content, page) -> transformed content`.
+/// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
+/// content as a Buffer (a page's render that resolved to one, for the page's first transform).
 pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value) -> Result<String, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value, bool) -> Result<String, String> + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
