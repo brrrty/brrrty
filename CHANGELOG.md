@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.139 - 2026-12-18
+
+- `eleventyConfig.addWatchTarget(...)` in a JavaScript config no longer prints a `config-unsupported` warning that pages may differ from 11ty's. It only feeds 11ty's watcher and dev server, so a build ignores it (#826, #827).
+
 ## 0.2.138 - 2026-12-18
 
 - A global JavaScript data file that holds parts that can't cross from JavaScript to Brrrty exactly (a class instance with no `toString()`, a Set, a far-off Date) next to plain values no longer refuses every page that reads the file. A page that reads only the plain parts builds, as in 11ty. A page that prints, loops over, tests, compares, filters or reads a property of such a part is still refused with `js-data-value`, which now names where the part is and which data file it comes from. Parts that change how pages are built (`layout`, `tags`, ...), Map entries, template and directory data, and data too large to check for changes are still refused as before (#820, #822).
