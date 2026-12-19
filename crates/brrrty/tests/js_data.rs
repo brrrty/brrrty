@@ -929,6 +929,33 @@ fn a_value_that_cannot_cross_nested_deep_does_not_refuse_functions_that_never_re
 }
 
 #[test]
+fn pagination_over_a_value_that_cannot_cross_builds_beside_a_function_reading_a_plain_key() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "class Node{constructor(n){this.name=n}} module.exports = { title: \"Hello\", nodes: [new Node(\"a\"), new Node(\"b\"), new Node(\"c\")] };",
+        ),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { greeting: (data) => \"hi \" + data.computed.title };",
+        ),
+        (
+            "src/pg.njk",
+            "---\npagination:\n  data: computed.nodes\n  size: 1\npermalink: \"pg/{{ pagination.pageNumber }}/\"\n---\nx\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for i in 0..3 {
+        assert!(written(&t, &format!("pg/{i}/index.html")).is_some());
+    }
+}
+
+#[test]
 fn functions_where_11ty_builds_differently_stay_refused() {
     if !has_node() {
         return;
