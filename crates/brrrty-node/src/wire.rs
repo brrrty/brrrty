@@ -312,8 +312,10 @@ fn refused_in(v: &Value) -> Option<&str> {
         Value::Refused(what) => Some(what),
         Value::Array(a) => a.iter().find_map(|x| match x {
             Value::Refused(what) => Some(&**what),
+            // value-wildcard-ok: only a value that can't cross matters here
             _ => None,
         }),
+        // value-wildcard-ok: only a value that can't cross matters here
         _ => None,
     }
 }

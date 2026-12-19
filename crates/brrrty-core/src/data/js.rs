@@ -1551,6 +1551,7 @@ pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
             (Some((PathPart::Index(i), rest)), Value::Array(a)) => Arc::make_mut(a)
                 .get_mut(*i)
                 .is_some_and(|x| put(x, rest, with)),
+            // value-wildcard-ok: a path that doesn't lead into the value there can't be followed
             _ => false,
         }
     }
