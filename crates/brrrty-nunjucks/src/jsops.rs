@@ -97,6 +97,10 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
             )
             .with_help("Give the page a string from the data file (`String(object)`, or the part you need)"));
         }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "prints or calculates with");
+            Value::Undefined
+        }
         Val::V(p) => p.clone(),
         Val::Safe(s) => Value::String(s.0.clone()),
         Val::Arr(a) => {
@@ -748,6 +752,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_printable("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "reads a property of");
+            return Ok(Prop::Value(Val::undef()));
+        }
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -898,6 +906,10 @@ pub(crate) fn has_own(obj: &Val, key: &str) -> R<bool> {
         }
         Val::V(Value::Printable(_)) => {
             brrrty_js::functions::used_printable("reads the properties of");
+            false
+        }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "reads the properties of");
             false
         }
         _ => false,

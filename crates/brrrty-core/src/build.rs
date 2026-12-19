@@ -2649,6 +2649,15 @@ fn missing_data_problem(
             ),
         );
     }
+    // A part of a JavaScript data file that can't cross, which the page used.
+    if let Some(why) = undefined
+        .iter()
+        .find_map(|n| n.strip_prefix(brrrty_js::functions::REFUSED_PREFIX))
+    {
+        return Some(Problem::error(codes::JS_DATA_VALUE, why.to_string()).with_help(
+            "Give the data file plain values there: objects, arrays, strings, numbers, booleans, null or Dates. Or read only the plain parts of the data in the page. For a luxon DateTime, use .toJSDate() or a formatted string.",
+        ));
+    }
     if let Some(p) = collections_problem(undefined, state) {
         return Some(p);
     }
@@ -5509,6 +5518,7 @@ fn js_kind(v: &Value) -> String {
         Value::Function(_) => "a function".to_string(),
         Value::Url(_) => "a URL".to_string(),
         Value::Printable(_) => "an object with a `toString()`".to_string(),
+        Value::Refused(what) => format!("a value that can't cross ({what})"),
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),
     }

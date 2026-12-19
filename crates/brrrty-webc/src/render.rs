@@ -1590,7 +1590,8 @@ impl Renderer<'_> {
                 | Value::Map(_)
                 | Value::Function(_)
                 | Value::Url(_)
-                | Value::Printable(_) => {
+                | Value::Printable(_)
+                | Value::Refused(_) => {
                     return Err(WebcError::Invalid(format!(
                         "`@attributes=\"{code}\"` must be an object of attributes{}",
                         self.location(&opts.closest_parent)

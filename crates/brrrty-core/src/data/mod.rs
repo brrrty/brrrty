@@ -312,6 +312,7 @@ pub(crate) fn json_text(v: &Value) -> String {
             Value::Number(n) => serde_json::Number::from_f64(*n).map_or(J::Null, J::Number),
             Value::String(s) | Value::Url(s) => J::String(s.to_string()),
             Value::Printable(p) => J::String(p.text.to_string()),
+            Value::Refused(_) => J::Null,
             Value::Array(a) => J::Array(a.iter().map(to_json).collect()),
             Value::Object(o) => J::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
             Value::Map(_) => J::Object(serde_json::Map::new()),

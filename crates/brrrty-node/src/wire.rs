@@ -353,6 +353,17 @@ impl Writer<'_> {
                 "a URL a JavaScript function returned can't be handed to another function, because only its `href` crosses",
             ));
         }
+        if let Value::Refused(what) = v {
+            // Reading it in the function refuses the page, as reading a withheld key does,
+            // wherever it sits.
+            trap(
+                out,
+                &format!(
+                    "reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly"
+                ),
+            );
+            return Ok(0);
+        }
         if let Value::Map(entries) = v {
             // A Map is rebuilt by the worker from its entries, each
             // written as any other value is.
@@ -626,7 +637,9 @@ fn scalar(out: &mut String, v: &Value) {
             let _ = write!(out, "{{\"$f\":{}}}", h.0);
         }
         // Refused before it gets here (see `Writer::value`).
-        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) => out.push_str("null"),
+        Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Url(_) | Value::Refused(_) => {
+            out.push_str("null")
+        }
     }
 }
 

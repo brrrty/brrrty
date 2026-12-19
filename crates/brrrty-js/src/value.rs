@@ -35,6 +35,11 @@ pub enum Value {
     /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
     /// is not a `Url`: a URL has no keys of its own, an instance does.
     Printable(Printable),
+    /// A part of a JavaScript data file that can't cross exactly (a class instance with no
+    /// `toString()`, a Set, a far-off Date), as where it is and what it is: `data.nodes[0] is a
+    /// Node object`. A page that never touches it builds; any use of it (printing, a property, a
+    /// loop, a test, a filter, a comparison) is a trap, and the build refuses the page.
+    Refused(Arc<str>),
 }
 
 /// A JavaScript `Date`: a moment, or an Invalid Date (`new Date(NaN)`), whose time is `NaN`. An
@@ -103,6 +108,11 @@ impl Value {
             // objects.
             (Value::Url(a), Value::Url(b)) => Arc::ptr_eq(a, b),
             (Value::Printable(a), Value::Printable(b)) => a.handle == b.handle,
+            (Value::Refused(a), Value::Refused(b)) => {
+                crate::functions::used_refused(a, "compares");
+                crate::functions::used_refused(b, "compares");
+                false
+            }
             (
                 Value::Undefined
                 | Value::Null
@@ -115,7 +125,8 @@ impl Value {
                 | Value::Date(_)
                 | Value::Function(_)
                 | Value::Url(_)
-                | Value::Printable(_),
+                | Value::Printable(_)
+                | Value::Refused(_),
                 _,
             ) => false,
         }
@@ -141,6 +152,9 @@ impl Value {
 
     /// Liquid truthiness: only `false`, `null` and `undefined` are falsy.
     pub fn liquid_truthy(&self) -> bool {
+        if let Value::Refused(what) = self {
+            crate::functions::used_refused(what, "tests");
+        }
         !matches!(self, Value::Undefined | Value::Null | Value::Bool(false))
     }
 
@@ -158,6 +172,10 @@ impl Value {
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_) => true,
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "tests");
+                true
+            }
         }
     }
 
@@ -198,6 +216,10 @@ impl Value {
             // `String(url)` is its `href`: the one use of a URL that crosses exactly.
             Value::Url(href) => href.to_string(),
             Value::Printable(p) => p.text.to_string(),
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "prints");
+                String::new()
+            }
         }
     }
 
@@ -225,6 +247,10 @@ impl Value {
             }
             Value::Printable(_) => {
                 crate::functions::used_printable("reads a number from");
+                f64::NAN
+            }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a number from");
                 f64::NAN
             }
         }
@@ -282,6 +308,10 @@ impl Value {
                 crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a property of");
+                Value::Undefined
+            }
             _ => Value::Undefined,
         }
     }
@@ -301,6 +331,10 @@ impl Value {
             crate::functions::used_printable("uses as a key");
             return Value::Undefined;
         }
+        if let Value::Refused(what) = i {
+            crate::functions::used_refused(what, "uses as a key");
+            return Value::Undefined;
+        }
         match self {
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a property of");
@@ -312,6 +346,10 @@ impl Value {
             }
             Value::Printable(_) => {
                 crate::functions::used_printable("reads a property of");
+                Value::Undefined
+            }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a property of");
                 Value::Undefined
             }
             Value::Array(a) => match i {

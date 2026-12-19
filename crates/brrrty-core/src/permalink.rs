@@ -115,6 +115,7 @@ fn kind(v: &Value) -> &'static str {
         Value::Function(_) => "a function",
         Value::Url(_) => "a URL",
         Value::Printable(_) => "an object",
+        Value::Refused(_) => "a value that can't cross",
     }
 }
 
@@ -569,7 +570,8 @@ impl Locator<'_> {
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
-            | Value::Printable(_)) => Err(Problem::error(
+            | Value::Printable(_)
+            | Value::Refused(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink returned {}", kind(&other)),
             )
@@ -632,7 +634,8 @@ impl Locator<'_> {
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
-            | Value::Printable(_)) => Err(Problem::error(
+            | Value::Printable(_)
+            | Value::Refused(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink rendered {}", kind(&other)),
             )

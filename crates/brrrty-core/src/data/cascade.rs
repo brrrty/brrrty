@@ -88,6 +88,10 @@ fn set_key(v: &Value) -> Option<SetKey> {
         | Value::Function(_)
         | Value::Url(_)
         | Value::Printable(_) => return None,
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(what, "uses as a set member");
+            return None;
+        }
     })
 }
 

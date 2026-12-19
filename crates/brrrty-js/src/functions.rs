@@ -22,6 +22,8 @@ pub const MAP_PREFIX: &str = "map.";
 /// The prefix of a trap for a `URL` from a JavaScript function used as anything but printed text.
 pub const URL_PREFIX: &str = "url.";
 pub const PRINTABLE_PREFIX: &str = "printable.";
+/// The prefix of a trap for a part of JavaScript data that can't cross ([`Value::Refused`]) a page used.
+pub const REFUSED_PREFIX: &str = "refused.";
 
 /// What `this` is inside a call.
 #[derive(Debug, Clone, Copy)]
@@ -344,7 +346,8 @@ fn holds_map(v: &Value) -> bool {
             | Value::Date(_)
             | Value::Function(_)
             | Value::Url(_)
-            | Value::Printable(_) => false,
+            | Value::Printable(_)
+            | Value::Refused(_) => false,
         }
     }
     walk(v, &mut Default::default())
@@ -380,6 +383,9 @@ pub fn check_filter_args_live<'a>(
     for v in values {
         url |= matches!(v, Value::Url(_));
         printable |= matches!(v, Value::Printable(_));
+        if let Value::Refused(what) = v {
+            used_refused(what, &format!("passes to the `{name}` filter"));
+        }
         function |= matches!(v, Value::Function(_));
         map |= holds_map(v);
     }
@@ -424,5 +430,13 @@ pub fn used_url(how: &str) {
 pub fn used_printable(how: &str) {
     crate::traps::record(format!(
         "{PRINTABLE_PREFIX}this page {how} an object from JavaScript data that has a `toString()`, which Brrrty can only print as its text; give the page a string (`String(object)` or the part you need) instead"
+    ));
+}
+
+/// Record that a page used a part of JavaScript data that can't cross ([`Value::Refused`]):
+/// `what` says where it is and what it is, `how` says how ("prints").
+pub fn used_refused(what: &str, how: &str) {
+    crate::traps::record(format!(
+        "{REFUSED_PREFIX}this page {how} a value from JavaScript data whose {what}, which can't cross from JavaScript to Brrrty exactly"
     ));
 }
