@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.141 - 2026-12-19
+
+- `eleventy.generator` now matches the installed 11ty version: `Eleventy (Build Awesome) v<version>` from 11ty 4.0.0-alpha.8 on, `Eleventy v<version>` before. `this.eleventy` in JavaScript config filters and shortcodes now reports the installed version too, instead of a fixed 3.1.8 (#833, #835).
+
 ## 0.2.140 - 2026-12-19
 
 - A JavaScript config that adds the bundle plugin itself (`addPlugin(require("@11ty/eleventy-plugin-bundle"))`, version 3.x, no options) now gets the default `css`, `js` and `html` bundles, as in 11ty. Before, Brrrty ran the package's source as config and refused every page over `eleventyConfig.htmlTransformer.remove`, and `{% getBundle "css" %}` failed with `Invalid bundle type`. With options, or with another major version, the package still runs as before (#830, #831).
