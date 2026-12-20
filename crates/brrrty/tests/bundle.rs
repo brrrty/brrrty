@@ -812,7 +812,9 @@ fn hoist_list_site(options: &str) -> tempfile::TempDir {
         ),
         (
             "eleventy.config.js",
-            &format!("const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ c.addPlugin(b{options}); }};\n"),
+            &format!(
+                "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ c.addPlugin(b{options}); }};\n"
+            ),
         ),
         ("package.json", "{}"),
         (
@@ -829,8 +831,14 @@ fn default_bundles_hoist_only_what_hoist_duplicate_bundles_for_lists() {
     }
     for (options, want) in [
         ("", "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>"),
-        (", { hoistDuplicateBundlesFor: [] }", "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>"),
-        (", { hoistDuplicateBundlesFor: [\"css\", \"js\"] }", "<s></s><s></s>|<p>h</p>|<p>h</p>"),
+        (
+            ", { hoistDuplicateBundlesFor: [] }",
+            "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>",
+        ),
+        (
+            ", { hoistDuplicateBundlesFor: [\"css\", \"js\"] }",
+            "<s></s><s></s>|<p>h</p>|<p>h</p>",
+        ),
     ] {
         let t = hoist_list_site(options);
         let o = run(t.path(), "build");
