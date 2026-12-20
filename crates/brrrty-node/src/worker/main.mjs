@@ -3391,6 +3391,10 @@ function withBundleShortcodes(fns) {
   for (const name of ["getBundle", "getBundleFileUrl"]) {
     if (typeof shortcodes[name] === "function" && name in fns) fns[name] = shortcodes[name];
   }
+  // A bundle's paired shortcode (`css(code, bucket, url)`) adds the code to the page's bundle.
+  for (const name of Object.keys(customConfig?.getBundleManagers?.() ?? {})) {
+    fns[name] = (...args) => askFilter(`bundle:${name}`, args);
+  }
   return fns;
 }
 

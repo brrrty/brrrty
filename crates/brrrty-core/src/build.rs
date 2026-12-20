@@ -441,6 +441,7 @@ fn js_filters(
     path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
+    bundles: Option<Arc<crate::plugins::bundle::Bundles>>,
 ) -> crate::data::JsFilters {
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
@@ -461,6 +462,22 @@ fn js_filters(
             input_path_to_url(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local))
         }),
     );
+    // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
+    // worker asks for them as `bundle:<name>`.
+    if let Some(b) = bundles {
+        for name in b.names() {
+            let (b, n) = (b.clone(), name.clone());
+            table.insert(
+                format!("bundle:{name}"),
+                Arc::new(move |input, args| {
+                    let all: Vec<Value> = std::iter::once(input.clone())
+                        .chain(args.iter().cloned())
+                        .collect();
+                    b.add_from_js(&n, &all).map(|()| Value::String("".into()))
+                }),
+            );
+        }
+    }
     let args_filters = plugin_own
         .into_iter()
         .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
@@ -3620,6 +3637,7 @@ fn build_once(
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
         i18n_own,
+        bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
     js.filters = Some((js_names, js_filter_fns.clone()));
