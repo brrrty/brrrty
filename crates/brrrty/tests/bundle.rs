@@ -847,3 +847,30 @@ fn default_bundles_hoist_only_what_hoist_duplicate_bundles_for_lists() {
         assert!(got.contains(want), "options `{options}`: {got}");
     }
 }
+
+/// 11ty's bundle plugin passes `toFileDirectory: "bundle"` to each default bundle, so
+/// `getBundleFileUrl` files land in `/bundle/`.
+#[test]
+fn default_bundles_write_their_files_to_the_bundle_folder() {
+    if !has_node() {
+        return;
+    }
+    let t = hoist_list_site("");
+    fs::write(
+        t.path().join("index.njk"),
+        "{% css \"x\" %}a{}{% endcss %}{% getBundleFileUrl \"css\", \"x\" %}",
+    )
+    .unwrap();
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(
+        got.starts_with("/bundle/") && got.ends_with(".css"),
+        "{got}"
+    );
+    let dir = t.path().join("_site/bundle");
+    assert!(
+        dir.is_dir() && fs::read_dir(dir).unwrap().count() == 1,
+        "{got}"
+    );
+}
