@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.152 - 2026-12-20
+
+- `addPlugin` of `@11ty/eleventy-plugin-bundle` 3.x now sets up the default `css`, `js` and `html` bundles the way the plugin does. A bundle hoists duplicate buckets only when `hoistDuplicateBundlesFor` lists it, and `getBundleFileUrl` writes the bundle's file to `/bundle/<hash>.<ext>`. Before, Brrrty hoisted every default bundle and wrote the files to the output root. `addBundle` and `addPlugin(bundlePlugin)` also accept `hoistDuplicateBundlesFor` (the option `@11ty/eleventy-plugin-webc` passes) instead of refusing it (#859, #866).
+
 ## 0.2.151 - 2026-12-20
 
 - WebC `<style>` and `<script>` code hoisted out of a page, its layout or its components now goes into the page's bundles (the default bucket and named `webc:bucket` buckets), as `@11ty/eleventy-plugin-webc` does with `css()` and `js()`. Before, Brrrty refused the page. When the config has no bundle for that code (no `addBundle("css")` or `addBundle("js")`), the page is still refused, now naming the missing bundle, instead of being written without its CSS or JS (#859, #864).
