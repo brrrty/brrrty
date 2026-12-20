@@ -466,13 +466,20 @@ impl Bundles {
     }
 
     /// What `eleventy-plugin-webc` does with a render's CSS and JS: `css(code, bucket, url)` and
-    /// `js(code, bucket, url)`, the default bucket first, then each named one. A bundle the config
-    /// didn't add (`addBundle`) is `false`, so the code is dropped as the plugin's would be.
-    pub fn add_webc(&self, url: &str, r: &brrrty_webc::Rendered) {
+    /// `js(code, bucket, url)`, the default bucket first, then each named one. The plugin calls
+    /// `javascriptFunctions.css/js` unconditionally, so a bundle the config didn't add
+    /// (`addBundle`) is an error in 11ty; here it is `Err` with the missing types, and nothing
+    /// is added. This is the one place that decides the code has nowhere to go.
+    pub fn add_webc(&self, url: &str, r: &brrrty_webc::Rendered) -> Result<(), Vec<&'static str>> {
+        let missing: Vec<&'static str> = r
+            .hoisted_types()
+            .into_iter()
+            .filter(|n| self.spec(n).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(missing);
+        }
         for (name, default, named) in [("css", &r.css, "css"), ("js", &r.js, "js")] {
-            if self.spec(name).is_none() {
-                continue;
-            }
             for code in default {
                 self.add(url.to_string(), name, "default", code.clone());
             }
@@ -484,6 +491,7 @@ impl Bundles {
                 }
             }
         }
+        Ok(())
     }
 
     /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
