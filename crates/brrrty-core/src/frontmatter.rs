@@ -202,7 +202,10 @@ fn split<'a>(
     }
     if json_opener {
         let (json, body) = block_to_delimiter(rest, d);
-        return Ok((parse_json(json)?, body));
+        return Ok((
+            parse_json(json).map_err(|p| unclosed_help(p, json, rest, d))?,
+            body,
+        ));
     }
     if !yaml_opener {
         return Ok((Data::new(), source));
@@ -221,7 +224,23 @@ fn split<'a>(
         Scripts::Skip(true) => return Err(engine_unread(first)),
         _ => {}
     }
-    Ok((parse_yaml(yaml)?, body))
+    Ok((
+        parse_yaml(yaml).map_err(|p| unclosed_help(p, yaml, rest, d))?,
+        body,
+    ))
+}
+
+/// A block that ran to the end of the file and failed to parse is most often a forgotten
+/// closing line: the prose below it was read as matter. Say so.
+fn unclosed_help(p: Problem, block: &str, rest: &str, d: &FrontMatterDelimiters) -> Problem {
+    if block.len() == rest.len() && p.help.is_none() {
+        p.with_help(format!(
+            "the front matter has no closing `{}` line, so the whole file was read as front matter; add the line after the front matter",
+            d.close
+        ))
+    } else {
+        p
+    }
 }
 
 fn unsupported(lang: &str, first: &str) -> Problem {
@@ -619,6 +638,12 @@ mod tests {
         let (m, body) = split_front_matter("---\ntitle: A").unwrap();
         assert_eq!(m.len(), 1);
         assert_eq!(body, "");
+        // A forgotten closer above a prose body: the parse error says so.
+        let p = split_front_matter("---\ntitle: P\n\nSome body text.\n").unwrap_err();
+        assert!(p.help.as_deref().unwrap_or("").contains("no closing `---`"));
+        // A closed block with bad YAML gets no such help.
+        let p = split_front_matter("---\ntitle: [x\n---\nbody\n").unwrap_err();
+        assert!(p.help.is_none());
         // Still an error when the matter itself is bad.
         let p = split_front_matter("---\ntitle: [unclosed\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
