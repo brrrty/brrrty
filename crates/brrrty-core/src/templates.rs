@@ -312,10 +312,10 @@ impl Langs<'_> {
                     }),
                     Ok(Ok(r)) => {
                         if let Some(b) = self.bundles {
-                            let url = match data.get("page").get("url") {
-                                Value::String(u) => u.to_string(),
-                                _ => String::new(),
-                            };
+                            let mut url = String::new();
+                            if let Value::String(u) = data.get("page").get("url") {
+                                url = u.to_string();
+                            }
                             b.add_webc(&url, &r);
                         }
                         Ok(Rendered {
