@@ -723,7 +723,9 @@ function configRecorder() {
       } else if (unknown !== undefined || twice) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
       } else if (pkg.native === "bundle" && plain) {
-        for (const b of ["css", "js", "html"]) methods.addBundle(b);
+        // 11ty's plugin body: `hoist: hoistDuplicateBundlesFor.includes(name)`, the list defaulting to `[]`.
+        const list = Array.isArray(options?.hoistDuplicateBundlesFor) ? options.hoistDuplicateBundlesFor : [];
+        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b) });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
