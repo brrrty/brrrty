@@ -761,3 +761,38 @@ fn add_plugin_of_the_bundle_package_registers_the_default_bundles() {
         "\n<style>a{color:red}</style><script>let a;</script>"
     );
 }
+
+/// eleventy-plugin-webc 0.11 adds the bundle plugin with `{ hoistDuplicateBundlesFor }`, an option
+/// the bundle plugin ignores: it is still the default bundles, run natively.
+#[test]
+fn add_plugin_of_the_bundle_package_ignores_hoist_duplicate_bundles_for() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.6\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}{% js %}let a;{% endjs %}\n<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "\n<style>a{color:red}</style><script>let a;</script>"
+    );
+}
