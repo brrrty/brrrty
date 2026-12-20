@@ -5055,6 +5055,30 @@ fn webc_styles_and_scripts_go_into_the_pages_bundles() {
     assert!(out.contains("alert(1)"), "{out}");
 }
 
+/// A config with only some of the bundles (`addBundle("css")` without `js`) has nowhere for a
+/// WebC page's `<script>`: it refuses, as with no bundles at all, instead of dropping the code.
+#[test]
+fn webc_script_without_a_js_bundle_refuses() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); c.addBundle("css"); }"#,
+        ),
+        (
+            "index.webc",
+            "<!doctype html><html><body><style>p{color:red}</style><script>alert(1)</script></body></html>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`js`"), "{}", text(&o));
+    assert!(!t.path().join("_site/index.html").exists());
+}
+
 /// A component's `<script webc:setup>` runs once per page: what it declares (`const`, `let`,
 /// `function`) is what the component's expressions read, under its props.
 #[test]
