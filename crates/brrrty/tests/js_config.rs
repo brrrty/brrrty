@@ -4969,6 +4969,37 @@ fn webc_expressions_read_the_pages_data() {
     );
 }
 
+/// The plugin gives WebC the config's filters and shortcodes as helpers: callable by name and
+/// as `webc.helpers.<name>`, in the page and in its components.
+#[test]
+fn webc_expressions_call_the_configs_filters_and_shortcodes_as_helpers() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) {
+  c.addTemplateFormats("webc");
+  c.addFilter("shout", (s) => String(s).toUpperCase());
+  c.addShortcode("twice", (s) => s + s);
+}"#,
+        ),
+        ("_components/my-card.webc", "<i @text=\"shout('c')\"></i>"),
+        (
+            "index.webc",
+            "<b @text=\"shout('a')\"></b><u @text=\"webc.helpers.twice('b')\"></u><my-card></my-card>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<b>A</b><u>bb</u><i>C</i>"
+    );
+}
+
 /// A component's `<script webc:setup>` runs once per page: what it declares (`const`, `let`,
 /// `function`) is what the component's expressions read, under its props.
 #[test]
