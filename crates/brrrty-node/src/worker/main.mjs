@@ -3461,6 +3461,7 @@ async function renderTemplate(t, data, first) {
       if (eleventy) inst.eleventy = eleventy;
     }
     Object.assign(inst, filterFunctions(inst));
+    addExportsToBundles(inst, wdata.page?.url);
     value = inst.render.call(inst, wdata);
     if (Buffer.isBuffer(value)) value = value.toString();
     if (value && typeof value.then === "function") {
@@ -3490,6 +3491,29 @@ async function renderTemplate(t, data, first) {
     throw e;
   }
   return { okText: text };
+}
+
+// 11ty's `addExportsToBundles` (src/Engines/JavaScript.js): the template's `bundle` export (the
+// key is each bundle's `bundleExportKey`) is a string for every bundle, or an object by bundle
+// name whose value is a string (the default bucket) or an object by bucket.
+function addExportsToBundles(inst, url) {
+  const managers = customConfig?.getBundleManagers?.() ?? {};
+  for (const name of Object.keys(managers)) {
+    const key = managers[name].getBundleExportKey?.();
+    if (!key || !inst[key]) continue;
+    const value = inst[key];
+    const add = (code, bucket) => askFilter(`bundle:${name}`, [code, bucket, url]);
+    if (typeof value === "string") {
+      add(value, undefined);
+    } else if (typeof value === "object") {
+      const own = value[name];
+      if (typeof own === "string") {
+        add(own, undefined);
+      } else if (own && typeof own === "object") {
+        for (const bucket of Object.keys(own)) add(own[bucket], bucket);
+      }
+    }
+  }
 }
 
 function describeRender(inst) {

@@ -36,6 +36,8 @@ const CONFIG_FUNCTIONS = {
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
+// Each bundle's export key (see `addBundle`).
+let bundleExportKeys;
 // A Buffer's UTF-8 text, refused when the bytes aren't valid UTF-8 (text can't hold them).
 function utf8Text(buf) {
   const text = buf.toString("utf8");
@@ -1177,16 +1179,21 @@ function configRecorder() {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) return;
     values.bundles.push(name);
-    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, ...r } = o || {};
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
     (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
+    // The template export `addExportsToBundles` reads: `bundle` unless renamed, off when falsy;
+    // bundle plugin 1.x has none.
+    (bundleExportKeys ||= new Map()).set(name, v1 === true ? null : bk === undefined ? "bundle" : bk || null);
   };
   // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
   // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).
   methods.getBundleManagers = () => {
     const out = {};
-    for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
+    for (const name of values.bundles || []) {
+      out[name] = { addToPage() {}, setHoisted() {}, getBundleExportKey: () => bundleExportKeys?.get(name) ?? null };
+    }
     return out;
   };
   // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
