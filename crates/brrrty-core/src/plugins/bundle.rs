@@ -465,6 +465,27 @@ impl Bundles {
         }
     }
 
+    /// What `eleventy-plugin-webc` does with a render's CSS and JS: `css(code, bucket, url)` and
+    /// `js(code, bucket, url)`, the default bucket first, then each named one. A bundle the config
+    /// didn't add (`addBundle`) is `false`, so the code is dropped as the plugin's would be.
+    pub fn add_webc(&self, url: &str, r: &brrrty_webc::Rendered) {
+        for (name, default, named) in [("css", &r.css, "css"), ("js", &r.js, "js")] {
+            if self.spec(name).is_none() {
+                continue;
+            }
+            for code in default {
+                self.add(url.to_string(), name, "default", code.clone());
+            }
+            if let Some(buckets) = r.buckets.get(named) {
+                for (bucket, codes) in buckets {
+                    for code in codes {
+                        self.add(url.to_string(), name, bucket, code.clone());
+                    }
+                }
+            }
+        }
+    }
+
     /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
     fn add(&self, url: String, name: &str, bucket: &str, code: String) {
         let code = code.trim().to_string();
