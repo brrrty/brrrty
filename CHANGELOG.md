@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.150 - 2026-12-20
+
+- WebC expressions can now call the config's filters and shortcodes, as in 11ty's WebC plugin: by bare name (`shout('a')`) and as `webc.helpers.<name>`, in pages, layouts and components. That includes the bundle plugin's `getBundle` and `getBundleFileUrl`, which now also work through `this.config.javascriptFunctions`. Before, these expressions failed with `... is not a function`. Pages that bundle WebC `<style>`/`<script>` into page bundles still don't build (#859, #862).
+
 ## 0.2.149 - 2026-12-20
 
 - `this.config.javascriptFunctions` now works in an `addExtension` `compile` or `init` function, as in 11ty: it holds the config's filters, shortcodes and paired shortcodes by name. Before, Brrrty refused every page of that extension (for example the pages of `@11ty/eleventy-plugin-webc`). WebC pages from that plugin still don't build: their expressions can't call filters or shortcodes like `getBundle` yet (#859, #860).
