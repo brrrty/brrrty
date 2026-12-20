@@ -1158,12 +1158,12 @@ fn bundle_export_key_false_ignores_the_export_and_a_string_renames_it() {
         "eleventyConfig.addBundle(\"css\", { bundleExportKey: false });",
         "{ css: \"a{}\" }",
     );
-    assert_eq!(built_page(&t), "<style></style><b></b>");
+    assert_eq!(built_page(&t), "<b></b>");
     let t = export_site(
         "eleventyConfig.addBundle(\"css\", { bundleExportKey: \"mine\" });",
         "{ css: \"a{}\" }",
     );
-    assert_eq!(built_page(&t), "<style></style><b></b>");
+    assert_eq!(built_page(&t), "<b></b>");
     let page = "exports.data = { layout: \"l.njk\" };\nexports.mine = { css: \"m{}\" };\nexports.render = () => \"\";\n";
     let t = export_site(
         "eleventyConfig.addBundle(\"css\", { bundleExportKey: \"mine\" });",
