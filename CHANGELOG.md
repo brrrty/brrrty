@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.149 - 2026-12-20
+
+- `this.config.javascriptFunctions` now works in an `addExtension` `compile` or `init` function, as in 11ty: it holds the config's filters, shortcodes and paired shortcodes by name. Before, Brrrty refused every page of that extension (for example the pages of `@11ty/eleventy-plugin-webc`). WebC pages from that plugin still don't build: their expressions can't call filters or shortcodes like `getBundle` yet (#859, #860).
+
 ## 0.2.148 - 2026-12-19
 
 - `dir.includes`, `dir.data` and `dir.layouts` set only in a JavaScript config (a returned `dir`, or `setIncludesDirectory` and the other setters) are now joined onto the input folder, as in 11ty, and checked like the Rhai config's: `/_includes` is `<input>/_includes`, and a folder that contains the input folder is refused by name. Before, Brrrty used them raw, so `/_includes` was read as a folder at the root of the disk (#855, #857).
