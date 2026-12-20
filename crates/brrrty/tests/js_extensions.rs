@@ -976,3 +976,35 @@ fn this_config_javascript_functions_holds_the_filters_by_name() {
         "hi shout=true"
     );
 }
+
+/// eleventy-plugin-webc hands a render's CSS to the bundle with
+/// `this.config.javascriptFunctions.css(code, bucket, url)`; 11ty's bundle plugin makes `css`,
+/// `js` and `html` paired shortcodes, so they are in `javascriptFunctions` too.
+#[test]
+fn this_config_javascript_functions_adds_code_to_a_bundle() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addBundle("css");
+  eleventyConfig.addTemplateFormats("hello");
+  eleventyConfig.addExtension("hello", {
+    outputFileExtension: "html",
+    compile(str, inputPath) {
+      const fns = this.config.javascriptFunctions;
+      return (data) => {
+        fns.css("a{b:c}", "default", data.page.url);
+        return str.trim() + " " + fns.getBundle("css");
+      };
+    },
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/index.hello", "hi")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi a{b:c}"
+    );
+}
