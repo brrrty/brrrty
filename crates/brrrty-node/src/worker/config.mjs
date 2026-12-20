@@ -154,8 +154,17 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
-  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1, 3", ok: (v) => /^[13]\./.test(v), keys: ["hoistDuplicateBundlesFor"] },
+  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
+
+// The one decision on which eleventy-plugin-bundle Brrrty emulates: 1 (1.0.2 and later; 1.0.0 and
+// 1.0.1 have no hoisting and write an empty file for an empty bucket), 3, or null (unknown).
+// The top-level gate, the nested copy and the `v1` flag all ask this.
+function bundleMajor(version) {
+  if (/^3\./.test(version)) return 3;
+  if (/^1\.0\.(?:[2-9]|\d{2,})(?!\d)/.test(version) || /^1\.(?:[1-9]\d*)\./.test(version)) return 1;
+  return null;
+}
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
 // the `pathPrefix`: `runPlugins` checks it).
@@ -324,12 +333,16 @@ function packageOf(fn) {
   }
   // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
   // 1.x) is not the package found above the config; it tags itself with its package name. Its
-  // version is read from its source: 1.x is CommonJS (`normalizeOptions` exported) and never calls
-  // `addBundle`; any other major is reported as unknown, so it refuses.
+  // version is read from its source: 1.0.2+ is CommonJS, never calls `addBundle`, and its
+  // `normalizeOptions({})` has a `hoistDuplicateBundlesFor` list (1.0.0/1.0.1 don't); any other
+  // copy is reported as unknown, so it refuses.
   if (typeof fn === "function" && fn.eleventyPackage === "@11ty/eleventy-plugin-bundle" && fn.name === "eleventyBundlePlugin") {
     const info = NATIVE_PACKAGES[fn.eleventyPackage];
-    const v1 = typeof fn.normalizeOptions === "function" && !Function.prototype.toString.call(fn).includes("addBundle");
-    return { name: fn.eleventyPackage, version: v1 ? "1.x" : "unknown (a nested copy that is not 1.x)", kind: "plugin", ...info };
+    let v1 = false;
+    try {
+      v1 = typeof fn.normalizeOptions === "function" && !Function.prototype.toString.call(fn).includes("addBundle") && Array.isArray(fn.normalizeOptions({})?.hoistDuplicateBundlesFor);
+    } catch {}
+    return { name: fn.eleventyPackage, version: v1 ? "1.0.2+" : "unknown (a nested copy that is not 1.0.2+)", kind: "plugin", ...info };
   }
   return null;
 }
@@ -736,7 +749,7 @@ function configRecorder() {
         const list = Array.isArray(options?.hoistDuplicateBundlesFor) ? options.hoistDuplicateBundlesFor : [];
         // Every option the plugin body passes (`toFileDirectory` defaults to "bundle"), so the default bundles are 11ty's.
         // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
-        const v1 = pkg.version.startsWith("1");
+        const v1 = bundleMajor(pkg.version) === 1;
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
