@@ -625,11 +625,17 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_front_matter_is_an_error() {
-        let p = split_front_matter("---\ntitle: x\n").unwrap_err();
+    fn unclosed_front_matter_runs_to_the_end_of_the_file() {
+        // gray-matter: no closing line means the rest of the file is the matter, body empty.
+        let (m, body) = split_front_matter("---\ntitle: A\ntags:\n  - x\n").unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(body, "");
+        let (m, body) = split_front_matter("---\ntitle: A").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "");
+        // Still an error when the matter itself is bad.
+        let p = split_front_matter("---\ntitle: [unclosed\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
-        assert_eq!(p.line, Some(1));
-        assert!(p.message.contains("closing"));
     }
 
     #[test]
