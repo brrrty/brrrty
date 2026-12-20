@@ -4377,6 +4377,10 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
+      // The plugin's helpers: the config's filters and shortcodes (and the bundle plugin's
+      // `getBundle`), callable by name and as `webc.helpers.<name>`.
+      const helpers = { ...(customConfig?.getShortcodes?.() ?? {}), ...filterFunctions() };
+      if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
       // injected (the `webc:for` item, in `under`).
       const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
@@ -4387,14 +4391,15 @@ async function handle(req) {
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || k in helpers || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
           if (k in setup) return setup[k];
           if (k in under) return under[k];
           if (k === "$data") return page;
-          return fromPage(k) ? page[k] : undefined;
+          if (fromPage(k)) return page[k];
+          return k in helpers ? helpers[k] : undefined;
         },
       });
       let value;
