@@ -915,8 +915,9 @@ function configRecorder() {
   // The call running now, if any: `{ written, journal, deleted }`. Writes to an item's `data`
   // are recorded here, where they happen, whichever way the callback reached the item.
   let ctx = null;
-  // What a kept trial (one whose result may still be refused) wrote, to undo on rollback.
-  let pending = null;
+  // What the kept trial (the first guess at an unknown add order) wrote, applied to the shared
+  // copies only when Brrrty keeps it as the answer (`"keep"`).
+  let kept = null;
   // The array each collection last returned, with its order then: 11ty hands every reader the
   // same array, so a later callback that sorts one in place changes the earlier collection too.
   // Brrrty takes each result when its callback returns, so it refuses that rather than write
@@ -936,12 +937,21 @@ function configRecorder() {
     collectionNames.add(String(name));
     collectionsAdded[String(name)] = fn;
     const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit, undatedPaths = [], undatedTags = []) {
-      const store = trial && !commit ? new WeakMap() : entries;
-      // `"keep"`: Brrrty took the kept trial as the answer, so its writes stay.
+      // Both trials work on throwaway clones of the shared copies, seeded from the same state.
+      const store = trial ? new WeakMap() : entries;
+      // `"keep"`: Brrrty took the kept trial as the answer, so its writes now go onto the shared
+      // copies (a copy it made for an item with none yet becomes that item's copy).
       if (items === "keep") {
-        pending = null;
+        const done = kept;
+        kept = null;
+        for (const { e, key, now } of done ? done.applied : []) {
+          let target = entries.get(e.raw);
+          if (!target) entries.set(e.raw, (target = e));
+          Object.defineProperty(target.mine, key, now);
+        }
         return null;
       }
+      kept = null;
       const call = { written: new Map(), journal: [], deleted: [] };
       const outer = ctx;
       ctx = call;
@@ -1055,6 +1065,7 @@ function configRecorder() {
       }
       let result;
       let writes;
+      const applied = [];
       try {
         try {
           result = await fn(api);
@@ -1104,6 +1115,7 @@ function configRecorder() {
             if (!now) continue;
             if (!("value" in now)) refuse(`sets \`data.${key}\` as a getter`);
             writes.push([i, key, now.value]);
+            applied.push({ e, key, now });
           }
         }
       } catch (e) {
@@ -1111,15 +1123,11 @@ function configRecorder() {
         undo(call);
         throw e;
       }
-      // A trial that isn't the collection's answer (the flipped order) leaves nothing behind. A
-      // kept trial leaves its writes until Brrrty says whether the two orders agreed.
-      if (trial && !commit) undo(call);
-      else if (trial) {
-        if (pending) undo(pending);
-        pending = call;
-      } else if (pending) {
-        undo(pending);
-        pending = null;
+      // A trial leaves nothing on the shared copies: a write it made through a memo of earlier
+      // items is undone, and the kept trial's writes are applied only on `"keep"`.
+      if (trial) {
+        undo(call);
+        if (commit) kept = { applied };
       }
       return [result, writes];
     };

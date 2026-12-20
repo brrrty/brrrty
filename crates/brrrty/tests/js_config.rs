@@ -10227,6 +10227,42 @@ module.exports = function (c) {
     assert_eq!(page, "A=FA,B=FB,", "{out}");
 }
 
+/// The two add-order trials start from the same state: the flipped one can't see what the kept
+/// one wrote, so a value that depends on the order is refused, not written from the first guess.
+#[test]
+fn js_collection_trials_start_from_the_same_state() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("first", (col) => {
+    const all = col.getAll().filter((p) => p.data.title);
+    all.forEach((p) => { p.data.first = p.data.first ?? all[0].data.title; });
+    return all.sort((a, b) => a.date - b.date);
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = "module.exports = { data: { permalink: \"t/\" }, render() { return \"t\"; } };\n";
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config),
+            ("src/t.11ty.js", page),
+            ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n"),
+            (
+                "src/index.njk",
+                "{% for s in collections.first %}{{ s.data.title }}={{ s.data.first }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(out.contains("getAll()"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
+
 /// A refused trial's writes (the two add orders disagree) don't reach a later collection or a
 /// page that reads them.
 #[test]

@@ -1254,8 +1254,8 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             if let (Ok(a), Ok(b)) = (run_once(input, true, true), run_once(&flipped, true, false))
                 && same_output(input, &a, &flipped, &b)
             {
-                // The kept trial's writes stay; any other outcome has the worker undo them
-                // before the next call, so a refused guess never reaches a later collection.
+                // Both trials leave the worker's copies alone; the kept trial's writes are applied only
+                // here, so a refused guess never reaches a later collection.
                 if let Some(caller) = brrrty_js::functions::installed() {
                     let this = Value::Undefined;
                     let keep = Value::String("keep".into());
