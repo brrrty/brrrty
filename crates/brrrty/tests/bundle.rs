@@ -796,3 +796,46 @@ fn add_plugin_of_the_bundle_package_ignores_hoist_duplicate_bundles_for() {
         "\n<style>a{color:red}</style><script>let a;</script>"
     );
 }
+
+/// 11ty's bundle plugin hoists a default bundle only when `hoistDuplicateBundlesFor` lists it
+/// (the list defaults to `[]`): `hoist: list.includes(name)`.
+fn hoist_list_site(options: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.6\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            &format!("const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ c.addPlugin(b{options}); }};\n"),
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css \"x\" %}a{}{% endcss %}{% html \"y\" %}<p>h</p>{% endhtml %}<s>{% getBundle \"css\", \"x\" %}</s><s>{% getBundle \"css\", \"x\" %}</s>|{% getBundle \"html\", \"y\" %}|{% getBundle \"html\", \"y\" %}",
+        ),
+    ])
+}
+
+#[test]
+fn default_bundles_hoist_only_what_hoist_duplicate_bundles_for_lists() {
+    if !has_node() {
+        return;
+    }
+    for (options, want) in [
+        ("", "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>"),
+        (", { hoistDuplicateBundlesFor: [] }", "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>"),
+        (", { hoistDuplicateBundlesFor: [\"css\", \"js\"] }", "<s></s><s></s>|<p>h</p>|<p>h</p>"),
+    ] {
+        let t = hoist_list_site(options);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert!(got.contains(want), "options `{options}`: {got}");
+    }
+}
