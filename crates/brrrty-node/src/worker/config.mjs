@@ -322,6 +322,13 @@ function packageOf(fn) {
     }
     if (kind) return { name, version: f.version, kind, ...info };
   }
+  // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
+  // 1.x) is not the package found above the config; it tags itself with its package name. Its
+  // version is not known here: 1.x and 3.x are the same default bundles.
+  if (typeof fn === "function" && fn.eleventyPackage === "@11ty/eleventy-plugin-bundle" && fn.name === "eleventyBundlePlugin") {
+    const info = NATIVE_PACKAGES[fn.eleventyPackage];
+    return { name: fn.eleventyPackage, version: "1.x", kind: "plugin", ...info };
+  }
   return null;
 }
 

@@ -849,7 +849,7 @@ fn nested_copy_of_the_bundle_package_registers_the_default_bundles() {
         ),
         (
             &format!("{nested}/index.js"),
-            "function p(c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); }\nObject.defineProperty(p, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = p;\n",
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\n",
         ),
         (
             "node_modules/some-plugin/package.json",
