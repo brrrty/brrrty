@@ -3527,6 +3527,7 @@ fn build_once(
     };
     let langs = Langs {
         webc_runtime_help,
+        bundles: bundles.as_deref(),
         webc: &webc,
         liquid: &engine,
         liquid_loader: &loader,

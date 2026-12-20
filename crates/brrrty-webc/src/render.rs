@@ -47,7 +47,18 @@ pub struct Rendered {
 impl Rendered {
     /// Whether the render hoisted any CSS or JS out of the HTML.
     pub fn has_assets(&self) -> bool {
-        !self.css.is_empty() || !self.js.is_empty() || self.buckets.values().any(|b| !b.is_empty())
+        !self.hoisted_types().is_empty()
+    }
+
+    /// The bundle types (`css`, `js`) the render hoisted code for, in the plugin's order.
+    pub fn hoisted_types(&self) -> Vec<&'static str> {
+        [("css", &self.css), ("js", &self.js)]
+            .into_iter()
+            .filter(|(name, default)| {
+                !default.is_empty() || self.buckets.get(*name).is_some_and(|b| !b.is_empty())
+            })
+            .map(|(name, _)| name)
+            .collect()
     }
 }
 
