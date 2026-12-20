@@ -849,7 +849,7 @@ fn nested_copy_of_the_bundle_package_registers_the_default_bundles() {
         ),
         (
             &format!("{nested}/index.js"),
-            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => o;\n",
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
         ),
         (
             "node_modules/some-plugin/package.json",
@@ -929,7 +929,82 @@ fn nested_copy_of_an_unknown_bundle_major_refuses() {
         ),
         (
             &format!("{nested}/index.js"),
-            "function eleventyBundlePlugin(c) { c.addBundle('css', {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => o;\n",
+            "function eleventyBundlePlugin(c) { c.addBundle('css', {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        (
+            "node_modules/some-plugin/package.json",
+            "{\"name\":\"some-plugin\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/some-plugin/index.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addPlugin(require(\"some-plugin\")); };\n",
+        ),
+        ("package.json", "{}"),
+        ("index.njk", "x"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version unknown")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 1.0.0 and 1.0.1 have no hoisting and write an empty bundle file for an empty bucket's
+/// `getBundleFileUrl`, which the native path doesn't: they are not emulated, so they refuse.
+#[test]
+fn top_level_bundle_1_0_1_refuses_as_an_untested_version() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.1\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        ("package.json", "{}"),
+        ("index.njk", "x"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version 1.0.1")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A nested copy whose `normalizeOptions` has no `hoistDuplicateBundlesFor` is 1.0.0/1.0.1: not
+/// emulated, so it runs as JavaScript with the untested-version warning.
+#[test]
+fn nested_bundle_copy_without_hoisting_refuses() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            &format!("{nested}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.1\",\"main\":\"index.js\"}",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => o || {};\n",
         ),
         (
             "node_modules/some-plugin/package.json",
