@@ -98,6 +98,35 @@ fn bundle_options_are_refused_by_name() {
     assert!(text(&o).contains("addBundle"), "{}", text(&o));
 }
 
+/// The WebC plugin passes `hoistDuplicateBundlesFor` on to `addBundle`; the bundle plugin ignores
+/// options it doesn't know, so 11ty builds and Brrrty must not refuse the config over it.
+#[test]
+fn an_option_the_bundle_plugin_ignores_is_ignored() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            &config(
+                "eleventyConfig.addBundle(\"css\", { hoistDuplicateBundlesFor: [\"css\", \"js\"], hoist: true });",
+            ),
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{}</style>"
+    );
+}
+
 fn bundle_site(files: &[(&str, &str)]) -> tempfile::TempDir {
     let mut all = vec![
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
