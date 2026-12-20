@@ -3076,7 +3076,7 @@ function customThisConfig() {
       if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
       if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
       // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
-      if (key === "javascriptFunctions") return filterFunctions();
+      if (key === "javascriptFunctions") return withBundleShortcodes(filterFunctions());
       throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
     },
   });
@@ -3382,6 +3382,16 @@ function filterFunctions(inst) {
     };
   }
   return out;
+}
+
+// The bundle plugin's `getBundle` and `getBundleFileUrl` are in `filterNames` too, and their
+// filter wrapper would refuse; the config's own (placeholder-returning) shortcodes replace it.
+function withBundleShortcodes(fns) {
+  const shortcodes = customConfig?.getShortcodes?.() ?? {};
+  for (const name of ["getBundle", "getBundleFileUrl"]) {
+    if (typeof shortcodes[name] === "function" && name in fns) fns[name] = shortcodes[name];
+  }
+  return fns;
 }
 
 function collectionItemFilter(modifier, inst) {
@@ -4379,7 +4389,7 @@ async function handle(req) {
       const local = fromWire(req.scope);
       // The plugin's helpers: the config's filters and shortcodes (and the bundle plugin's
       // `getBundle`), callable by name and as `webc.helpers.<name>`.
-      const helpers = { ...(customConfig?.getShortcodes?.() ?? {}), ...filterFunctions() };
+      const helpers = withBundleShortcodes(filterFunctions());
       if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
       // injected (the `webc:for` item, in `under`).
