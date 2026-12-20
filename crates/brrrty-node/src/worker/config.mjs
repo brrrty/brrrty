@@ -1150,7 +1150,8 @@ function configRecorder() {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) return;
     values.bundles.push(name);
-    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, ...r } = o || {};
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, ...r } = o || {};
+    // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
     (values.bundleOptions ||= {})[name] = { d, s, e, h, dl };
   };
