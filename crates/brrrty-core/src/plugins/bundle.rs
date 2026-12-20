@@ -136,6 +136,8 @@ struct Spec {
     hoist: bool,
     selectors: Vec<Selector>,
     swap: Swap,
+    /// From eleventy-plugin-bundle 1.x (see `JsBundle::v1`).
+    v1: bool,
 }
 
 /// The code the pages being rendered have collected, by page url, then bundle and bucket.
@@ -381,10 +383,17 @@ impl Bundles {
                         .and_then(|s| parse_selector(s).ok())
                         .unwrap_or_default(),
                     swap: Swap::of(b),
+                    v1: b.v1,
                 })
                 .collect(),
             ..Default::default()
         })
+    }
+
+    /// Whether 11ty's pruning of empty tags runs: it needs a bundle manager, and bundle 1.x never
+    /// registers one (`getBundleManagers()` stays empty).
+    pub fn prunes(&self) -> bool {
+        self.specs.iter().any(|s| !s.v1)
     }
 
     /// Where `getBundleFileUrl` files go (the output folder), and whether to write them.

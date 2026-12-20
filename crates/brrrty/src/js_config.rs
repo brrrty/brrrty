@@ -252,6 +252,9 @@ pub fn apply(
                 }
             }
         }
+        bundle.v1 = bundle_options
+            .and_then(|o| get(o, &name))
+            .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
         config.js_bundles.push(bundle);
     }
 

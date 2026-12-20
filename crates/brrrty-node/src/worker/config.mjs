@@ -154,8 +154,17 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
-  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "3", ok: (v) => /^3\./.test(v), keys: ["hoistDuplicateBundlesFor"] },
+  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
+
+// The one decision on which eleventy-plugin-bundle Brrrty emulates: 1 (1.0.2 and later; 1.0.0 and
+// 1.0.1 have no hoisting and write an empty file for an empty bucket), 3, or null (unknown).
+// The top-level gate, the nested copy and the `v1` flag all ask this.
+function bundleMajor(version) {
+  if (/^3\./.test(version)) return 3;
+  if (/^1\.0\.(?:[2-9]|\d{2,})(?!\d)/.test(version) || /^1\.(?:[1-9]\d*)\./.test(version)) return 1;
+  return null;
+}
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
 // the `pathPrefix`: `runPlugins` checks it).
@@ -321,6 +330,19 @@ function packageOf(fn) {
       kind = "plugin";
     }
     if (kind) return { name, version: f.version, kind, ...info };
+  }
+  // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
+  // 1.x) is not the package found above the config; it tags itself with its package name. Its
+  // version is read from its source: 1.0.2+ is CommonJS, never calls `addBundle`, and its
+  // `normalizeOptions({})` has a `hoistDuplicateBundlesFor` list (1.0.0/1.0.1 don't); any other
+  // copy is reported as unknown, so it refuses.
+  if (typeof fn === "function" && fn.eleventyPackage === "@11ty/eleventy-plugin-bundle" && fn.name === "eleventyBundlePlugin") {
+    const info = NATIVE_PACKAGES[fn.eleventyPackage];
+    let v1 = false;
+    try {
+      v1 = typeof fn.normalizeOptions === "function" && !Function.prototype.toString.call(fn).includes("addBundle") && Array.isArray(fn.normalizeOptions({})?.hoistDuplicateBundlesFor);
+    } catch {}
+    return { name: fn.eleventyPackage, version: v1 ? "1.0.2+" : "unknown (a nested copy that is not 1.0.2+)", kind: "plugin", ...info };
   }
   return null;
 }
@@ -726,7 +748,9 @@ function configRecorder() {
         // 11ty's plugin body: `hoist: hoistDuplicateBundlesFor.includes(name)`, the list defaulting to `[]`.
         const list = Array.isArray(options?.hoistDuplicateBundlesFor) ? options.hoistDuplicateBundlesFor : [];
         // Every option the plugin body passes (`toFileDirectory` defaults to "bundle"), so the default bundles are 11ty's.
-        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle" });
+        // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
+        const v1 = bundleMajor(pkg.version) === 1;
+        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
@@ -1153,10 +1177,10 @@ function configRecorder() {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) return;
     values.bundles.push(name);
-    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, ...r } = o || {};
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, ...r } = o || {};
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
-    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl };
+    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
   };
   // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
   // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).

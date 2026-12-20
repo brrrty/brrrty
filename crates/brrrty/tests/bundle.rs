@@ -797,6 +797,239 @@ fn add_plugin_of_the_bundle_package_ignores_hoist_duplicate_bundles_for() {
     );
 }
 
+/// eleventy-plugin-webc 0.11.2 nests eleventy-plugin-bundle 1.0.5, whose package source never calls
+/// `addBundle` (so as config JS no bundles register): 1.x is the default bundles, run natively.
+#[test]
+fn add_plugin_of_bundle_package_1_x_registers_the_default_bundles() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}{% js %}let a;{% endjs %}\n<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "\n<style>a{color:red}</style><script>let a;</script>"
+    );
+}
+
+/// eleventy-plugin-webc nests its own copy of the bundle package (here: only under the webc
+/// plugin's `node_modules`, none above the config) and adds it from its plugin function. The copy
+/// tags itself with `eleventyPackage`; it is still the default bundles, run natively.
+#[test]
+fn nested_copy_of_the_bundle_package_registers_the_default_bundles() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            &format!("{nested}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        (
+            "node_modules/some-plugin/package.json",
+            "{\"name\":\"some-plugin\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/some-plugin/index.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b, { hoistDuplicateBundlesFor: [] }); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addPlugin(require(\"some-plugin\")); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}{% js %}let a;{% endjs %}\n<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "\n<style>a{color:red}</style><script>let a;</script>"
+    );
+}
+
+/// 11ty prunes empty `<style>`, `<script>` and `<link rel="stylesheet">` only once a bundle manager
+/// exists (`getBundleManagers()` non-empty). Bundle 1.x never calls `addBundle`, so with it 11ty
+/// keeps them (an empty bundle prints as an empty string).
+#[test]
+fn bundle_1_x_keeps_empty_style_script_and_link_tags() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script><link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\">",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style></style><script></script><link rel=\"stylesheet\" href=\"\">"
+    );
+}
+
+/// A nested copy of the bundle package is told by its source: a major Brrrty doesn't know (2.x
+/// calls `addBundle` from its plugin body) is not run as native 1.x: it runs as JavaScript, with the untested-version warning.
+#[test]
+fn nested_copy_of_an_unknown_bundle_major_refuses() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            &format!("{nested}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"2.0.2\",\"main\":\"index.js\"}",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) { c.addBundle('css', {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        (
+            "node_modules/some-plugin/package.json",
+            "{\"name\":\"some-plugin\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/some-plugin/index.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addPlugin(require(\"some-plugin\")); };\n",
+        ),
+        ("package.json", "{}"),
+        ("index.njk", "x"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version unknown")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 1.0.0 and 1.0.1 have no hoisting and write an empty bundle file for an empty bucket's
+/// `getBundleFileUrl`, which the native path doesn't: they are not emulated, so they refuse.
+#[test]
+fn top_level_bundle_1_0_1_refuses_as_an_untested_version() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.1\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        ("package.json", "{}"),
+        ("index.njk", "x"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version 1.0.1")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A nested copy whose `normalizeOptions` has no `hoistDuplicateBundlesFor` is 1.0.0/1.0.1: not
+/// emulated, so it runs as JavaScript with the untested-version warning.
+#[test]
+fn nested_bundle_copy_without_hoisting_refuses() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            &format!("{nested}/package.json"),
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.1\",\"main\":\"index.js\"}",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => o || {};\n",
+        ),
+        (
+            "node_modules/some-plugin/package.json",
+            "{\"name\":\"some-plugin\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/some-plugin/index.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addPlugin(require(\"some-plugin\")); };\n",
+        ),
+        ("package.json", "{}"),
+        ("index.njk", "x"),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version unknown")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// 11ty's bundle plugin hoists a default bundle only when `hoistDuplicateBundlesFor` lists it
 /// (the list defaults to `[]`): `hoist: list.includes(name)`.
 fn hoist_list_site(options: &str) -> tempfile::TempDir {
