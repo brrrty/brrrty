@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.154 - 2026-12-20
+
+- An 11ty.js template's `bundle` export now goes into the page's bundles, as in 11ty 3. It can be a string (every bundle), `{ css: "..." }` (by bundle name) or `{ css: { bucket: "..." } }` (by bucket). `addBundle`'s `bundleExportKey` renames the export, and `false` turns it off. Bundles from `@11ty/eleventy-plugin-bundle` 1.x ignore it, as in 11ty. Before, the export was silently dropped (#869, #872).
+- The bundle paired shortcodes in `this.config.javascriptFunctions` (`css`, `js`, ...) now add their code to the page's bundle, and `addExtension` compile functions (`@11ty/eleventy-plugin-webc`'s) can reach `this.config.javascriptFunctions` (#859, #871).
+
 ## 0.2.153 - 2026-12-20
 
 - `@11ty/eleventy-plugin-bundle` 1.0.2 to 1.0.5 now runs natively, both when the site depends on it and when another plugin brings its own copy (`@11ty/eleventy-plugin-webc` 0.11 does). It sets up the default `css`, `js` and `html` bundles like 3.x, but as in 11ty with 1.x, empty `<style>`, `<script>` and `<link rel="stylesheet">` tags are kept, not pruned. Before, the plugin refused as an untested version, or ran as JavaScript and registered no bundles. 1.0.0 and 1.0.1 still run as JavaScript with the untested-version warning (#859, #868).
