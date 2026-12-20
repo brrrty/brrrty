@@ -5024,6 +5024,37 @@ fn webc_expressions_call_the_bundle_plugins_helpers() {
     assert!(!out.contains('\u{E000}'), "{out}");
 }
 
+/// A WebC page's `<style>` and `<script>` go to the page's bundles (the plugin hands the render's
+/// `css`/`js` and buckets to the bundle plugin's shortcodes), and `getBundle` reads them back.
+#[test]
+fn webc_styles_and_scripts_go_into_the_pages_bundles() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); c.addBundle("css"); c.addBundle("js"); }"#,
+        ),
+        (
+            "_components/my-card.webc",
+            "<b>card</b><style>b{color:blue}</style>",
+        ),
+        (
+            "index.webc",
+            "<!doctype html><html><head><style @raw=\"getBundle('css')\" webc:keep></style><script @raw=\"getBundle('js')\" webc:keep></script></head><body><my-card></my-card><style>p{color:red}</style><script>alert(1)</script></body></html>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(!out.contains('\u{E000}'), "{out}");
+    assert!(out.contains("b{color:blue}"), "{out}");
+    assert!(out.contains("p{color:red}"), "{out}");
+    assert!(out.contains("alert(1)"), "{out}");
+}
+
 /// A component's `<script webc:setup>` runs once per page: what it declares (`const`, `let`,
 /// `function`) is what the component's expressions read, under its props.
 #[test]
