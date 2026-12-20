@@ -537,7 +537,7 @@ fn resolve_timestamp(text: &str) -> Option<Value> {
             )
         };
     let ms = date_utc(year, month - 1.0, day, hour, minute, second, millis) - delta;
-    DateTime::from_timestamp_millis(ms as i64).map(|d| Value::Date(d.fixed_offset()))
+    DateTime::from_timestamp_millis(ms as i64).map(|d| Value::Date(d.fixed_offset().into()))
 }
 
 /// JavaScript's `Date.UTC`, in milliseconds. Years 0 to 99 mean 1900 to 1999.

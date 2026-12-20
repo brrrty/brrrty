@@ -854,8 +854,19 @@ fn groupby(arr: &Val, attr: &Val, ops: Ops, limit: usize) -> R<Val> {
 /// What a sort key is, when comparing keys is a total order that any
 /// stable sort gives the same answer for.
 enum Keys {
-    Numbers(Vec<f64>),
+    Numbers(Vec<SortNum>),
     Strings(Vec<String>),
+}
+
+/// A number that isn't NaN: the only way to make one is [`SortNum::new`], so no arm of `uniform`
+/// can put a NaN (a number, or an Invalid Date's time) into the keys a stable sort relies on.
+#[derive(Clone, Copy)]
+struct SortNum(f64);
+
+impl SortNum {
+    fn new(n: f64) -> Option<SortNum> {
+        (!n.is_nan()).then_some(SortNum(n))
+    }
 }
 
 /// Reads `keys` as one kind, or `None`. Numbers with NaN, `undefined`,
@@ -865,35 +876,14 @@ enum Keys {
 /// compare it by; `===` would compare two dates by identity, so `dictsort`
 /// doesn't take them.
 fn uniform(keys: &[Val], dates: bool) -> Option<Keys> {
-    if dates
-        && keys.iter().any(|k| matches!(k, Val::V(Value::Date(_))))
-        && keys.iter().all(|k| {
-            matches!(k, Val::V(Value::Date(_)))
-                || matches!(k, Val::V(Value::Number(n)) if !n.is_nan())
-        })
-    {
-        return Some(Keys::Numbers(
-            keys.iter()
-                .map(|k| match k {
-                    Val::V(Value::Date(d)) => d.timestamp_millis() as f64,
-                    Val::V(Value::Number(n)) => *n,
-                    _ => 0.0,
-                })
-                .collect(),
-        ));
-    }
-    if keys
-        .iter()
-        .all(|k| matches!(k, Val::V(Value::Number(n)) if !n.is_nan()))
-    {
-        return Some(Keys::Numbers(
-            keys.iter()
-                .map(|k| match k {
-                    Val::V(Value::Number(n)) => *n,
-                    _ => 0.0,
-                })
-                .collect(),
-        ));
+    let number = |k: &Val| match k {
+        Val::V(Value::Number(n)) => SortNum::new(*n),
+        Val::V(Value::Date(d)) if dates => SortNum::new(d.millis()),
+        _ => None,
+    };
+    let nums: Option<Vec<SortNum>> = keys.iter().map(number).collect();
+    if let Some(nums) = nums {
+        return Some(Keys::Numbers(nums));
     }
     if keys.iter().all(is_string) {
         return Some(Keys::Strings(
@@ -907,7 +897,7 @@ fn uniform(keys: &[Val], dates: bool) -> Option<Keys> {
 
 fn order_of(keys: &Keys) -> impl Fn(usize, usize) -> Ordering + '_ {
     move |a, b| match keys {
-        Keys::Numbers(n) => n[a].partial_cmp(&n[b]).unwrap_or(Ordering::Equal),
+        Keys::Numbers(n) => n[a].0.partial_cmp(&n[b].0).unwrap_or(Ordering::Equal),
         Keys::Strings(s) => s[a].encode_utf16().cmp(s[b].encode_utf16()),
     }
 }

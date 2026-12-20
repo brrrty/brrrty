@@ -1,0 +1,7 @@
+# A Liquid JS shortcode's unquoted arguments are split by 11ty's own `moo` lexer
+# (`Liquid.argumentLexerOptions`: number, quoted strings, `[a-zA-Z0-9.\-_]+` keywords, `[, \t]+`
+# separators; the first rule that matches wins), not by LiquidJS's tokenizer: `2017-05-14-x` is the
+# number `2017`, then the variable `-05-14-x` (undefined). Expected output derived from reading
+# 11ty 3.x src/Engines/Liquid.js.
+node = true
+input = "src"

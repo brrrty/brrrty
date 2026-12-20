@@ -66,6 +66,8 @@ pub struct Context<'a> {
     pub data: &'a Path,
     /// The config's own YAML parser reads front matter: Brrrty can't know a page's data.
     pub yaml_engine: bool,
+    /// The front matter fences.
+    pub delimiters: &'a crate::options::FrontMatterDelimiters,
 }
 
 /// Larger files aren't templates anyone writes by hand; they are skipped.
@@ -152,7 +154,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     for f in &mut files {
         decide(f, input, input_rel, &cx, &global);
     }
-    includes(&mut files, &global, cx.yaml_engine);
+    includes(&mut files, &global, cx.yaml_engine, cx.delimiters);
 
     let mut out = Vec::new();
     for f in &files {
@@ -304,10 +306,13 @@ fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Gl
     };
     // `---js` and the like: front matter Brrrty doesn't parse.
     let first = f.text.trim_start_matches('\u{feff}').lines().next();
-    if first.is_some_and(|l| l.starts_with("---") && !l[3..].trim().is_empty()) {
+    if first.is_some_and(|l| {
+        l.strip_prefix(cx.delimiters.open.as_str())
+            .is_some_and(|t| !t.trim().is_empty())
+    }) {
         return unsure(f);
     }
-    let Ok((front, body)) = split_front_matter(&f.text, cx.yaml_engine) else {
+    let Ok((front, body)) = split_front_matter(&f.text, cx.yaml_engine, cx.delimiters) else {
         return unsure(f);
     };
     let body_at = f.text.len() - body.len();
@@ -366,7 +371,13 @@ fn local_override(input: &Path, input_rel: &Path, rel: &Path) -> bool {
 
 /// Marks every file a read template could include, or name as its
 /// layout, as read by both languages, until no more are.
-fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
+/// `delimiters` are the config's front matter fences.
+fn includes(
+    files: &mut [File],
+    g: &Global,
+    yaml_engine: bool,
+    delimiters: &crate::options::FrontMatterDelimiters,
+) {
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut unknown = g.layout_unknown;
     let add = |n: &str, names: &mut BTreeSet<String>| {
@@ -383,10 +394,10 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
         let mut found = Vec::new();
         if is_page_ext(&ext) {
             // A `---js` block can name any layout, and this scan runs before it does.
-            if crate::frontmatter::front_matter_script(&f.text).is_some() {
+            if crate::frontmatter::front_matter_script(&f.text, delimiters).is_some() {
                 unknown = true;
             }
-            match split_front_matter(&f.text, yaml_engine) {
+            match split_front_matter(&f.text, yaml_engine, delimiters) {
                 Ok((front, _)) => layouts_in(
                     &Value::Object(std::sync::Arc::new(front)),
                     &mut found,
@@ -414,7 +425,7 @@ fn includes(files: &mut [File], g: &Global, yaml_engine: bool) {
     loop {
         for v in std::mem::take(&mut vars) {
             if resolved.insert(v.clone()) {
-                match variable_files(files, g, yaml_engine, &v) {
+                match variable_files(files, g, yaml_engine, delimiters, &v) {
                     Some(found) => found.iter().for_each(|n| add(n, &mut names)),
                     None => unknown = true,
                 }
@@ -631,7 +642,14 @@ fn variable(args: &str) -> Option<&str> {
 /// project sets that name gives literal strings and at least one does;
 /// None when anything else (a template, a script, a computed value, a
 /// global data file, an assignment in a template) could set it.
-fn variable_files(files: &[File], g: &Global, yaml_engine: bool, var: &str) -> Option<Vec<String>> {
+/// `delimiters` are the config's front matter fences.
+fn variable_files(
+    files: &[File],
+    g: &Global,
+    yaml_engine: bool,
+    delimiters: &crate::options::FrontMatterDelimiters,
+    var: &str,
+) -> Option<Vec<String>> {
     if g.keys.contains(var) {
         return None;
     }
@@ -642,7 +660,7 @@ fn variable_files(files: &[File], g: &Global, yaml_engine: bool, var: &str) -> O
             if assigns(&f.text, var) {
                 return None;
             }
-            match split_front_matter(&f.text, yaml_engine) {
+            match split_front_matter(&f.text, yaml_engine, delimiters) {
                 Ok((front, _)) => {
                     let front = Value::Object(std::sync::Arc::new(front));
                     // A pagination `alias: name` sets it from the paginated data.
@@ -1091,6 +1109,7 @@ mod tests {
             layouts: Path::new("_includes"),
             data: Path::new("_data"),
             yaml_engine: false,
+            delimiters: &Default::default(),
         };
         let mut got: Vec<String> =
             scan(dir.path(), Path::new("src"), &dir.path().join("_site"), cx)

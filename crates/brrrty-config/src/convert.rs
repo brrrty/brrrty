@@ -75,6 +75,9 @@ pub(crate) fn to_value_at(v: &Dynamic, depth: usize) -> Result<Value, String> {
         return Ok(Value::Function(f.0));
     }
     if let Some(d) = v.read_lock::<JsDate>() {
+        if d.0.is_nan() {
+            return Ok(Value::Date(brrrty_js::JsDate::INVALID));
+        }
         return date_value(d.0)
             .ok_or_else(|| "an invalid date can't be data in Brrrty yet".to_string());
     }
@@ -87,7 +90,9 @@ pub fn date_value(ms: f64) -> Option<Value> {
         return None;
     }
     let utc = DateTime::from_timestamp_millis(ms as i64)?;
-    Some(Value::Date(utc.with_timezone(&FixedOffset::east_opt(0)?)))
+    Some(Value::Date(
+        utc.with_timezone(&FixedOffset::east_opt(0)?).into(),
+    ))
 }
 
 /// `v` as a Rhai value. `undefined` is `()` and `null` is [`JsNull`].
@@ -102,7 +107,7 @@ pub fn to_dynamic(v: &Value) -> Dynamic {
         Value::String(s) => Dynamic::from(s.to_string()),
         Value::Array(a) => Dynamic::from_array(a.iter().map(to_dynamic).collect()),
         Value::Object(o) => Dynamic::from(JsObject::Shared(o.clone())),
-        Value::Date(d) => Dynamic::from(JsDate(d.timestamp_millis() as f64)),
+        Value::Date(d) => Dynamic::from(JsDate(d.millis())),
         // A Map has no Rhai form: it reads as the entries, as [key, value] pairs.
         Value::Map(m) => Dynamic::from_array(
             m.iter()
@@ -117,6 +122,10 @@ pub fn to_dynamic(v: &Value) -> Dynamic {
         }
         Value::Printable(_) => {
             brrrty_js::functions::used_printable("hands to a Rhai filter");
+            Dynamic::UNIT
+        }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(what, "hands to a Rhai filter");
             Dynamic::UNIT
         }
     }

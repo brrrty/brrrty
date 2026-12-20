@@ -208,7 +208,7 @@ fn js_render(
     first: Option<&Value>,
     traps: &[(String, String)],
     shown: &Path,
-) -> Result<Value, Problem> {
+) -> Result<(Value, bool), Problem> {
     let Some(calls) = crate::data::js_calls() else {
         return Err(Problem::error(
             codes::JS_WORKER_FAILED,
@@ -432,6 +432,8 @@ pub(crate) struct Output {
     /// page, an include, a parent template or a macro), so its layouts see
     /// the new order. Only a content render sets it.
     pub reversed: bool,
+    /// The page's own render resolved to a Buffer. Only a content render sets it.
+    pub buffer: bool,
 }
 
 pub(crate) struct Pipeline<'a> {
@@ -535,29 +537,33 @@ impl Pipeline<'_> {
                 undefined: r.undefined,
                 js: None,
                 reversed: false,
+                buffer: false,
             });
         }
         let html = match job.engines {
             Engines::Js(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                return match js_render(id, &data, job.first, &js_traps(job), job.shown)? {
+                let (made, buffer) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                return match made {
                     Value::String(s) => Ok(Output {
                         html: s.to_string(),
                         undefined: std::mem::take(undefined),
                         js: None,
                         reversed: false,
+                        buffer,
                     }),
                     other => Ok(Output {
                         html: String::new(),
                         undefined: std::mem::take(undefined),
                         js: Some(other),
                         reversed: false,
+                        buffer: false,
                     }),
                 };
             }
             Engines::MarkdownJs(id) | Engines::HtmlJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                let made = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let (made, _) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
                 let Value::String(s) = &made else {
                     return Err(Problem::error(
                         codes::JS_TEMPLATE_INVALID,
@@ -597,6 +603,7 @@ impl Pipeline<'_> {
             undefined: std::mem::take(undefined),
             js: None,
             reversed: reversed.get(),
+            buffer: false,
         })
     }
 
@@ -657,7 +664,9 @@ impl Pipeline<'_> {
                     text(self.render_markdown(&out, &layout.shown, None, Some(job.data))?)
                 }
                 Kind::Raw => text(layout.body.clone()),
-                Kind::Js(id) => js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?,
+                Kind::Js(id) => {
+                    js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?.0
+                }
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
@@ -668,12 +677,14 @@ impl Pipeline<'_> {
                 undefined,
                 js: None,
                 reversed: false,
+                buffer: false,
             },
             other => Output {
                 html: String::new(),
                 undefined,
                 js: Some(other),
                 reversed: false,
+                buffer: false,
             },
         })
     }

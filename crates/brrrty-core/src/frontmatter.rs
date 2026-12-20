@@ -5,7 +5,7 @@ use std::sync::Arc;
 use brrrty_js::Value;
 use indexmap::IndexMap;
 
-use crate::options::FrontMatterExcerpt;
+use crate::options::{FrontMatterDelimiters, FrontMatterExcerpt};
 use crate::problem::{Problem, codes};
 
 /// Page, layout and data-file data: a JavaScript object's own properties, in insertion order.
@@ -17,13 +17,15 @@ pub type Data = IndexMap<String, Value>;
 pub struct FrontJs {
     /// The config sets `engines.yaml`: no page or layout may read YAML front matter natively.
     yaml_engine: bool,
+    delimiters: FrontMatterDelimiters,
     files: std::collections::HashMap<std::path::PathBuf, Result<Data, Problem>>,
 }
 
 impl FrontJs {
-    pub fn new(yaml_engine: bool) -> Self {
+    pub fn new(yaml_engine: bool, delimiters: FrontMatterDelimiters) -> Self {
         FrontJs {
             yaml_engine,
+            delimiters,
             files: Default::default(),
         }
     }
@@ -65,7 +67,7 @@ enum Scripts<'a> {
 /// returned untouched. Without front matter the map is empty and the body is
 /// the whole source. A `---js` block is refused: see [`split_front_matter_js`].
 pub fn split_front_matter(source: &str) -> Result<(Data, &str), Problem> {
-    split(source, Scripts::Refuse)
+    split(source, Scripts::Refuse, &FrontMatterDelimiters::default())
 }
 
 /// [`split_front_matter`], with the data of a `---js` block taken from `table`, by `file`.
@@ -74,38 +76,45 @@ pub fn split_front_matter_js<'a>(
     table: &FrontJs,
     file: &std::path::Path,
 ) -> Result<(Data, &'a str), Problem> {
-    split(source, Scripts::Table(table, file))
+    split(source, Scripts::Table(table, file), &table.delimiters)
 }
 
 /// The body after the front matter, whatever language it is in: for scans that read only the
 /// body. A `---js` block's data is left empty.
 /// With `yaml_engine`, a YAML block is an error: the config's engine reads it, not Brrrty.
-pub fn split_front_matter_body(source: &str, yaml_engine: bool) -> Result<(Data, &str), Problem> {
-    split(source, Scripts::Skip(yaml_engine))
+/// `delimiters` are the lines that fence the block.
+pub fn split_front_matter_body<'a>(
+    source: &'a str,
+    yaml_engine: bool,
+    delimiters: &FrontMatterDelimiters,
+) -> Result<(Data, &'a str), Problem> {
+    split(source, Scripts::Skip(yaml_engine), delimiters)
 }
 
 /// The code of a `---js` block at the top of `source` (gray-matter's `js` and `javascript`
 /// languages), for the runtime to evaluate.
-pub fn front_matter_script(source: &str) -> Option<&str> {
+/// `d` is the config's fences.
+pub fn front_matter_script<'a>(source: &'a str, d: &FrontMatterDelimiters) -> Option<&'a str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
-    let lang = language_opener(first)?;
+    let lang = d.language_opener(first)?;
     if !is_script_language(lang) {
         return None;
     }
-    Some(block_to_delimiter(rest).0)
+    Some(block_to_delimiter(rest, d).0)
 }
 
 /// The text between the `---` lines of a YAML front matter block at the top of `source`
 /// (plain `---` or `---yaml`), for the config's own YAML parser to read. The text is what
 /// gray-matter calls `file.matter`: it starts with the newline that ends the opener line and
 /// stops before the newline of the closing `---`; a block with no lines is empty.
-pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
+/// `d` is the config's fences.
+pub fn front_matter_yaml_block<'a>(source: &'a str, d: &FrontMatterDelimiters) -> Option<&'a str> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (first, rest) = next_line(source)?;
-    let plain = is_delimiter(first);
+    let plain = d.is_open(first);
     let yaml = plain
-        || language_opener(first)
+        || d.language_opener(first)
             .is_some_and(|l| l.eq_ignore_ascii_case("yaml") || l.eq_ignore_ascii_case("yml"));
     if !yaml {
         return None;
@@ -115,11 +124,11 @@ pub fn front_matter_yaml_block(source: &str) -> Option<&str> {
     let lead = source[..start].len() - source[..start].trim_end_matches(['\n', '\r']).len();
     // A plain opener's text starts right after the three dashes, trailing spaces included; a
     // language opener's, at the line's terminator.
-    let begin = if plain { 3 } else { start - lead };
+    let begin = if plain { d.open.len() } else { start - lead };
     let mut offset = 0;
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
-        if is_delimiter(line) {
+        if d.is_close(line) {
             if offset == 0 {
                 return Some("");
             }
@@ -138,12 +147,13 @@ fn is_script_language(lang: &str) -> bool {
 
 /// The text up to the closing `---` line (or the end of the file, as gray-matter reads an
 /// unclosed block) and the body after it.
-fn block_to_delimiter(rest: &str) -> (&str, &str) {
+/// `d` is the config's fences.
+fn block_to_delimiter<'a>(rest: &'a str, d: &FrontMatterDelimiters) -> (&'a str, &'a str) {
     let mut offset = 0;
     let mut remaining = rest;
     loop {
         match next_line(remaining) {
-            Some((line, after)) if is_delimiter(line) => return (&rest[..offset], after),
+            Some((line, after)) if d.is_close(line) => return (&rest[..offset], after),
             Some((_, after)) => {
                 offset += remaining.len() - after.len();
                 remaining = after;
@@ -153,20 +163,24 @@ fn block_to_delimiter(rest: &str) -> (&str, &str) {
     }
 }
 
-fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), Problem> {
+fn split<'a>(
+    source: &'a str,
+    scripts: Scripts<'_>,
+    d: &FrontMatterDelimiters,
+) -> Result<(Data, &'a str), Problem> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let Some((first, rest)) = next_line(source) else {
         return Ok((Data::new(), source));
     };
-    let mut yaml_opener = is_delimiter(first);
+    let mut yaml_opener = d.is_open(first);
     let mut json_opener = false;
-    if !yaml_opener && let Some(lang) = language_opener(first) {
+    if !yaml_opener && let Some(lang) = d.language_opener(first) {
         if lang.eq_ignore_ascii_case("yaml") || lang.eq_ignore_ascii_case("yml") {
             yaml_opener = true;
         } else if lang.eq_ignore_ascii_case("json") {
             json_opener = true;
         } else if is_script_language(lang) && !matches!(scripts, Scripts::Refuse) {
-            let (_, body) = block_to_delimiter(rest);
+            let (_, body) = block_to_delimiter(rest, d);
             return match scripts {
                 Scripts::Skip(_) => Ok((Data::new(), body)),
                 Scripts::Table(t, file) => match t.get(file) {
@@ -177,7 +191,7 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
                 Scripts::Refuse => unreachable!(),
             };
         } else if matches!(scripts, Scripts::Skip(_)) {
-            return Ok((Data::new(), block_to_delimiter(rest).1));
+            return Ok((Data::new(), block_to_delimiter(rest, d).1));
         } else {
             // gray-matter reads these (`---toml`); 11ty 3 does too, and an unclosed block
             // runs to the end of the file. Writing the block as page text would be a silent
@@ -186,7 +200,7 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
         }
     }
     if json_opener {
-        let (json, body) = block_to_delimiter(rest);
+        let (json, body) = block_to_delimiter(rest, d);
         return Ok((parse_json(json)?, body));
     }
     if !yaml_opener {
@@ -196,7 +210,7 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
     let mut offset = 0;
     let mut remaining = rest;
     while let Some((line, after)) = next_line(remaining) {
-        if is_delimiter(line) {
+        if d.is_close(line) {
             // The config's own YAML parser reads this file's block, never Brrrty's.
             match scripts {
                 Scripts::Table(t, file) => match t.get(file) {
@@ -215,10 +229,13 @@ fn split<'a>(source: &'a str, scripts: Scripts<'_>) -> Result<(Data, &'a str), P
     }
     Err(Problem::error(
         codes::FRONT_MATTER_INVALID,
-        "front matter is missing its closing `---` line",
+        format!("front matter is missing its closing `{}` line", d.close),
     )
     .at(1, 1)
-    .with_help("add a line containing only `---` after the front matter"))
+    .with_help(format!(
+        "add a line containing only `{}` after the front matter",
+        d.close
+    )))
 }
 
 fn unsupported(lang: &str, first: &str) -> Problem {
@@ -273,19 +290,6 @@ fn next_line(text: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// The language named on an opening line such as `---js`.
-fn language_opener(line: &str) -> Option<&str> {
-    let lang = line.strip_prefix("---")?.trim();
-    let mut chars = lang.chars();
-    (chars.next()?.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .then_some(lang)
-}
-
-fn is_delimiter(line: &str) -> bool {
-    line.strip_prefix("---")
-        .is_some_and(|tail| tail.chars().all(char::is_whitespace))
-}
-
 /// Parses `---json` front matter. Like a JSON data file, a blank block is `{}`; a list or a
 /// scalar is not data.
 fn parse_json(text: &str) -> Result<Data, Problem> {
@@ -338,7 +342,7 @@ mod tests {
         Value::Number(x)
     }
     fn date(rfc3339: &str) -> Value {
-        Value::Date(DateTime::parse_from_rfc3339(rfc3339).unwrap())
+        Value::Date(DateTime::parse_from_rfc3339(rfc3339).unwrap().into())
     }
     /// The value of `v:` in front matter.
     fn v(text: &str) -> Value {
@@ -817,9 +821,9 @@ mod tests {
         let src = "---\na: 1\n---\nx";
         let file = std::path::Path::new("/nonexistent/p.md");
         // No table entry for the file: native parsing is unreachable.
-        assert!(split_front_matter_js(src, &FrontJs::new(true), file).is_err());
-        assert!(split_front_matter_js(src, &FrontJs::new(false), file).is_ok());
-        assert!(split_front_matter_body(src, true).is_err());
-        assert!(split_front_matter_body(src, false).is_ok());
+        assert!(split_front_matter_js(src, &FrontJs::new(true, Default::default()), file).is_err());
+        assert!(split_front_matter_js(src, &FrontJs::new(false, Default::default()), file).is_ok());
+        assert!(split_front_matter_body(src, true, &Default::default()).is_err());
+        assert!(split_front_matter_body(src, false, &Default::default()).is_ok());
     }
 }

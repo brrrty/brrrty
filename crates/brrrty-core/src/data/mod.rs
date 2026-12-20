@@ -302,7 +302,7 @@ fn reordered_object_counting(o: &Data, seen: &mut usize) -> Option<Data> {
 }
 
 /// `v` the way `JSON.stringify` writes it, for messages: dates are ISO strings and
-/// non-finite numbers are `null`.
+/// non-finite numbers are `null`. A refused part records its trap.
 pub(crate) fn json_text(v: &Value) -> String {
     fn to_json(v: &Value) -> serde_json::Value {
         use serde_json::Value as J;
@@ -312,13 +312,22 @@ pub(crate) fn json_text(v: &Value) -> String {
             Value::Number(n) => serde_json::Number::from_f64(*n).map_or(J::Null, J::Number),
             Value::String(s) | Value::Url(s) => J::String(s.to_string()),
             Value::Printable(p) => J::String(p.text.to_string()),
+            // A message that prints a part that can't cross must not call it
+            // `null`: record the refusal so the page fails with that instead.
+            Value::Refused(what) => {
+                brrrty_js::functions::used_refused(what, "prints");
+                J::Null
+            }
             Value::Array(a) => J::Array(a.iter().map(to_json).collect()),
             Value::Object(o) => J::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
             Value::Map(_) => J::Object(serde_json::Map::new()),
-            Value::Date(d) => J::String(
-                d.with_timezone(&chrono::Utc)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            ),
+            // `toJSON` of an Invalid Date is `null`.
+            Value::Date(d) => d.time().map_or(J::Null, |d| {
+                J::String(
+                    d.with_timezone(&chrono::Utc)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                )
+            }),
         }
     }
     serde_json::to_string(&to_json(v)).unwrap_or_default()

@@ -228,6 +228,14 @@ pub fn apply(
                 Some(Value::Bool(b)) => bundle.hoist = *b,
                 Some(_) => return Err(bad("hoist", "Brrrty reads true or false")),
             }
+            // 11ty: `Boolean(delayed)`, whatever it is.
+            bundle.delayed = match get(o, "dl") {
+                None | Some(Value::Undefined) | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(Value::String(s)) => !s.is_empty(),
+                Some(Value::Number(n)) => *n != 0.0 && !n.is_nan(),
+                Some(_) => true,
+            };
             match get(o, "s") {
                 Some(Value::String(selector)) if !selector.is_empty() => {
                     brrrty_core::plugins::bundle::parse_selector(selector)
@@ -416,6 +424,11 @@ pub fn apply(
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
+        && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
+    {
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters { open, close };
+    }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
         lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),
@@ -603,6 +616,7 @@ pub fn apply(
             dir.layouts = theirs.layouts;
         }
     }
+    brrrty_config::normalize_folders(dir)?;
     config.includes = dir.includes.clone();
     config.layouts = dir.layouts.clone();
     config.data_folder = dir.data.clone();
@@ -717,9 +731,10 @@ fn add_filters(
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
     };
+    let version = brrrty_js::eleventy_version(root);
     let eleventy = Value::from_json(&serde_json::json!({
-        "version": "3.1.8",
-        "generator": "Eleventy v3.1.8",
+        "version": version.coerced(),
+        "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
     let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
@@ -1339,7 +1354,7 @@ fn transform(
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.display().to_string());
     let n = name.clone();
-    let run = std::sync::Arc::new(move |content: &str, page: &Value| {
+    let run = std::sync::Arc::new(move |content: &str, page: &Value, buffer: bool| {
         let fail = |why: String| {
             format!(
                 "{}the transform `{n}` (from {shown}) failed: {why}",
@@ -1358,7 +1373,11 @@ fn transform(
         o.insert("page".to_string(), page.clone());
         o.insert("baseHref".to_string(), Value::Undefined);
         let this = Value::Object(std::sync::Arc::new(o));
-        let args = [Value::String(content.into()), output];
+        let mut args = vec![Value::String(content.into()), output];
+        // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
+        if buffer {
+            args.push(Value::Bool(true));
+        }
         let started = std::time::Instant::now();
         let called = caller.call(h, This::Value(&this), &args, Settle::Await);
         stats.record(started.elapsed());

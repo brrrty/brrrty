@@ -7,7 +7,6 @@ lang = "en_US.UTF-8"
 
 [refused]
 "src/bigint.liquid" = "bigint/index.html"
-"src/invalid.liquid" = "invalid/index.html"
 "src/getter.liquid" = "getter/index.html"
 "src/inlist.liquid" = "inlist/index.html"
 "src/frozen.liquid" = "frozen/index.html"

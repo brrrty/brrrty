@@ -52,7 +52,7 @@ fn revive(v: &serde_json::Value) -> Value {
     match v {
         serde_json::Value::Object(o) if o.len() == 1 && o.contains_key("$date") => {
             let text = o["$date"].as_str().unwrap();
-            Value::Date(chrono::DateTime::parse_from_rfc3339(text).unwrap())
+            Value::Date(chrono::DateTime::parse_from_rfc3339(text).unwrap().into())
         }
         serde_json::Value::Object(o) => Value::Object(Arc::new(
             o.iter().map(|(k, v)| (k.clone(), revive(v))).collect(),

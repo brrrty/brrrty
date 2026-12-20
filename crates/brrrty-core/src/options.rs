@@ -39,6 +39,51 @@ pub struct FrontMatterExcerpt {
     pub alias: Option<String>,
 }
 
+/// gray-matter's `delimiters` option as `setFrontMatterParsingOptions` sets it: the lines that
+/// fence front matter. The default is `---` for both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrontMatterDelimiters {
+    pub open: String,
+    pub close: String,
+}
+
+impl Default for FrontMatterDelimiters {
+    fn default() -> Self {
+        FrontMatterDelimiters {
+            open: "---".into(),
+            close: "---".into(),
+        }
+    }
+}
+
+impl FrontMatterDelimiters {
+    /// Whether the config changed them.
+    pub fn is_custom(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// A line that is the closing fence: the delimiter, then only whitespace.
+    pub fn is_close(&self, line: &str) -> bool {
+        line.strip_prefix(self.close.as_str())
+            .is_some_and(|tail| tail.chars().all(char::is_whitespace))
+    }
+
+    /// A line that is the plain opening fence.
+    pub fn is_open(&self, line: &str) -> bool {
+        line.strip_prefix(self.open.as_str())
+            .is_some_and(|tail| tail.chars().all(char::is_whitespace))
+    }
+
+    /// The language named on an opening line such as `---js`.
+    pub fn language_opener<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let lang = line.strip_prefix(self.open.as_str())?.trim();
+        let mut chars = lang.chars();
+        (chars.next()?.is_ascii_alphabetic()
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then_some(lang)
+    }
+}
+
 /// Whether a site's JavaScript data files run (`config.set_js_data`,
 /// `--js-data`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -213,6 +258,8 @@ pub struct ConfigOptions {
     pub render_plugin: bool,
     /// `setFrontMatterParsingOptions` with `excerpt` on, when the config set it.
     pub front_matter_excerpt: Option<FrontMatterExcerpt>,
+    /// `setFrontMatterParsingOptions({ delimiters })`; the default is `---`.
+    pub front_matter_delimiters: FrontMatterDelimiters,
     /// `dir.includes`, relative to the input folder; `None` is `_includes`.
     pub includes: Option<String>,
     /// `dir.layouts`, relative to the input folder; `None` is the includes folder.
@@ -709,9 +756,10 @@ pub struct JsConfigTransform {
     pub run: TransformFn,
 }
 
-/// `(content, page) -> transformed content`.
+/// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
+/// content as a Buffer (a page's render that resolved to one, for the page's first transform).
 pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value) -> Result<String, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value, bool) -> Result<String, String> + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -912,6 +960,9 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
+    /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
+    /// it a selector's swap comes after the posthtml pass but before the transforms.
+    pub delayed: bool,
 }
 
 impl JsBundle {
@@ -922,6 +973,7 @@ impl JsBundle {
             extension: None,
             selector: None,
             hoist: true,
+            delayed: false,
         }
     }
 }

@@ -10,7 +10,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use brrrty_js::{Tz, Value, js_number_to_string, js_string_to_number};
+use brrrty_js::{FnHandle, Tz, Value, js_number_to_string, js_string_to_number};
 
 use crate::error::ErrorKind;
 use crate::render::{R, RenderErr};
@@ -65,7 +65,7 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
         }
         Val::V(Value::Map(_)) => Value::String("[object Map]".into()),
         Val::V(Value::Date(d)) => {
-            let ms = d.timestamp_millis() as f64;
+            let ms = d.millis();
             if hint == Hint::Number {
                 Value::Number(ms)
             } else {
@@ -96,6 +96,10 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
                 "an object from JavaScript data that has a `toString()` can only be printed, not used as a value",
             )
             .with_help("Give the page a string from the data file (`String(object)`, or the part you need)"));
+        }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "prints or calculates with");
+            Value::Undefined
         }
         Val::V(p) => p.clone(),
         Val::Safe(s) => Value::String(s.0.clone()),
@@ -414,8 +418,32 @@ pub(crate) fn loose_eq(a: &Val, b: &Val, ops: Ops) -> R<bool> {
     if matches!(p, Value::Undefined | Value::Null) {
         return Ok(false);
     }
+    // A function's source text is never a number, so `f == false` and `f == 3` are false
+    // without printing it (a string still needs the source, which is refused below). Only for one
+    // that converts the default way: one with its own conversion falls through and refuses.
+    if converts_by_default(obj) && matches!(p, Value::Bool(_) | Value::Number(_)) {
+        return Ok(false);
+    }
     let op = to_primitive(obj, Hint::Default, ops)?;
     Ok(prim_loose_eq(&op, p))
+}
+
+/// Whether `obj` is a function that converts to a primitive the default way, to its source text.
+/// A property read of a function from the data comes back as a `Method` of its owner: the
+/// function it names is the one that decides.
+fn converts_by_default(obj: &Val) -> bool {
+    if let Val::V(Value::Function(FnHandle(_, plain))) = obj {
+        return *plain;
+    }
+    let Val::Func(f) = obj else {
+        return false;
+    };
+    if let Func::Method { this, name } = &**f
+        && let Some(Val::V(Value::Function(FnHandle(_, plain)))) = raw_function(this, name)
+    {
+        return plain;
+    }
+    true
 }
 
 fn prim_loose_eq(x: &Value, y: &Value) -> bool {
@@ -724,6 +752,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_printable("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "reads a property of");
+            return Ok(Prop::Value(Val::undef()));
+        }
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -876,6 +908,10 @@ pub(crate) fn has_own(obj: &Val, key: &str) -> R<bool> {
             brrrty_js::functions::used_printable("reads the properties of");
             false
         }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "reads the properties of");
+            false
+        }
         _ => false,
     })
 }
@@ -1012,7 +1048,7 @@ pub(crate) fn call_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<V
             _ => object_method(this, name, args, ops),
         },
         Val::V(Value::Array(_)) | Val::Arr(_) => array_method(this, name, args, ops),
-        Val::V(Value::Date(d)) => date_method(this, d.timestamp_millis() as f64, name, args, ops),
+        Val::V(Value::Date(d)) => date_method(this, d.millis(), name, args, ops),
         Val::V(Value::Map(m)) => match name {
             "get" | "has" => {
                 let key = arg(args, 0);
@@ -1742,6 +1778,8 @@ fn date_method(this: &Val, ms: f64, name: &str, args: &[Val], ops: Ops) -> R<Val
         "toString" => Ok(Val::str(brrrty_js::tz::date_to_string(ops.tz, ms))),
         "toUTCString" | "toGMTString" => Ok(Val::str(brrrty_js::tz::utc_string(ms))),
         "toLocaleDateString" => locale_date_string(ms, args, ops),
+        // `toJSON` of an Invalid Date is `null`.
+        "toJSON" if ms.is_nan() => Ok(Val::V(Value::Null)),
         "toISOString" | "toJSON" => brrrty_js::tz::iso_string(ms)
             .map(Val::str)
             .ok_or_else(|| js_err("RangeError", "Invalid time value")),

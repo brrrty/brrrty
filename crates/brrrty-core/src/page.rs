@@ -254,7 +254,7 @@ pub fn resolve_date(
         };
         let text = match value {
             // An unquoted YAML timestamp is already an instant.
-            Value::Date(d) => return Ok(d.with_timezone(&Utc)),
+            Value::Date(d) => return d.time().map(|d| d.with_timezone(&Utc)).ok_or_else(invalid),
             // Luxon's ISO parse allows no space around the date, and the
             // keywords are exact: 11ty refuses ` 2020-01-01` and `Created `.
             Value::String(s) if s.trim() != s.as_ref() => return Err(invalid()),

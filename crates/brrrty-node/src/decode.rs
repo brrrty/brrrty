@@ -21,6 +21,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         functions: Vec::new(),
         refused: Vec::new(),
         safe: false,
+        buffer: false,
     };
     // A Nunjucks filter's SafeString result: its text, marked safe.
     if let Json::Object(o) = json
@@ -29,6 +30,15 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
     {
         d.value = Value::String(s.as_str().into());
         d.safe = true;
+        return Ok(d);
+    }
+    // A page render's Buffer: its text, marked.
+    if let Json::Object(o) = json
+        && o.len() == 1
+        && let Some(inner) = o.get("$b")
+    {
+        let mut d = decode_with(inner, refs)?;
+        d.buffer = true;
         return Ok(d);
     }
     // A `URL` a filter returned: its `href`, which a template may print and nothing else.
@@ -119,6 +129,16 @@ fn value(
             }
             finish(Value::Array(Arc::new(out)), start, d, seen)
         }
+        // A function with its own conversion: `{"$f": h, "$c": 0}`. Callable like any other.
+        Json::Object(o) if o.len() == 2 && o.contains_key("$f") && o.contains_key("$c") => {
+            let h = o
+                .get("$f")
+                .and_then(Json::as_u64)
+                .and_then(|h| u32::try_from(h).ok())
+                .ok_or_else(|| format!("not a function handle: {json}"))?;
+            d.functions.push((path.clone(), FnHandle(h, false)));
+            Value::Function(FnHandle(h, false))
+        }
         Json::Object(o) if o.len() == 2 && o.contains_key("$f") => {
             // A class instance: its handle in the `$f` form every handle reads, and its text.
             let (Some(Json::Number(h)), Some(Json::String(text))) = (o.get("$f"), o.get("$p"))
@@ -131,7 +151,7 @@ fn value(
                 .ok_or_else(|| format!("not an object handle: {h}"))?;
             let p = brrrty_js::Printable {
                 text: text.as_str().into(),
-                handle: FnHandle(h),
+                handle: FnHandle(h, true),
             };
             finish(Value::Printable(p), start, d, seen)
         }
@@ -203,7 +223,7 @@ fn value(
                         .filter(|m| m.fract() == 0.0)
                         .ok_or_else(|| format!("not a time: {ms}"))?;
                     match chrono::DateTime::from_timestamp_millis(ms as i64) {
-                        Some(t) => Value::Date(t.fixed_offset()),
+                        Some(t) => Value::Date(t.fixed_offset().into()),
                         None => {
                             d.refused.push((
                                 path.clone(),
@@ -213,13 +233,14 @@ fn value(
                         }
                     }
                 }
+                ("$D", Json::Number(_)) => Value::Date(brrrty_js::JsDate::INVALID),
                 ("$f", Json::Number(h)) => {
                     let h = h
                         .as_u64()
                         .and_then(|h| u32::try_from(h).ok())
                         .ok_or_else(|| format!("not a function handle: {h}"))?;
-                    d.functions.push((path.clone(), FnHandle(h)));
-                    Value::Function(FnHandle(h))
+                    d.functions.push((path.clone(), FnHandle(h, true)));
+                    Value::Function(FnHandle(h, true))
                 }
                 ("$x", Json::String(what)) => {
                     d.refused.push((path.clone(), what.clone()));

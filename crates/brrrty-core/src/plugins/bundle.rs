@@ -10,8 +10,10 @@
 //! Options read: `toFileDirectory` and `getBundleFileUrl` (the code goes to a file named by a
 //! hash of it), `outputFileExtension`, `hoist`, and `bundleHtmlContentFromSelector`, which moves
 //! the content of matching elements into the bundle (a posthtml step) and makes the bundle
-//! "delayed": its placeholders are swapped in after the page's posthtml pass and transforms,
-//! not before. Not supported (named refusals): `transforms`, `delayed`, `shortcodeName`.
+//! "delayed": its placeholders are swapped in after the page's posthtml pass, before the config's
+//! transforms ([`Swap::AfterPosthtml`]). `delayed: true` (with or without a selector) swaps them
+//! after the config's transforms instead ([`Swap::AfterTransforms`]); the transforms see the
+//! placeholder. Not supported (named refusals): `transforms`, `shortcodeName`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -102,6 +104,30 @@ fn matches_selector(e: &Element, selectors: &[Selector]) -> bool {
     })
 }
 
+/// The point in 11ty's pipeline where a bundle's placeholders are swapped for its code. Later
+/// variants are later in the pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Swap {
+    /// Before the posthtml pass (the default).
+    Now,
+    /// After the posthtml pass, before the config's transforms: a bundle with a selector.
+    AfterPosthtml,
+    /// After the config's transforms: `delayed: true`, whether or not there is a selector.
+    AfterTransforms,
+}
+
+impl Swap {
+    fn of(b: &JsBundle) -> Swap {
+        if b.delayed {
+            Swap::AfterTransforms
+        } else if b.selector.is_some() {
+            Swap::AfterPosthtml
+        } else {
+            Swap::Now
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Spec {
     name: String,
@@ -109,8 +135,7 @@ struct Spec {
     extension: Option<String>,
     hoist: bool,
     selectors: Vec<Selector>,
-    /// Has a selector: placeholders are swapped in after the page's posthtml pass.
-    delayed: bool,
+    swap: Swap,
 }
 
 /// The code the pages being rendered have collected, by page url, then bundle and bucket.
@@ -200,7 +225,7 @@ enum PluckOf {
     Stays,
 }
 
-/// The one rule for whether a matched element is plucked, shared by both [`Pluck`] modes.
+/// The one rule for whether a matched element is plucked, shared by pages and feed entries.
 fn pluck_of(e: &Element) -> PluckOf {
     if attr(e, "eleventy:ignore").is_some() {
         PluckOf::Ignored
@@ -215,15 +240,6 @@ fn pluck_of(e: &Element) -> PluckOf {
     } else {
         PluckOf::Stays
     }
-}
-
-/// What [`Bundles::pluck_tree`] does with an element that moves into a bundle.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Pluck {
-    /// A page: its text goes into the bundle and the element is removed.
-    Collect,
-    /// A feed's entry, which has no bundle of its own to fill: Brrrty doesn't match 11ty here.
-    Refuse,
 }
 
 fn prune_nodes(nodes: &mut Vec<Node>) {
@@ -364,7 +380,7 @@ impl Bundles {
                         .as_deref()
                         .and_then(|s| parse_selector(s).ok())
                         .unwrap_or_default(),
-                    delayed: b.selector.is_some(),
+                    swap: Swap::of(b),
                 })
                 .collect(),
             ..Default::default()
@@ -385,8 +401,9 @@ impl Bundles {
         self.specs.iter().find(|s| s.name == name)
     }
 
-    fn has_delayed(&self) -> bool {
-        self.specs.iter().any(|s| s.delayed)
+    /// Whether any bundle swaps later than `stage`.
+    fn waits_after(&self, stage: Swap) -> bool {
+        self.specs.iter().any(|s| s.swap > stage)
     }
 
     /// Adds the `{% name %}` paired tag of each bundle, and `getBundle`, to Nunjucks.
@@ -448,6 +465,35 @@ impl Bundles {
         }
     }
 
+    /// What `eleventy-plugin-webc` does with a render's CSS and JS: `css(code, bucket, url)` and
+    /// `js(code, bucket, url)`, the default bucket first, then each named one. The plugin calls
+    /// `javascriptFunctions.css/js` unconditionally, so a bundle the config didn't add
+    /// (`addBundle`) is an error in 11ty; here it is `Err` with the missing types, and nothing
+    /// is added. This is the one place that decides the code has nowhere to go.
+    pub fn add_webc(&self, url: &str, r: &brrrty_webc::Rendered) -> Result<(), Vec<&'static str>> {
+        let missing: Vec<&'static str> = r
+            .hoisted_types()
+            .into_iter()
+            .filter(|n| self.spec(n).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+        for (name, default, named) in [("css", &r.css, "css"), ("js", &r.js, "js")] {
+            for code in default {
+                self.add(url.to_string(), name, "default", code.clone());
+            }
+            if let Some(buckets) = r.buckets.get(named) {
+                for (bucket, codes) in buckets {
+                    for code in codes {
+                        self.add(url.to_string(), name, bucket, code.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
     fn add(&self, url: String, name: &str, bucket: &str, code: String) {
         let code = code.trim().to_string();
@@ -486,82 +532,72 @@ impl Bundles {
 
     /// Whether `html` still holds a `getBundle` placeholder (Brrrty's differs from 11ty's text):
     /// `OPEN`, `g:kind:buckets` with a known `kind`, then `CLOSE`. A lone private-use glyph isn't
-    /// one. With `delayed`, only a placeholder of a bundle with a selector counts.
+    /// one.
     pub fn has_placeholder(&self, html: &str) -> bool {
-        self.has_placeholder_where(html, |_| true)
-    }
-
-    /// [`has_placeholder`](Self::has_placeholder) for the bundles that are swapped in last.
-    pub fn has_delayed_placeholder(&self, html: &str) -> bool {
-        self.has_placeholder_where(html, |s| s.delayed)
-    }
-
-    fn has_placeholder_where(&self, html: &str, keep: impl Fn(&Spec) -> bool) -> bool {
         placeholders(html)
             .iter()
-            .any(|(_, kind, _)| self.spec(kind).is_some_and(&keep))
+            .any(|(_, kind, _)| self.spec(kind).is_some())
     }
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
     /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish).
     pub fn resolve(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, false, false, false)
+        self.replace(url, html, Swap::Now, false, false)
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
     /// goes in, hoisting included, and the post keeps it (nothing is forgotten). A placeholder
     /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
     pub fn resolve_entry(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace_entry(url, html, false)
+        self.replace_entry(url, html, Swap::Now)
     }
 
-    /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry).
-    pub fn finish_entry(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace_entry(url, html, true)
-    }
-
-    fn replace_entry(&self, url: &str, html: String, last: bool) -> Result<String, String> {
-        self.replace(url, html, last, true, false)
+    fn replace_entry(&self, url: &str, html: String, stage: Swap) -> Result<String, String> {
+        self.replace(url, html, stage, true, false)
     }
 
     /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
     /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
     /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder.
     pub fn finish_files(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, true, true, true)
+        self.replace(url, html, Swap::AfterTransforms, true, true)
     }
 
-    /// The last stage, after the page's posthtml pass and transforms: the swap for the bundles
-    /// with a selector, and the page forgets what it collected.
+    /// After the page's posthtml pass, before the config's transforms: the swap for the bundles
+    /// with a selector (not `delayed`). The page keeps what it collected when a `delayed` bundle
+    /// is still to come.
     pub fn finish(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, true, false, false)
+        self.replace(url, html, Swap::AfterPosthtml, false, false)
+    }
+
+    /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry).
+    pub fn finish_entry(&self, url: &str, html: String) -> Result<String, String> {
+        self.replace_entry(url, html, Swap::AfterPosthtml)
+    }
+
+    /// The last stage, after the config's transforms: the swap for the `delayed` bundles, and the
+    /// page forgets what it collected.
+    pub fn finish_delayed(&self, url: &str, html: String, entry: bool) -> Result<String, String> {
+        self.replace(url, html, Swap::AfterTransforms, entry, false)
     }
 
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
     /// 11ty's html-bundle-plucker posthtml plugin does: an element with `eleventy:ignore` stays
     /// (minus the attribute), so does one holding a `getBundle` placeholder or no content.
-    /// With [`Pluck::Refuse`], an element that would be moved is left in the tree and the
-    /// call is `Err`: nothing is collected.
-    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>, mode: Pluck) -> Result<(), String> {
-        for spec in self.specs.iter().filter(|s| s.delayed) {
-            self.pluck_nodes(url, spec, tree, mode)?;
+    /// A feed's entry plucks too (11ty's `renderTransforms` runs the same posthtml pass): its
+    /// code goes into the bundle of the post at `url`, which the post's own page then adds to.
+    pub fn pluck_tree(&self, url: &str, tree: &mut Vec<Node>) {
+        for spec in self.specs.iter().filter(|s| !s.selectors.is_empty()) {
+            self.pluck_nodes(url, spec, tree);
         }
-        Ok(())
     }
 
     /// Whether any bundle moves HTML content out of the page by a selector.
     pub fn plucks_by_selector(&self) -> bool {
-        self.has_delayed()
+        self.specs.iter().any(|s| !s.selectors.is_empty())
     }
 
-    fn pluck_nodes(
-        &self,
-        url: &str,
-        spec: &Spec,
-        nodes: &mut Vec<Node>,
-        mode: Pluck,
-    ) -> Result<(), String> {
-        let mut refused = false;
+    fn pluck_nodes(&self, url: &str, spec: &Spec, nodes: &mut Vec<Node>) {
         nodes.retain_mut(|n| {
             let Node::Element(e) = n else { return true };
             if matches_selector(e, &spec.selectors) {
@@ -572,10 +608,6 @@ impl Bundles {
                         }
                     }
                     PluckOf::Moves => {
-                        if mode == Pluck::Refuse {
-                            refused = true;
-                            return true;
-                        }
                         let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
                         for c in &e.content {
                             if let Node::Text(t) = c {
@@ -587,14 +619,9 @@ impl Bundles {
                     PluckOf::Stays => {}
                 }
             }
-            refused |= self.pluck_nodes(url, spec, &mut e.content, mode).is_err();
+            self.pluck_nodes(url, spec, &mut e.content);
             true
         });
-        if refused {
-            Err("has an element that a bundle added with `bundleHtmlContentFromSelector` moves out of the page in 11ty, and Brrrty doesn't take it out of a feed's entry yet".to_string())
-        } else {
-            Ok(())
-        }
     }
 
     /// `entry`: a feed's entry works on the code the post has collected, as 11ty's does (its
@@ -604,13 +631,13 @@ impl Bundles {
         &self,
         url: &str,
         html: String,
-        last: bool,
+        stage: Swap,
         entry: bool,
         files_only: bool,
     ) -> Result<String, String> {
         let mut pages = self.pages.lock().unwrap();
-        // What the page collected stays until the last stage when a bundle has a selector.
-        let keep = entry || (!last && self.has_delayed());
+        // What the page collected stays until the last stage while a bundle swaps later.
+        let keep = entry || self.waits_after(stage);
         if !html.contains(OPEN) {
             if !keep {
                 pages.remove(url);
@@ -631,7 +658,7 @@ impl Bundles {
             let whole = &rest[start..start + OPEN.len_utf8() + end + CLOSE.len_utf8()];
             if let Some((file, kind, bs)) = parse_placeholder(&after[..end]) {
                 match self.spec(kind) {
-                    Some(spec) if spec.delayed && !last => out.push_str(whole),
+                    Some(spec) if spec.swap > stage => out.push_str(whole),
                     Some(_) if files_only && !file => out.push_str(whole),
                     Some(spec) => {
                         let mut seen: Vec<&String> = Vec::new();

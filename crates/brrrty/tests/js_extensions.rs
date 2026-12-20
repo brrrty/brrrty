@@ -950,3 +950,29 @@ fn render_file_of_an_empty_custom_extension_file_fills_a_bundle_with_undefined()
         "undefined"
     );
 }
+
+#[test]
+fn this_config_javascript_functions_holds_the_filters_by_name() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("shout", (s) => String(s).toUpperCase());
+  eleventyConfig.addTemplateFormats("hello");
+  eleventyConfig.addExtension("hello", {
+    outputFileExtension: "html",
+    compile(str, inputPath) {
+      const self = this;
+      return (data) => str.trim() + " shout=" + Object.keys(self.config.javascriptFunctions).includes("shout");
+    },
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/index.hello", "hi")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi shout=true"
+    );
+}

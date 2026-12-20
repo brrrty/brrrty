@@ -117,12 +117,18 @@ impl Writer<'_> {
                 brrrty_js::functions::used_printable("serializes");
                 return Ok(false);
             }
+            Value::Refused(what) => {
+                brrrty_js::functions::used_refused(what, "serializes");
+                return Ok(false);
+            }
             Value::Null => self.out.push_str("null"),
+            // `toJSON` of an Invalid Date is `null`.
+            Value::Date(d) if d.time().is_none() => self.out.push_str("null"),
             Value::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) if n.is_finite() => self.out.push_str(&js_number_to_string(*n)),
             Value::Number(_) => self.out.push_str("null"),
             Value::String(s) => quote(s, self.out),
-            Value::Date(d) => quote(&iso(d), self.out),
+            Value::Date(d) => quote(&iso(d.time().expect("a valid Date")), self.out),
             Value::Array(items) => {
                 if items.is_empty() {
                     self.out.push_str("[]");

@@ -41,6 +41,8 @@ pub(crate) struct Langs<'a> {
     /// What to tell a page whose WebC expressions can't run: how to get a
     /// JavaScript runtime (data is off), or why there is none (no Node).
     pub webc_runtime_help: String,
+    /// The bundles the config added: a WebC page's `<style>` and `<script>` go into them.
+    pub bundles: Option<&'a crate::plugins::bundle::Bundles>,
 }
 
 /// Runs a WebC component's expressions in the build's JavaScript runtime.
@@ -294,25 +296,52 @@ impl Langs<'_> {
                     self.webc.render(&w.source, w.path.as_deref(), page)
                 });
                 match r {
-                    Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
-                        // 11ty puts these in the page's bundles; Brrrty doesn't yet,
-                        // and dropping them would write a page without its CSS/JS.
-                        error: brrrty_webc::WebcError::Unsupported {
-                            construct: "`<style>`/`<script>` bundling into page bundles"
-                                .to_string(),
-                            location: if r.asset_sources.is_empty() {
-                                format!(" in {}", w.name)
-                            } else {
-                                format!(" in {} (from {})", w.name, r.asset_sources.join(", "))
-                            },
-                        },
-                        template: w.name.clone(),
-                    }),
-                    Ok(Ok(r)) => Ok(Rendered {
-                        output: r.html,
-                        undefined: Vec::new(),
-                        reversed: false,
-                    }),
+                    Ok(Ok(r)) => {
+                        let mut url = String::new();
+                        if let Value::String(u) = data.get("page").get("url") {
+                            url = u.to_string();
+                        }
+                        // One decision: with no bundle plugin, or no bundle of a hoisted type,
+                        // 11ty gives the code nowhere to go either (its plugin throws);
+                        // dropping it would write a page without its CSS/JS.
+                        let placed = match self.bundles {
+                            Some(b) => b.add_webc(&url, &r),
+                            None => r
+                                .hoisted_types()
+                                .is_empty()
+                                .then_some(())
+                                .ok_or_else(|| r.hoisted_types()),
+                        };
+                        if let Err(missing) = placed {
+                            let names = missing
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(TplError::Webc {
+                                error: brrrty_webc::WebcError::Unsupported {
+                                    construct: format!(
+                                        "`<style>`/`<script>` bundling into page bundles with no {names} bundle (`addBundle`)"
+                                    ),
+                                    location: if r.asset_sources.is_empty() {
+                                        format!(" in {}", w.name)
+                                    } else {
+                                        format!(
+                                            " in {} (from {})",
+                                            w.name,
+                                            r.asset_sources.join(", ")
+                                        )
+                                    },
+                                },
+                                template: w.name.clone(),
+                            });
+                        }
+                        Ok(Rendered {
+                            output: r.html,
+                            undefined: Vec::new(),
+                            reversed: false,
+                        })
+                    }
                     Ok(Err(error)) => Err(TplError::Webc {
                         error,
                         template: w.name.clone(),

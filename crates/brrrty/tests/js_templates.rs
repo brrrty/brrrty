@@ -1482,6 +1482,47 @@ fn paginating_all_collections_is_refused_with_the_order_unknown() {
     assert!(!t.path().join("_site/tags").exists(), "{out}");
 }
 
+/// A refused template that paginates the names in `collections` but is
+/// excluded from the collections adds nothing to them: the pages that read
+/// `collections` still build.
+#[test]
+fn an_excluded_refused_pagination_does_not_block_pages_that_read_collections() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/a/a.11tydata.js", "module.exports = { tags: 'x' };\n"),
+        ("src/b/b.11tydata.js", "module.exports = { tags: 'y' };\n"),
+        ("src/a/p.md", "---\ntitle: P\n---\np"),
+        ("src/b/q.md", "---\ntitle: Q\n---\nq"),
+        (
+            "src/tags.njk",
+            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\neleventyExcludeFromCollections: true\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
+        ),
+        (
+            "src/index.njk",
+            "{% for p in collections.all %}{{ p.url }} {% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    // The tag pages are still refused; the others are written.
+    assert!(
+        out.contains("this page paginates the names in `collections`"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("a template that paginates a collection failed"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/a/p/ /b/q/ / ",
+        "{out}"
+    );
+}
+
 /// 11ty's `getPreviousCollectionItem` / `getNextCollectionItem` /
 /// `getCollectionItem` / `getCollectionItemIndex` filters, built in: the
 /// current page is found in the collection, `undefined` (empty) at the ends.

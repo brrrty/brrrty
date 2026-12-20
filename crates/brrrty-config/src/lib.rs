@@ -140,7 +140,7 @@ pub mod rss_version;
 use brrrty_jsregex::matcher as regex;
 // Public for `tests/sort_probes.rs`, which checks it against V8 call by call.
 #[doc(hidden)]
-pub mod timsort;
+pub use brrrty_js::timsort;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -280,6 +280,7 @@ impl SiteConfig {
             custom_extensions: Vec::new(),
             data_extensions: Vec::new(),
             front_matter_yaml_js: false,
+            front_matter_delimiters: Default::default(),
             nunjucks_lex: Default::default(),
             nunjucks_autoescape: None,
             liquid_timezone_offset: None,
@@ -807,7 +808,14 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
             }
         }
     }
-    // Includes, layouts and data: a folder relative to the input folder.
+    normalize_folders(&mut dir)?;
+    Ok((dir, engines, formats))
+}
+
+/// Includes, layouts and data are folders relative to the input folder: write
+/// them plainly, or refuse one Brrrty can't read. Every path that sets them
+/// (the Rhai config, the JS config) goes through this.
+pub fn normalize_folders(dir: &mut DirOptions) -> Result<(), Vec<Problem>> {
     for (name, value) in [
         ("data", &mut dir.data),
         ("includes", &mut dir.includes),
@@ -842,15 +850,16 @@ fn read_returned(v: Dynamic, problems: &mut Vec<Problem>) -> Result<Returned, Ve
             }
         }
     }
-    Ok((dir, engines, formats))
+    Ok(())
 }
 
 /// `folder`, relative to the input folder, written plainly (`./parts/` is
 /// `parts`); it may lead out of the input folder with leading `..` parts, as
-/// 11ty allows (`../src`). `None` for an absolute path, a backslash, an empty
-/// folder, or a `..` after a name.
+/// 11ty allows (`../src`). A leading `/` is ignored: 11ty joins the folder
+/// onto the input folder, so `/_data` is `<input>/_data`. `None` for a
+/// backslash, an empty folder, or a `..` after a name.
 fn inside_input(folder: &str) -> Option<String> {
-    if folder.starts_with('/') || folder.contains('\\') {
+    if folder.contains('\\') {
         return None;
     }
     let parts: Vec<&str> = folder

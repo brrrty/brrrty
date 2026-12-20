@@ -2573,6 +2573,7 @@ impl JsRuntime for Worker {
                         .filter_map(|(at, w)| under(at).map(|a| (a, w.clone())))
                         .collect(),
                     safe: false,
+                    buffer: false,
                 },
             ));
         }
@@ -3295,7 +3296,10 @@ pub fn encode(v: &Value) -> Json {
         Value::Object(o) => {
             json!({"$o": o.iter().map(|(k, v)| json!([k, encode(v)])).collect::<Vec<_>>()})
         }
-        Value::Date(d) => json!({"$d": d.timestamp_millis()}),
+        Value::Date(d) => match d.time() {
+            Some(t) => json!({"$d": t.timestamp_millis()}),
+            None => json!({"$D": 1}),
+        },
         Value::Map(m) => {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }
@@ -3303,7 +3307,7 @@ pub fn encode(v: &Value) -> Json {
             json!({"$f": h.0})
         }
         // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) => json!({"$u": 1}),
+        Value::Url(_) | Value::Refused(_) => json!({"$u": 1}),
     }
 }
 
@@ -3492,7 +3496,7 @@ mod guard_once {
         let mut text = |this: This<'_>| {
             let (reqs, ..) = w
                 .op_requests(Op::Call {
-                    f: FnHandle(0),
+                    f: FnHandle(0, true),
                     this,
                     args: &[Value::String("a".into())],
                     settle: Settle::AsIs,
