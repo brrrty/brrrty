@@ -154,7 +154,7 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
-  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "3", ok: (v) => /^3\./.test(v), keys: ["hoistDuplicateBundlesFor"] },
+  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1, 3", ok: (v) => /^[13]\./.test(v), keys: ["hoistDuplicateBundlesFor"] },
 };
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
