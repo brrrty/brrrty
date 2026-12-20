@@ -5000,6 +5000,30 @@ fn webc_expressions_call_the_configs_filters_and_shortcodes_as_helpers() {
     );
 }
 
+/// `getBundle` and `getBundleFileUrl` (the bundle plugin's shortcodes) are WebC helpers too: the
+/// filter wrapper for the same name must not replace them.
+#[test]
+fn webc_expressions_call_the_bundle_plugins_helpers() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"export default function (c) { c.addTemplateFormats("webc"); c.addBundle("css"); }"#,
+        ),
+        (
+            "index.webc",
+            "<p @raw=\"getBundle('css')\"></p><u @raw=\"webc.helpers.getBundleFileUrl('css')\"></u>",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(!out.contains('\u{E000}'), "{out}");
+}
+
 /// A component's `<script webc:setup>` runs once per page: what it declares (`const`, `let`,
 /// `function`) is what the component's expressions read, under its props.
 #[test]
