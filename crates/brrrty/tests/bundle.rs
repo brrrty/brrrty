@@ -98,6 +98,35 @@ fn bundle_options_are_refused_by_name() {
     assert!(text(&o).contains("addBundle"), "{}", text(&o));
 }
 
+/// The WebC plugin passes `hoistDuplicateBundlesFor` on to `addBundle`; the bundle plugin ignores
+/// options it doesn't know, so 11ty builds and Brrrty must not refuse the config over it.
+#[test]
+fn an_option_the_bundle_plugin_ignores_is_ignored() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            &config(
+                "eleventyConfig.addBundle(\"css\", { hoistDuplicateBundlesFor: [\"css\", \"js\"], hoist: true });",
+            ),
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{}</style>"
+    );
+}
+
 fn bundle_site(files: &[(&str, &str)]) -> tempfile::TempDir {
     let mut all = vec![
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
@@ -730,5 +759,118 @@ fn add_plugin_of_the_bundle_package_registers_the_default_bundles() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "\n<style>a{color:red}</style><script>let a;</script>"
+    );
+}
+
+/// eleventy-plugin-webc 0.11 adds the bundle plugin with `{ hoistDuplicateBundlesFor }`, an option
+/// the bundle plugin ignores: it is still the default bundles, run natively.
+#[test]
+fn add_plugin_of_the_bundle_package_ignores_hoist_duplicate_bundles_for() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.6\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}{% js %}let a;{% endjs %}\n<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "\n<style>a{color:red}</style><script>let a;</script>"
+    );
+}
+
+/// 11ty's bundle plugin hoists a default bundle only when `hoistDuplicateBundlesFor` lists it
+/// (the list defaults to `[]`): `hoist: list.includes(name)`.
+fn hoist_list_site(options: &str) -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.6\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            &format!(
+                "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ c.addPlugin(b{options}); }};\n"
+            ),
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css \"x\" %}a{}{% endcss %}{% html \"y\" %}<p>h</p>{% endhtml %}<s>{% getBundle \"css\", \"x\" %}</s><s>{% getBundle \"css\", \"x\" %}</s>|{% getBundle \"html\", \"y\" %}|{% getBundle \"html\", \"y\" %}",
+        ),
+    ])
+}
+
+#[test]
+fn default_bundles_hoist_only_what_hoist_duplicate_bundles_for_lists() {
+    if !has_node() {
+        return;
+    }
+    for (options, want) in [
+        ("", "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>"),
+        (
+            ", { hoistDuplicateBundlesFor: [] }",
+            "<s>a{}</s><s>a{}</s>|<p>h</p>|<p>h</p>",
+        ),
+        (
+            ", { hoistDuplicateBundlesFor: [\"css\", \"js\"] }",
+            "<s></s><s></s>|<p>h</p>|<p>h</p>",
+        ),
+    ] {
+        let t = hoist_list_site(options);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert!(got.contains(want), "options `{options}`: {got}");
+    }
+}
+
+/// 11ty's bundle plugin passes `toFileDirectory: "bundle"` to each default bundle, so
+/// `getBundleFileUrl` files land in `/bundle/`.
+#[test]
+fn default_bundles_write_their_files_to_the_bundle_folder() {
+    if !has_node() {
+        return;
+    }
+    let t = hoist_list_site("");
+    fs::write(
+        t.path().join("index.njk"),
+        "{% css \"x\" %}a{}{% endcss %}{% getBundleFileUrl \"css\", \"x\" %}",
+    )
+    .unwrap();
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert!(
+        got.starts_with("/bundle/") && got.ends_with(".css"),
+        "{got}"
+    );
+    let dir = t.path().join("_site/bundle");
+    assert!(
+        dir.is_dir() && fs::read_dir(dir).unwrap().count() == 1,
+        "{got}"
     );
 }
