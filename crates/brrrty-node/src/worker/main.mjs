@@ -3075,6 +3075,8 @@ function customThisConfig() {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
       if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
+      // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
+      if (key === "javascriptFunctions") return filterFunctions();
       throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
     },
   });
