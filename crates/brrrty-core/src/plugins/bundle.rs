@@ -406,6 +406,11 @@ impl Bundles {
         self.files.lock().unwrap().clone()
     }
 
+    /// The names of the bundles the config added.
+    pub fn names(&self) -> Vec<String> {
+        self.specs.iter().map(|s| s.name.clone()).collect()
+    }
+
     fn spec(&self, name: &str) -> Option<&Spec> {
         self.specs.iter().find(|s| s.name == name)
     }
@@ -500,6 +505,30 @@ impl Bundles {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// A bundle's paired shortcode called from JavaScript (`javascriptFunctions.css(code, bucket,
+    /// url)`, how eleventy-plugin-webc hands over a render's CSS and JS): `args` are the code, the
+    /// bucket (the default one when missing) and the page's URL.
+    pub fn add_from_js(&self, name: &str, args: &[Value]) -> Result<(), String> {
+        if self.spec(name).is_none() {
+            return Err(format!(
+                "`{name}` is not a bundle the config adds (`addBundle`)"
+            ));
+        }
+        let code = match args.first() {
+            Some(Value::String(s)) => s.to_string(),
+            Some(Value::Undefined) | Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_js_string(),
+        };
+        let bucket = bucket(args.get(1..2).unwrap_or(&[]), true, name)?;
+        let Some(Value::String(url)) = args.get(2) else {
+            return Err(format!(
+                "`{name}` needs the page's URL as its third argument"
+            ));
+        };
+        self.add(url.to_string(), name, &bucket, code);
         Ok(())
     }
 
