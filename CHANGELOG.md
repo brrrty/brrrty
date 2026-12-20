@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.151 - 2026-12-20
+
+- WebC `<style>` and `<script>` code hoisted out of a page, its layout or its components now goes into the page's bundles (the default bucket and named `webc:bucket` buckets), as `@11ty/eleventy-plugin-webc` does with `css()` and `js()`. Before, Brrrty refused the page. When the config has no bundle for that code (no `addBundle("css")` or `addBundle("js")`), the page is still refused, now naming the missing bundle, instead of being written without its CSS or JS (#859, #864).
+
 ## 0.2.150 - 2026-12-20
 
 - WebC expressions can now call the config's filters and shortcodes, as in 11ty's WebC plugin: by bare name (`shout('a')`) and as `webc.helpers.<name>`, in pages, layouts and components. That includes the bundle plugin's `getBundle` and `getBundleFileUrl`, which now also work through `this.config.javascriptFunctions`. Before, these expressions failed with `... is not a function`. Pages that bundle WebC `<style>`/`<script>` into page bundles still don't build (#859, #862).
