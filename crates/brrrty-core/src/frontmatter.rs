@@ -138,7 +138,8 @@ pub fn front_matter_yaml_block<'a>(source: &'a str, d: &FrontMatterDelimiters) -
         offset += remaining.len() - after.len();
         remaining = after;
     }
-    None
+    // Unclosed: the matter runs to the end of the file.
+    Some(&source[begin..])
 }
 
 fn is_script_language(lang: &str) -> bool {
@@ -207,35 +208,20 @@ fn split<'a>(
         return Ok((Data::new(), source));
     }
 
-    let mut offset = 0;
-    let mut remaining = rest;
-    while let Some((line, after)) = next_line(remaining) {
-        if d.is_close(line) {
-            // The config's own YAML parser reads this file's block, never Brrrty's.
-            match scripts {
-                Scripts::Table(t, file) => match t.get(file) {
-                    Some(done) => return done.clone().map(|data| (data, after)),
-                    None if t.yaml_engine => return Err(engine_unread(first)),
-                    None => {}
-                },
-                Scripts::Skip(true) => return Err(engine_unread(first)),
-                _ => {}
-            }
-            let yaml = &rest[..offset];
-            return Ok((parse_yaml(yaml)?, after));
-        }
-        offset += remaining.len() - after.len();
-        remaining = after;
+    // The closing line, or the end of the file: gray-matter reads an unclosed block as all
+    // matter with an empty body.
+    let (yaml, body) = block_to_delimiter(rest, d);
+    // The config's own YAML parser reads this file's block, never Brrrty's.
+    match scripts {
+        Scripts::Table(t, file) => match t.get(file) {
+            Some(done) => return done.clone().map(|data| (data, body)),
+            None if t.yaml_engine => return Err(engine_unread(first)),
+            None => {}
+        },
+        Scripts::Skip(true) => return Err(engine_unread(first)),
+        _ => {}
     }
-    Err(Problem::error(
-        codes::FRONT_MATTER_INVALID,
-        format!("front matter is missing its closing `{}` line", d.close),
-    )
-    .at(1, 1)
-    .with_help(format!(
-        "add a line containing only `{}` after the front matter",
-        d.close
-    )))
+    Ok((parse_yaml(yaml)?, body))
 }
 
 fn unsupported(lang: &str, first: &str) -> Problem {
