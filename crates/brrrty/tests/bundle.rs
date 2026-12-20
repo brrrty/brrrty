@@ -849,7 +849,7 @@ fn nested_copy_of_the_bundle_package_registers_the_default_bundles() {
         ),
         (
             &format!("{nested}/index.js"),
-            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\n",
+            "function eleventyBundlePlugin(c) { c.htmlTransformer.remove('html', () => {}); }\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => o;\n",
         ),
         (
             "node_modules/some-plugin/package.json",
@@ -914,7 +914,7 @@ fn bundle_1_x_keeps_empty_style_script_and_link_tags() {
 }
 
 /// A nested copy of the bundle package is told by its source: a major Brrrty doesn't know (2.x
-/// calls `addBundle` from its plugin body) is refused, not run as 1.x.
+/// calls `addBundle` from its plugin body) is not run as native 1.x: it runs as JavaScript, with the untested-version warning.
 #[test]
 fn nested_copy_of_an_unknown_bundle_major_refuses() {
     if !has_node() {
@@ -947,8 +947,12 @@ fn nested_copy_of_an_unknown_bundle_major_refuses() {
         ("index.njk", "x"),
     ]);
     let o = run(t.path(), "build");
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("eleventy-plugin-bundle"), "{}", text(&o));
+    assert!(
+        text(&o).contains("eleventy-plugin-bundle is at version unknown")
+            && text(&o).contains("runs as JavaScript"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// 11ty's bundle plugin hoists a default bundle only when `hoistDuplicateBundlesFor` lists it

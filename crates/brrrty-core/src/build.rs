@@ -6086,7 +6086,7 @@ fn native_posthtml(
     content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
     is_html: bool,
 ) -> bool {
-    is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
+    is_html && (bundles.is_some_and(|b| b.prunes()) || config.id_attribute || content_map.is_some())
 }
 
 /// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: Brrrty's own
@@ -6191,8 +6191,8 @@ pub(crate) fn run_transforms(
         config.js_posthtml.as_ref(),
         extension,
         (
-            is_html && (bundles.is_some() || config.id_attribute),
-            bundles.is_some(),
+            is_html && (bundles.is_some_and(|b| b.prunes()) || config.id_attribute),
+            bundles.is_some_and(|b| b.prunes()),
         ),
         is_html && content_map.is_some(),
     );
