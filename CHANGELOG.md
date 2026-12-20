@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.153 - 2026-12-20
+
+- `@11ty/eleventy-plugin-bundle` 1.0.2 to 1.0.5 now runs natively, both when the site depends on it and when another plugin brings its own copy (`@11ty/eleventy-plugin-webc` 0.11 does). It sets up the default `css`, `js` and `html` bundles like 3.x, but as in 11ty with 1.x, empty `<style>`, `<script>` and `<link rel="stylesheet">` tags are kept, not pruned. Before, the plugin refused as an untested version, or ran as JavaScript and registered no bundles. 1.0.0 and 1.0.1 still run as JavaScript with the untested-version warning (#859, #868).
+
 ## 0.2.152 - 2026-12-20
 
 - `addPlugin` of `@11ty/eleventy-plugin-bundle` 3.x now sets up the default `css`, `js` and `html` bundles the way the plugin does. A bundle hoists duplicate buckets only when `hoistDuplicateBundlesFor` lists it, and `getBundleFileUrl` writes the bundle's file to `/bundle/<hash>.<ext>`. Before, Brrrty hoisted every default bundle and wrote the files to the output root. `addBundle` and `addPlugin(bundlePlugin)` also accept `hoistDuplicateBundlesFor` (the option `@11ty/eleventy-plugin-webc` passes) instead of refusing it (#859, #866).
