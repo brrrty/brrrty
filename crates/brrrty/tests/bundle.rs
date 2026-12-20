@@ -1107,3 +1107,98 @@ fn default_bundles_write_their_files_to_the_bundle_folder() {
         "{got}"
     );
 }
+
+/// An `11ty.js` page whose `bundle` export is `export_js`, in a layout that prints the css bundle.
+fn export_site(add: &str, export_js: &str) -> tempfile::TempDir {
+    let page = format!(
+        "exports.data = {{ layout: \"l.njk\" }};\nexports.bundle = {export_js};\nexports.render = () => \"\";\n"
+    );
+    bundle_site(&[
+        ("eleventy.config.js", &config(add)),
+        (
+            "_includes/l.njk",
+            "<style>{% getBundle \"css\" %}</style><b>{% getBundle \"css\", \"b\" %}</b>",
+        ),
+        ("index.11ty.js", &page),
+    ])
+}
+
+fn built_page(t: &tempfile::TempDir) -> String {
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+/// 11ty's `addExportsToBundles`: the `bundle` export of an `11ty.js` template is added to the page's
+/// bundles, as a string (every bundle), by bundle name, or by bundle name and bucket.
+#[test]
+fn an_11ty_js_bundle_export_reaches_the_page_bundles() {
+    if !has_node() {
+        return;
+    }
+    let add = "eleventyConfig.addBundle(\"css\");";
+    let t = export_site(add, "{ css: \"a{color:red}\" }");
+    assert_eq!(built_page(&t), "<style>a{color:red}</style><b></b>");
+    let t = export_site(add, "\"a{color:red}\"");
+    assert_eq!(built_page(&t), "<style>a{color:red}</style><b></b>");
+    let t = export_site(
+        add,
+        "{ css: { default: \"d{}\", b: \"x{}\" }, js: \"ignored\" }",
+    );
+    assert_eq!(built_page(&t), "<style>d{}</style><b>x{}</b>");
+}
+
+/// `bundleExportKey: false` turns the export off; another string renames it.
+#[test]
+fn bundle_export_key_false_ignores_the_export_and_a_string_renames_it() {
+    if !has_node() {
+        return;
+    }
+    let t = export_site(
+        "eleventyConfig.addBundle(\"css\", { bundleExportKey: false });",
+        "{ css: \"a{}\" }",
+    );
+    assert_eq!(built_page(&t), "<style></style><b></b>");
+    let t = export_site(
+        "eleventyConfig.addBundle(\"css\", { bundleExportKey: \"mine\" });",
+        "{ css: \"a{}\" }",
+    );
+    assert_eq!(built_page(&t), "<style></style><b></b>");
+    let page = "exports.data = { layout: \"l.njk\" };\nexports.mine = { css: \"m{}\" };\nexports.render = () => \"\";\n";
+    let t = export_site(
+        "eleventyConfig.addBundle(\"css\", { bundleExportKey: \"mine\" });",
+        "{}",
+    );
+    fs::write(t.path().join("index.11ty.js"), page).unwrap();
+    assert_eq!(built_page(&t), "<style>m{}</style><b></b>");
+}
+
+/// eleventy-plugin-bundle 1.x has no export key, so 11ty ignores the export there.
+#[test]
+fn a_1_x_bundle_ignores_the_export() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+        ),
+        ("package.json", "{}"),
+        ("_includes/l.njk", "<style>{% getBundle \"css\" %}</style>"),
+        (
+            "index.11ty.js",
+            "exports.data = { layout: \"l.njk\" };\nexports.bundle = { css: \"a{}\" };\nexports.render = () => \"\";\n",
+        ),
+    ]);
+    assert_eq!(built_page(&t), "<style></style>");
+}
