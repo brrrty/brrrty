@@ -29,7 +29,7 @@ pub use ast::Template;
 pub use brrrty_js::FilterEnv;
 pub use brrrty_js::{LoadError, Loader, Tz};
 pub use engine::{Compiled, Engine, EngineOptions, FilterFn};
-pub use error::{ErrorKind, NunjucksError};
+pub use error::{ErrorKind, HIGHLIGHT_FAILED_PREFIX, HIGHLIGHT_UNSUPPORTED_PREFIX, NunjucksError};
 pub use lexer::LexOptions;
 pub use render::{ChunkMode, Rendered};
 pub use symbols::symbols;

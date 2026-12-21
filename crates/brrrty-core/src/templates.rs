@@ -30,9 +30,6 @@ pub(crate) struct Langs<'a> {
     pub nunjucks: &'a brrrty_nunjucks::Engine,
     /// `_includes`, then the project folder.
     pub nunjucks_loader: &'a FsLoader,
-    /// The config added 11ty's syntax highlighting plugin for Nunjucks,
-    /// whose paired `{% highlight %}` shortcode is refused.
-    pub nunjucks_highlight: bool,
     /// The site's own Nunjucks environment, in Node, which renders every Nunjucks template
     /// instead of `nunjucks`.
     pub js_njk: Option<&'a crate::options::JsNjk>,
@@ -449,14 +446,13 @@ impl Langs<'_> {
         offset: usize,
         page: Option<&Path>,
     ) -> Problem {
-        let p = match e {
+        match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
             TplError::Webc { error, .. } => {
                 webc_problem(error, path, page, &self.webc_runtime_help)
             }
-        };
-        highlight_tag_problem(p, self.nunjucks_highlight)
+        }
     }
 }
 
@@ -497,6 +493,8 @@ pub(crate) fn nunjucks_problem(
         ErrorKind::Syntax | ErrorKind::TooDeep => codes::NUNJUCKS_SYNTAX,
         ErrorKind::Unsupported => codes::NUNJUCKS_UNSUPPORTED,
         ErrorKind::Limit => codes::NUNJUCKS_LIMIT,
+        ErrorKind::HighlightUnsupported => codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+        ErrorKind::HighlightFailed => codes::SYNTAX_HIGHLIGHT_FAILED,
         _ => codes::NUNJUCKS_RENDER,
     };
     let message = match page {
@@ -511,33 +509,12 @@ pub(crate) fn nunjucks_problem(
     }
     if let Some(help) = &e.help {
         p = p.with_help(help.clone());
+    } else {
+        match e.kind {
+            ErrorKind::HighlightUnsupported => p = p.with_help(crate::render::HIGHLIGHT_HELP),
+            ErrorKind::HighlightFailed => p = p.with_help(crate::render::HIGHLIGHT_THROWN_HELP),
+            _ => {}
+        }
     }
     p
-}
-
-/// A `{% highlight %}` in a Nunjucks template, in a site whose syntax
-/// highlighting plugin adds that paired shortcode to Nunjucks: said as
-/// such, not as an unknown tag. Liquid's tag, and Markdown's fences, are
-/// highlighted.
-pub(crate) fn highlight_tag_problem(p: Problem, nunjucks_highlight: bool) -> Problem {
-    if nunjucks_highlight
-        && p.code == codes::NUNJUCKS_SYNTAX
-        && p.message
-            .strip_prefix("unknown block tag: highlight")
-            .is_some_and(|rest| {
-                !rest.starts_with(|c: char| c == '_' || c == '$' || c.is_alphanumeric())
-            })
-    {
-        Problem {
-            code: codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-            message: "this page uses `{% highlight %}` in Nunjucks, the syntax highlighting plugin's paired shortcode, which Brrrty doesn't run yet".to_string(),
-            help: Some(format!(
-                "Brrrty highlights Markdown code fences and Liquid's `{{% highlight %}}`. {}",
-                crate::render::HIGHLIGHT_HELP
-            )),
-            ..p
-        }
-    } else {
-        p
-    }
 }

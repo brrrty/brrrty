@@ -45,6 +45,26 @@ pub enum Error {
     Thrown(String),
 }
 
+impl Error {
+    /// The problem code, the message about `subject` (what couldn't be highlighted, such as
+    /// "this `{% highlight %}`") and the help. Every place that reports one of these uses it.
+    pub(crate) fn parts(&self, subject: &str) -> (&'static str, String, &'static str) {
+        use crate::problem::codes;
+        match self {
+            Error::Unsupported(why) => (
+                codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+                format!("{subject} can't be highlighted the way 11ty highlights it: {why}"),
+                crate::render::HIGHLIGHT_HELP,
+            ),
+            Error::Thrown(why) => (
+                codes::SYNTAX_HIGHLIGHT_FAILED,
+                format!("the syntax highlighting plugin fails on {subject}: {why}"),
+                crate::render::HIGHLIGHT_THROWN_HELP,
+            ),
+        }
+    }
+}
+
 /// HTML attributes for `<pre>` or `<code>` (`preAttributes`,
 /// `codeAttributes`), in JavaScript's key order. `None` is a falsy option:
 /// only the language class.
@@ -175,15 +195,35 @@ impl SyntaxHighlight {
         }
     }
 
-    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The
-    /// arguments are split on single spaces, the first being the language;
-    /// the body is trimmed.
-    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+    /// The plugin's tag arguments, as one string (`js 1,3`) and the body: the language is
+    /// the part before the first single space, the rest the line numbers. Both tags use it.
+    fn tag(&self, args: &str, body: &str) -> Result<String, Error> {
         let mut split = args.split(' ');
         let language = split.next().unwrap_or("");
         let numbers: Vec<&str> = split.collect();
-        let body = js_trim(body);
         self.page().paired(body, language, &numbers.join(" "))
+    }
+
+    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
+    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+        self.tag(args, js_trim(body))
+    }
+
+    /// The plugin's Nunjucks paired shortcode: `(content, args) => args.split(" ")`. Only the
+    /// first argument counts, and `split` throws unless it is a string.
+    pub fn nunjucks_tag(&self, args: &[brrrty_js::Value], body: &str) -> Result<String, Error> {
+        match args.first() {
+            Some(brrrty_js::Value::String(args)) => self.tag(args, body),
+            Some(brrrty_js::Value::Null) => Err(Error::Thrown(
+                "TypeError: Cannot read properties of null (reading 'split')".to_string(),
+            )),
+            Some(brrrty_js::Value::Undefined) | None => Err(Error::Thrown(
+                "TypeError: Cannot read properties of undefined (reading 'split')".to_string(),
+            )),
+            Some(_) => Err(Error::Thrown(
+                "TypeError: args.split is not a function".to_string(),
+            )),
+        }
     }
 }
 
