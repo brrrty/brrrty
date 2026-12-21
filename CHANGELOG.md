@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.159 - 2026-12-21
+
+- A markdown-it library set with `setLibrary("md", ...)` in the 11ty config now gets the page's data in `env` (`env.layout`, `env.title`, `env.tags` and so on), as in 11ty. Before, Brrrty passed only `env.page` and refused any page whose library read another key. Values that aren't plain data (functions, class instances) and `collections` still aren't passed. Reading one of them, listing `env`'s keys while one is left out, or writing to a data key refuses the page and names the key (#887, #888).
+
 ## 0.2.158 - 2026-12-21
 
 - Text after a closing front matter fence on the same line, such as a trailing space after `--- `, now stays at the start of the body, as in 11ty. Before, Brrrty dropped the rest of that line and its line break, so the page came out shorter than 11ty's, with no warning (#883, #884).
