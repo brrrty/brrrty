@@ -130,3 +130,5 @@
 ./foobazbar	!(foo)bar	false
 ./x/4040/b.txt	x/!(404)/*.txt	false
 ./src/pages/404x/a.njk	src/pages/!(404)/**	false
+./İndex.md	!(i)ndex.md	true
+./Keep	!(k)eep	true
