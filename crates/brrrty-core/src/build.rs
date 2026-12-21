@@ -5288,9 +5288,13 @@ fn build_once(
         }
     }
 
+    // A template that gave nothing (a custom `compile` returning `undefined`) writes no file, so
+    // a passthrough copy of the same path stays.
     let pages: HashMap<PathBuf, PathBuf> = prepared
         .iter()
-        .filter(|p| writes(p) && unsupported_layout(p).is_none())
+        .enumerate()
+        .filter(|(i, p)| !empty_pages.contains(i) && writes(p) && unsupported_layout(p).is_none())
+        .map(|(_, p)| p)
         .filter_map(|p| {
             p.output_rel
                 .as_ref()

@@ -1008,3 +1008,42 @@ fn this_config_javascript_functions_adds_code_to_a_bundle() {
         "hi a{b:c}"
     );
 }
+
+#[test]
+fn passthrough_file_stays_when_compile_returns_nothing_for_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addPassthroughCopy("src/pt");
+  c.addTemplateFormats("css");
+  c.addExtension("css", {
+    outputFileExtension: "css",
+    compile: async (content, path) => {
+      if (!path.endsWith("keep.css")) return;
+      return async () => content.toUpperCase();
+    },
+  });
+};
+"#,
+        ),
+        ("src/pt/keep.css", "a{b:c}"),
+        ("src/pt/skip.css", "d{e:f}"),
+        ("src/index.md", "hi"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("skip.css is not copied"), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("pt/skip.css")).unwrap(),
+        "d{e:f}"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("pt/keep.css")).unwrap(),
+        "A{B:C}"
+    );
+}
