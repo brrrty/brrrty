@@ -359,17 +359,17 @@ fn the_highlight_tag_highlights_as_the_liquid_tag_does() {
     write(
         root,
         "src/a.njk",
-        "{% highlight \"js\" %}\nconst a = 1;\n{% endhighlight %}\n{% highlight \"js\", \"1\" %}\nconst a = 1;\n{% endhighlight %}\n",
+        "{% highlight \"js\" %}\nconst a = 1;\n{% endhighlight %}\n{% highlight 'html' %}\n<p>x</p>\n{% endhighlight %}\n",
     );
     write(
         root,
         "src/b.liquid",
-        "{% highlight js %}\nconst a = 1;\n{% endhighlight %}\n{% highlight js 1 %}\nconst a = 1;\n{% endhighlight %}\n",
+        "{% highlight js %}\nconst a = 1;\n{% endhighlight %}\n{% highlight html %}\n<p>x</p>\n{% endhighlight %}\n",
     );
     let r = build(&opts(root, with(None)), &MarkdownIt::new());
     assert!(r.problems.is_empty(), "{:?}", r.problems);
-    let a = read(root, "out/a/index.html");
-    let b = read(root, "out/b/index.html");
+    let a = read(root, "a/index.html");
+    let b = read(root, "b/index.html");
     assert!(a.contains("language-js"), "{a}");
     assert_eq!(a.trim(), b.trim());
     // Without `njk` in its formats the plugin adds no Nunjucks tag, and

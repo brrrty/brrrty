@@ -3520,6 +3520,39 @@ fn build_once(
     if let Some(b) = &bundles {
         b.register(&mut nunjucks);
     }
+    // The syntax highlighting plugin's paired `highlight` shortcode, which a shortcode of the
+    // site's own of that name replaces (registered below).
+    if let Some(plugin) = &highlight
+        && plugin.options.has_format("njk")
+    {
+        let plugin = Arc::new(plugin.clone());
+        nunjucks.register_shortcode(
+            "highlight",
+            true,
+            Arc::new(move |body, args, _env| {
+                use crate::plugins::syntaxhighlight::Error;
+                let text = |v: Option<&brrrty_js::Value>| match v {
+                    None | Some(brrrty_js::Value::Undefined) => String::new(),
+                    Some(v) => v.to_js_string().to_string(),
+                };
+                let body = text(Some(body));
+                let language = text(args.first());
+                let numbers = text(args.get(1));
+                plugin
+                    .page()
+                    .paired(&body, &language, &numbers)
+                    .map(|html| brrrty_js::Value::String(html.into()))
+                    .map_err(|e| match e {
+                        Error::Unsupported(why) => format!(
+                            "this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {why}"
+                        ),
+                        Error::Thrown(why) => format!(
+                            "the syntax highlighting plugin fails on this `{{% highlight %}}`: {why}"
+                        ),
+                    })
+            }),
+        );
+    }
     crate::filters::register_nunjucks_shortcodes(&mut nunjucks, &opts.config.js_shortcodes);
     for (name, value) in &opts.config.nunjucks_globals {
         nunjucks.add_global(name, value.clone());
@@ -3563,9 +3596,6 @@ fn build_once(
         liquid_loader: &loader,
         nunjucks: &nunjucks,
         nunjucks_loader: &nunjucks_loader,
-        nunjucks_highlight: highlight
-            .as_ref()
-            .is_some_and(|p| p.options.has_format("njk")),
         js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
