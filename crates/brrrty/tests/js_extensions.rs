@@ -1036,11 +1036,7 @@ fn passthrough_file_stays_when_compile_returns_nothing_for_it() {
     ]);
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
-    assert!(
-        !text(&o).contains("passthrough-overrides-page"),
-        "{}",
-        text(&o)
-    );
+    assert!(!text(&o).contains("skip.css is not copied"), "{}", text(&o));
     let out = t.path().join("_site");
     assert_eq!(
         fs::read_to_string(out.join("pt/skip.css")).unwrap(),
