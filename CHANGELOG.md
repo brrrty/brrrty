@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.161 - 2026-12-21
+
+- Passthrough copy and `getFilteredByGlob` globs now read extglob negation `!(a|b)`, as 11ty does, for example `src/articles/**/*.!(md|yml)` or `src/pages/!(404)/index.njk`. As in picomatch, the group rejects a name that starts with one of the alternatives, or that equals one when the `)` ends the glob. Before, passthrough copied nothing for such a glob and didn't warn, and `getFilteredByGlob` refused it. `brrrty init` now ports these passthrough globs instead of leaving a TODO. Passthrough globs with other extglobs (`@(...)`, `+(...)`) or a `!(...)` Brrrty can't read (`*` or `/` inside it) now refuse instead of matching nothing (#894, #895).
+
 ## 0.2.160 - 2026-12-21
 
 - A JS config filter that provably keeps no state (it uses only its own names and a few stateless built-ins) is no longer called again for the same plain arguments (strings, numbers, booleans, null); Brrrty reuses what it returned. A filter called once per link on every page cost a Node round trip each (2,000 pages x 90 links: 16.9 s before, 0.54 s after). Filters that keep state, and calls carrying a link or a SafeString, still run once per call, in order. Output is unchanged (#890, #891).
