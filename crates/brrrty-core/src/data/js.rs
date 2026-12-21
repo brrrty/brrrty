@@ -514,37 +514,49 @@ enum PlainArg {
     Bool(bool),
     Number(u64),
     String(Arc<str>),
+    /// An array of plain values, in order.
+    Array(Vec<PlainArg>),
+    /// An object of plain values, in key order.
+    Object(Vec<(Arc<str>, PlainArg)>),
+}
+
+fn plain_arg(a: &Value) -> Option<PlainArg> {
+    match a {
+        Value::Undefined => Some(PlainArg::Undefined),
+        Value::Null => Some(PlainArg::Null),
+        Value::Bool(b) => Some(PlainArg::Bool(*b)),
+        Value::Number(n) => Some(PlainArg::Number(n.to_bits())),
+        Value::String(s) => Some(PlainArg::String(s.clone())),
+        Value::Array(items) => items
+            .iter()
+            .map(plain_arg)
+            .collect::<Option<Vec<_>>>()
+            .map(PlainArg::Array),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(PlainArg::Object),
+        Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => None,
+    }
 }
 
 fn plain_args(args: &[Value]) -> Option<Vec<PlainArg>> {
-    args.iter()
-        .map(|a| match a {
-            Value::Undefined => Some(PlainArg::Undefined),
-            Value::Null => Some(PlainArg::Null),
-            Value::Bool(b) => Some(PlainArg::Bool(*b)),
-            Value::Number(n) => Some(PlainArg::Number(n.to_bits())),
-            Value::String(s) => Some(PlainArg::String(s.clone())),
-            Value::Array(_)
-            | Value::Object(_)
-            | Value::Date(_)
-            | Value::Map(_)
-            | Value::Function(_)
-            | Value::Url(_)
-            | Value::Printable(_)
-            | Value::Refused(_) => None,
-        })
-        .collect()
+    args.iter().map(plain_arg).collect()
 }
 
-/// A result that is plain text, a number, a boolean or null, and nothing else.
+/// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
 fn plain_result(d: &Decoded) -> bool {
     d.is_exact()
         && !d.safe
         && !d.buffer
-        && matches!(
-            d.value,
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
-        )
+        && !matches!(d.value, Value::Undefined)
+        && plain_arg(&d.value).is_some()
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
