@@ -5854,10 +5854,10 @@ module.exports = function (c) {
     assert!(html.contains("See [note] here."), "{html}");
 }
 
-/// A library that defaults a key the page's data has (`env.title = env.title || ...`) would get
-/// the default in Brrrty and the real value in 11ty: refused by name, even though it sets it.
+/// 11ty gives the library the page's whole data as `env`: a library that reads `env.layout` or
+/// `env.title` gets the front matter's values.
 #[test]
-fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
+fn a_markdown_library_reading_front_matter_keys_in_env_builds() {
     if !has_node() {
         return;
     }
@@ -5866,24 +5866,27 @@ fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
             (
                 "eleventy.config.js",
                 r#"module.exports = function (c) {
-  c.setLibrary("md", { render: (s, env) => { env.title = env.title || "Untitled"; return "<p>" + env.title + "</p>\n"; } });
+  c.setLibrary("md", { render: (s, env) => { env.title = env.title || "Untitled"; return "<p>" + env.layout + " " + env.title + " " + ("tags" in env) + " " + env.page.inputPath + "</p>\n"; } });
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/index.md", "---\ntitle: Hi\n---\nx"),
+            ("src/index.md", "---\nlayout: layouts/post.njk\ntitle: Hi\n---\nx"),
+            ("src/_includes/layouts/post.njk", "{{ content | safe }}"),
         ],
         &[],
     );
     let s = text(&o);
-    assert!(!o.status.success(), "{s}");
-    assert!(s.contains("env.title"), "{s}");
-    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>layouts/post.njk Hi false ./src/index.md</p>\n"
+    );
 }
 
-/// 11ty gives the library the page's whole data; Brrrty passes only `page`, so a library that
-/// reads another key refuses that page by name instead of writing `undefined`.
+/// A data key that is not plain data (a function from a data file) can't cross into the library's
+/// `env`, so a read of it refuses that page by name instead of writing `undefined`.
 #[test]
-fn a_markdown_library_reading_env_data_brrrty_does_not_pass_refuses_the_page() {
+fn a_markdown_library_reading_a_non_plain_env_key_refuses_the_page() {
     if !has_node() {
         return;
     }
@@ -5892,24 +5895,21 @@ fn a_markdown_library_reading_env_data_brrrty_does_not_pass_refuses_the_page() {
             (
                 "eleventy.config.js",
                 r#"module.exports = function (c) {
-  c.setLibrary("md", { render: (src, env) => "<p>" + (src.includes("use") ? env.title : env.page.inputPath) + "</p>\n" });
+  c.setLibrary("md", { render: (src, env) => "<p>" + (src.includes("use") ? typeof env.helper : env.page.inputPath) + "</p>\n" });
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/index.md", "---\ntitle: Hi\n---\nuse"),
+            ("src/index.md", "use"),
+            ("src/index.11tydata.js", "module.exports = { helper: () => 1 };"),
             ("src/fine.md", "plain"),
         ],
         &[],
     );
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(s.contains("env.title"), "{s}");
+    assert!(s.contains("env.helper"), "{s}");
     assert!(s.contains("index.md"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/fine/index.html")).unwrap(),
-        "<p>./src/fine.md</p>\n"
-    );
 }
 
 /// Renderer rules in `brrrty.config.rhai` and a markdown library from the 11ty config would both
