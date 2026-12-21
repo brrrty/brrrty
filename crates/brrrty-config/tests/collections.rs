@@ -504,7 +504,7 @@ fn unsupported_globs_are_refused() {
     for glob in [
         "./src/{a}.md",
         "./src/[ab].md",
-        "./src/!(a).md",
+        "./src/@(a|b).md",
         "!./src/a.md",
         "/src/**",
         "../src/**",
@@ -751,4 +751,23 @@ fn paginating_all_collections_is_refused_when_one_is_poisoned() {
         r.problems
     );
     assert!(out(&t, "tags/all/index.html").is_none());
+}
+
+/// `!(404)` is picomatch's extglob negation: every page folder but `404`.
+#[test]
+fn a_negation_extglob_in_get_filtered_by_glob_skips_what_it_names() {
+    let (t, r) = site(
+        r#"config.add_collection("some", |api| api.get_filtered_by_glob("src/pages/!(404)/index.njk"));"#,
+        &[
+            ("pages/a/index.njk", "a"),
+            ("pages/b/index.njk", "b"),
+            ("pages/404/index.njk", "n"),
+            (
+                "list.liquid",
+                "---\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\n{% for p in collections.some %}{{ p.url }};{% endfor %}",
+            ),
+        ],
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(out(&t, "list.txt").unwrap(), "/pages/a/;/pages/b/;");
 }

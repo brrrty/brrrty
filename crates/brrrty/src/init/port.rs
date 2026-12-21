@@ -4583,9 +4583,13 @@ impl Out<'_> {
     }
 }
 
-/// A glob Brrrty's passthrough copy expands: no negation, no extglob groups.
+/// A glob Brrrty's passthrough copy expands: no negated paths (`!src/x`), and
+/// of the extglob groups only `!(a|b)` with literal alternatives.
 fn copyable_glob(path: &str) -> bool {
-    !path.starts_with('!') && !path.contains(['(', ')'])
+    if path.contains(['(', ')']) {
+        return path.contains("!(") && brrrty_core::glob::Glob::new(path).is_ok();
+    }
+    !path.starts_with('!')
 }
 
 /// A path 11ty would read as a glob.
@@ -6052,6 +6056,21 @@ module.exports = function (eleventyConfig) {
         );
         assert_eq!(todos(&p).len(), 1, "{}", p.text);
         assert!(todos(&p)[0].contains("not globs"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_negation_extglob_is_ported_and_the_others_keep_the_todo() {
+        let p = port_js(
+            "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addPassthroughCopy(\"src/art/**/*.!(md|yml)\");\n  c.addPassthroughCopy(\"src/art/!(a*).png\");\n};\n",
+            &[],
+        );
+        assert!(
+            p.text
+                .contains("config.add_passthrough_copy(\"src/art/**/*.!(md|yml)\");"),
+            "{}",
+            p.text
+        );
+        assert_eq!(todos(&p).len(), 1, "{}", p.text);
     }
 
     #[test]

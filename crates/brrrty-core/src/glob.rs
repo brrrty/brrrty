@@ -13,7 +13,8 @@
 //! (one UTF-16 unit, as picomatch's regular expression has it) and `**` as
 //! a whole folder name (any number of folders). Letters match in any case.
 //! `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives
-//! like `{,**/}` are fine) are expanded to one glob each. Everything else (classes, extglobs, negation, escapes, absolute
+//! like `{,**/}` are fine) are expanded to one glob each. `!(a|b)` (literal
+//! ASCII alternatives) is picomatch's extglob negation within a name. Everything else (classes, other extglobs, negation, escapes, absolute
 //! or `..` paths, empty or `.` folder names, non-ASCII letters) is refused
 //! with an error rather than guessed. Each rule was checked against
 //! picomatch itself; see the tests.
@@ -25,6 +26,11 @@ enum Token {
     Lit(u16),
     Star,
     Any,
+    /// `!(a|b)`: any run of characters within a folder name, unless the
+    /// text from here on reads as one of the alternatives followed by the
+    /// rest of the glob (picomatch's `(?!(?:a|b)REST$)[^/]*?`). Each
+    /// alternative is literal ASCII, lowercased.
+    Not(Vec<Vec<u16>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,10 +144,30 @@ impl Glob {
                 return refuse("has `**` inside a name, not as a whole folder name");
             }
             let mut tokens = Vec::new();
-            for c in part.chars() {
+            let chars: Vec<char> = part.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                let c = chars[i];
+                i += 1;
                 match c {
                     '*' => tokens.push(Token::Star),
                     '?' => tokens.push(Token::Any),
+                    '!' if chars.get(i) == Some(&'(') => {
+                        let Some(len) = chars[i..].iter().position(|c| *c == ')') else {
+                            return refuse("has a `!(` with no closing `)`");
+                        };
+                        let mut alts = Vec::new();
+                        for alt in chars[i + 1..i + len].split(|c| *c == '|') {
+                            if alt.is_empty() || !alt.iter().all(|c| literal(*c)) {
+                                return refuse(
+                                    "has a `!(...)` whose alternatives aren't literal ASCII text, which Brrrty doesn't support",
+                                );
+                            }
+                            alts.push(alt.iter().map(|c| c.to_ascii_lowercase() as u16).collect());
+                        }
+                        tokens.push(Token::Not(alts));
+                        i += len + 1;
+                    }
                     c if literal(c) => tokens.push(Token::Lit(c.to_ascii_lowercase() as u16)),
                     c if !c.is_ascii() => {
                         return refuse(
@@ -186,20 +212,50 @@ fn match_segments(glob: &[Segment], path: &[Vec<u16>]) -> bool {
         }
         Some((Segment::GlobstarPlus, _)) => !path.is_empty(),
         Some((Segment::Name(tokens), rest)) => match path.split_first() {
+            Some((name, more)) if tokens.iter().any(|t| matches!(t, Token::Not(_))) => {
+                match_tokens(tokens, name, &|| match_segments(rest, more))
+            }
             Some((name, more)) => match_name(tokens, name) && match_segments(rest, more),
             None => false,
         },
     }
 }
 
+/// A name that has `!(...)` in it, by backtracking: `then` says whether the
+/// folders after it match, which `!(...)` needs to look ahead.
+fn match_tokens(tokens: &[Token], name: &[u16], then: &dyn Fn() -> bool) -> bool {
+    let Some((token, rest)) = tokens.split_first() else {
+        return name.is_empty() && then();
+    };
+    match token {
+        Token::Lit(_) | Token::Any => {
+            name.first().is_some_and(|u| unit_matches(token, *u))
+                && match_tokens(rest, &name[1..], then)
+        }
+        Token::Star => (0..=name.len()).any(|i| match_tokens(rest, &name[i..], then)),
+        Token::Not(alts) => {
+            let banned = alts.iter().any(|alt| {
+                let mut tokens: Vec<Token> = alt.iter().map(|c| Token::Lit(*c)).collect();
+                tokens.extend_from_slice(rest);
+                match_tokens(&tokens, name, then)
+            });
+            !banned && (0..=name.len()).any(|i| match_tokens(rest, &name[i..], then))
+        }
+    }
+}
+
+fn unit_matches(token: &Token, u: u16) -> bool {
+    match token {
+        Token::Any => true,
+        Token::Lit(c) => u < 128 && (u as u8).to_ascii_lowercase() as u16 == *c,
+        Token::Star | Token::Not(_) => false,
+    }
+}
+
 /// A folder or file name against its tokens, by UTF-16 unit: the usual
 /// wildcard walk that goes back to the last `*` on a mismatch.
 fn match_name(tokens: &[Token], name: &[u16]) -> bool {
-    let unit = |t: &Token, u: u16| match t {
-        Token::Any => true,
-        Token::Lit(c) => u < 128 && (u as u8).to_ascii_lowercase() as u16 == *c,
-        Token::Star => false,
-    };
+    let unit = unit_matches;
     let (mut t, mut n) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while n < name.len() {
