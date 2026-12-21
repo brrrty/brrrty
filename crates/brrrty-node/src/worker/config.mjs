@@ -294,12 +294,12 @@ function compileGlob1(glob, expanded) {
     }
     if (seg === "**+") return pi < parts.length;
     if (pi >= parts.length) return false;
-    if (seg.some((t) => typeof t === "object")) return nameWithNot(seg, parts[pi], () => walk(si + 1, parts, pi + 1));
+    if (seg.some((t) => typeof t === "object")) return nameWithNot(seg, parts[pi], si === segments.length - 1, () => walk(si + 1, parts, pi + 1));
     return nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
   };
   // A name with `!(a|b)` in it, by backtracking; `then` looks at the folders after it, as picomatch's
-  // `(?!(?:a|b)REST$)[^/]*?` does.
-  const nameWithNot = (tokens, name, then) => {
+  // `(?!(?:a|b)$)[^/]*?` does: a prefix test, or equality when the `)` ends the glob.
+  const nameWithNot = (tokens, name, last, then) => {
     const go = (tokens, n) => {
       if (tokens.length === 0) return n === name.length && then();
       const [tok, ...rest] = tokens;
@@ -308,7 +308,9 @@ function compileGlob1(glob, expanded) {
         return false;
       }
       if (typeof tok === "object") {
-        if (tok.not.some((alt) => go([...alt, ...rest], n))) return false;
+        const atEnd = last && rest.length === 0;
+        const left = name.slice(n).toLowerCase();
+        if (tok.not.some((alt) => { const a = alt.join(""); return atEnd ? left === a : left.startsWith(a); })) return false;
         for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
         return false;
       }

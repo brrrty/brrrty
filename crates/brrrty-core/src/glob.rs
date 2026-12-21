@@ -27,8 +27,8 @@ enum Token {
     Star,
     Any,
     /// `!(a|b)`: any run of characters within a folder name, unless the
-    /// text from here on reads as one of the alternatives followed by the
-    /// rest of the glob (picomatch's `(?!(?:a|b)REST$)[^/]*?`). Each
+    /// text from here on starts with one of the alternatives, or equals one
+    /// when the `)` ends the glob (picomatch's `(?!(?:a|b)$)[^/]*?`). Each
     /// alternative is literal ASCII, lowercased.
     Not(Vec<Vec<u16>>),
 }
@@ -213,7 +213,9 @@ fn match_segments(glob: &[Segment], path: &[Vec<u16>]) -> bool {
         Some((Segment::GlobstarPlus, _)) => !path.is_empty(),
         Some((Segment::Name(tokens), rest)) => match path.split_first() {
             Some((name, more)) if tokens.iter().any(|t| matches!(t, Token::Not(_))) => {
-                match_tokens(tokens, name, &|| match_segments(rest, more))
+                match_tokens(tokens, name, rest.is_empty(), &|| {
+                    match_segments(rest, more)
+                })
             }
             Some((name, more)) => match_name(tokens, name) && match_segments(rest, more),
             None => false,
@@ -221,25 +223,31 @@ fn match_segments(glob: &[Segment], path: &[Vec<u16>]) -> bool {
     }
 }
 
-/// A name that has `!(...)` in it, by backtracking: `then` says whether the
-/// folders after it match, which `!(...)` needs to look ahead.
-fn match_tokens(tokens: &[Token], name: &[u16], then: &dyn Fn() -> bool) -> bool {
+/// A name that has `!(...)` in it, by backtracking: `last` is whether this is
+/// the glob's final name, `then` whether the folders after it match.
+fn match_tokens(tokens: &[Token], name: &[u16], last: bool, then: &dyn Fn() -> bool) -> bool {
     let Some((token, rest)) = tokens.split_first() else {
         return name.is_empty() && then();
     };
     match token {
         Token::Lit(_) | Token::Any => {
             name.first().is_some_and(|u| unit_matches(token, *u))
-                && match_tokens(rest, &name[1..], then)
+                && match_tokens(rest, &name[1..], last, then)
         }
-        Token::Star => (0..=name.len()).any(|i| match_tokens(rest, &name[i..], then)),
+        Token::Star => (0..=name.len()).any(|i| match_tokens(rest, &name[i..], last, then)),
         Token::Not(alts) => {
+            // picomatch's lookahead is a prefix test on what is left of the
+            // name, and an equality test only when this `)` ends the glob.
+            let at_end = last && rest.is_empty();
             let banned = alts.iter().any(|alt| {
-                let mut tokens: Vec<Token> = alt.iter().map(|c| Token::Lit(*c)).collect();
-                tokens.extend_from_slice(rest);
-                match_tokens(&tokens, name, then)
+                name.len() >= alt.len()
+                    && alt
+                        .iter()
+                        .zip(name)
+                        .all(|(c, u)| unit_matches(&Token::Lit(*c), *u))
+                    && (!at_end || name.len() == alt.len())
             });
-            !banned && (0..=name.len()).any(|i| match_tokens(rest, &name[i..], then))
+            !banned && (0..=name.len()).any(|i| match_tokens(rest, &name[i..], last, then))
         }
     }
 }
