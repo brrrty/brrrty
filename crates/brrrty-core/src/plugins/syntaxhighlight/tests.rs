@@ -129,6 +129,23 @@ fn the_liquid_tag_splits_on_single_spaces() {
 }
 
 #[test]
+fn the_nunjucks_tag_splits_its_first_argument_as_the_liquid_tag_does() {
+    use brrrty_js::Value;
+    let p = plugin();
+    let s = |v: &str| Value::String(v.into());
+    assert_eq!(
+        p.nunjucks_tag(&[s("text 0"), s("1")], "a\nb").unwrap(),
+        p.liquid_tag("text 0", "a\nb").unwrap()
+    );
+    // Not trimmed, unlike Liquid's tag (the plugin's `trim` option does that).
+    assert!(matches!(p.nunjucks_tag(&[], "x"), Err(Error::Thrown(_))));
+    assert!(matches!(
+        p.nunjucks_tag(&[Value::Number(1.0)], "x"),
+        Err(Error::Thrown(_))
+    ));
+}
+
+#[test]
 fn template_formats_pick_what_is_highlighted() {
     let mut o = Options::default();
     assert!(o.has_format("md") && o.has_format("liquid"));

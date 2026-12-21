@@ -175,15 +175,32 @@ impl SyntaxHighlight {
         }
     }
 
-    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The
-    /// arguments are split on single spaces, the first being the language;
-    /// the body is trimmed.
-    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+    /// The plugin's tag arguments, as one string (`js 1,3`) and the body: the language is
+    /// the part before the first single space, the rest the line numbers. Both tags use it.
+    fn tag(&self, args: &str, body: &str) -> Result<String, Error> {
         let mut split = args.split(' ');
         let language = split.next().unwrap_or("");
         let numbers: Vec<&str> = split.collect();
-        let body = js_trim(body);
         self.page().paired(body, language, &numbers.join(" "))
+    }
+
+    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
+    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+        self.tag(args, js_trim(body))
+    }
+
+    /// The plugin's Nunjucks paired shortcode: `(content, args) => args.split(" ")`. Only the
+    /// first argument counts, and `split` throws unless it is a string.
+    pub fn nunjucks_tag(&self, args: &[brrrty_js::Value], body: &str) -> Result<String, Error> {
+        match args.first() {
+            Some(brrrty_js::Value::String(args)) => self.tag(args, body),
+            Some(brrrty_js::Value::Undefined) | None => Err(Error::Thrown(
+                "TypeError: Cannot read properties of undefined (reading 'split')".to_string(),
+            )),
+            Some(_) => Err(Error::Thrown(
+                "TypeError: args.split is not a function".to_string(),
+            )),
+        }
     }
 }
 

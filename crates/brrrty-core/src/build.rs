@@ -3531,16 +3531,12 @@ fn build_once(
             true,
             Arc::new(move |body, args, _env| {
                 use crate::plugins::syntaxhighlight::Error;
-                let text = |v: Option<&brrrty_js::Value>| match v {
-                    None | Some(brrrty_js::Value::Undefined) => String::new(),
-                    Some(v) => v.to_js_string().to_string(),
+                let body = match body {
+                    brrrty_js::Value::Undefined => String::new(),
+                    v => v.to_js_string().to_string(),
                 };
-                let body = text(Some(body));
-                let language = text(args.first());
-                let numbers = text(args.get(1));
                 plugin
-                    .page()
-                    .paired(&body, &language, &numbers)
+                    .nunjucks_tag(args, &body)
                     .map(|html| brrrty_js::Value::String(html.into()))
                     .map_err(|e| match e {
                         Error::Unsupported(why) => format!(

@@ -393,6 +393,63 @@ fn the_highlight_tag_highlights_as_the_liquid_tag_does() {
     assert_eq!(only_error(&r).code, codes::NUNJUCKS_SYNTAX);
 }
 
+/// The plugin's Nunjucks tag takes one string, split on spaces into the language and the
+/// line numbers, as the Liquid tag does; anything else is a TypeError in 11ty.
+#[test]
+fn the_highlight_tag_takes_the_languages_and_line_numbers_as_one_string() {
+    use brrrty_core::plugins::syntaxhighlight::SyntaxHighlight;
+    let config = || ConfigOptions {
+        syntax_highlight: Some(SyntaxHighlight::new(Default::default()).unwrap()),
+        ..Default::default()
+    };
+    let code = "const a = 1;\nconst b = 2;\n";
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        format!("{{% highlight \"js 1\" %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    write(
+        root,
+        "src/b.liquid",
+        format!("{{% highlight js 1 %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    let r = build(&opts(root, config()), &MarkdownIt::new());
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let (a, b) = (read(root, "a/index.html"), read(root, "b/index.html"));
+    assert!(a.contains("highlight-line-active"), "{a}");
+    assert!(!a.contains("language-js 1"), "{a}");
+    assert_eq!(a.trim(), b.trim());
+    // A language from a variable could be any language, so the scan refuses it rather than
+    // guess which grammar loads; no page is written.
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/c.njk",
+        format!("{{% set l = \"js\" %}}{{% highlight l %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    let r = build(&opts(root, config()), &MarkdownIt::new());
+    assert!(!errors(&r).is_empty());
+    assert!(!root.join("_site/c").exists());
+    // No argument, or one that isn't a string, throws in 11ty and writes no page.
+    for (name, tag) in [("d", "{% highlight %}"), ("e", "{% highlight 5 %}")] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            &format!("src/{name}.njk"),
+            format!("{tag}x{{% endhighlight %}}\n"),
+        );
+        let r = build(&opts(root, config()), &MarkdownIt::new());
+        let p = only_error(&r);
+        assert_eq!(p.code, codes::NUNJUCKS_RENDER, "{tag}");
+        assert!(p.message.contains("TypeError"), "{}", p.message);
+        assert!(!root.join("_site").join(name).exists(), "{tag}");
+    }
+}
+
 /// A config filter runs in Nunjucks as in Liquid.
 #[test]
 fn config_filters_run_in_nunjucks() {
