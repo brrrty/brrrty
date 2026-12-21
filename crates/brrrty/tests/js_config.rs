@@ -5949,6 +5949,68 @@ fn a_markdown_library_writing_a_data_key_refuses_the_page() {
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// Enumerating `env` must not silently skip keys that weren't passed (a function from a data
+/// file): 11ty lists them, so the page is refused by name.
+#[test]
+fn a_markdown_library_enumerating_env_with_an_unpassed_key_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => "<p>" + Object.keys(env).filter((k) => k.startsWith("h")).join(",") + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "x"),
+            (
+                "src/index.11tydata.js",
+                "module.exports = { helper: () => 1, hello: 'x' };",
+            ),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("env.helper"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+}
+
+/// Data shared by every page (a global data file) is one object in the library, as in 11ty, so it
+/// crosses into Node once per build, not once per page.
+#[test]
+fn a_markdown_library_gets_global_data_as_one_shared_object() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  let last;
+  c.setLibrary("md", { render: (s, env) => { const same = last === env.big; last = env.big; return "<p>" + (same ? "same" : "new") + " " + env.big.items.length + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/_data/big.json", r#"{"items":[1,2,3]}"#),
+            ("src/a.md", "x"),
+            ("src/b.md", "x"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let a = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    let b = std::fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
+    let mut both = [a.trim(), b.trim()];
+    both.sort_unstable();
+    assert_eq!(both, ["<p>new 3</p>", "<p>same 3</p>"], "{s}");
+}
+
 /// A library that dereferences a data key (`env.title.toUpperCase()`) and one that reads a key
 /// only when another is set both get the real data in the one render.
 #[test]
