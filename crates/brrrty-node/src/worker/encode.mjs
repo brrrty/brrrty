@@ -251,8 +251,13 @@ function encodeValue(value, register) {
         // `f == false` runs the function's own conversion (`Symbol.toPrimitive`, `valueOf`,
         // `toString`), which doesn't cross: such a function is still a callable handle, marked
         // `$c` so a conversion of it refuses. Only a plain one compares without converting.
-        if (convertsItsOwnWay(v)) return { $f: register(v), $c: 0 };
-        return { $f: register(v) };
+        {
+          const h = register(v);
+          // A register may refuse the function by giving its reason as text.
+          if (typeof h === "string") return { $x: h };
+          if (convertsItsOwnWay(v)) return { $f: h, $c: 0 };
+          return { $f: h };
+        }
     }
     if (v === null) return null;
     // The worker's own view of data it handed a function is the data.

@@ -4316,13 +4316,14 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // Brrrty can't tell whether a function changes a too large root later, so no page may read it.
+      // Brrrty can't tell whether a function changes a too large root later: its plain parts
+      // may be read (a template can't change them), but a function in it is refused.
       const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
       const text = JSON.stringify(
-        tooLarge ? { $x: TOO_LARGE_TEXT } : encodeValue(root, register),
+        encodeValue(root, tooLarge ? () => TOO_LARGE_TEXT : register),
       );
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
