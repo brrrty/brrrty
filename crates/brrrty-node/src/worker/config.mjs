@@ -309,7 +309,7 @@ function compileGlob1(glob, expanded) {
       }
       if (typeof tok === "object") {
         const atEnd = last && rest.length === 0;
-        const left = name.slice(n).toLowerCase();
+        const left = name.slice(n).replace(/[A-Z]/g, (c) => c.toLowerCase()); // ASCII only: `İ` and the Kelvin sign must not fold
         if (tok.not.some((alt) => { const a = alt.join(""); return atEnd ? left === a : left.startsWith(a); })) return false;
         for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
         return false;
