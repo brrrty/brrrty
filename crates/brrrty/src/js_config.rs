@@ -1468,7 +1468,17 @@ impl PlainCache {
                 std::sync::Arc::as_ptr(o) as usize,
                 std::sync::Arc::strong_count(o) > 1,
             ),
-            _ => return is_plain(v),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => return is_plain(v),
         };
         if !shared {
             return is_plain(v);
