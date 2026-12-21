@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.158 - 2026-12-21
+
+- Text after a closing front matter fence on the same line, such as a trailing space after `--- `, now stays at the start of the body, as in 11ty. Before, Brrrty dropped the rest of that line and its line break, so the page came out shorter than 11ty's, with no warning (#883, #884).
+
 ## 0.2.157 - 2026-12-21
 
 - With `@11ty/eleventy-plugin-syntaxhighlight`, the paired `{% highlight "js" %}...{% endhighlight %}` shortcode now works in Nunjucks, with the same output as the Liquid tag. Before, Brrrty refused the page. As in the plugin, the language and line numbers go in one string (`{% highlight "js 1,3" %}`). A missing or non-string argument fails with the plugin's TypeError, and a site shortcode named `highlight` still replaces it (#880, #881).
