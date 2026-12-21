@@ -138,7 +138,8 @@ pub fn front_matter_yaml_block<'a>(source: &'a str, d: &FrontMatterDelimiters) -
         offset += remaining.len() - after.len();
         remaining = after;
     }
-    None
+    // Unclosed: the matter runs to the end of the file.
+    Some(&source[begin..])
 }
 
 fn is_script_language(lang: &str) -> bool {
@@ -201,41 +202,45 @@ fn split<'a>(
     }
     if json_opener {
         let (json, body) = block_to_delimiter(rest, d);
-        return Ok((parse_json(json)?, body));
+        return Ok((
+            parse_json(json).map_err(|p| unclosed_help(p, json, rest, d))?,
+            body,
+        ));
     }
     if !yaml_opener {
         return Ok((Data::new(), source));
     }
 
-    let mut offset = 0;
-    let mut remaining = rest;
-    while let Some((line, after)) = next_line(remaining) {
-        if d.is_close(line) {
-            // The config's own YAML parser reads this file's block, never Brrrty's.
-            match scripts {
-                Scripts::Table(t, file) => match t.get(file) {
-                    Some(done) => return done.clone().map(|data| (data, after)),
-                    None if t.yaml_engine => return Err(engine_unread(first)),
-                    None => {}
-                },
-                Scripts::Skip(true) => return Err(engine_unread(first)),
-                _ => {}
-            }
-            let yaml = &rest[..offset];
-            return Ok((parse_yaml(yaml)?, after));
-        }
-        offset += remaining.len() - after.len();
-        remaining = after;
+    // The closing line, or the end of the file: gray-matter reads an unclosed block as all
+    // matter with an empty body.
+    let (yaml, body) = block_to_delimiter(rest, d);
+    // The config's own YAML parser reads this file's block, never Brrrty's.
+    match scripts {
+        Scripts::Table(t, file) => match t.get(file) {
+            Some(done) => return done.clone().map(|data| (data, body)),
+            None if t.yaml_engine => return Err(engine_unread(first)),
+            None => {}
+        },
+        Scripts::Skip(true) => return Err(engine_unread(first)),
+        _ => {}
     }
-    Err(Problem::error(
-        codes::FRONT_MATTER_INVALID,
-        format!("front matter is missing its closing `{}` line", d.close),
-    )
-    .at(1, 1)
-    .with_help(format!(
-        "add a line containing only `{}` after the front matter",
-        d.close
-    )))
+    Ok((
+        parse_yaml(yaml).map_err(|p| unclosed_help(p, yaml, rest, d))?,
+        body,
+    ))
+}
+
+/// A block that ran to the end of the file and failed to parse is most often a forgotten
+/// closing line: the prose below it was read as matter. Say so.
+fn unclosed_help(p: Problem, block: &str, rest: &str, d: &FrontMatterDelimiters) -> Problem {
+    if block.len() == rest.len() && p.help.is_none() {
+        p.with_help(format!(
+            "the front matter has no closing `{}` line, so the whole file was read as front matter; add the line after the front matter",
+            d.close
+        ))
+    } else {
+        p
+    }
 }
 
 fn unsupported(lang: &str, first: &str) -> Problem {
@@ -625,11 +630,23 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_front_matter_is_an_error() {
-        let p = split_front_matter("---\ntitle: x\n").unwrap_err();
+    fn unclosed_front_matter_runs_to_the_end_of_the_file() {
+        // gray-matter: no closing line means the rest of the file is the matter, body empty.
+        let (m, body) = split_front_matter("---\ntitle: A\ntags:\n  - x\n").unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(body, "");
+        let (m, body) = split_front_matter("---\ntitle: A").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "");
+        // A forgotten closer above a prose body: the parse error says so.
+        let p = split_front_matter("---\ntitle: P\n\nSome body text.\n").unwrap_err();
+        assert!(p.help.as_deref().unwrap_or("").contains("no closing `---`"));
+        // A closed block with bad YAML gets no such help.
+        let p = split_front_matter("---\ntitle: [x\n---\nbody\n").unwrap_err();
+        assert!(p.help.is_none());
+        // Still an error when the matter itself is bad.
+        let p = split_front_matter("---\ntitle: [unclosed\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
-        assert_eq!(p.line, Some(1));
-        assert!(p.message.contains("closing"));
     }
 
     #[test]
