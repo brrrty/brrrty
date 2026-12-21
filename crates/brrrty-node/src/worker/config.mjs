@@ -376,9 +376,7 @@ async function runPosthtml(html, context, entries) {
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
-// added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
-// the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
-// refuses that page).
+// added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
 function markdownRunner(library, amendments, findHighlighter) {
   let lib;
   const make = () => {
@@ -400,29 +398,65 @@ function markdownRunner(library, amendments, findHighlighter) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, page, dataKeys) => {
+  return (source, dataKeys, values) => {
     lib ||= make();
-    // 11ty gives the library the page's whole data; Brrrty passes only `page`. A read of a key the
-    // page's data has (`dataKeys`) other than `page` would be undefined here (a silent mismatch),
-    // so the page is refused instead. A key the data doesn't have is undefined in 11ty too (a
-    // plugin's own state like `env.markdownItAnchor`, or `env.references`), so it reads the same.
+    // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
+    // (`values`) except `collections`, in one render. A read of a key the page's data has
+    // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
+    // mismatch), so the page is refused instead, also when the library throws on that undefined.
+    // A write to a key the data has would change what the layout sees in 11ty, which Brrrty
+    // doesn't carry, so that refuses too. A key the data doesn't have is undefined in 11ty too (a
+    // plugin's own state like `env.markdownItAnchor`), so it reads and writes the same.
     const have = new Set(dataKeys);
-    have.delete("page");
     const unread = new Set();
-    const env = new Proxy({ page }, {
+    const written = new Set();
+    const base = Object.assign({}, values);
+    const miss = (target, key) => {
+      if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+    };
+    const wrote = (key) => {
+      if (typeof key === "string" && have.has(key)) written.add(key);
+    };
+    const env = new Proxy(base, {
       get: (target, key, receiver) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return Reflect.get(target, key, receiver);
       },
       has: (target, key) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return key in target;
       },
+      set: (target, key, value, receiver) => {
+        wrote(key);
+        return Reflect.set(target, key, value, receiver);
+      },
+      defineProperty: (target, key, desc) => {
+        wrote(key);
+        return Reflect.defineProperty(target, key, desc);
+      },
+      deleteProperty: (target, key) => {
+        wrote(key);
+        return Reflect.deleteProperty(target, key);
+      },
+      // Enumerating (`Object.keys`, `for...in`, spread, `JSON.stringify`) would list the keys that
+      // weren't passed in 11ty, so it counts as a read of each of them.
+      ownKeys: (target) => {
+        for (const key of have) if (!(key in target)) unread.add(key);
+        return Reflect.ownKeys(target);
+      },
     });
-    const html = lib.render(source, env);
+    const names = (set) => [...set].map((k) => `env.${k}`).join(", ");
+    let html;
+    try {
+      html = lib.render(source, env);
+    } catch (e) {
+      if (unread.size === 0) throw e;
+    }
     if (unread.size > 0) {
-      const keys = [...unread].map((k) => `env.${k}`).join(", ");
-      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty doesn't pass yet (it passes only env.page)`);
+      throw new Error(`the markdown-it library from your 11ty config reads ${names(unread)}, which Brrrty can't pass (it isn't plain data, or it is \`collections\`)`);
+    }
+    if (written.size > 0) {
+      throw new Error(`the markdown-it library from your 11ty config writes ${names(written)}, which 11ty passes on to the layout and Brrrty doesn't`);
     }
     return html;
   };

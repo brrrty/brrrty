@@ -708,10 +708,7 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
-            let keys: Vec<&str> = data
-                .map(|d| d.keys().map(String::as_str).collect())
-                .unwrap_or_default();
-            return (js.run)(source, data.and_then(|d| d.get("page")), &keys).map_err(|why| {
+            return (js.run)(source, data).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
                     .unwrap_or(&why)

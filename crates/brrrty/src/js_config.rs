@@ -1402,35 +1402,111 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
-        let fail = |why: String| {
-            format!(
-                "{}{why} (markdown-it from {shown})",
-                brrrty_js::REFUSAL_PREFIX
-            )
+    let plain = PlainCache::default();
+    std::sync::Arc::new(
+        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (markdown-it from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            // One render with every plain top-level key of the page's data except `collections`
+            // (costly); the keys left out are named so a read of one refuses the page.
+            let keys = Value::Array(std::sync::Arc::new(
+                data.into_iter()
+                    .flat_map(|d| d.keys())
+                    .map(|k| Value::String(k.as_str().into()))
+                    .collect(),
+            ));
+            let values: indexmap::IndexMap<String, Value> = data
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| k.as_str() != "collections" && plain.is_plain(v))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let args = [
+                Value::String(source.into()),
+                keys,
+                Value::Object(std::sync::Arc::new(values)),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            match called {
+                Ok(Value::String(s)) => Ok(s.to_string()),
+                Ok(other) => Err(fail(format!(
+                    "render() gave {}, not text",
+                    other.to_js_string()
+                ))),
+                Err(why) => Err(why),
+            }
+        },
+    )
+}
+
+/// [`is_plain`] answers for the lists and objects the pages share (a global data file), by
+/// identity, so a big shared value is walked once per build, not once per page. The value is held
+/// so its address can't be reused for another.
+#[derive(Default)]
+struct PlainCache {
+    seen: std::sync::Mutex<std::collections::HashMap<usize, (Value, bool)>>,
+    walks: std::sync::atomic::AtomicUsize,
+}
+
+impl PlainCache {
+    fn is_plain(&self, v: &Value) -> bool {
+        let (ptr, shared) = match v {
+            Value::Array(a) => (
+                std::sync::Arc::as_ptr(a) as usize,
+                std::sync::Arc::strong_count(a) > 1,
+            ),
+            Value::Object(o) => (
+                std::sync::Arc::as_ptr(o) as usize,
+                std::sync::Arc::strong_count(o) > 1,
+            ),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => return is_plain(v),
         };
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let args = [
-            Value::String(source.into()),
-            page.cloned().unwrap_or(Value::Undefined),
-            Value::Array(std::sync::Arc::new(
-                keys.iter().map(|k| Value::String((*k).into())).collect(),
-            )),
-        ];
-        let started = std::time::Instant::now();
-        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
-        stats.record(started.elapsed());
-        match called {
-            Ok(Value::String(s)) => Ok(s.to_string()),
-            Ok(other) => Err(fail(format!(
-                "render() gave {}, not text",
-                other.to_js_string()
-            ))),
-            Err(why) => Err(why),
+        if !shared {
+            return is_plain(v);
         }
-    })
+        if let Some((_, plain)) = self.seen.lock().unwrap().get(&ptr) {
+            return *plain;
+        }
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plain = is_plain(v);
+        self.seen.lock().unwrap().insert(ptr, (v.clone(), plain));
+        plain
+    }
+}
+
+/// Data that crosses into Node as itself: no function, URL, class instance or refused part
+/// anywhere inside it.
+fn is_plain(v: &Value) -> bool {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            true
+        }
+        Value::Date(_) => true,
+        Value::Array(a) => a.iter().all(is_plain),
+        Value::Object(o) => o.values().all(is_plain),
+        Value::Map(m) => m.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
+        Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => false,
+    }
 }
 
 /// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the
@@ -1680,4 +1756,28 @@ pub fn function_signature(d: &brrrty_js::runtime::Decoded) -> Vec<String> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod plain_cache_tests {
+    use super::*;
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn a_shared_value_is_walked_once_however_many_pages_hold_it() {
+        let cache = PlainCache::default();
+        let big = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let held = big.clone();
+        for _ in 0..50 {
+            assert!(cache.is_plain(&held));
+        }
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 1);
+        let bad = Value::Array(Arc::new(vec![Value::Refused("x".into())]));
+        let held = bad.clone();
+        assert!(!cache.is_plain(&held));
+        assert!(!cache.is_plain(&held));
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
 }

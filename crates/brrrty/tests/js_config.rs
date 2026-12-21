@@ -5854,10 +5854,10 @@ module.exports = function (c) {
     assert!(html.contains("See [note] here."), "{html}");
 }
 
-/// A library that defaults a key the page's data has (`env.title = env.title || ...`) would get
-/// the default in Brrrty and the real value in 11ty: refused by name, even though it sets it.
+/// 11ty gives the library the page's whole data as `env`: a library that reads `env.layout` or
+/// `env.title` gets the front matter's values.
 #[test]
-fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
+fn a_markdown_library_reading_front_matter_keys_in_env_builds() {
     if !has_node() {
         return;
     }
@@ -5866,11 +5866,80 @@ fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
             (
                 "eleventy.config.js",
                 r#"module.exports = function (c) {
-  c.setLibrary("md", { render: (s, env) => { env.title = env.title || "Untitled"; return "<p>" + env.title + "</p>\n"; } });
+  c.setLibrary("md", { render: (s, env) => { const title = env.title || "Untitled"; return "<p>" + env.layout + " " + title + " " + ("tags" in env) + " " + env.page.inputPath + "</p>\n"; } });
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/index.md", "---\ntitle: Hi\n---\nx"),
+            (
+                "src/index.md",
+                "---\nlayout: layouts/post.njk\ntitle: Hi\n---\nx",
+            ),
+            ("src/_includes/layouts/post.njk", "{{ content | safe }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>layouts/post.njk Hi false ./src/index.md</p>\n"
+    );
+}
+
+/// A data key that is not plain data (a function from a data file) can't cross into the library's
+/// `env`, so a read of it refuses that page by name instead of writing `undefined`.
+#[test]
+fn a_markdown_library_reading_a_non_plain_env_key_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (src, env) => "<p>" + (src.includes("use") ? typeof env.helper : env.page.inputPath) + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "use"),
+            (
+                "src/index.11tydata.js",
+                "module.exports = { helper: () => 1 };",
+            ),
+            ("src/fine.md", "plain"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("env.helper"), "{s}");
+    assert!(s.contains("index.md"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/fine/index.html")).unwrap(),
+        "<p>./src/fine.md</p>\n"
+    );
+}
+
+/// Writes to a key the page's data has reach the layout in 11ty (`env` is the page's data):
+/// refused by name, not dropped.
+#[test]
+fn a_markdown_library_writing_a_data_key_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => { env.title = (env.title || "").toUpperCase(); return "<p>" + env.title + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "---\ntitle: hi\nlayout: l.njk\n---\nx"),
+            ("src/_includes/l.njk", "{{ title }}|{{ content | safe }}"),
         ],
         &[],
     );
@@ -5880,10 +5949,10 @@ fn a_markdown_library_defaulting_a_data_key_refuses_the_page() {
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
 
-/// 11ty gives the library the page's whole data; Brrrty passes only `page`, so a library that
-/// reads another key refuses that page by name instead of writing `undefined`.
+/// Enumerating `env` must not silently skip keys that weren't passed (a function from a data
+/// file): 11ty lists them, so the page is refused by name.
 #[test]
-fn a_markdown_library_reading_env_data_brrrty_does_not_pass_refuses_the_page() {
+fn a_markdown_library_enumerating_env_with_an_unpassed_key_refuses_the_page() {
     if !has_node() {
         return;
     }
@@ -5892,23 +5961,84 @@ fn a_markdown_library_reading_env_data_brrrty_does_not_pass_refuses_the_page() {
             (
                 "eleventy.config.js",
                 r#"module.exports = function (c) {
-  c.setLibrary("md", { render: (src, env) => "<p>" + (src.includes("use") ? env.title : env.page.inputPath) + "</p>\n" });
+  c.setLibrary("md", { render: (s, env) => "<p>" + Object.keys(env).filter((k) => k.startsWith("h")).join(",") + "</p>\n" });
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/index.md", "---\ntitle: Hi\n---\nuse"),
-            ("src/fine.md", "plain"),
+            ("src/index.md", "x"),
+            (
+                "src/index.11tydata.js",
+                "module.exports = { helper: () => 1, hello: 'x' };",
+            ),
         ],
         &[],
     );
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
-    assert!(s.contains("env.title"), "{s}");
-    assert!(s.contains("index.md"), "{s}");
+    assert!(s.contains("env.helper"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
+}
+
+/// Data shared by every page (a global data file) is one object in the library, as in 11ty, so it
+/// crosses into Node once per build, not once per page.
+#[test]
+fn a_markdown_library_gets_global_data_as_one_shared_object() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  let last;
+  c.setLibrary("md", { render: (s, env) => { const same = last === env.big; last = env.big; return "<p>" + (same ? "same" : "new") + " " + env.big.items.length + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/_data/big.json", r#"{"items":[1,2,3]}"#),
+            ("src/a.md", "x"),
+            ("src/b.md", "x"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let a = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    let b = std::fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
+    let mut both = [a.trim(), b.trim()];
+    both.sort_unstable();
+    assert_eq!(both, ["<p>new 3</p>", "<p>same 3</p>"], "{s}");
+}
+
+/// A library that dereferences a data key (`env.title.toUpperCase()`) and one that reads a key
+/// only when another is set both get the real data in the one render.
+#[test]
+fn a_markdown_library_dereferencing_data_keys_in_env_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => "<p>" + env.title.toUpperCase() + " " + (env.a ? env.b : "none") + " " + env.tags.includes("x") + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/index.md",
+                "---\ntitle: hi\na: 1\nb: two\ntags: [x]\n---\nx",
+            ),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
     assert_eq!(
-        fs::read_to_string(t.path().join("_site/fine/index.html")).unwrap(),
-        "<p>./src/fine.md</p>\n"
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>HI two true</p>\n"
     );
 }
 

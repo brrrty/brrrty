@@ -883,9 +883,12 @@ pub struct JsMarkdown {
     pub rhai_highlight_unused: bool,
 }
 
-/// `(markdown source, the page's `page` object, the names of the page's data keys) -> html`.
+/// `(markdown source, the page's data) -> html`: the library's `render(source, env)`, `env` being
+/// the page's data (the values the library reads are passed, plain ones only).
 pub type MarkdownFn = std::sync::Arc<
-    dyn Fn(&str, Option<&brrrty_js::Value>, &[&str]) -> Result<String, String> + Send + Sync,
+    dyn Fn(&str, Option<&indexmap::IndexMap<String, brrrty_js::Value>>) -> Result<String, String>
+        + Send
+        + Sync,
 >;
 
 /// The Nunjucks environment the JS config gave with `setLibrary("njk", ...)`.
