@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.165 - 2026-12-21
+
+- Nunjucks `sort` by an attribute that is missing on some items (strings or numbers mixed with `undefined`) now builds instead of being refused, in the same order 11ty gives: Nunjucks' comparator calls those pairs equal, so the result follows V8's sort, which Brrrty reproduces (#906, #907).
+
 ## 0.2.164 - 2026-12-21
 
 - A JS config filter that keeps no state is now also reused for array and object arguments, and its array or object result is remembered too. A filter given a page's `tags` once cost a Node round trip per call (2,000 pages with 90 calls each took 25 s), and `new Set(...)` no longer stops the purity check. Filters that change their argument or keep state still run once per call, in order. Output is unchanged (#903, #904).
