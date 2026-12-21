@@ -3583,7 +3583,8 @@ fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
     assert!(!out.contains("js-data-error"), "{out}");
     assert!(!out.contains("js-worker-failed"), "{out}");
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("too large to check"), "{out}");
+    // The refused part is named, as a smaller one would be.
+    assert!(out.contains("can't cross"), "{out}");
 }
 
 const NODE_CLASS: &str = "class Node { constructor(n){this.name=n;this.links=[];} }\nmodule.exports = async () => {\n  const nodes = [];\n  for (let i = 0; i < 300; i++) nodes.push(new Node(\"n\" + i));\n  for (const a of nodes) for (const b of nodes) a.links.push(b);\n  return { title: \"Hello\", nodes };\n};\n";

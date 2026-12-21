@@ -190,6 +190,11 @@ const TRAP_KEYS = new Set(["templateContent", "content", "template", "collection
 // none is any call's own to change.
 const sentObjects = new WeakSet();
 
+// The objects an encoding refused whole (class instances and the like that
+// can't cross): a page can only trap on one, never read inside it, so the
+// record of a too large root leaves what is inside them out.
+const refusedObjects = new WeakSet();
+
 // Set when an encoding read a getter or met a Proxy: the value may read
 // differently next time.
 let encodedLive = false;
@@ -379,7 +384,15 @@ function encodeValue(value, register) {
     }
     const text = classInstanceText(v);
     // 11ty passes an instance as it is, so a second path to it is the same object.
-    if (text !== undefined) return done(v, { $f: register(v), $p: text }, true);
+    if (text !== undefined) {
+      const h = register(v);
+      if (typeof h === "string") {
+        refusedObjects.add(v);
+        return { $x: h };
+      }
+      return done(v, { $f: h, $p: text }, true);
+    }
+    refusedObjects.add(v);
     return { $x: describeObject(v) };
   }
 

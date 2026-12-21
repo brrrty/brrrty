@@ -2082,19 +2082,50 @@ function recordRoot(root, file) {
   }
 }
 
+// A root too large to record whole: its surface (the plain objects and lists
+// down to the parts that cross as refused, which a page can only trap on) is
+// recorded like any other root, so every guard that watches loaded roots
+// covers all a page can read. Run after the root was encoded, which marks
+// the refused parts. False where even the surface is too large.
+function recordSurface(root, file) {
+  surfaceRoots.add(root);
+  try {
+    const record = completeRecord(root, false, false, true);
+    loadedRoots.set(root, file);
+    loadRecords.set(root, record);
+    return true;
+  } catch (e) {
+    surfaceRoots.delete(root);
+    if (!(e instanceof RecordTooLarge)) throw e;
+    return false;
+  }
+}
+
+// Record `root` and encode it. A root too large to record whole is encoded
+// with its functions refused (no function can be checked against it), and
+// recorded by its surface; where that is too large too, every read of it is
+// refused.
+function encodeRoot(root, file) {
+  if (loadedRoots.has(root) || recordRoot(root, file)) return encodeValue(root, register);
+  const wire = encodeValue(root, () => TOO_LARGE_TEXT);
+  return recordSurface(root, file) ? wire : { $x: TOO_LARGE_TEXT };
+}
+
 // A root's record again, for comparing with the one taken at load. A root
 // that has grown past the limit since is never the same: a fresh list that
 // matches nothing, so it is reported as changed.
 function recheckRecord(v, mark = false, byShape = false) {
   try {
-    return completeRecord(v, mark, byShape);
+    return completeRecord(v, mark, byShape, surfaceRoots.has(v));
   } catch (e) {
     if (!(e instanceof RecordTooLarge)) throw e;
     return [{}];
   }
 }
 
-function completeRecord(v, mark, byShape = false) {
+// Roots recorded by their surface only (see `recordSurface`).
+const surfaceRoots = new WeakSet();
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v)) {
   const out = [];
   const seen = new Map();
   const stack = [[v, byShape]];
@@ -2116,6 +2147,7 @@ function completeRecord(v, mark, byShape = false) {
     if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
+    if (surface && refusedObjects.has(x)) continue;
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
     if (utilTypes.isProxy(x)) continue;
     const keys = Reflect.ownKeys(x);
@@ -2157,11 +2189,14 @@ function quickRecord(v, freezing = false) {
   const out = [];
   const seen = new Set();
   const stack = [v];
+  const surface = surfaceRoots.has(v);
   while (stack.length) {
     const x = stack.pop();
     if (x === null || typeof x !== "object" || seen.has(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
+    // A refused part of a surface-recorded root: a page can't read inside it.
+    if (surface && refusedObjects.has(x)) continue;
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
@@ -3045,9 +3080,9 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const ok = recordRoot(root, req.path);
+    const wire = encodeRoot(root, req.path);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-    return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+    return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
   const early = preloaded.get(req.path);
   if (early) {
@@ -3059,9 +3094,9 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  const ok = recordRoot(root, req.path);
+  const wire = encodeRoot(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+  return { template: templates.length - 1, okText: JSON.stringify(wire) };
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -4316,15 +4351,11 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // Brrrty can't tell whether a function changes a too large root later: its plain parts
-      // may be read (a template can't change them), but a function in it is refused.
-      const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
+      // A root too large to record whole is recorded by its surface (see `encodeRoot`).
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(
-        encodeValue(root, tooLarge ? () => TOO_LARGE_TEXT : register),
-      );
+      const text = JSON.stringify(root !== null && typeof root === "object" ? encodeRoot(root, req.path) : encodeValue(root, register));
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
