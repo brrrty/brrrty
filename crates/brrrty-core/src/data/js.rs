@@ -3,6 +3,7 @@
 //! data argument once, then asked for each file in build order.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -438,6 +439,7 @@ impl<'a> JsSession<'a> {
             filters: Mutex::new(None),
             again: self.again.clone(),
             next_page: Default::default(),
+            pure: Default::default(),
         }))
     }
 
@@ -491,6 +493,58 @@ pub(crate) struct JsCalls {
     again: Arc<std::sync::atomic::AtomicBool>,
     /// The next page id for [`JsCalls::open_page`].
     next_page: std::sync::atomic::AtomicU64,
+    /// What pure functions returned for plain arguments (see [`PureMemo`]).
+    pure: Mutex<PureMemo>,
+}
+
+/// Results of functions the runtime proved pure, by function and plain arguments: the same
+/// call gives the same result and changes nothing, so it isn't sent to the runtime again.
+#[derive(Default)]
+struct PureMemo {
+    /// Whether each function asked about is pure.
+    known: HashMap<FnHandle, bool>,
+    results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
+}
+
+/// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
+#[derive(Hash, PartialEq, Eq)]
+enum PlainArg {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(u64),
+    String(Arc<str>),
+}
+
+fn plain_args(args: &[Value]) -> Option<Vec<PlainArg>> {
+    args.iter()
+        .map(|a| match a {
+            Value::Undefined => Some(PlainArg::Undefined),
+            Value::Null => Some(PlainArg::Null),
+            Value::Bool(b) => Some(PlainArg::Bool(*b)),
+            Value::Number(n) => Some(PlainArg::Number(n.to_bits())),
+            Value::String(s) => Some(PlainArg::String(s.clone())),
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => None,
+        })
+        .collect()
+}
+
+/// A result that is plain text, a number, a boolean or null, and nothing else.
+fn plain_result(d: &Decoded) -> bool {
+    d.is_exact()
+        && !d.safe
+        && !d.buffer
+        && matches!(
+            d.value,
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
+        )
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -1164,6 +1218,30 @@ impl Caller for JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String> {
+        // A pure function called with plain arguments gives the same result every time.
+        // Not when the call is one end of a link to another call, or hands a `SafeString` over:
+        // the request carries that, and a call skipped would leave the link broken.
+        let context = brrrty_js::functions::peek_context();
+        let plain = context.link == Default::default() && context.safe_args.is_empty();
+        let key = plain
+            .then(|| plain_args(args))
+            .flatten()
+            .map(|a| (f, settle == Settle::Await, a));
+        let mut pure = false;
+        if let Some(key) = &key {
+            let known = lock(&self.pure).known.get(&f).copied();
+            pure = match known {
+                Some(p) => p,
+                None => {
+                    let p = lock(&self.runtime).as_mut().is_some_and(|r| r.is_pure(f));
+                    lock(&self.pure).known.insert(f, p);
+                    p
+                }
+            };
+            if pure && let Some(d) = lock(&self.pure).results.get(key) {
+                return Ok(d.value.clone());
+            }
+        }
         let (mut results, _) = self.run(Op::Call {
             f,
             this,
@@ -1179,6 +1257,12 @@ impl Caller for JsCalls {
                 None => {
                     if d.safe {
                         brrrty_js::functions::mark_safe_result();
+                    }
+                    if pure
+                        && plain_result(&d)
+                        && let Some(key) = key
+                    {
+                        lock(&self.pure).results.insert(key, d.clone());
                     }
                     Ok(d.value)
                 }

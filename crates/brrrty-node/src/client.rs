@@ -36,6 +36,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/twins.mjs"),
     "\n",
+    include_str!("worker/pure.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -98,7 +100,7 @@ const AGAIN: usize = 16;
 fn logged(op: &str) -> bool {
     !matches!(
         op,
-        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe"
+        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe" | "isPure"
     )
 }
 
@@ -2371,6 +2373,16 @@ impl JsRuntime for Worker {
             },
             &what,
         )
+    }
+
+    fn is_pure(&mut self, f: FnHandle) -> bool {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{}", f.0);
+        });
+        match self.request(Request::new("isPure", text), "a function's purity") {
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            _ => false,
+        }
     }
 
     fn call(
