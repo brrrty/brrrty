@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.157 - 2026-12-21
+
+- With `@11ty/eleventy-plugin-syntaxhighlight`, the paired `{% highlight "js" %}...{% endhighlight %}` shortcode now works in Nunjucks, with the same output as the Liquid tag. Before, Brrrty refused the page. As in the plugin, the language and line numbers go in one string (`{% highlight "js 1,3" %}`). A missing or non-string argument fails with the plugin's TypeError, and a site shortcode named `highlight` still replaces it (#880, #881).
+
 ## 0.2.156 - 2026-12-20
 
 - `eleventyConfig.setDateTimeZone(zone)` (11ty 4) now works. Before, Brrrty refused every page. Date strings with no offset, in front matter or in file names (`2020-06-15`, `2020-01-15T10:00:00`), are read as wall-clock time in that zone. Liquid's `date` filter prints in the zone by default, and `%Z` gives its name as configured; `setLiquidOptions({ timezoneOffset })` still wins. An unknown zone is a config error, as in 11ty. A custom `adapter` is accepted but not called (#877, #878).
