@@ -1402,6 +1402,7 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
+    let plain = PlainCache::default();
     std::sync::Arc::new(
         move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
             let fail = |why: String| {
@@ -1424,7 +1425,7 @@ fn markdown_run(
             let values: indexmap::IndexMap<String, Value> = data
                 .into_iter()
                 .flatten()
-                .filter(|(k, v)| k.as_str() != "collections" && is_plain(v))
+                .filter(|(k, v)| k.as_str() != "collections" && plain.is_plain(v))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let args = [
@@ -1445,6 +1446,42 @@ fn markdown_run(
             }
         },
     )
+}
+
+/// [`is_plain`] answers for the lists and objects the pages share (a global data file), by
+/// identity, so a big shared value is walked once per build, not once per page. The value is held
+/// so its address can't be reused for another.
+#[derive(Default)]
+struct PlainCache {
+    seen: std::sync::Mutex<std::collections::HashMap<usize, (Value, bool)>>,
+    walks: std::sync::atomic::AtomicUsize,
+}
+
+impl PlainCache {
+    fn is_plain(&self, v: &Value) -> bool {
+        let (ptr, shared) = match v {
+            Value::Array(a) => (
+                std::sync::Arc::as_ptr(a) as usize,
+                std::sync::Arc::strong_count(a) > 1,
+            ),
+            Value::Object(o) => (
+                std::sync::Arc::as_ptr(o) as usize,
+                std::sync::Arc::strong_count(o) > 1,
+            ),
+            _ => return is_plain(v),
+        };
+        if !shared {
+            return is_plain(v);
+        }
+        if let Some((_, plain)) = self.seen.lock().unwrap().get(&ptr) {
+            return *plain;
+        }
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plain = is_plain(v);
+        self.seen.lock().unwrap().insert(ptr, (v.clone(), plain));
+        plain
+    }
 }
 
 /// Data that crosses into Node as itself: no function, URL, class instance or refused part
@@ -1709,4 +1746,28 @@ pub fn function_signature(d: &brrrty_js::runtime::Decoded) -> Vec<String> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod plain_cache_tests {
+    use super::*;
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn a_shared_value_is_walked_once_however_many_pages_hold_it() {
+        let cache = PlainCache::default();
+        let big = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let held = big.clone();
+        for _ in 0..50 {
+            assert!(cache.is_plain(&held));
+        }
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 1);
+        let bad = Value::Array(Arc::new(vec![Value::Refused("x".into())]));
+        let held = bad.clone();
+        assert!(!cache.is_plain(&held));
+        assert!(!cache.is_plain(&held));
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
 }

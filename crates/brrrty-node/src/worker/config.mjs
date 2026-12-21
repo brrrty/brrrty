@@ -438,6 +438,12 @@ function markdownRunner(library, amendments, findHighlighter) {
         wrote(key);
         return Reflect.deleteProperty(target, key);
       },
+      // Enumerating (`Object.keys`, `for...in`, spread, `JSON.stringify`) would list the keys that
+      // weren't passed in 11ty, so it counts as a read of each of them.
+      ownKeys: (target) => {
+        for (const key of have) if (!(key in target)) unread.add(key);
+        return Reflect.ownKeys(target);
+      },
     });
     const names = (set) => [...set].map((k) => `env.${k}`).join(", ");
     let html;
