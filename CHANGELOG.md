@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.155 - 2026-12-20
+
+- Front matter with no closing `---` line now reads the rest of the file as front matter and gives the page an empty body, as 11ty (gray-matter) does. Before, Brrrty refused the page. If that block fails to parse (usually because the closing line was forgotten above the page text), the error now says the closing line is missing (#874, #875).
+
 ## 0.2.154 - 2026-12-20
 
 - An 11ty.js template's `bundle` export now goes into the page's bundles, as in 11ty 3. It can be a string (every bundle), `{ css: "..." }` (by bundle name) or `{ css: { bucket: "..." } }` (by bucket). `addBundle`'s `bundleExportKey` renames the export, and `false` turns it off. Bundles from `@11ty/eleventy-plugin-bundle` 1.x ignore it, as in 11ty. Before, the export was silently dropped (#869, #872).
