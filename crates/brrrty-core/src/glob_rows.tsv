@@ -125,3 +125,8 @@
 ./src/art/x/c.png	src/art/**/*.!(md|yml)	true
 ./src/art/x/i.md	src/art/**/*.!(md|yml)	false
 ./src/art/c.png	src/art/**/*.!(md|yml)	true
+./src/pages/4040/index.njk	src/pages/!(404)/index.njk	false
+./ab.md	!(a).md	false
+./foobazbar	!(foo)bar	false
+./x/4040/b.txt	x/!(404)/*.txt	false
+./src/pages/404x/a.njk	src/pages/!(404)/**	false
