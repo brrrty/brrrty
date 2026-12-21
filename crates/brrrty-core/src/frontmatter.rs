@@ -154,7 +154,13 @@ fn block_to_delimiter<'a>(rest: &'a str, d: &FrontMatterDelimiters) -> (&'a str,
     let mut remaining = rest;
     loop {
         match next_line(remaining) {
-            Some((line, after)) if d.is_close(line) => return (&rest[..offset], after),
+            Some((line, _)) if d.is_close(line) => {
+                // gray-matter closes at `\n---` and strips only a `\r` and a `\n` right after
+                // the fence, so spaces after it stay in the body.
+                let body = &rest[offset + d.close.len()..];
+                let body = body.strip_prefix('\r').unwrap_or(body);
+                return (&rest[..offset], body.strip_prefix('\n').unwrap_or(body));
+            }
             Some((_, after)) => {
                 offset += remaining.len() - after.len();
                 remaining = after;
@@ -574,6 +580,20 @@ mod tests {
         let (m, body) = split_front_matter("---  \n---\nx").unwrap();
         assert!(m.is_empty());
         assert_eq!(body, "x");
+    }
+
+    #[test]
+    fn text_after_the_closing_fence_stays_in_the_body() {
+        // gray-matter closes at `\n---` and strips only a `\r` and `\n` right after it.
+        let (m, body) = split_front_matter("---\na: 1\n--- \n\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, " \n\nx");
+        let (_, body) = split_front_matter("---\na: 1\r\n---  \r\nx").unwrap();
+        assert_eq!(body, "  \r\nx");
+        // The plain case is unchanged.
+        assert_eq!(split_front_matter("---\na: 1\n---\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\r\n---\r\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\n---").unwrap().1, "");
     }
 
     #[test]
