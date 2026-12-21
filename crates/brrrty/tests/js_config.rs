@@ -9987,3 +9987,78 @@ fn set_date_time_zone_with_an_unknown_zone_is_refused() {
     assert!(!o.status.success());
     assert!(text(&o).contains("Mars/Olympus"), "{}", text(&o));
 }
+
+/// A build of `files` with the process zone forced to UTC.
+fn build_in_utc(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![("brrrty.config.rhai", "config.set_js_config(\"node\");\n")];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("TZ", "UTC")
+        .output()
+        .expect("run brrrty");
+    (t, o)
+}
+
+/// 11ty 4 reads the date in a file name through the same zone as front matter strings.
+#[test]
+fn set_date_time_zone_reads_file_name_dates_in_the_zone() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_in_utc(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setDateTimeZone("America/Chicago"); return { dir: { input: "src" } }; };"#,
+        ),
+        ("src/2020-06-15-post.njk", "{{ page.date.toISOString() }}"),
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/2020-06-15-post/index.html")).unwrap();
+    assert_eq!(html, "2020-06-15T05:00:00.000Z");
+}
+
+/// Liquid's `date` filter prints in the configured zone by default.
+#[test]
+fn set_date_time_zone_is_the_liquid_date_filters_default_zone() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_in_utc(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setDateTimeZone("America/Chicago"); return { dir: { input: "src" } }; };"#,
+        ),
+        (
+            "src/a.liquid",
+            "---\ndate: 2020-06-15\n---\n{{ page.date | date: \"%Y-%m-%d %H:%M\" }}",
+        ),
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(html, "2020-06-14 19:00");
+}
+
+/// `setLiquidOptions({ timezoneOffset })` wins over the zone, as `Object.assign` order has it.
+#[test]
+fn liquid_timezone_offset_option_wins_over_set_date_time_zone() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_in_utc(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setDateTimeZone("America/Chicago"); c.setLiquidOptions({ timezoneOffset: 0 }); return { dir: { input: "src" } }; };"#,
+        ),
+        (
+            "src/a.liquid",
+            "---\ndate: 2020-06-15\n---\n{{ page.date | date: \"%Y-%m-%d %H:%M\" }}",
+        ),
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(html, "2020-06-15 00:00");
+}
