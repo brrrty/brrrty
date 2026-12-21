@@ -37,22 +37,52 @@ const CASES: &[(&str, bool)] = &[
     ("(u) => u.constructor.constructor(\"return 1\")()", false),
     // a name declared in one scope and used free in another
     ("(u) => { [1].map(seen => seen); return seen + u; }", false),
-    ("(u) => { function f() { var seen; } return seen + u; }", false),
+    (
+        "(u) => { function f() { var seen; } return seen + u; }",
+        false,
+    ),
     ("(u) => { { let seen = 1; } return seen + u; }", false),
-    ("(u) => { try { } catch (seen) { } return seen + u; }", false),
-    ("(u) => { const f = function seen() { return 1; }; return seen + u; }", false),
-    ("(u) => { return seen + u; function g(seen) { return seen; } }", false),
+    (
+        "(u) => { try { } catch (seen) { } return seen + u; }",
+        false,
+    ),
+    (
+        "(u) => { const f = function seen() { return 1; }; return seen + u; }",
+        false,
+    ),
+    (
+        "(u) => { return seen + u; function g(seen) { return seen; } }",
+        false,
+    ),
     ("(u) => [1].map(seen => seen).concat(seen)", false),
     // string-keyed and computed access
-    ("(u) => u['constructor']['constructor']('return 1')()", false),
+    (
+        "(u) => u['constructor']['constructor']('return 1')()",
+        false,
+    ),
     ("(u) => u[\"con\" + \"structor\"]", false),
-    ("(u) => { const k = 'constructor'; const f = u[k]; return f[k]('return seen')(); }", false),
+    (
+        "(u) => { const k = 'constructor'; const f = u[k]; return f[k]('return seen')(); }",
+        false,
+    ),
     ("(u) => u['length']", false),
     // names used inside their own scopes
-    ("(u) => { let n = 0; for (let i = 0; i < u.length; i++) { n += i; } return n; }", true),
-    ("(u) => { try { return u.x; } catch (e) { return e; } }", true),
-    ("function (u) { function g(a) { return a + 1; } return g(u); }", true),
-    ("(u) => { const f = function inner(n) { return n ? inner(n - 1) : 0; }; return f(u); }", true),
+    (
+        "(u) => { let n = 0; for (let i = 0; i < u.length; i++) { n += i; } return n; }",
+        true,
+    ),
+    (
+        "(u) => { try { return u.x; } catch (e) { return e; } }",
+        true,
+    ),
+    (
+        "function (u) { function g(a) { return a + 1; } return g(u); }",
+        true,
+    ),
+    (
+        "(u) => { const f = function inner(n) { return n ? inner(n - 1) : 0; }; return f(u); }",
+        true,
+    ),
     ("(a) => [a[0], a[1]]", true),
     ("({ a }) => a", false),
     ("(u, v = outer) => u", false),

@@ -62,7 +62,6 @@ function pureTokens(src) {
       } else if (c === "$" && src[i + 1] === "{") {
         i += 2;
         let depth = 1;
-        const inner = [];
         const saved = out.length;
         while (i < n && depth > 0) {
           const before = i;
@@ -75,10 +74,9 @@ function pureTokens(src) {
               if (depth === 0) out.pop();
             }
           }
-          inner.push(0);
         }
         if (depth !== 0) return false;
-        out.push({ t: "p", v: ";" });
+        out.push({ t: "p", v: "+" });
       } else i++;
     }
     return false;
@@ -202,6 +200,67 @@ function pureParams(tokens, open, close) {
   return names;
 }
 
+const isOpen = (t) => t.t === "p" && (t.v === "(" || t.v === "[" || t.v === "{");
+const isClose = (t) => t.t === "p" && (t.v === ")" || t.v === "]" || t.v === "}");
+
+// The index of the opener that the closer at `close` ends, or -1.
+function pureOpener(tokens, close) {
+  let depth = 0;
+  for (let k = close; k >= 0; k--) {
+    if (isClose(tokens[k])) depth++;
+    else if (isOpen(tokens[k]) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+// Where the expression that starts at `start` ends (exclusive): at a `,` `;` or unmatched closer.
+function exprEnd(tokens, start) {
+  let depth = 0;
+  for (let k = start; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (isOpen(t)) depth++;
+    else if (isClose(t)) {
+      if (depth === 0) return k;
+      depth--;
+    } else if (depth === 0 && t.t === "p" && (t.v === "," || t.v === ";")) return k;
+  }
+  return tokens.length;
+}
+
+// Where an arrow or function body that starts at `start` ends (exclusive).
+function bodyEnd(tokens, start) {
+  if (tokens[start] && tokens[start].t === "p" && tokens[start].v === "{") {
+    const close = pureClose(tokens, start);
+    return close < 0 ? -1 : close + 1;
+  }
+  return exprEnd(tokens, start);
+}
+
+// Where the block that holds the declaration at `k` ends (exclusive): at its closing brace. A
+// `for (let ...)` head reaches through the loop's body.
+function blockEnd(tokens, k) {
+  let depth = 0;
+  for (let j = k + 1; j < tokens.length; j++) {
+    const t = tokens[j];
+    if (isOpen(t)) depth++;
+    else if (isClose(t)) {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (t.v === ")") {
+        const open = pureOpener(tokens, j);
+        const head = tokens[open - 1];
+        if (open > 0 && head.t === "id" && head.v === "for") return bodyEnd(tokens, j + 1) < 0 ? -1 : Math.max(bodyEnd(tokens, j + 1), j + 1);
+      }
+      return j;
+    }
+  }
+  return tokens.length;
+}
+
+const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
+
 function analyzePure(fn) {
   if (typeof fn !== "function") return false;
   let src;
@@ -212,81 +271,107 @@ function analyzePure(fn) {
   }
   const tokens = pureTokens(src);
   if (tokens === null || tokens.length === 0) return false;
-  const declared = new Set();
+  // Every declaration is a name with the token range it is visible in (`from` inclusive, `to`
+  // exclusive): a use counts as the function's own only inside such a range, so a name that is
+  // declared in one scope and used free in another is not mistaken for a local.
+  const decls = [];
+  const declare = (name, from, to) => {
+    decls.push({ name, from, to });
+    return to >= 0;
+  };
+  const isDeclared = (name, at) => decls.some((d) => d.name === name && d.from <= at && at < d.to);
   let bodyStart;
   const first = tokens[0];
   if (first.t === "id" && first.v === "function") {
     let k = 1;
     if (tokens[k] && tokens[k].v === "*") return false;
-    if (tokens[k] && tokens[k].t === "id") declared.add(tokens[k++].v);
+    const nameAt = tokens[k] && tokens[k].t === "id" ? k++ : -1;
     if (!tokens[k] || tokens[k].v !== "(") return false;
     const close = pureClose(tokens, k);
     const names = close < 0 ? null : pureParams(tokens, k, close);
-    if (names === null) return false;
-    for (const nm of names) declared.add(nm);
+    if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
+    const end = bodyEnd(tokens, close + 1);
+    if (end < 0) return false;
+    if (nameAt >= 0) declare(tokens[nameAt].v, 0, end);
+    for (const nm of names) declare(nm, 0, end);
     bodyStart = close + 1;
   } else if (first.t === "id" && !PURE_KEYWORDS.has(first.v) && tokens[1] && tokens[1].v === "=>") {
-    declared.add(first.v);
+    const end = bodyEnd(tokens, 2);
+    if (end < 0) return false;
+    declare(first.v, 0, end);
     bodyStart = 2;
   } else if (first.t === "p" && first.v === "(") {
     const close = pureClose(tokens, 0);
     const names = close < 0 ? null : pureParams(tokens, 0, close);
     if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "=>") return false;
-    for (const nm of names) declared.add(nm);
+    const end = bodyEnd(tokens, close + 2);
+    if (end < 0) return false;
+    for (const nm of names) declare(nm, 0, end);
     bodyStart = close + 2;
   } else {
     // A method, a class, `async`: not followed.
     return false;
   }
-  // Names the body declares: its own arrow parameters, inner functions, `const`/`let`/`var`, `catch`.
+  // Declarations in the body: arrow parameters, inner functions, `const`/`let`/`var`, `catch`.
   for (let k = bodyStart; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.t === "p" && t.v === "=>") {
       const before = tokens[k - 1];
-      if (before.t === "id") declared.add(before.v);
+      const end = bodyEnd(tokens, k + 1);
+      if (end < 0) return false;
+      if (before.t === "id") declare(before.v, k - 1, end);
       else if (before.t === "p" && before.v === ")") {
-        let open = k - 1;
-        let depth = 0;
-        for (; open >= 0; open--) {
-          if (tokens[open].v === ")" && tokens[open].t === "p") depth++;
-          else if (tokens[open].v === "(" && tokens[open].t === "p" && --depth === 0) break;
-        }
+        const open = pureOpener(tokens, k - 1);
         const names = open < 0 ? null : pureParams(tokens, open, k - 1);
         if (names === null) return false;
-        for (const nm of names) declared.add(nm);
+        for (const nm of names) declare(nm, open, end);
       } else return false;
     } else if (t.t === "id" && t.v === "function") {
       let j = k + 1;
       if (tokens[j] && tokens[j].v === "*") return false;
-      if (tokens[j] && tokens[j].t === "id") declared.add(tokens[j++].v);
+      const nameAt = tokens[j] && tokens[j].t === "id" ? j++ : -1;
       if (!tokens[j] || tokens[j].v !== "(") return false;
       const close = pureClose(tokens, j);
       const names = close < 0 ? null : pureParams(tokens, j, close);
-      if (names === null) return false;
-      for (const nm of names) declared.add(nm);
+      if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
+      const end = bodyEnd(tokens, close + 1);
+      if (end < 0) return false;
+      for (const nm of names) declare(nm, j, end);
+      if (nameAt >= 0) {
+        // A declaration names the function in its block; an expression only inside itself.
+        const prev = tokens[k - 1];
+        const statement = prev === undefined || (prev.t === "p" && (prev.v === ";" || prev.v === "{" || prev.v === "}"));
+        const to = statement ? blockEnd(tokens, k) : end;
+        if (to < 0) return false;
+        declare(tokens[nameAt].v, k, Math.max(to, end));
+      }
     } else if (t.t === "id" && (t.v === "const" || t.v === "let" || t.v === "var")) {
       const next = tokens[k + 1];
       if (!next || next.t !== "id" || PURE_KEYWORDS.has(next.v)) return false;
-      declared.add(next.v);
+      const to = blockEnd(tokens, k);
+      if (to < 0) return false;
+      declare(next.v, k, to);
       // `let a = 1, b = 2`: a name after a comma at this level is declared as well.
       let depth = 0;
       for (let j = k + 2; j < tokens.length; j++) {
         const u = tokens[j];
-        if (u.t === "p" && "([{".includes(u.v) && u.v.length === 1) depth++;
-        else if (u.t === "p" && ")]}".includes(u.v) && u.v.length === 1) {
+        if (isOpen(u)) depth++;
+        else if (isClose(u)) {
           if (depth === 0) break;
           depth--;
         } else if (depth === 0 && u.t === "p" && u.v === ";") break;
         else if (depth === 0 && u.t === "p" && u.v === ",") {
           const nx = tokens[j + 1];
-          if (nx && nx.t === "id" && tokens[j + 2] && (tokens[j + 2].v === "=" || tokens[j + 2].v === "," || tokens[j + 2].v === ";")) declared.add(nx.v);
+          if (nx && nx.t === "id" && tokens[j + 2] && (tokens[j + 2].v === "=" || tokens[j + 2].v === "," || tokens[j + 2].v === ";")) declare(nx.v, k, to);
         }
       }
     } else if (t.t === "id" && t.v === "catch") {
       if (tokens[k + 1] && tokens[k + 1].v === "(") {
         const nm = tokens[k + 2];
-        if (!nm || nm.t !== "id" || !tokens[k + 3] || tokens[k + 3].v !== ")") return false;
-        declared.add(nm.v);
+        if (!nm || nm.t !== "id" || !tokens[k + 3] || tokens[k + 3].v !== ")" || !tokens[k + 4] || tokens[k + 4].v !== "{") return false;
+        const end = bodyEnd(tokens, k + 4);
+        if (end < 0) return false;
+        declare(nm.v, k, end);
       }
     }
   }
@@ -294,7 +379,18 @@ function analyzePure(fn) {
     const t = tokens[k];
     const prev = tokens[k - 1];
     if (t.t === "p") {
-      if (t.v === "=>" || t.v === "?.") continue;
+      if (t.v === "[" && prev && (prev.t === "x" || (prev.t === "id" && !PURE_KEYWORDS.has(prev.v)) || (prev.t === "p" && (prev.v === ")" || prev.v === "]" || prev.v === "?.")))) {
+        // Member access by a computed key: the key can name `constructor` without spelling it.
+        // Only a number, or one local (a loop index), is followed; a local key may hold any
+        // string, so its result is never indexed or called straight away.
+        const close = pureClose(tokens, k);
+        if (close !== k + 2) return false;
+        const key = tokens[k + 1];
+        const numeric = key.t === "x" && key.v === "n";
+        if (!numeric && !(key.t === "id" && isDeclared(key.v, k))) return false;
+        const after = tokens[close + 1];
+        if (!numeric && after && after.t === "p" && (after.v === "[" || after.v === "(" || after.v === "?.")) return false;
+      }
       continue;
     }
     if (t.t !== "id") continue;
@@ -303,11 +399,9 @@ function analyzePure(fn) {
       continue;
     }
     if (BANNED_NAMES.has(t.v)) return false;
-    if (["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"].includes(t.v)) return false;
+    if (NEVER.includes(t.v)) return false;
     if (PURE_KEYWORDS.has(t.v)) continue;
-    if (declared.has(t.v)) {
-      continue;
-    }
+    if (isDeclared(t.v, k)) continue;
     if (!PURE_GLOBALS.has(t.v)) return false;
     const next = tokens[k + 1];
     if (prev && prev.t === "p" && (prev.v === "++" || prev.v === "--")) return false;
