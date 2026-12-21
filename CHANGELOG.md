@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.162 - 2026-12-21
+
+- `!(...)` in a JS config `getFilteredByGlob` glob no longer drops a name whose rest starts with a non-ASCII character that lowercases to an ASCII letter (`İ`, U+0130, or the Kelvin sign, U+212A), so `!(i)ndex.md` now matches `İndex.md` as in 11ty. Only ASCII letters match in any case, as in the rest of the matcher (#896, #898).
+
 ## 0.2.161 - 2026-12-21
 
 - Passthrough copy and `getFilteredByGlob` globs now read extglob negation `!(a|b)`, as 11ty does, for example `src/articles/**/*.!(md|yml)` or `src/pages/!(404)/index.njk`. As in picomatch, the group rejects a name that starts with one of the alternatives, or that equals one when the `)` ends the glob. Before, passthrough copied nothing for such a glob and didn't warn, and `getFilteredByGlob` refused it. `brrrty init` now ports these passthrough globs instead of leaving a TODO. Passthrough globs with other extglobs (`@(...)`, `+(...)`) or a `!(...)` Brrrty can't read (`*` or `/` inside it) now refuse instead of matching nothing (#894, #895).
