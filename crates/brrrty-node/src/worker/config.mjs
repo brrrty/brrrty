@@ -183,7 +183,7 @@ function holdsFunction(v, seen = new Set()) {
 }
 
 // The globs of `getFilteredByGlob`, as 11ty 3.1.8 matches them (picomatch 4, `dot` and `nocase`),
-// read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
+// read from the project root. Mirrors `brrrty-core/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
   const expanded = expandBraces(glob);
@@ -195,7 +195,7 @@ function compileGlob(glob) {
 }
 
 // `{a,b}` alternatives (not nested, no ranges, empty and `/` alternatives are fine) as one plain glob each; mirrors
-// `expand_braces` in `brrrty-config/src/glob.rs`.
+// `expand_braces` in `brrrty-core/src/glob.rs`.
 function expandBraces(glob) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
@@ -239,10 +239,21 @@ function compileGlob1(glob, expanded) {
     }
     if (part.includes("**")) refuse("has `**` inside a name, not as a whole folder name");
     const tokens = [];
-    for (const c of part) {
+    const chars = [...part];
+    for (let i = 0; i < chars.length; ) {
+      const c = chars[i++];
       if (c === "*") tokens.push("*");
       else if (c === "?") tokens.push("?");
-      else if (/^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(c)) tokens.push(c.toLowerCase());
+      else if (c === "!" && chars[i] === "(") {
+        const len = chars.slice(i).indexOf(")");
+        if (len < 0) refuse("has a `!(` with no closing `)`");
+        const alts = chars.slice(i + 1, i + len).join("").split("|");
+        if (alts.some((a) => a === "" || ![...a].every((x) => /^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(x)))) {
+          refuse("has a `!(...)` whose alternatives aren't literal ASCII text, which Brrrty doesn't support");
+        }
+        tokens.push({ not: alts.map((a) => [...a].map((x) => x.toLowerCase())) });
+        i += len + 1;
+      } else if (/^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(c)) tokens.push(c.toLowerCase());
       else if (c.charCodeAt(0) > 127) refuse("has a non-ASCII character, which picomatch matches its own way");
       else refuse(`uses \`${c}\`, which Brrrty doesn't support`);
     }
@@ -282,7 +293,32 @@ function compileGlob1(glob, expanded) {
       return false;
     }
     if (seg === "**+") return pi < parts.length;
-    return pi < parts.length && nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
+    if (pi >= parts.length) return false;
+    if (seg.some((t) => typeof t === "object")) return nameWithNot(seg, parts[pi], si === segments.length - 1, () => walk(si + 1, parts, pi + 1));
+    return nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
+  };
+  // A name with `!(a|b)` in it, by backtracking; `then` looks at the folders after it, as picomatch's
+  // `(?!(?:a|b)$)[^/]*?` does: a prefix test, or equality when the `)` ends the glob.
+  const nameWithNot = (tokens, name, last, then) => {
+    const go = (tokens, n) => {
+      if (tokens.length === 0) return n === name.length && then();
+      const [tok, ...rest] = tokens;
+      if (tok === "*") {
+        for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
+        return false;
+      }
+      if (typeof tok === "object") {
+        const atEnd = last && rest.length === 0;
+        const left = name.slice(n).toLowerCase();
+        if (tok.not.some((alt) => { const a = alt.join(""); return atEnd ? left === a : left.startsWith(a); })) return false;
+        for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
+        return false;
+      }
+      if (n >= name.length) return false;
+      const u = name.charCodeAt(n);
+      return (tok === "?" || (u < 128 && String.fromCharCode(u).toLowerCase() === tok)) && go(rest, n + 1);
+    };
+    return go(tokens, 0);
   };
   return (inputPath) => walk(0, String(inputPath).replace(/^\.\//, "").split("/"), 0);
 }

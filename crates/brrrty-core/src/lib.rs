@@ -13,6 +13,7 @@ pub mod discover;
 pub mod doctor;
 pub mod filters;
 pub mod frontmatter;
+pub mod glob;
 pub mod helpers;
 pub mod ignore_files;
 #[doc(hidden)]

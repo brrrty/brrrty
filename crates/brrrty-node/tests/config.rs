@@ -571,7 +571,7 @@ fn js_glob_matcher_agrees_with_the_picomatch_table() {
             .find("function compileGlob1(")
             .expect("compileGlob1");
     let end = last + src[last..].find("\n}\n").expect("end of compileGlob1") + 3;
-    let rows = fs::read_to_string(root.join("../brrrty-config/src/glob_rows.tsv")).unwrap();
+    let rows = fs::read_to_string(root.join("../brrrty-core/src/glob_rows.tsv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let script = format!(
         "{}\nconst fs = require('fs');\nlet bad = [];\nlet n = 0;\nfor (const line of fs.readFileSync(process.argv[2], 'utf8').split('\\n')) {{\n  if (!line) continue;\n  const [p, g, want] = line.split('\\t');\n  n++;\n  let got;\n  try {{ got = compileGlob(g)(p); }} catch (e) {{ got = 'threw: ' + e.message; }}\n  if (got !== (want === 'true')) bad.push(p + ' ' + g + ' -> ' + got);\n}}\nconsole.log(JSON.stringify({{ n, bad }}));\n",

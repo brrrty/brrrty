@@ -127,7 +127,6 @@ mod eleventy_js;
 mod files;
 mod filters;
 mod git;
-mod glob;
 mod highlight;
 mod jshelpers;
 mod markdown_rules;

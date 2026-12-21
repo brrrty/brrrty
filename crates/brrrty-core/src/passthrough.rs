@@ -90,7 +90,7 @@ pub(crate) fn copy_passthrough_avoiding(
     for (entry, to, from_config) in entries {
         let entry: PathBuf = entry;
         if from_config && is_glob(&entry.to_string_lossy()) {
-            if !entry.to_string_lossy().starts_with('!') {
+            if !is_negated(&entry.to_string_lossy()) {
                 collect_glob(&entry, to.filter(|t| !t.is_empty()), &input, &mut c, opts);
                 continue;
             }
@@ -240,12 +240,8 @@ fn collect_glob(entry: &Path, to: Option<&str>, input: &Path, c: &mut Copier, op
     }
     let pattern = entry.to_string_lossy().replace('\\', "/");
     let pattern = pattern.trim_start_matches("./");
-    let matcher = match globset::GlobBuilder::new(pattern)
-        .case_insensitive(true)
-        .literal_separator(true)
-        .build()
-    {
-        Ok(g) => g.compile_matcher(),
+    let matcher = match Matcher::new(pattern) {
+        Ok(m) => m,
         Err(e) => {
             c.problems.push(
                 Problem::error(
@@ -283,13 +279,7 @@ fn collect_glob(entry: &Path, to: Option<&str>, input: &Path, c: &mut Copier, op
     }
 }
 
-fn walk_glob(
-    root: &Path,
-    dir: &Path,
-    matcher: &globset::GlobMatcher,
-    c: &Copier,
-    found: &mut Vec<PathBuf>,
-) {
+fn walk_glob(root: &Path, dir: &Path, matcher: &Matcher, c: &Copier, found: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -310,9 +300,43 @@ fn walk_glob(
     }
 }
 
+/// A glob that skips files (`!src/x/*.png`), not one with `!(a|b)` in it.
+fn is_negated(path: &str) -> bool {
+    path.starts_with('!') && !path.starts_with("!(")
+}
+
+/// A passthrough glob: `globset` reads most, but not `!(a|b)`, which the
+/// picomatch reader in [`crate::glob`] does (and which refuses every other
+/// extglob rather than matching nothing).
+enum Matcher {
+    Plain(globset::GlobMatcher),
+    Extglob(crate::glob::Glob),
+}
+
+impl Matcher {
+    fn new(pattern: &str) -> Result<Matcher, String> {
+        if pattern.contains(['(', ')']) {
+            return crate::glob::Glob::new(pattern).map(Matcher::Extglob);
+        }
+        globset::GlobBuilder::new(pattern)
+            .case_insensitive(true)
+            .literal_separator(true)
+            .build()
+            .map(|g| Matcher::Plain(g.compile_matcher()))
+            .map_err(|e| e.to_string())
+    }
+
+    fn is_match(&self, rel: &Path) -> bool {
+        match self {
+            Matcher::Plain(m) => m.is_match(rel),
+            Matcher::Extglob(g) => g.matches(&rel.to_string_lossy().replace('\\', "/")),
+        }
+    }
+}
+
 /// A path 11ty would read as a glob rather than a file name.
 fn is_glob(path: &str) -> bool {
-    path.contains(['*', '?', '[', ']', '{', '}', '!'])
+    path.contains(['*', '?', '[', ']', '{', '}', '!']) || path.contains("@(") || path.contains("+(")
 }
 
 /// Where to point a problem with a config entry: the config file when there

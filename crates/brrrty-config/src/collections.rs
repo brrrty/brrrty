@@ -27,8 +27,8 @@ use rhai::{Array, Dynamic, EvalAltResult, FnPtr, ImmutableString, Position};
 use crate::CONFIG_FILE;
 use crate::api::invalid;
 use crate::filters::Runtime;
-use crate::glob::Glob;
 use crate::object::{JsObject, frozen_dynamic};
+use brrrty_core::glob::Glob;
 
 /// The `api` a collection's function gets.
 #[derive(Clone)]
