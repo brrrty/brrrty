@@ -3507,6 +3507,59 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
     );
 }
 
+const BIG_ROOT: &str = "class N { constructor() { this.all = null; } }\n\
+    const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+    for (const x of n) x.all = n.slice();\n\
+    module.exports = { title: 'Hi', nodes: n };";
+
+#[test]
+fn a_data_file_changing_the_plain_part_of_a_too_large_root_at_load_is_seen() {
+    if !has_node() {
+        return;
+    }
+    // Another file changes `title` of the too-large root when it loads: 11ty's
+    // pages see `Changed`, so Brrrty's must not show the value as first loaded.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/big.js", BIG_ROOT),
+        (
+            "src/_data/z.js",
+            "require('./big').title = 'Changed'; module.exports = { z: 1 };",
+        ),
+        ("src/plain.njk", "{{ big.title }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap_or_default(),
+        "Changed",
+        "{out}"
+    );
+}
+
+#[test]
+fn a_function_changing_the_plain_part_of_a_too_large_root_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // A page calls a function that changes `title` of the too-large root,
+    // another page reads it: the pages would differ from 11ty's.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/big.js", BIG_ROOT),
+        (
+            "src/_data/z.js",
+            "module.exports = { set() { require('./big').title = 'Changed'; return ''; } };",
+        ),
+        ("src/a.njk", "{{ z.set() }}"),
+        ("src/b.njk", "{{ big.title }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(out.contains("js-data-impure"), "{out}");
+    assert!(!t.path().join("_site/b/index.html").exists(), "{out}");
+}
+
 #[test]
 fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
     if !has_node() {
