@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.160 - 2026-12-21
+
+- A JS config filter that provably keeps no state (it uses only its own names and a few stateless built-ins) is no longer called again for the same plain arguments (strings, numbers, booleans, null); Brrrty reuses what it returned. A filter called once per link on every page cost a Node round trip each (2,000 pages x 90 links: 16.9 s before, 0.54 s after). Filters that keep state, and calls carrying a link or a SafeString, still run once per call, in order. Output is unchanged (#890, #891).
+
 ## 0.2.159 - 2026-12-21
 
 - A markdown-it library set with `setLibrary("md", ...)` in the 11ty config now gets the page's data in `env` (`env.layout`, `env.title`, `env.tags` and so on), as in 11ty. Before, Brrrty passed only `env.page` and refused any page whose library read another key. Values that aren't plain data (functions, class instances) and `collections` still aren't passed. Reading one of them, listing `env`'s keys while one is left out, or writing to a data key refuses the page and names the key (#887, #888).
