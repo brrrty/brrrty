@@ -524,7 +524,14 @@ fn plain_args(args: &[Value]) -> Option<Vec<PlainArg>> {
             Value::Bool(b) => Some(PlainArg::Bool(*b)),
             Value::Number(n) => Some(PlainArg::Number(n.to_bits())),
             Value::String(s) => Some(PlainArg::String(s.clone())),
-            _ => None,
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => None,
         })
         .collect()
 }
