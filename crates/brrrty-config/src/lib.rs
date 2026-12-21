@@ -284,6 +284,7 @@ impl SiteConfig {
             nunjucks_lex: Default::default(),
             nunjucks_autoescape: None,
             liquid_timezone_offset: None,
+            date_time_zone: None,
             template_formats_set: self.template_formats_set,
             added_template_formats: self.added_template_formats.clone(),
             reads: self.reads.clone(),

@@ -444,6 +444,15 @@ pub fn apply(
         Some(Value::Number(n)) => Some(*n),
         _ => None,
     };
+    config.date_time_zone = match val("dateTimeZone").map(|v| text(Some(v)).unwrap_or_default()) {
+        Some(z) if brrrty_js::tz::Zone::named(&z).is_some() => Some(z),
+        Some(z) => {
+            return Err(fmt_err(format!(
+                "Invalid time zone passed to setDateTimeZone: {z}"
+            )));
+        }
+        None => None,
+    };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };

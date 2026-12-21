@@ -284,6 +284,9 @@ pub struct ConfigOptions {
     /// `setLiquidOptions({ timezoneOffset })` as a number: minutes west of UTC the Liquid date
     /// filters use when a call names no zone.
     pub liquid_timezone_offset: Option<f64>,
+    /// `setDateTimeZone(zone)`: the IANA zone front matter date strings with no offset are read in
+    /// (UTC when `None`).
+    pub date_time_zone: Option<String>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.
