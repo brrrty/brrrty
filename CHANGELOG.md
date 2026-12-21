@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.163 - 2026-12-21
+
+- A passthrough file is now copied when a custom template format's `compile` (from `addExtension`) returns nothing for it, as in 11ty. Before, Brrrty treated the template as writing the same output path, dropped the copy and warned `passthrough-overrides-page`. The same goes for a `.11ty.js` template whose `render` gives `undefined` (#900, #901).
+
 ## 0.2.162 - 2026-12-21
 
 - `!(...)` in a JS config `getFilteredByGlob` glob no longer drops a name whose rest starts with a non-ASCII character that lowercases to an ASCII letter (`İ`, U+0130, or the Kelvin sign, U+212A), so `!(i)ndex.md` now matches `İndex.md` as in 11ty. Only ASCII letters match in any case, as in the rest of the matcher (#896, #898).
