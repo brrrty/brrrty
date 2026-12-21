@@ -183,7 +183,7 @@ function holdsFunction(v, seen = new Set()) {
 }
 
 // The globs of `getFilteredByGlob`, as 11ty 3.1.8 matches them (picomatch 4, `dot` and `nocase`),
-// read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
+// read from the project root. Mirrors `brrrty-core/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
   const expanded = expandBraces(glob);
@@ -195,7 +195,7 @@ function compileGlob(glob) {
 }
 
 // `{a,b}` alternatives (not nested, no ranges, empty and `/` alternatives are fine) as one plain glob each; mirrors
-// `expand_braces` in `brrrty-config/src/glob.rs`.
+// `expand_braces` in `brrrty-core/src/glob.rs`.
 function expandBraces(glob) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
