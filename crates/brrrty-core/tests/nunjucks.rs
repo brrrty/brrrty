@@ -59,6 +59,10 @@ fn errors(r: &BuildReport) -> Vec<&Problem> {
         .collect()
 }
 
+const HIGHLIGHT_HELP: &str = "Brrrty refuses this page rather than write it differently from 11ty; the rest of the site still builds";
+const HIGHLIGHT_THROWN_HELP: &str =
+    "11ty stops the whole build here. Fix the code's language, or the plugin's options";
+
 fn only_error(r: &BuildReport) -> &Problem {
     let all = errors(r);
     assert_eq!(all.len(), 1, "{:#?}", r.problems);
@@ -431,10 +435,16 @@ fn the_highlight_tag_takes_the_languages_and_line_numbers_as_one_string() {
         format!("{{% set l = \"js\" %}}{{% highlight l %}}\n{code}{{% endhighlight %}}\n"),
     );
     let r = build(&opts(root, config()), &MarkdownIt::new());
-    assert!(!errors(&r).is_empty());
+    let p = only_error(&r);
+    assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED, "{p:?}");
+    assert_eq!(p.help.as_deref(), Some(HIGHLIGHT_HELP), "{p:?}");
     assert!(!root.join("_site/c").exists());
     // No argument, or one that isn't a string, throws in 11ty and writes no page.
-    for (name, tag) in [("d", "{% highlight %}"), ("e", "{% highlight 5 %}")] {
+    for (name, tag) in [
+        ("d", "{% highlight %}"),
+        ("e", "{% highlight 5 %}"),
+        ("f", "{% highlight null %}"),
+    ] {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         write(
@@ -444,7 +454,8 @@ fn the_highlight_tag_takes_the_languages_and_line_numbers_as_one_string() {
         );
         let r = build(&opts(root, config()), &MarkdownIt::new());
         let p = only_error(&r);
-        assert_eq!(p.code, codes::NUNJUCKS_RENDER, "{tag}");
+        assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_FAILED, "{tag}");
+        assert_eq!(p.help.as_deref(), Some(HIGHLIGHT_THROWN_HELP), "{tag}");
         assert!(p.message.contains("TypeError"), "{}", p.message);
         assert!(!root.join("_site").join(name).exists(), "{tag}");
     }
