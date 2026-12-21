@@ -148,7 +148,7 @@ pub struct Engine {
     /// the call names none. `None` is the local zone.
     pub(crate) timezone_offset: Option<f64>,
     /// `setDateTimeZone`'s zone: the `date` filter's default when `timezone_offset` is unset.
-    pub(crate) default_zone: Option<&'static brrrty_js::tz::Zone>,
+    pub(crate) default_zone: Option<(String, &'static brrrty_js::tz::Zone)>,
     pub(crate) filters: HashMap<String, Filter>,
     /// Bytes a render may write in all, captures included.
     pub(crate) output_limit: usize,
@@ -191,7 +191,8 @@ impl Engine {
     }
 
     /// The zone the `date` filter reads in when no offset is set (`setDateTimeZone`).
-    pub fn set_default_zone(&mut self, zone: Option<&'static brrrty_js::tz::Zone>) {
+    /// `name` is the zone as the config spells it.
+    pub fn set_default_zone(&mut self, zone: Option<(String, &'static brrrty_js::tz::Zone)>) {
         self.default_zone = zone;
     }
 

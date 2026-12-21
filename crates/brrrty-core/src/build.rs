@@ -3358,7 +3358,7 @@ fn build_once(
         opts.config
             .date_time_zone
             .as_deref()
-            .and_then(brrrty_js::tz::Zone::named),
+            .and_then(|name| brrrty_js::tz::Zone::named(name).map(|z| (name.to_string(), z))),
     );
     engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {

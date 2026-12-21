@@ -53,8 +53,6 @@ struct LiquidDate {
 enum Fixed {
     /// Minutes west of UTC.
     Offset(f64),
-    /// `setDateTimeZone`'s zone, whose offset depends on the instant.
-    Zone(&'static tz::Zone),
     /// A zone name; only UTC's names are known.
     Name(f64, String),
 }
@@ -64,7 +62,6 @@ impl LiquidDate {
         let own = tz::fields(tz, ms)?;
         let shown = match &fixed {
             None => own,
-            Some(Fixed::Zone(_)) => unreachable!("resolved in parse_date"),
             Some(Fixed::Offset(west) | Fixed::Name(west, _)) => {
                 // `displayDate` is the instant moved by the difference
                 // between the local offset and the requested one, read in
@@ -86,13 +83,12 @@ impl LiquidDate {
         match &self.fixed {
             None => self.shown.offset_west,
             Some(Fixed::Offset(w) | Fixed::Name(w, _)) => *w,
-            Some(Fixed::Zone(_)) => unreachable!("resolved in parse_date"),
         }
     }
 
     fn zone_name(&self) -> Option<String> {
         match &self.fixed {
-            Some(Fixed::Offset(_) | Fixed::Zone(_)) => None,
+            Some(Fixed::Offset(_)) => None,
             Some(Fixed::Name(_, name)) => Some(name.clone()).filter(|n| !n.is_empty()),
             None => tz::zone_id(self.tz).map(str::to_string),
         }
@@ -102,15 +98,20 @@ impl LiquidDate {
 /// `parseDate`: `None` when there is no date or it is invalid.
 fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDate>> {
     let tz = r.tz();
+    // `setDateTimeZone`'s zone, used when the call and the options name none;
+    // its offset depends on the instant, so it is resolved once that is known.
+    let mut default_zone = None;
     let fixed = match timezone {
         Val::V(zone) => match zone {
             // `timezoneOffset ?? opts.timezoneOffset`.
             Value::Undefined | Value::Null => {
-                match (r.engine.timezone_offset, r.engine.default_zone) {
+                match (r.engine.timezone_offset, r.engine.default_zone.as_ref()) {
                     (Some(n), _) => Some(Fixed::Offset(n)),
                     // The zone's offset at this instant (the date is read below).
-                    (None, Some(z)) => Some(Fixed::Zone(z)),
-                    (None, None) => None,
+                    (None, zone) => {
+                        default_zone = zone;
+                        None
+                    }
                 }
             }
             Value::Number(n) => Some(Fixed::Offset(*n)),
@@ -151,10 +152,12 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDat
     if ms.is_nan() {
         return Ok(None);
     }
-    let fixed = match fixed {
-        Some(Fixed::Zone(z)) => Some(Fixed::Offset(-(z.offset_seconds(ms) as f64) / 60.0)),
-        other => other,
-    };
+    // LiquidJS gets the zone's name as `timezoneOffset`: a named fixed zone,
+    // spelled as configured.
+    let fixed = fixed.or_else(|| {
+        default_zone
+            .map(|(name, z)| Fixed::Name(-(z.offset_seconds(ms) as f64) / 60.0, name.to_string()))
+    });
     Ok(LiquidDate::new(ms, tz, fixed))
 }
 
