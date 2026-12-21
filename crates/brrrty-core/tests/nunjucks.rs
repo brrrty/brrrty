@@ -340,16 +340,9 @@ fn errors_in_pages_are_placed_in_the_file() {
 }
 
 /// With 11ty's syntax highlighting plugin, `{% highlight %}` is its
-/// paired shortcode, which Brrrty refuses as such until it highlights.
+/// paired shortcode: it highlights as the Liquid tag does.
 #[test]
-fn the_highlight_tag_is_refused_as_the_plugin_tag() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path();
-    write(
-        root,
-        "src/a.njk",
-        "{% highlight \"js\" %}x{% endhighlight %}\n",
-    );
+fn the_highlight_tag_highlights_as_the_liquid_tag_does() {
     use brrrty_core::plugins::syntaxhighlight::{Options, SyntaxHighlight};
     let with = |formats: Option<Vec<String>>| ConfigOptions {
         syntax_highlight: Some(
@@ -361,12 +354,33 @@ fn the_highlight_tag_is_refused_as_the_plugin_tag() {
         ),
         ..Default::default()
     };
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        "{% highlight \"js\" %}\nconst a = 1;\n{% endhighlight %}\n{% highlight \"js\", \"1\" %}\nconst a = 1;\n{% endhighlight %}\n",
+    );
+    write(
+        root,
+        "src/b.liquid",
+        "{% highlight js %}\nconst a = 1;\n{% endhighlight %}\n{% highlight js 1 %}\nconst a = 1;\n{% endhighlight %}\n",
+    );
     let r = build(&opts(root, with(None)), &MarkdownIt::new());
-    let p = only_error(&r);
-    assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
-    assert!(p.message.contains("in Nunjucks"), "{p:?}");
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let a = read(root, "out/a/index.html");
+    let b = read(root, "out/b/index.html");
+    assert!(a.contains("language-js"), "{a}");
+    assert_eq!(a.trim(), b.trim());
     // Without `njk` in its formats the plugin adds no Nunjucks tag, and
-    // 11ty fails on the unknown tag too.
+    // 11ty fails on the unknown tag.
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        "{% highlight \"js\" %}x{% endhighlight %}\n",
+    );
     let r = build(
         &opts(
             root,
