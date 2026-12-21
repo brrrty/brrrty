@@ -5866,7 +5866,7 @@ fn a_markdown_library_reading_front_matter_keys_in_env_builds() {
             (
                 "eleventy.config.js",
                 r#"module.exports = function (c) {
-  c.setLibrary("md", { render: (s, env) => { env.title = env.title || "Untitled"; return "<p>" + env.layout + " " + env.title + " " + ("tags" in env) + " " + env.page.inputPath + "</p>\n"; } });
+  c.setLibrary("md", { render: (s, env) => { const title = env.title || "Untitled"; return "<p>" + env.layout + " " + title + " " + ("tags" in env) + " " + env.page.inputPath + "</p>\n"; } });
   return { dir: { input: "src" } };
 };"#,
             ),
@@ -5916,6 +5916,68 @@ fn a_markdown_library_reading_a_non_plain_env_key_refuses_the_page() {
     assert!(s.contains("env.helper"), "{s}");
     assert!(s.contains("index.md"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/fine/index.html")).unwrap(),
+        "<p>./src/fine.md</p>\n"
+    );
+}
+
+/// Writes to a key the page's data has reach the layout in 11ty (`env` is the page's data):
+/// refused by name, not dropped.
+#[test]
+fn a_markdown_library_writing_a_data_key_refuses_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => { env.title = (env.title || "").toUpperCase(); return "<p>" + env.title + "</p>\n"; } });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/index.md", "---\ntitle: hi\nlayout: l.njk\n---\nx"),
+            ("src/_includes/l.njk", "{{ title }}|{{ content | safe }}"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("env.title"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+}
+
+/// A library that dereferences a data key (`env.title.toUpperCase()`) and one that reads a key
+/// only when another is set both get the real data in the one render.
+#[test]
+fn a_markdown_library_dereferencing_data_keys_in_env_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.setLibrary("md", { render: (s, env) => "<p>" + env.title.toUpperCase() + " " + (env.a ? env.b : "none") + " " + env.tags.includes("x") + "</p>\n" });
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            (
+                "src/index.md",
+                "---\ntitle: hi\na: 1\nb: two\ntags: [x]\n---\nx",
+            ),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>HI two true</p>\n"
+    );
 }
 
 /// Renderer rules in `brrrty.config.rhai` and a markdown library from the 11ty config would both
