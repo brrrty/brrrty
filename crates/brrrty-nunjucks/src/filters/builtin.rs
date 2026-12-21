@@ -940,6 +940,7 @@ fn sort_inconsistent(
                     s.to_lowercase()
                 })
             }
+            // value-wildcard-ok: any other kind of key makes the order depend on coercions Brrrty refuses
             _ => return Err(refuse_sort("sort")),
         });
     }
