@@ -1212,7 +1212,14 @@ impl Caller for JsCalls {
         settle: Settle,
     ) -> Result<Value, String> {
         // A pure function called with plain arguments gives the same result every time.
-        let key = plain_args(args).map(|a| (f, settle == Settle::Await, a));
+        // Not when the call is one end of a link to another call, or hands a `SafeString` over:
+        // the request carries that, and a call skipped would leave the link broken.
+        let context = brrrty_js::functions::peek_context();
+        let plain = context.link == Default::default() && context.safe_args.is_empty();
+        let key = plain
+            .then(|| plain_args(args))
+            .flatten()
+            .map(|a| (f, settle == Settle::Await, a));
         let mut pure = false;
         if let Some(key) = &key {
             let known = lock(&self.pure).known.get(&f).copied();
@@ -1244,10 +1251,11 @@ impl Caller for JsCalls {
                     if d.safe {
                         brrrty_js::functions::mark_safe_result();
                     }
-                    if pure && plain_result(&d) {
-                        if let Some(key) = key {
-                            lock(&self.pure).results.insert(key, d.clone());
-                        }
+                    if pure
+                        && plain_result(&d)
+                        && let Some(key) = key
+                    {
+                        lock(&self.pure).results.insert(key, d.clone());
                     }
                     Ok(d.value)
                 }
