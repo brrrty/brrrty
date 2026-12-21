@@ -3531,10 +3531,7 @@ fn build_once(
             true,
             Arc::new(move |body, args, _env| {
                 use crate::plugins::syntaxhighlight::Error;
-                let body = match body {
-                    brrrty_js::Value::Undefined => String::new(),
-                    v => v.to_js_string().to_string(),
-                };
+                let body = body.to_js_string().to_string();
                 plugin
                     .nunjucks_tag(args, &body)
                     .map(|html| brrrty_js::Value::String(html.into()))
