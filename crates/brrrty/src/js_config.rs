@@ -1402,35 +1402,84 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
-        let fail = |why: String| {
-            format!(
-                "{}{why} (markdown-it from {shown})",
-                brrrty_js::REFUSAL_PREFIX
-            )
-        };
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let args = [
-            Value::String(source.into()),
-            page.cloned().unwrap_or(Value::Undefined),
-            Value::Array(std::sync::Arc::new(
-                keys.iter().map(|k| Value::String((*k).into())).collect(),
-            )),
-        ];
-        let started = std::time::Instant::now();
-        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
-        stats.record(started.elapsed());
-        match called {
-            Ok(Value::String(s)) => Ok(s.to_string()),
-            Ok(other) => Err(fail(format!(
-                "render() gave {}, not text",
-                other.to_js_string()
-            ))),
-            Err(why) => Err(why),
+    std::sync::Arc::new(
+        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (markdown-it from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            let page = data
+                .and_then(|d| d.get("page"))
+                .cloned()
+                .unwrap_or(Value::Undefined);
+            let keys = Value::Array(std::sync::Arc::new(
+                data.into_iter()
+                    .flat_map(|d| d.keys())
+                    .map(|k| Value::String(k.as_str().into()))
+                    .collect(),
+            ));
+            let mut values = Value::Undefined;
+            // The first call passes only `page`; a library that reads other data keys answers
+            // `{ need }`, and the second call passes those keys' plain values.
+            for _ in 0..2 {
+                let args = [
+                    Value::String(source.into()),
+                    page.clone(),
+                    keys.clone(),
+                    values.clone(),
+                ];
+                let started = std::time::Instant::now();
+                let called =
+                    caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+                stats.record(started.elapsed());
+                match called {
+                    Ok(Value::String(s)) => return Ok(s.to_string()),
+                    Ok(Value::Object(o))
+                        if values == Value::Undefined && o.contains_key("need") =>
+                    {
+                        let mut picked = indexmap::IndexMap::new();
+                        if let (Some(Value::Array(need)), Some(d)) = (o.get("need"), data) {
+                            for k in need.iter() {
+                                let k = k.to_js_string();
+                                if let Some(v) = d.get(k.as_str()).filter(|v| is_plain(v)) {
+                                    picked.insert(k.to_string(), v.clone());
+                                }
+                            }
+                        }
+                        values = Value::Object(std::sync::Arc::new(picked));
+                    }
+                    Ok(other) => {
+                        return Err(fail(format!(
+                            "render() gave {}, not text",
+                            other.to_js_string()
+                        )));
+                    }
+                    Err(why) => return Err(why),
+                }
+            }
+            Err(fail("render() asked for more data twice".to_string()))
+        },
+    )
+}
+
+/// Data that crosses into Node as itself: no function, URL, class instance or refused part
+/// anywhere inside it.
+fn is_plain(v: &Value) -> bool {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            true
         }
-    })
+        Value::Date(_) => true,
+        Value::Array(a) => a.iter().all(is_plain),
+        Value::Object(o) => o.values().all(is_plain),
+        Value::Map(m) => m.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
+        Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => false,
+    }
 }
 
 /// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the

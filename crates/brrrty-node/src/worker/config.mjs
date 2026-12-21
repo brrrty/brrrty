@@ -376,9 +376,7 @@ async function runPosthtml(html, context, entries) {
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
-// added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
-// the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
-// refuses that page).
+// added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
 function markdownRunner(library, amendments, findHighlighter) {
   let lib;
   const make = () => {
@@ -400,29 +398,35 @@ function markdownRunner(library, amendments, findHighlighter) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, page, dataKeys) => {
+  return (source, page, dataKeys, values) => {
     lib ||= make();
-    // 11ty gives the library the page's whole data; Brrrty passes only `page`. A read of a key the
-    // page's data has (`dataKeys`) other than `page` would be undefined here (a silent mismatch),
-    // so the page is refused instead. A key the data doesn't have is undefined in 11ty too (a
-    // plugin's own state like `env.markdownItAnchor`, or `env.references`), so it reads the same.
+    // 11ty gives the library the page's whole data. Brrrty first passes only `page`; a read of
+    // another key the page's data has (`dataKeys`) answers `{ need }`, and Brrrty calls again
+    // with those keys' values (`values`, only the plain ones). A key still unpassed after that
+    // (a function, a collection) refuses the page. A key the data doesn't have is undefined in
+    // 11ty too (a plugin's own state like `env.markdownItAnchor`), so it reads the same.
     const have = new Set(dataKeys);
     have.delete("page");
     const unread = new Set();
-    const env = new Proxy({ page }, {
+    const base = Object.assign({}, values, { page });
+    const miss = (target, key) => {
+      if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+    };
+    const env = new Proxy(base, {
       get: (target, key, receiver) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return Reflect.get(target, key, receiver);
       },
       has: (target, key) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return key in target;
       },
     });
     const html = lib.render(source, env);
     if (unread.size > 0) {
+      if (values === undefined) return { need: [...unread] };
       const keys = [...unread].map((k) => `env.${k}`).join(", ");
-      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty doesn't pass yet (it passes only env.page)`);
+      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty can't pass (it isn't plain data)`);
     }
     return html;
   };

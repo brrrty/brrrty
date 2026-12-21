@@ -5870,7 +5870,10 @@ fn a_markdown_library_reading_front_matter_keys_in_env_builds() {
   return { dir: { input: "src" } };
 };"#,
             ),
-            ("src/index.md", "---\nlayout: layouts/post.njk\ntitle: Hi\n---\nx"),
+            (
+                "src/index.md",
+                "---\nlayout: layouts/post.njk\ntitle: Hi\n---\nx",
+            ),
             ("src/_includes/layouts/post.njk", "{{ content | safe }}"),
         ],
         &[],
@@ -5900,7 +5903,10 @@ fn a_markdown_library_reading_a_non_plain_env_key_refuses_the_page() {
 };"#,
             ),
             ("src/index.md", "use"),
-            ("src/index.11tydata.js", "module.exports = { helper: () => 1 };"),
+            (
+                "src/index.11tydata.js",
+                "module.exports = { helper: () => 1 };",
+            ),
             ("src/fine.md", "plain"),
         ],
         &[],
