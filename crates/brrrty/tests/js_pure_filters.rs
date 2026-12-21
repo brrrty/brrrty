@@ -116,3 +116,40 @@ fn a_filter_that_keeps_state_runs_once_per_call() {
     assert_eq!(zz.trim(), "n=12", "{}", text(&o));
     assert_eq!(calls_of(&text(&o), 0), 12, "{}", text(&o));
 }
+
+const TAGS: &str = r#"let count = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("displayTags", (tags) => { if (!Array.isArray(tags)) return []; return [...new Set(tags)].filter((t) => t !== "post"); });
+  eleventyConfig.addFilter("tickTags", (tags) => { count++; return tags.map((t) => t + count); });
+  return { dir: { input: "src" } };
+}
+"#;
+
+#[test]
+fn a_pure_filter_given_an_array_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 5) %}{{ [\"post\", \"a\", \"a\"] | displayTags | join(\",\") }};{% endfor %}p{i}";
+    let t = site(TAGS, &many_pages(60, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert_eq!(page.trim(), "a;a;a;a;a;p7");
+    let calls = calls_of(&text(&o), 0);
+    assert!(calls < 10, "{calls} calls of a pure filter\n{}", text(&o));
+}
+
+#[test]
+fn a_filter_that_keeps_state_given_an_array_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let body = "{{ [\"a\"] | tickTags | join(\",\") }}";
+    let t = site(TAGS, &many_pages(6, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p5/index.html")).unwrap();
+    assert_eq!(page.trim(), "a6", "{}", text(&o));
+    assert_eq!(calls_of(&text(&o), 1), 6, "{}", text(&o));
+}

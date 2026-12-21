@@ -13,6 +13,7 @@ const PURE_GLOBALS = new Map([
   ["JSON", new Set(["stringify", "parse"])],
   ["Array", new Set(["isArray", "from", "of"])],
   ["Object", new Set(["keys", "values", "entries", "fromEntries", "hasOwn", "is"])],
+  ["Set", null],
   ["RegExp", false],
   ["parseInt", null],
   ["parseFloat", null],
