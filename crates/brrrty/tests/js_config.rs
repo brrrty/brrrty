@@ -10062,3 +10062,24 @@ fn liquid_timezone_offset_option_wins_over_set_date_time_zone() {
     let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(html, "2020-06-15 00:00");
 }
+
+/// LiquidJS gets the zone name as `timezoneOffset`, so `%Z` prints the name as configured.
+#[test]
+fn set_date_time_zone_names_the_zone_in_liquid_date_z() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_in_utc(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) { c.setDateTimeZone("America/Chicago"); return { dir: { input: "src" } }; };"#,
+        ),
+        (
+            "src/a.liquid",
+            "---\ndate: 2020-06-15\n---\n{{ page.date | date: \"%Z|%z\" }}\n{{ \"2020-01-15T12:00:00Z\" | date: \"%Z|%z\" }}",
+        ),
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(html, "America/Chicago|-0500\nAmerica/Chicago|-0600");
+}
