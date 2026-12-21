@@ -119,6 +119,28 @@ fn midnight(date: NaiveDate) -> DateTime<Utc> {
         .and_utc()
 }
 
+/// Whether an ISO date-time string names an offset (`Z`, `+HH`, `-HH:MM`...) after its time.
+fn has_offset(text: &str) -> bool {
+    text.split_once(['T', 't', ' '])
+        .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-']))
+}
+
+/// The instant whose wall-clock time in `zone` is `wall` read as UTC. A time the clocks skip takes
+/// the offset from before the change, a time they repeat the first one.
+fn wall_to_utc(wall: DateTime<Utc>, zone: &brrrty_js::tz::Zone) -> DateTime<Utc> {
+    let ms = wall.timestamp_millis();
+    let day = 86_400_000;
+    let off = |t: i64| zone.offset_seconds(t as f64) * 1000;
+    let (before, after) = (off(ms - day), off(ms + day));
+    let valid = |o: i64| off(ms - o) == o;
+    let offset = match (valid(before), valid(after)) {
+        (true, true) => before.max(after),
+        (false, true) => after,
+        _ => before,
+    };
+    DateTime::from_timestamp_millis(ms - offset).unwrap_or(wall)
+}
+
 /// Parses RFC 3339 or YAML-style timestamps: `T` or space separator,
 /// optional fractional seconds, optional zone (none means UTC).
 fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
@@ -242,6 +264,7 @@ pub fn resolve_date(
     input_path: &Path,
     created: SystemTime,
     changed: SystemTime,
+    zone: Option<&brrrty_js::tz::Zone>,
     git: &dyn Fn(GitDate) -> Option<SystemTime>,
 ) -> Result<DateTime<Utc>, Problem> {
     if let Some(value) = data.get("date").filter(|v| v.js_truthy()) {
@@ -274,10 +297,15 @@ pub fn resolve_date(
             "git created" => return Ok(git(GitDate::Created).map_or_else(Utc::now, DateTime::from)),
             _ => {}
         }
+        // With `setDateTimeZone`, a string with no offset is wall-clock time in that zone.
+        let in_zone = |d: DateTime<Utc>| match zone {
+            Some(z) if !has_offset(text) => wall_to_utc(d, z),
+            _ => d,
+        };
         if let Ok(d) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            return Ok(midnight(d));
+            return Ok(in_zone(midnight(d)));
         }
-        return parse_timestamp(text).ok_or_else(invalid);
+        return parse_timestamp(text).map(in_zone).ok_or_else(invalid);
     }
     let joined = input_path
         .components()
@@ -318,6 +346,26 @@ mod tests {
     }
 
     #[test]
+    fn date_time_zone_applies_only_to_strings_without_an_offset() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let zone = brrrty_js::tz::Zone::named("America/Chicago");
+        let get = |s: &str| {
+            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch, zone, &|_| {
+                None
+            })
+            .unwrap()
+            .to_rfc3339()
+        };
+        assert_eq!(get("2020-06-15"), "2020-06-15T05:00:00+00:00");
+        assert_eq!(get("2020-01-15T10:00:00"), "2020-01-15T16:00:00+00:00");
+        assert_eq!(get("2020-06-15T10:00:00Z"), "2020-06-15T10:00:00+00:00");
+        assert_eq!(
+            get("2020-06-15T10:00:00-02:00"),
+            "2020-06-15T12:00:00+00:00"
+        );
+    }
+
+    #[test]
     fn slugs() {
         assert_eq!(
             file_slug(Path::new("posts/2026/2026-11-08-hello-world.md")),
@@ -347,9 +395,16 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-02");
         assert_eq!(
-            resolve_date(&fm, Path::new("2026-11-08-x.md"), epoch, epoch, &|_| None)
-                .unwrap()
-                .to_rfc3339(),
+            resolve_date(
+                &fm,
+                Path::new("2026-11-08-x.md"),
+                epoch,
+                epoch,
+                None,
+                &|_| None
+            )
+            .unwrap()
+            .to_rfc3339(),
             "2020-01-02T00:00:00+00:00"
         );
         assert_eq!(
@@ -358,6 +413,7 @@ mod tests {
                 Path::new("2026-11-08-x.md"),
                 epoch,
                 epoch,
+                None,
                 &|_| None
             )
             .unwrap()
@@ -365,9 +421,11 @@ mod tests {
             "2026-11-08T00:00:00+00:00"
         );
         assert_eq!(
-            resolve_date(&Data::new(), Path::new("x.md"), epoch, epoch, &|_| None)
-                .unwrap()
-                .timestamp(),
+            resolve_date(&Data::new(), Path::new("x.md"), epoch, epoch, None, &|_| {
+                None
+            })
+            .unwrap()
+            .timestamp(),
             0
         );
     }
@@ -377,8 +435,10 @@ mod tests {
     fn iso_basic_offsets() {
         let epoch = SystemTime::UNIX_EPOCH;
         let got = |s: &str| {
-            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch, &|_| None)
-                .map(|d| d.to_rfc3339())
+            resolve_date(&fm_date(s), Path::new("x.md"), epoch, epoch, None, &|_| {
+                None
+            })
+            .map(|d| d.to_rfc3339())
         };
         assert_eq!(
             got("2026-09-02T21:00:00-0500").unwrap(),
@@ -403,14 +463,14 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-02T03:04:05+02:00");
         assert_eq!(
-            resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
+            resolve_date(&fm, Path::new("x.md"), epoch, epoch, None, &|_| None)
                 .unwrap()
                 .to_rfc3339(),
             "2020-01-02T01:04:05+00:00"
         );
         let bad = fm_date("nope");
         assert_eq!(
-            resolve_date(&bad, Path::new("x.md"), epoch, epoch, &|_| None)
+            resolve_date(&bad, Path::new("x.md"), epoch, epoch, None, &|_| None)
                 .unwrap_err()
                 .code,
             codes::DATE_INVALID
@@ -444,7 +504,7 @@ mod tests {
             ("1978-12-31T24:00:00Z", "1979-01-01T00:00:00+00:00"),
         ] {
             let fm = fm_date(input);
-            let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
+            let got = resolve_date(&fm, Path::new("x.md"), epoch, epoch, None, &|_| None)
                 .unwrap_or_else(|e| panic!("{input}: {e:?}"));
             assert_eq!(got.to_rfc3339(), want, "{input}");
         }
@@ -459,7 +519,7 @@ mod tests {
             "1978-11-20T24:00:00.001+00:00",
         ] {
             let fm = fm_date(bad);
-            assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None).is_err());
+            assert!(resolve_date(&fm, Path::new("x.md"), epoch, epoch, None, &|_| None).is_err());
         }
     }
 
@@ -479,7 +539,7 @@ mod tests {
             let mut d = Data::new();
             d.insert("date".into(), v.clone());
             let got = |p: &str| {
-                resolve_date(&d, Path::new(p), created, modified, &|_| None)
+                resolve_date(&d, Path::new(p), created, modified, None, &|_| None)
                     .unwrap()
                     .to_rfc3339()
             };
@@ -489,9 +549,14 @@ mod tests {
         // A truthy non-date is still refused, as 11ty does.
         let mut d = Data::new();
         d.insert("date".into(), Value::Number(1_700_000_000_000.0));
-        let err = resolve_date(&d, Path::new("2021-03-04/x.md"), created, modified, &|_| {
-            None
-        })
+        let err = resolve_date(
+            &d,
+            Path::new("2021-03-04/x.md"),
+            created,
+            modified,
+            None,
+            &|_| None,
+        )
         .unwrap_err();
         assert_eq!(err.code, codes::DATE_INVALID);
     }
@@ -502,8 +567,16 @@ mod tests {
     fn keywords_match_in_any_case_and_untrimmed() {
         let created = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
         let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(172_800);
-        let got =
-            |s: &str| resolve_date(&fm_date(s), Path::new("x.md"), created, modified, &|_| None);
+        let got = |s: &str| {
+            resolve_date(
+                &fm_date(s),
+                Path::new("x.md"),
+                created,
+                modified,
+                None,
+                &|_| None,
+            )
+        };
         assert_eq!(got("last modified").unwrap().timestamp(), 172_800);
         assert_eq!(got("CREATED").unwrap().timestamp(), 86_400);
         // Mixed case still reads git (here: nothing, so now).
@@ -534,8 +607,9 @@ mod tests {
     fn dates_from_anywhere_in_path() {
         let t = SystemTime::UNIX_EPOCH;
         let none = Data::new();
-        let d =
-            |p: &str| resolve_date(&none, Path::new(p), t, t, &|_| None).map(|d| d.to_rfc3339());
+        let d = |p: &str| {
+            resolve_date(&none, Path::new(p), t, t, None, &|_| None).map(|d| d.to_rfc3339())
+        };
         assert_eq!(
             d("src/posts/2026-01-02/hello.md").unwrap(),
             "2026-01-02T00:00:00+00:00"
@@ -564,7 +638,7 @@ mod tests {
             "posts/\u{662}\u{660}\u{662}\u{666}-\u{660}\u{661}-\u{660}\u{662}-hello.md",
             "posts/\u{ff12}\u{ff10}\u{ff12}\u{ff16}-\u{ff10}\u{ff11}-\u{ff10}\u{ff12}-hello.md",
         ] {
-            let d = resolve_date(&none, Path::new(p), t, t, &|_| None).unwrap();
+            let d = resolve_date(&none, Path::new(p), t, t, None, &|_| None).unwrap();
             assert_eq!(d.to_rfc3339(), "1970-01-01T00:00:00+00:00", "{p}");
             let stem = Path::new(p).file_stem().unwrap().to_str().unwrap();
             assert_eq!(file_slug(Path::new(p)), stem, "{p}");
@@ -575,7 +649,15 @@ mod tests {
     fn front_matter_date_beats_bad_path_date() {
         let t = SystemTime::UNIX_EPOCH;
         let fm = fm_date("2020-01-01");
-        let d = resolve_date(&fm, Path::new("src/2026-13-45-x/page.md"), t, t, &|_| None).unwrap();
+        let d = resolve_date(
+            &fm,
+            Path::new("src/2026-13-45-x/page.md"),
+            t,
+            t,
+            None,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!(d.to_rfc3339(), "2020-01-01T00:00:00+00:00");
     }
 
@@ -585,7 +667,7 @@ mod tests {
         let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2000);
         let secs = |kw: &str| {
             let fm = fm_date(kw);
-            resolve_date(&fm, Path::new("x.md"), created, modified, &|_| None)
+            resolve_date(&fm, Path::new("x.md"), created, modified, None, &|_| None)
                 .unwrap()
                 .timestamp()
         };
@@ -600,7 +682,7 @@ mod tests {
         let t = SystemTime::UNIX_EPOCH;
         for kw in ["git Last Modified", "git Created"] {
             let fm = fm_date(kw);
-            let d = resolve_date(&fm, Path::new("x.md"), t, t, &|_| None).unwrap();
+            let d = resolve_date(&fm, Path::new("x.md"), t, t, None, &|_| None).unwrap();
             let age = (Utc::now() - d).num_seconds().abs();
             assert!(age < 60, "{kw}: {d}");
         }
@@ -611,7 +693,7 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         let date = |s: &str| {
             let fm = fm_date(s);
-            resolve_date(&fm, Path::new("x.md"), epoch, epoch, &|_| None)
+            resolve_date(&fm, Path::new("x.md"), epoch, epoch, None, &|_| None)
                 .unwrap()
                 .to_rfc3339()
         };

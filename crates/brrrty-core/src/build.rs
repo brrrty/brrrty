@@ -344,6 +344,8 @@ struct Shared<'a> {
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
     /// `addDateParsing` from the JS config.
     date_parsing: Option<&'a crate::options::JsDateParsing>,
+    /// `setDateTimeZone` from the JS config.
+    date_time_zone: Option<&'static brrrty_js::tz::Zone>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -1589,9 +1591,14 @@ fn load_page_inner(
         // 11ty keeps an Invalid Date as the page's date.
         Ok(None)
     } else {
-        resolve_date(&dated, &shown, created, changed, &|w| {
-            crate::page::git_date(&full, w)
-        })
+        resolve_date(
+            &dated,
+            &shown,
+            created,
+            changed,
+            shared.date_time_zone,
+            &|w| crate::page::git_date(&full, w),
+        )
         .map(Some)
     };
     let (date, date_problem) = match resolved {
@@ -4009,6 +4016,11 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
+        date_time_zone: opts
+            .config
+            .date_time_zone
+            .as_deref()
+            .and_then(brrrty_js::tz::Zone::named),
     };
 
     crate::trace::phase("data and setup done");

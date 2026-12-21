@@ -1161,6 +1161,12 @@ function configRecorder() {
   methods.setDataDeepMerge = (v) => {
     if (v !== true) notedAt("setDataDeepMerge");
   };
+  // `setDateTimeZone(zone, { adapter })` (11ty 4): front matter date strings with no offset are
+  // read in `zone`. Brrrty reads them with its own tz data (in Rust), so a custom `adapter`,
+  // which only stands in for `Temporal`, is not called.
+  methods.setDateTimeZone = (zone) => {
+    values.dateTimeZone = zone;
+  };
   // `addWatchTarget` only feeds 11ty's watcher and dev server; it never changes the files a build writes.
   methods.addWatchTarget = () => {};
   // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
