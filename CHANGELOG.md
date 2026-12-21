@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.164 - 2026-12-21
+
+- A JS config filter that keeps no state is now also reused for array and object arguments, and its array or object result is remembered too. A filter given a page's `tags` once cost a Node round trip per call (2,000 pages with 90 calls each took 25 s), and `new Set(...)` no longer stops the purity check. Filters that change their argument or keep state still run once per call, in order. Output is unchanged (#903, #904).
+
 ## 0.2.163 - 2026-12-21
 
 - A passthrough file is now copied when a custom template format's `compile` (from `addExtension`) returns nothing for it, as in 11ty. Before, Brrrty treated the template as writing the same output path, dropped the copy and warned `passthrough-overrides-page`. The same goes for a `.11ty.js` template whose `render` gives `undefined` (#900, #901).
