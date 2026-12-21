@@ -45,6 +45,26 @@ pub enum Error {
     Thrown(String),
 }
 
+impl Error {
+    /// The problem code, the message about `subject` (what couldn't be highlighted, such as
+    /// "this `{% highlight %}`") and the help. Every place that reports one of these uses it.
+    pub(crate) fn parts(&self, subject: &str) -> (&'static str, String, &'static str) {
+        use crate::problem::codes;
+        match self {
+            Error::Unsupported(why) => (
+                codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+                format!("{subject} can't be highlighted the way 11ty highlights it: {why}"),
+                crate::render::HIGHLIGHT_HELP,
+            ),
+            Error::Thrown(why) => (
+                codes::SYNTAX_HIGHLIGHT_FAILED,
+                format!("the syntax highlighting plugin fails on {subject}: {why}"),
+                crate::render::HIGHLIGHT_THROWN_HELP,
+            ),
+        }
+    }
+}
+
 /// HTML attributes for `<pre>` or `<code>` (`preAttributes`,
 /// `codeAttributes`), in JavaScript's key order. `None` is a falsy option:
 /// only the language class.
@@ -194,6 +214,9 @@ impl SyntaxHighlight {
     pub fn nunjucks_tag(&self, args: &[brrrty_js::Value], body: &str) -> Result<String, Error> {
         match args.first() {
             Some(brrrty_js::Value::String(args)) => self.tag(args, body),
+            Some(brrrty_js::Value::Null) => Err(Error::Thrown(
+                "TypeError: Cannot read properties of null (reading 'split')".to_string(),
+            )),
             Some(brrrty_js::Value::Undefined) | None => Err(Error::Thrown(
                 "TypeError: Cannot read properties of undefined (reading 'split')".to_string(),
             )),

@@ -3444,19 +3444,18 @@ fn build_once(
         engine.register_raw_block(
             "highlight",
             Arc::new(move |args: &str, body: &str| {
-                use crate::plugins::syntaxhighlight::Error;
                 use brrrty_liquid::{ErrorKind, TagError};
-                plugin.liquid_tag(args, body).map_err(|e| match e {
-                    Error::Unsupported(why) => TagError {
-                        kind: ErrorKind::Unsupported,
-                        message: format!("this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {why}"),
-                        help: Some(crate::render::HIGHLIGHT_HELP.to_string()),
-                    },
-                    Error::Thrown(why) => TagError {
-                        kind: ErrorKind::TagFailed,
-                        message: format!("the syntax highlighting plugin fails on this `{{% highlight %}}`: {why}"),
-                        help: Some(crate::render::HIGHLIGHT_THROWN_HELP.to_string()),
-                    },
+                plugin.liquid_tag(args, body).map_err(|e| {
+                    let (code, message, help) = e.parts("this `{% highlight %}`");
+                    TagError {
+                        kind: if code == codes::SYNTAX_HIGHLIGHT_UNSUPPORTED {
+                            ErrorKind::Unsupported
+                        } else {
+                            ErrorKind::TagFailed
+                        },
+                        message,
+                        help: Some(help.to_string()),
+                    }
                 })
             }),
         );
@@ -3535,13 +3534,12 @@ fn build_once(
                 plugin
                     .nunjucks_tag(args, &body)
                     .map(|html| brrrty_js::Value::String(html.into()))
-                    .map_err(|e| match e {
-                        Error::Unsupported(why) => format!(
-                            "this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {why}"
-                        ),
-                        Error::Thrown(why) => format!(
-                            "the syntax highlighting plugin fails on this `{{% highlight %}}`: {why}"
-                        ),
+                    .map_err(|e| {
+                        let prefix = match e {
+                            Error::Unsupported(_) => brrrty_nunjucks::HIGHLIGHT_UNSUPPORTED_PREFIX,
+                            Error::Thrown(_) => brrrty_nunjucks::HIGHLIGHT_FAILED_PREFIX,
+                        };
+                        format!("{prefix}{}", e.parts("this `{% highlight %}`").1)
                     })
             }),
         );

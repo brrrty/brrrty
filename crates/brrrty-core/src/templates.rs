@@ -493,6 +493,8 @@ pub(crate) fn nunjucks_problem(
         ErrorKind::Syntax | ErrorKind::TooDeep => codes::NUNJUCKS_SYNTAX,
         ErrorKind::Unsupported => codes::NUNJUCKS_UNSUPPORTED,
         ErrorKind::Limit => codes::NUNJUCKS_LIMIT,
+        ErrorKind::HighlightUnsupported => codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+        ErrorKind::HighlightFailed => codes::SYNTAX_HIGHLIGHT_FAILED,
         _ => codes::NUNJUCKS_RENDER,
     };
     let message = match page {
@@ -507,6 +509,12 @@ pub(crate) fn nunjucks_problem(
     }
     if let Some(help) = &e.help {
         p = p.with_help(help.clone());
+    } else {
+        match e.kind {
+            ErrorKind::HighlightUnsupported => p = p.with_help(crate::render::HIGHLIGHT_HELP),
+            ErrorKind::HighlightFailed => p = p.with_help(crate::render::HIGHLIGHT_THROWN_HELP),
+            _ => {}
+        }
     }
     p
 }

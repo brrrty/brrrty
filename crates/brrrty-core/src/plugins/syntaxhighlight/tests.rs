@@ -143,6 +143,13 @@ fn the_nunjucks_tag_splits_its_first_argument_as_the_liquid_tag_does() {
         p.nunjucks_tag(&[Value::Number(1.0)], "x"),
         Err(Error::Thrown(_))
     ));
+    let Err(Error::Thrown(why)) = p.nunjucks_tag(&[Value::Null], "x") else {
+        panic!("null should throw")
+    };
+    assert_eq!(
+        why,
+        "TypeError: Cannot read properties of null (reading 'split')"
+    );
 }
 
 #[test]

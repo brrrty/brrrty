@@ -467,20 +467,10 @@ fn highlight_problem(
     file: &Path,
     line: Option<usize>,
 ) -> Problem {
-    use crate::plugins::syntaxhighlight::Error;
-    let p = match e {
-        Error::Unsupported(why) => Problem::error(
-            codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-            format!("the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {why}"),
-        )
-        .with_help(HIGHLIGHT_HELP),
-        Error::Thrown(why) => Problem::error(
-            codes::SYNTAX_HIGHLIGHT_FAILED,
-            format!("the syntax highlighting plugin fails on the fenced code block in `{language}`: {why}"),
-        )
-        .with_help(HIGHLIGHT_THROWN_HELP),
-    }
-    .with_path(file);
+    let (code, message, help) = e.parts(&format!("the fenced code block in `{language}`"));
+    let p = Problem::error(code, message)
+        .with_help(help)
+        .with_path(file);
     match line {
         Some(l) => p.at(l, 1),
         None => p,
