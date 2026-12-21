@@ -4625,6 +4625,8 @@ async function handle(req) {
       }
       return { ok: null };
     }
+    case "isPure":
+      return { ok: isPureFunction(getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
     case "feedCalls": {

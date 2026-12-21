@@ -19,7 +19,10 @@ fn site(config: &str, pages: &[(String, String)]) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let mut files = vec![
         ("eleventy.config.js".to_string(), config.to_string()),
-        ("package.json".to_string(), r#"{"type":"module"}"#.to_string()),
+        (
+            "package.json".to_string(),
+            r#"{"type":"module"}"#.to_string(),
+        ),
         (
             "brrrty.config.rhai".to_string(),
             "config.set_js_config(\"node\");\n".to_string(),
@@ -79,7 +82,8 @@ fn a_pure_filter_is_called_once_per_distinct_input() {
     if !has_node() {
         return;
     }
-    let body = "{{ \"a\" | lnk }}{{ \"/b/\" | lnk }}{{ \"https://x.test/\" | lnk }}{{ \"a\" | lnk }}p{i}";
+    let body =
+        "{{ \"a\" | lnk }}{{ \"/b/\" | lnk }}{{ \"https://x.test/\" | lnk }}{{ \"a\" | lnk }}p{i}";
     let t = site(URL, &many_pages(120, body));
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));

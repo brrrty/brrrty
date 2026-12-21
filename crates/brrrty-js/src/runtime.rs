@@ -383,6 +383,12 @@ pub trait JsRuntime: Send {
             "this runtime can't load an 11ty config".to_string(),
         ))
     }
+    /// Whether `f` is provably pure from its own text: it uses nothing but its own names and
+    /// stateless built-ins, so the same plain arguments always give the same result and calling
+    /// it again changes nothing. `false` when unsure.
+    fn is_pure(&mut self, _f: FnHandle) -> bool {
+        false
+    }
     /// Call a function value from a template with `this` and `args`.
     fn call(
         &mut self,
