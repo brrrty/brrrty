@@ -3472,6 +3472,8 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
     // A graph of class instances that all point at each other: the record
     // Brrrty keeps to see whether a function changes the data has an entry
     // for every link. The limit is lowered so the test stays quick.
+    // A template may read the plain parts of such a root; a refused part
+    // or a function from it is refused.
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
@@ -3479,10 +3481,12 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
             "class N { constructor() { this.all = null; } }\n\
              const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
              for (const x of n) x.all = n.slice();\n\
-             module.exports = { nodes: n };",
+             module.exports = { title: 'Hi', nodes: n, f: () => 'x' };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
-        ("src/reads.njk", "{{ big.nodes.length }}"),
+        ("src/reads.njk", "{{ big.nodes[0].all }}"),
+        ("src/calls.njk", "{{ big.f() }}"),
+        ("src/plain.njk", "{{ big.title }}"),
         ("src/other.njk", "{{ fine.ok }}"),
     ]);
     let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
@@ -3490,7 +3494,13 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
     assert!(!out.contains("js-worker-failed"), "{out}");
     assert!(out.contains("js-data-value"), "{out}");
     assert!(out.contains("too large to check"), "{out}");
-    assert!(!t.path().join("_site/reads/index.html").exists());
+    assert!(!t.path().join("_site/reads/index.html").exists(), "{out}");
+    assert!(!t.path().join("_site/calls/index.html").exists(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "Hi",
+        "{out}"
+    );
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
         "1"
