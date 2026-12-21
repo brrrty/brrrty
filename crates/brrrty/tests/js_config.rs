@@ -9915,3 +9915,75 @@ fn js_only_dir_that_contains_the_input_is_refused_like_rhai() {
         text(&o)
     );
 }
+
+/// `setDateTimeZone(zone, { adapter })` (11ty 4) is read, not refused: the page builds.
+#[test]
+fn set_date_time_zone_with_an_adapter_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"export default function (c) { c.setDateTimeZone("America/Chicago", { adapter: (parts, zone) => new Date(Date.UTC(parts.year, parts.month - 1, parts.day)) }); return { dir: { input: "src" } }; }"#,
+            ),
+            ("package.json", r#"{"type":"module"}"#),
+            ("src/index.md", "---\ntitle: hi\n---\nhello"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("config-todo"), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(html.trim(), "<p>hello</p>");
+}
+
+/// With a time zone set, a front matter date string with no offset is read in that zone;
+/// one with an offset keeps it, and an unquoted YAML date stays UTC.
+#[test]
+fn set_date_time_zone_reads_dates_without_an_offset_in_the_zone() {
+    if !has_node() {
+        return;
+    }
+    let page = |date: &str| format!("---\ndate: {date}\n---\n{{{{ page.date.toISOString() }}}}");
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) { c.setDateTimeZone("America/Chicago"); return { dir: { input: "src" } }; };"#,
+            ),
+            ("src/a.njk", &page("\"2020-06-15\"")),
+            ("src/b.njk", &page("\"2020-01-15T10:00:00\"")),
+            ("src/c.njk", &page("\"2020-06-15T10:00:00Z\"")),
+            ("src/d.njk", &page("2020-06-15")),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "2020-06-15T05:00:00.000Z");
+    assert_eq!(read("b/index.html"), "2020-01-15T16:00:00.000Z");
+    assert_eq!(read("c/index.html"), "2020-06-15T10:00:00.000Z");
+    assert_eq!(read("d/index.html"), "2020-06-15T00:00:00.000Z");
+}
+
+/// A zone name the tz database doesn't have is an error at config time, as in 11ty.
+#[test]
+fn set_date_time_zone_with_an_unknown_zone_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) { c.setDateTimeZone("Mars/Olympus"); return { dir: { input: "src" } }; };"#,
+            ),
+            ("src/a.njk", "x"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(text(&o).contains("Mars/Olympus"), "{}", text(&o));
+}
