@@ -253,6 +253,21 @@ pub fn git_date(file: &Path, which: GitDate) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
 }
 
+/// 11ty's `fromISOtoDateUTC`: an ISO date or timestamp read as an instant. With
+/// `setDateTimeZone`, a string with no offset is wall-clock time in that zone.
+/// Every date taken from a string (front matter or file name) goes through here,
+/// so none can skip the zone.
+fn date_from_iso(text: &str, zone: Option<&brrrty_js::tz::Zone>) -> Option<DateTime<Utc>> {
+    let in_zone = |d: DateTime<Utc>| match zone {
+        Some(z) if !has_offset(text) => wall_to_utc(d, z),
+        _ => d,
+    };
+    if let Ok(d) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return Some(in_zone(midnight(d)));
+    }
+    parse_timestamp(text).map(in_zone)
+}
+
 /// Resolves a page's date as 11ty's `getMappedDate` does: a truthy `date` in
 /// the data (a date, a timestamp, or one of the `Last Modified` / `Created`
 /// keywords, in any case), then the first `YYYY-MM-DD` anywhere in the
@@ -297,15 +312,7 @@ pub fn resolve_date(
             "git created" => return Ok(git(GitDate::Created).map_or_else(Utc::now, DateTime::from)),
             _ => {}
         }
-        // With `setDateTimeZone`, a string with no offset is wall-clock time in that zone.
-        let in_zone = |d: DateTime<Utc>| match zone {
-            Some(z) if !has_offset(text) => wall_to_utc(d, z),
-            _ => d,
-        };
-        if let Ok(d) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            return Ok(in_zone(midnight(d)));
-        }
-        return parse_timestamp(text).map(in_zone).ok_or_else(invalid);
+        return date_from_iso(text, zone).ok_or_else(invalid);
     }
     let joined = input_path
         .components()
@@ -313,15 +320,13 @@ pub fn resolve_date(
         .collect::<Vec<_>>()
         .join("/");
     if let Some(m) = PATH_DATE.find(&joined) {
-        return NaiveDate::parse_from_str(m.as_str(), "%Y-%m-%d")
-            .map(midnight)
-            .map_err(|_| {
-                Problem::error(
-                    codes::DATE_INVALID,
-                    format!("date `{}` in the file path is not a real date", m.as_str()),
-                )
-                .with_help("add a date: to the front matter, or rename the file")
-            });
+        return date_from_iso(m.as_str(), zone).ok_or_else(|| {
+            Problem::error(
+                codes::DATE_INVALID,
+                format!("date `{}` in the file path is not a real date", m.as_str()),
+            )
+            .with_help("add a date: to the front matter, or rename the file")
+        });
     }
     Ok(created.into())
 }

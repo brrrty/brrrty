@@ -3354,6 +3354,12 @@ fn build_once(
         timezone: Tz::Local,
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
+    engine.set_default_zone(
+        opts.config
+            .date_time_zone
+            .as_deref()
+            .and_then(brrrty_js::tz::Zone::named),
+    );
     engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());

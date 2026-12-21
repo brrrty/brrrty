@@ -147,6 +147,8 @@ pub struct Engine {
     /// LiquidJS's `timezoneOffset` option: the minutes west of UTC the date filters use when
     /// the call names none. `None` is the local zone.
     pub(crate) timezone_offset: Option<f64>,
+    /// `setDateTimeZone`'s zone: the `date` filter's default when `timezone_offset` is unset.
+    pub(crate) default_zone: Option<&'static brrrty_js::tz::Zone>,
     pub(crate) filters: HashMap<String, Filter>,
     /// Bytes a render may write in all, captures included.
     pub(crate) output_limit: usize,
@@ -171,6 +173,7 @@ impl Engine {
         Engine {
             options: opts,
             timezone_offset: None,
+            default_zone: None,
             filters,
             output_limit: OUTPUT_LIMIT,
             raw_blocks: HashMap::new(),
@@ -185,6 +188,11 @@ impl Engine {
     /// Sets LiquidJS's `timezoneOffset` option (minutes west of UTC).
     pub fn set_timezone_offset(&mut self, minutes: Option<f64>) {
         self.timezone_offset = minutes;
+    }
+
+    /// The zone the `date` filter reads in when no offset is set (`setDateTimeZone`).
+    pub fn set_default_zone(&mut self, zone: Option<&'static brrrty_js::tz::Zone>) {
+        self.default_zone = zone;
     }
 
     pub fn options(&self) -> &EngineOptions {
