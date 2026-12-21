@@ -577,6 +577,20 @@ mod tests {
     }
 
     #[test]
+    fn text_after_the_closing_fence_stays_in_the_body() {
+        // gray-matter closes at `\n---` and strips only a `\r` and `\n` right after it.
+        let (m, body) = split_front_matter("---\na: 1\n--- \n\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, " \n\nx");
+        let (_, body) = split_front_matter("---\na: 1\r\n---  \r\nx").unwrap();
+        assert_eq!(body, "  \r\nx");
+        // The plain case is unchanged.
+        assert_eq!(split_front_matter("---\na: 1\n---\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\r\n---\r\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\n---").unwrap().1, "");
+    }
+
+    #[test]
     fn language_front_matter_is_refused_not_rendered() {
         let p =
             split_front_matter("---js\nconst title = \"T\";\n---\n# {{ title }}\n").unwrap_err();
