@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.156 - 2026-12-20
+
+- `eleventyConfig.setDateTimeZone(zone)` (11ty 4) now works. Before, Brrrty refused every page. Date strings with no offset, in front matter or in file names (`2020-06-15`, `2020-01-15T10:00:00`), are read as wall-clock time in that zone. Liquid's `date` filter prints in the zone by default, and `%Z` gives its name as configured; `setLiquidOptions({ timezoneOffset })` still wins. An unknown zone is a config error, as in 11ty. A custom `adapter` is accepted but not called (#877, #878).
+
 ## 0.2.155 - 2026-12-20
 
 - Front matter with no closing `---` line now reads the rest of the file as front matter and gives the page an empty body, as 11ty (gray-matter) does. Before, Brrrty refused the page. If that block fails to parse (usually because the closing line was forgotten above the page text), the error now says the closing line is missing (#874, #875).
