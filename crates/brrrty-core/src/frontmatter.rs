@@ -154,7 +154,13 @@ fn block_to_delimiter<'a>(rest: &'a str, d: &FrontMatterDelimiters) -> (&'a str,
     let mut remaining = rest;
     loop {
         match next_line(remaining) {
-            Some((line, after)) if d.is_close(line) => return (&rest[..offset], after),
+            Some((line, _)) if d.is_close(line) => {
+                // gray-matter closes at `\n---` and strips only a `\r` and a `\n` right after
+                // the fence, so spaces after it stay in the body.
+                let body = &rest[offset + d.close.len()..];
+                let body = body.strip_prefix('\r').unwrap_or(body);
+                return (&rest[..offset], body.strip_prefix('\n').unwrap_or(body));
+            }
             Some((_, after)) => {
                 offset += remaining.len() - after.len();
                 remaining = after;
