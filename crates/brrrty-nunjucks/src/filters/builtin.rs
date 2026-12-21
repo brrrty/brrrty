@@ -909,6 +909,68 @@ fn refuse_sort(what: &str) -> RenderErr {
     .with_help("make the values one type, or sort in the data")
 }
 
+/// A sort key for Nunjucks' comparator when keys may be `undefined`.
+enum JsKey {
+    Number(f64),
+    Text(String),
+    Undefined,
+}
+
+/// `sort` where the keys are numbers, strings and `undefined` (never both
+/// numbers and strings). Nunjucks' comparator returns 0 when `<` and `>` both
+/// fail (`undefined`, NaN), which isn't a consistent order, so the result is
+/// what V8's TimSort makes of it: run the same comparator through a port.
+fn sort_inconsistent(
+    items: Vec<Val>,
+    undefined: Vec<Val>,
+    keys: &[Val],
+    reversed: bool,
+    case_sens: bool,
+) -> R<Val> {
+    let mut parsed = Vec::with_capacity(keys.len());
+    for k in keys {
+        parsed.push(match k {
+            Val::V(Value::Undefined) => JsKey::Undefined,
+            Val::V(Value::Number(n)) => JsKey::Number(*n),
+            k if is_string(k) => {
+                let s = k.as_str().unwrap_or_default();
+                JsKey::Text(if case_sens {
+                    s.to_string()
+                } else {
+                    s.to_lowercase()
+                })
+            }
+            _ => return Err(refuse_sort("sort")),
+        });
+    }
+    let has_number = parsed.iter().any(|k| matches!(k, JsKey::Number(_)));
+    let has_text = parsed.iter().any(|k| matches!(k, JsKey::Text(_)));
+    if has_number && has_text {
+        return Err(refuse_sort("sort"));
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let _ = brrrty_js::timsort::sort::<usize, std::convert::Infallible>(&mut order, &mut |a, b| {
+        let o = match (&parsed[*a], &parsed[*b]) {
+            (JsKey::Number(x), JsKey::Number(y)) => x.partial_cmp(y),
+            (JsKey::Text(x), JsKey::Text(y)) => Some(x.encode_utf16().cmp(y.encode_utf16())),
+            _ => None,
+        };
+        // `x < y` is -1 (1 reversed), `x > y` the opposite, else 0.
+        Ok(match (o, reversed) {
+            (Some(Ordering::Less), false) | (Some(Ordering::Greater), true) => Ordering::Less,
+            (Some(Ordering::Equal) | None, _) => Ordering::Equal,
+            _ => Ordering::Greater,
+        })
+    });
+    Ok(Val::arr(
+        order
+            .into_iter()
+            .map(|i| items[i].clone())
+            .chain(undefined)
+            .collect(),
+    ))
+}
+
 fn sort(argv: &[Val], ops: Ops, limit: usize) -> R<Val> {
     let args = macro_args_named(argv, &["value", "reverse", "case_sensitive", "attribute"]);
     let (arr, reversed, case_sens, attr) = (&args[0], args[1].truthy(), args[2].truthy(), &args[3]);
@@ -928,7 +990,7 @@ fn sort(argv: &[Val], ops: Ops, limit: usize) -> R<Val> {
         });
     }
     let Some(mut uni) = uniform(&keys, true) else {
-        return Err(refuse_sort("sort"));
+        return sort_inconsistent(items, undefined, &keys, reversed, case_sens);
     };
     if let Keys::Strings(s) = &mut uni
         && !case_sens

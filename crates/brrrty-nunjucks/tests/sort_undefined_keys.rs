@@ -37,7 +37,10 @@ fn a_few_items_with_a_missing_title() {
         {"id": "b", "title": "Apple"},
         {"id": "c"},
     ]);
-    assert_eq!(render(TPL, serde_json::json!({"items": items})).unwrap(), "b,a,c,");
+    assert_eq!(
+        render(TPL, serde_json::json!({"items": items})).unwrap(),
+        "b,a,c,"
+    );
 }
 
 /// What Nunjucks' comparator makes of two titles (`undefined` is `None`).
