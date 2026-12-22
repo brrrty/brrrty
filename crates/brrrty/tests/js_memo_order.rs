@@ -216,3 +216,30 @@ fn a_build_sent_back_for_the_walk_and_then_for_the_order_still_loads_its_config(
     assert!(!all.contains("did not load again"), "{all}");
     assert!(t.path().join("_site/one/index.html").exists(), "{all}");
 }
+
+/// A filter registered with `{ brrrtyPure: true }` is not replayed by the order check (the
+/// ruling on #118): the counter that is refused above builds when it is declared pure.
+#[test]
+fn a_filter_registered_pure_is_not_replayed_by_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"let n = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("next", () => ++n, { brrrtyPure: true });
+  return { dir: { input: "src" } };
+}
+"#,
+        &[
+            (
+                "src/_includes/l.njk",
+                "L{{ 'x' | next }} {{ content | safe }}",
+            ),
+            ("src/a.njk", "---\nlayout: l.njk\n---\nA{{ 'x' | next }}"),
+            ("src/b.njk", "---\nlayout: l.njk\n---\nB{{ 'x' | next }}"),
+        ],
+    );
+    let o = build(t.path());
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
