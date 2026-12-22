@@ -10214,47 +10214,42 @@ fn set_date_time_zone_names_the_zone_in_liquid_date_z() {
     assert_eq!(html, "America/Chicago|-0500\nAmerica/Chicago|-0600");
 }
 
-/// 11ty 2.0.1's `getLocaleUrlsMap` differs from 3.1.8's, which `i18n.rs` emulates (a page outside
-/// a language folder, a paginated localized template, strict mode on a same-language URL), so
-/// the 2.x plugin is refused with a clear message, never built with 3.x's rules.
+/// 11ty 2.0.1's `getLocaleUrlsMap` differs from 3.1.8's (a page outside a language folder has no
+/// `lang`, a paginated template is listed once per language, a page is left out of its own
+/// entry): the 2.x plugin is built with 2.x's rules, here with no `lang` for a page in no folder.
 #[test]
-fn the_i18n_plugin_of_eleventy_2x_is_refused_not_built_as_3x() {
+fn the_i18n_plugin_of_eleventy_2x_is_built_with_2x_rules() {
     if !has_node() {
         return;
     }
     let pkg = r#"function EleventyPlugin(c, o){ c.on("eleventy.contentMap", () => {}); c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } module.exports={EleventyI18nPlugin:EleventyPlugin};"#;
-    for (name, page) in [
-        ("outside a language folder", "{{ '/en/' | locale_url }}"),
+    let t = site(&[
         (
-            "paginated",
-            "---\npagination:\n  data: [a, b]\n  size: 1\npermalink: /en/p{{ pagination.pageNumber }}/\n---\n{{ '/en/' | locale_url }}",
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
         ),
-        ("strict, same-language URL", "{{ '/en/x/' | locale_url }}"),
-    ] {
-        let t = site(&[
-            (
-                "brrrty.config.rhai",
-                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
-            ),
-            ("package.json", r#"{"name":"x"}"#),
-            (
-                "node_modules/@11ty/eleventy/package.json",
-                r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
-            ),
-            ("node_modules/@11ty/eleventy/index.js", pkg),
-            (
-                "eleventy.config.js",
-                "const { EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en', errorMode: 'strict' }); return { dir: { input: 'src' } }; };\n",
-            ),
-            ("src/p.liquid", page),
-        ]);
-        let o = run(t.path(), "build", &[]);
-        assert!(!o.status.success(), "{name}: {}", text(&o));
-        assert!(
-            text(&o).contains("11ty 2.x's: Brrrty emulates only the 3.x plugin"),
-            "{name}: {}",
-            text(&o)
-        );
-        assert!(!t.path().join("_site/p/index.html").exists(), "{name}");
-    }
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        (
+            "eleventy.config.js",
+            "const { EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en', errorMode: 'allow-fallback' }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/en/p.liquid",
+            "{% assign l = page.url | locale_links %}{% for x in l %}{{ x.lang }}={{ x.url }};{% endfor %}",
+        ),
+        (
+            "src/fr/p.liquid",
+            "{% assign l = page.url | locale_links %}{% for x in l %}{{ x.lang }}={{ x.url }};{% endfor %}",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let en = fs::read_to_string(t.path().join("_site/en/p/index.html")).unwrap();
+    // 2.x leaves the page out of its own entry: 3.x would list `en=/en/p/` too.
+    assert_eq!(en, "fr=/fr/p/;");
 }
