@@ -826,8 +826,8 @@ module.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: "en
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        list(get(get(&d.value, "values"), "nativePlugins")),
-        [s("i18n")]
+        get(get(get(&d.value, "values"), "i18n"), "defaultLanguage"),
+        &s("en")
     );
     let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
         .iter()
