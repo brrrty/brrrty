@@ -358,17 +358,22 @@ pub(crate) fn render_all(
     // once the pages are rendered, so the pages with none are rendered again
     // with it as text.
     let mut no_yaml = vec![false; pages.len()];
+    // The previous pass and the pages it renders again: only the pages whose
+    // flag flipped, and the pages that read their content, can render
+    // differently. The rest keep their first render.
+    let mut before: Option<(Contents, Vec<usize>)> = None;
     loop {
-        let mut contents = render_pass(pipeline, pages, check, &no_yaml);
+        let mut contents = render_pass(pipeline, pages, check, &no_yaml, before.take());
         let order = contents.replay(pages);
         let unmet = contents.yaml_unmet(&order);
-        let mut again = false;
-        for i in unmet {
-            again |= !std::mem::replace(&mut no_yaml[i], true);
-        }
-        if !again {
+        let flipped: Vec<usize> = unmet
+            .into_iter()
+            .filter(|&i| !std::mem::replace(&mut no_yaml[i], true))
+            .collect();
+        if flipped.is_empty() {
             return contents;
         }
+        before = Some((contents, flipped));
     }
 }
 
@@ -377,8 +382,17 @@ fn render_pass(
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     no_yaml: &[bool],
+    before: Option<(Contents, Vec<usize>)>,
 ) -> Contents {
     let n = pages.len();
+    // The pages to render, and the states of the others from the pass before.
+    let (redo, mut kept) = match before {
+        Some((b, flipped)) => {
+            let redo = b.affected(&flipped);
+            (redo, b.states.into_iter().map(Some).collect())
+        }
+        None => (vec![true; n], (0..n).map(|_| None).collect::<Vec<_>>()),
+    };
     let ids: HashMap<usize, usize> = pages
         .iter()
         .enumerate()
@@ -392,6 +406,17 @@ fn render_pass(
         items: pages.iter().map(|p| p.item.unwrap_or(0)).collect(),
         ready: Mutex::new(Vec::new()),
     });
+    let mut states: Vec<Mutex<Option<State>>> = Vec::with_capacity(n);
+    for (i, slot) in kept.iter_mut().enumerate() {
+        let state = if redo[i] { None } else { slot.take() };
+        if let Some(State::Done { content, .. }) = &state {
+            let _ = live.cells[i].set(Final::Done(content.clone()));
+            if live.items[i] != 0 {
+                lock(&live.ready).push(live.items[i]);
+            }
+        }
+        states.push(Mutex::new(state));
+    }
     let run = Run {
         pipeline,
         pages,
@@ -401,13 +426,13 @@ fn render_pass(
             waiters: HashMap::new(),
             count: vec![0; n],
         }),
-        states: (0..n).map(|_| Mutex::new(None)).collect(),
+        states,
         no_yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
     rayon::scope(|s| {
         for (i, p) in pages.iter().enumerate() {
-            if p.renderable {
+            if p.renderable && redo[i] {
                 let run = &run;
                 s.spawn(move |s| run.render(i, s));
             }
@@ -450,6 +475,39 @@ impl Contents {
         match &self.states[i] {
             State::Done { drawn, reads, .. } => Some((drawn, reads)),
             _ => None,
+        }
+    }
+
+    /// The pages that render again when the pages `flipped` do: those, the
+    /// pages with no content, and the pages that read the content of any of
+    /// them, as far as that goes.
+    fn affected(&self, flipped: &[usize]) -> Vec<bool> {
+        let mut redo: Vec<bool> = self
+            .states
+            .iter()
+            .map(|s| match s {
+                State::Done { drawn, .. } => drawn.reads.all,
+                State::Unrendered => false,
+                _ => true,
+            })
+            .collect();
+        for &i in flipped {
+            redo[i] = true;
+        }
+        loop {
+            let mut grew = false;
+            for (i, s) in self.states.iter().enumerate() {
+                if let State::Done { reads, .. } = s
+                    && !redo[i]
+                    && reads.iter().any(|&r| redo[r])
+                {
+                    redo[i] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                return redo;
+            }
         }
     }
 
