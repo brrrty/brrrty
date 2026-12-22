@@ -157,27 +157,39 @@ fn js_options(
                     RunMode::Build => brrrty_node::RunMode::Build,
                     RunMode::Serve => brrrty_node::RunMode::Serve,
                 };
-                let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
-                    .map_err(|e| e.to_string())?;
-                // The build runs again (the worker asked for it): the config's functions are
-                // named by the numbers the first worker gave them, and loading the same config
-                // in a new worker gives the same ones.
-                if started.is_some()
-                    && let Some(file) = &config_file
-                {
-                    use brrrty_js::runtime::{JsResult, JsRuntime};
-                    w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
-                    match JsRuntime::load_config(&mut w, &root.join(file)) {
-                        JsResult::Ok(d) => {
-                            if crate::js_config::function_signature(&d) != config_functions {
-                                return Err(format!(
-                                    "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
-                                ));
+                // A build may be sent back twice (the data files' walk, then the serial
+                // order). A worker that loads the config without the walk and is sent back
+                // for it says so as it fails, which makes the next worker start walking:
+                // start again, once for each time the build may be sent back.
+                let mut tries_left = 2;
+                let w = loop {
+                    let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
+                        .map_err(|e| e.to_string())?;
+                    // The build runs again (the worker asked for it): the config's functions
+                    // are named by the numbers the first worker gave them, and loading the
+                    // same config in a new worker gives the same ones.
+                    if started.is_some()
+                        && let Some(file) = &config_file
+                    {
+                        use brrrty_js::runtime::{JsResult, JsRuntime};
+                        w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+                        match JsRuntime::load_config(&mut w, &root.join(file)) {
+                            JsResult::Ok(d) => {
+                                if crate::js_config::function_signature(&d) != config_functions {
+                                    return Err(format!(
+                                        "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
+                                    ));
+                                }
                             }
+                            JsResult::Failed(f) if f.again && tries_left > 0 => {
+                                tries_left -= 1;
+                                continue;
+                            }
+                            other => return Err(reload_failure(file, &other)),
                         }
-                        other => return Err(reload_failure(file, &other)),
                     }
-                }
+                    break w;
+                };
                 Ok(Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
             }));
         }
