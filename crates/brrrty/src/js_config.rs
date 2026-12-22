@@ -92,45 +92,55 @@ pub fn apply(
         return Ok(());
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-    let mut worker =
-        brrrty_node::Worker::start_with(node, root, run_mode, order_check).map_err(|e| {
-            vec![problem(
-                format!(
-                    "Brrrty could not start Node to load {}: {e}",
-                    shown.display()
-                ),
-                None,
-                None,
-            )]
-        })?;
-    worker.set_cli_dirs(cli_dirs.0, cli_dirs.1);
-    let loaded = match worker.load_config(&file) {
-        JsResult::Ok(d) => d,
-        JsResult::Thrown(e) => {
-            return Err(vec![problem(
-                format!("{} threw: {}", shown.display(), e.message),
-                e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
-                e.line,
-            )]);
-        }
-        JsResult::Refused(r) => {
-            return Err(vec![problem(
-                format!("{} could not be loaded: {}", shown.display(), r.why),
-                Some(&shown),
-                None,
-            )]);
-        }
-        JsResult::Failed(f) => {
-            return Err(vec![problem(
-                format!(
-                    "Node stopped while loading {}: {}",
-                    shown.display(),
-                    f.message
-                ),
-                Some(&shown),
-                None,
-            )]);
-        }
+    let mut attempt = 0;
+    let (mut worker, loaded) = loop {
+        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
+            .map_err(|e| {
+                vec![problem(
+                    format!(
+                        "Brrrty could not start Node to load {}: {e}",
+                        shown.display()
+                    ),
+                    None,
+                    None,
+                )]
+            })?;
+        worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+        let loaded = match worker.load_config(&file) {
+            JsResult::Ok(d) => d,
+            // The config ran as strict code and then did something that can tell
+            // that from sloppy: the folder is now marked, and a new Node walks.
+            JsResult::Failed(f) if f.again && attempt == 0 => {
+                attempt += 1;
+                continue;
+            }
+            JsResult::Thrown(e) => {
+                return Err(vec![problem(
+                    format!("{} threw: {}", shown.display(), e.message),
+                    e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
+                    e.line,
+                )]);
+            }
+            JsResult::Refused(r) => {
+                return Err(vec![problem(
+                    format!("{} could not be loaded: {}", shown.display(), r.why),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+            JsResult::Failed(f) => {
+                return Err(vec![problem(
+                    format!(
+                        "Node stopped while loading {}: {}",
+                        shown.display(),
+                        f.message
+                    ),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+        };
+        break (worker, loaded);
     };
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());

@@ -4948,7 +4948,7 @@ async function handleRequest(line, prior, after) {
     }
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
-    if (req.op === "load" || req.op === "templateLoad" || req.op === "preload") await watching;
+    if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
     let reply;
     // A call's clock and random reads, recorded, or handed back on a replay.
     const calling = clockPhase === "calls";
