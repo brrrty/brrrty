@@ -260,7 +260,7 @@ fn run_site(
     }
     // A panicking brrrty may create nothing; the comparison still needs a folder.
     fs::create_dir_all(&actual).map_err(|e| format!("cannot create {}: {e}", actual.display()))?;
-    let mut cmd = brrrty_build(&root.join("target").join("release").join("brrrty"), root);
+    let mut cmd = brrrty_build(&root.join("target").join("release").join("brrrty"));
     cmd.args(["build", "--output"]).arg(&actual);
     cmd.args(brrrty_folder_args(&settings, has_brrrty_config(&site_dir)));
     let status = cmd

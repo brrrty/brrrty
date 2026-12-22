@@ -1380,7 +1380,12 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
   return v;
 }
 
-const nowMs = () => ambient("now", () => originalNow.call(OriginalDate));
+// A clock frozen at `SOURCE_DATE_EPOCH` (whole seconds) needs
+// `BRRRTY_JS_FREEZE_CLOCK=1` as well: the epoch alone leaves JavaScript's clock
+// live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
+// it, instead of preloading a shim that would send the worker to the walk.
+const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
