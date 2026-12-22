@@ -56,10 +56,78 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
                     None => return Err(e),
                 }
             }
+            // js-yaml does not check the indentation of a flow collection's closing
+            // bracket; saphyr wants it indented past the block parent.
+            Err(e) if e.message.contains("invalid indentation") => {
+                match indent_flow_closer(&text, e.line) {
+                    Some(fixed) => text = std::borrow::Cow::Owned(fixed),
+                    None => return Err(e),
+                }
+            }
             other => return other,
         }
     }
     load_once(&text)
+}
+
+/// Indents 1-based `line`, which must start with a flow closer (`]` or `}`), to one
+/// space past the line that opens its flow collection. Brackets inside quotes are
+/// ignored.
+fn indent_flow_closer(text: &str, line: usize) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let closer = lines.get(line.checked_sub(1)?)?;
+    let lead = closer.bytes().take_while(|b| *b == b' ').count();
+    let closers = closer[lead..]
+        .bytes()
+        .take_while(|b| matches!(b, b']' | b'}'))
+        .count();
+    if closers == 0 {
+        return None;
+    }
+    let mut depth = closers - 1;
+    for i in (0..line - 1).rev() {
+        let mut marks = Vec::new();
+        let mut quote = None;
+        let mut chars = lines[i].chars().peekable();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some('"'), '\\') => {
+                    chars.next();
+                }
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => break,
+                (None, '[' | '{') => marks.push(true),
+                (None, ']' | '}') => marks.push(false),
+                _ => {}
+            }
+        }
+        for open in marks.into_iter().rev() {
+            if !open {
+                depth += 1;
+            } else if depth == 0 {
+                let indent = lines[i].bytes().take_while(|b| *b == b' ').count() + 1;
+                if indent <= lead {
+                    return None;
+                }
+                let mut out = String::with_capacity(text.len() + indent);
+                for (n, l) in lines.iter().enumerate() {
+                    if n > 0 {
+                        out.push('\n');
+                    }
+                    if n + 1 == line {
+                        out.extend(std::iter::repeat_n(' ', indent - lead));
+                    }
+                    out.push_str(l);
+                }
+                return Some(out);
+            } else {
+                depth -= 1;
+            }
+        }
+    }
+    None
 }
 
 /// Removes the tabs that follow the leading spaces of 1-based `line`, but only
