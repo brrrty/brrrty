@@ -279,22 +279,16 @@ pub fn apply(
     }
 
     if let Some(i) = val("i18n") {
-        // `i18n.rs` emulates 11ty 3.1.8; 2.x's `getLocaleUrlsMap` differs (no `lang` fallback,
-        // one entry per language for a paginated template, a page left out of its own entry).
-        if matches!(get(i, "eleventy"), Some(Value::Number(n)) if *n == 2.0) {
-            return Err(vec![problem(
-                "addPlugin(EleventyI18nPlugin) is 11ty 2.x's: Brrrty emulates only the 3.x plugin, whose `locale_url`, `locale_links` and `page.lang` differ from 2.x's, so every page is refused. Upgrade @11ty/eleventy to 3.x"
-                    .to_string(),
-                Some(&shown),
-                None,
-            )]);
-        }
+        // `i18n.rs` emulates 11ty 3.1.8, and 2.0.1's different `getLocaleUrlsMap` when the
+        // plugin is 11ty 2's.
+        let eleventy_2 = matches!(get(i, "eleventy"), Some(Value::Number(n)) if *n == 2.0);
         let get_text = |k: &str| text(get(i, k)).unwrap_or_default();
         config.i18n = Some(brrrty_core::plugins::i18n::Options {
             default_language: get_text("defaultLanguage"),
             url_filter: get_text("url"),
             links_filter: get_text("links"),
             error_mode: get_text("errorMode"),
+            eleventy_2,
         });
     }
 

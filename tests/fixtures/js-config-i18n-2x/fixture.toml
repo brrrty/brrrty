@@ -1,0 +1,10 @@
+# 11ty 2.0.1's EleventyI18nPlugin (a function named EleventyPlugin with no `eleventyPackage`):
+# `locale_url` and `locale_links` over `/en/`, `/es/`, a page in neither, and a paginated
+# template in both languages (2.0.1 lists only its first page per language, and leaves a page
+# out of its own `locale_links`). Built by 11ty 2.0.1.
+eleventy = "2.0.1"
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
