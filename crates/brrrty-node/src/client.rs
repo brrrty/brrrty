@@ -2644,7 +2644,11 @@ impl JsRuntime for Worker {
         // Template and directory data files and templates load in an order
         // of 11ty's own: with any, the check runs even when no page calls
         // a function, so it starts now.
-        if self.load_log.len() > self.global_end {
+        // (The config's own setup requests are in the log too: they're not loads of those.)
+        if self.load_log[self.global_end.min(self.load_log.len())..]
+            .iter()
+            .any(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
+        {
             self.start_replays();
         }
         JsResult::Ok(())
