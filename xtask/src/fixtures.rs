@@ -211,6 +211,10 @@ pub fn refresh_docker(root: &Path, name: &str, images: &[String]) -> Result<bool
     let tz = get("tz").unwrap_or_else(|| crate::clock::COMPAT_TZ.to_string());
     let lang = get("lang").unwrap_or_else(|| crate::clock::COMPAT_LOCALE.to_string());
     let input = get("input");
+    // The 11ty to build with, when the fixture is for another major than `ELEVENTY`'s.
+    let eleventy_pkg = get("eleventy")
+        .map(|v| format!("@11ty/eleventy@{v}"))
+        .unwrap_or_else(|| ELEVENTY.to_string());
 
     let scratch = tempfile::tempdir().map_err(|e| format!("cannot make a temp folder: {e}"))?;
     let mut outputs = Vec::new();
@@ -248,7 +252,7 @@ pub fn refresh_docker(root: &Path, name: &str, images: &[String]) -> Result<bool
             .map(|i| format!("--input={i}"))
             .unwrap_or_default();
         let script = format!(
-            "mkdir -p /e && cd /e && npm init -y >/dev/null && npm install --ignore-scripts --no-audit --no-fund --silent {ELEVENTY} >/dev/null 2>&1 || exit 9"
+            "mkdir -p /e && cd /e && npm init -y >/dev/null && npm install --ignore-scripts --no-audit --no-fund --silent {eleventy_pkg} >/dev/null 2>&1 || exit 9"
         );
         // 11ty is installed with the network, then the build runs without it.
         let eleventy = scratch.path().join(format!("eleventy{i}"));

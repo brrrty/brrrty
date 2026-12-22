@@ -1,0 +1,1 @@
+{{ page.lang }}|{{ "/about/" | locale_url }}|{{ "/about/" | locale_url("es") }}{% for l in page.url | locale_links %}|{{ l.lang }},{{ l.label }},{{ l.url }}{% endfor %}
