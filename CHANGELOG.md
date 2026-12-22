@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.166 - 2026-12-21
+
+- Nunjucks `sort` by an attribute that is a Date on some items and missing on others (for example `data.date` when only some pages set `date`) now builds instead of being refused, in the same order as 11ty, which follows V8's sort. A sort over dates that includes an Invalid Date now follows V8's order too (#908, #911).
+
 ## 0.2.165 - 2026-12-21
 
 - Nunjucks `sort` by an attribute that is missing on some items (strings or numbers mixed with `undefined`) now builds instead of being refused, in the same order 11ty gives: Nunjucks' comparator calls those pairs equal, so the result follows V8's sort, which Brrrty reproduces (#906, #907).
