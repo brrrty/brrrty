@@ -3589,3 +3589,24 @@ fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
         );
     }
 }
+
+/// A sloppy 11ty config that changes nothing loads as strict like a data
+/// file does, even though it is the first file to load: the build stays
+/// frozen instead of walking the values after every call.
+#[test]
+fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "const path = require('path');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('up', function (s) { return String(s).toUpperCase(); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | up }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node", "--js-data", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}
