@@ -1380,7 +1380,11 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
   return v;
 }
 
-const nowMs = () => ambient("now", () => originalNow.call(OriginalDate));
+// `SOURCE_DATE_EPOCH` (whole seconds) freezes the clock, as 11ty's runs do
+// under a `--require` shim. Brrrty checks the value itself; one that isn't
+// whole seconds is left to that error.
+const frozenNowMs = /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.

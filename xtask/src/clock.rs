@@ -40,8 +40,9 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 }
 
 /// The command for a Brrrty build on the host: the zone, locale and clock
-/// pinned. The Node worker that runs config JS inherits `NODE_OPTIONS`, so
-/// the preloaded shim freezes its clock the way 11ty's is.
+/// pinned. No preload: the Node worker that runs config JS freezes its own
+/// clock from `SOURCE_DATE_EPOCH`, and a preload would make it walk the data
+/// files' values after every call (it can't vouch they stay frozen).
 pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
     brrrty_build_in(brrrty, root, false)
 }
@@ -50,10 +51,9 @@ pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
 /// network (`unshare -rn`), where 11ty's reference builds run. A site's own
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
 /// then fails as it does for 11ty, rather than succeeding and differing.
-pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+pub fn brrrty_build_in(brrrty: &Path, _root: &Path, offline: bool) -> std::process::Command {
     let mut c = brrrty_in(brrrty, offline);
-    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("NODE_OPTIONS", node_options(root));
+    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string());
     c
 }
 
@@ -108,12 +108,11 @@ mod tests {
     }
 
     #[test]
-    fn brrrty_builds_freeze_the_node_workers_clock() {
+    fn brrrty_builds_freeze_the_clock_without_a_node_preload() {
         let root = Path::new("/repo");
         let cmd = brrrty_build(Path::new("brrrty"), root);
         let envs: Vec<_> = cmd.get_envs().collect();
-        let opts = node_options(root);
-        assert!(envs.contains(&("NODE_OPTIONS".as_ref(), Some(opts.as_ref()))));
+        assert!(envs.iter().all(|(k, _)| *k != "NODE_OPTIONS"));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
     }
 
