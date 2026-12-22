@@ -262,7 +262,7 @@ pub fn refresh_docker(root: &Path, name: &str, images: &[String]) -> Result<bool
         let evol_ro = format!("{}:/e:ro", eleventy.display());
         let ovol = format!("{}:/out", out.display());
         let build = format!(
-            "node /e/node_modules/@11ty/eleventy/cmd.cjs --quiet {input_flag} --output=/tmp/o && cp -R /tmp/o/. /out/"
+            "node /e/node_modules/.bin/eleventy --quiet {input_flag} --output=/tmp/o && cp -R /tmp/o/. /out/"
         );
         docker(&[
             "run",
