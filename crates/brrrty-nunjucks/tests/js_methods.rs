@@ -199,9 +199,9 @@ fn date_to_locale_date_string_ar_eg() {
 }
 
 #[test]
-fn sort_of_dates_with_an_invalid_date_is_refused() {
-    // V8's TimSort orders `[3, 1, NaN, 2]` by an inconsistent comparator; Rust's
-    // sort would give some other order silently. Brrrty refuses, as for a NaN number.
+fn sort_of_dates_with_an_invalid_date_follows_v8s_sort() {
+    // `[3, 1, NaN, 2]` has an inconsistent comparator (NaN compares as 0), so
+    // the order is V8's TimSort's: [1,3] run, NaN lands last, 2 goes between.
     use brrrty_js::JsDate;
     let d = |ms: i64| {
         Value::Date(
@@ -230,5 +230,5 @@ fn sort_of_dates_with_an_invalid_date_is_refused() {
         .compile("t", "{% for x in d | sort %}{{ x.getTime() }},{% endfor %}")
         .unwrap();
     let out = e.render(&t, &Value::Object(std::sync::Arc::new(data)), &NoIncludes);
-    assert!(out.is_err(), "expected a refusal, got {out:?}");
+    assert_eq!(out.unwrap(), "1,2,3,NaN,");
 }
