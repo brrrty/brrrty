@@ -5447,6 +5447,25 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn use_template_cache_literal_arg_is_left_out_without_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(false);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("// Left out:"), "{t}");
+        assert!(t.contains("in-memory template compile cache"), "{t}");
+        assert!(!t.contains("TODO"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_non_literal_arg_is_a_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(process.env.X);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("TODO"), "{t}");
+        assert!(t.contains("its argument runs code"), "{t}");
+    }
+
+    #[test]
     fn code_after_return_is_a_todo() {
         let src = "module.exports = function (c) {\n  return { dir: { output: \"out\" } };\n  c.addPassthroughCopy(\"secret\");\n};\n";
         let p = port(src, "eleventy.config.js");
