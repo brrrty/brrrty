@@ -802,6 +802,40 @@ module.exports = (c) => { c.addPlugin(inner); return {}; };
     assert!(methods.is_empty(), "{methods:?}");
 }
 
+/// 11ty 2.0.1's `EleventyI18nPlugin` is a function named `EleventyPlugin` with no
+/// `eleventyPackage`: it is told by being the `@11ty/eleventy` package's own export.
+#[test]
+fn i18n_plugin_export_of_eleventy_2x_is_native() {
+    let Some(node) = node() else { return };
+    let pkg = r#"function EleventyPlugin(c, o){ c.on("eleventy.contentMap", () => {}); c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } module.exports={EleventyI18nPlugin:EleventyPlugin};"#;
+    let cfg = r#"const { EleventyI18nPlugin } = require('@11ty/eleventy');
+module.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: "en" }); return {}; };
+"#;
+    let t = site(&[
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        list(get(get(&d.value, "values"), "nativePlugins")),
+        [s("i18n")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
 /// 11ty 3.1.8 and 4.x give the input-path-to-URL transform the package
 /// `@11ty/eleventy/inputpath-to-url-transform-plugin`; it is told by that, not by its function name.
 #[test]
