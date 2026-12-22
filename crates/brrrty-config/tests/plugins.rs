@@ -1186,18 +1186,34 @@ fn a_highlight_tag_with_front_matter_follows_render_order() {
     let (t, r) = site(MARKER, &[("0.md", yaml), ("a.md", fence)]);
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(tagged, out(&t, "a/index.html").unwrap());
-    // No page loads YAML first: still refused.
+    // No page loads YAML first: built the way Prism highlights it with only
+    // the Markdown grammar, whose front matter is not tokenized as YAML.
     let (t, r) = site(MARKER, &[("a.md", tag)]);
-    let errs = errors(&r);
-    assert_eq!(errs.len(), 1, "{errs:#?}");
-    assert_eq!(errs[0].code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
-    assert!(
-        errs[0].message.contains("`{% highlight %}`"),
-        "{:?}",
-        errs[0]
-    );
-    assert!(errs[0].message.contains("loaded YAML"), "{:?}", errs[0]);
-    assert_eq!(out(&t, "a/index.html"), None);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let html = out(&t, "a/index.html").unwrap();
+    assert!(html.contains(NOT_YAML), "{html}");
+    assert!(!html.contains("token key atrule"), "{html}");
+    let (t, r) = site(MARKER, &[("a.md", fence)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(html, out(&t, "a/index.html").unwrap());
+}
+
+/// What Prism writes for `title: x` in Markdown front matter when YAML was
+/// not loaded before Markdown.
+const NOT_YAML: &str = "token front-matter yaml language-yaml\">title: x</span>";
+
+/// The first page 11ty renders has no YAML loaded; a page after one that
+/// loads it has (brrrty#925).
+#[test]
+fn markdown_front_matter_is_yaml_only_after_a_page_loaded_yaml() {
+    let fence = "---\ntitle: a\n---\n```markdown\n---\ntitle: x\n---\n# hi\n```\n";
+    let yaml = "{% highlight yaml %}\na: 1\n{% endhighlight %}\n";
+    let (t, r) = site(MARKER, &[("a.md", fence), ("b.md", yaml), ("c.md", fence)]);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let a = out(&t, "a/index.html").unwrap();
+    let c = out(&t, "c/index.html").unwrap();
+    assert!(a.contains(NOT_YAML), "{a}");
+    assert!(!c.contains(NOT_YAML) && c.contains("token key atrule"), "{c}");
 }
 
 /// A page that loads YAML itself, earlier in 11ty's order (Liquid tags in
@@ -1225,11 +1241,12 @@ fn markdown_front_matter_after_yaml_on_the_same_page_builds() {
             "{name}: {html}"
         );
     }
-    // The Markdown tag before the YAML tag: still refused.
+    // The Markdown tag before the YAML tag: Liquid renders it first, so it
+    // is not YAML.
     let rev = format!("{head}{{% highlight markdown %}}\n{md}{{% endhighlight %}}\n\n{yaml}");
     let (t, r) = site(MARKER, &[("a.md", &rev)]);
-    assert_eq!(errors(&r).len(), 1, "{:#?}", r.problems);
-    assert_eq!(out(&t, "a/index.html"), None);
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert!(out(&t, "a/index.html").unwrap().contains(NOT_YAML));
 }
 
 /// Ways a template or page can set an include's variable that the scan must
