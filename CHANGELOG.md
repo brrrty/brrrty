@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.168 - 2026-12-22
+
+- YAML front matter whose flow sequence or mapping has its closing `]` or `}` at column 0 under a block key (for example `items: [` ... `]`) now parses, as js-yaml does, instead of being refused with `invalid indentation` (#916, #917).
+
 ## 0.2.167 - 2026-12-21
 
 - `doctor --verify` now freezes the clock of Brrrty's Node worker at the same instant as 11ty's, so a JavaScript data file or template that prints `new Date()` or `Date.now()` matches in the comparison. Outside `--verify`, `SOURCE_DATE_EPOCH` still leaves JavaScript's clock live, as in 11ty (#909, #913).
