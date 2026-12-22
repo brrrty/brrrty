@@ -21,6 +21,10 @@ pub struct Options {
     pub links_filter: String,
     /// `strict`, `allow-fallback` or `never`.
     pub error_mode: String,
+    /// Build the map the way 11ty 2.0.1 does (`getLocaleUrlsMap`): a page's language comes from
+    /// its input path only, a paginated template is listed once per language, and a page is left
+    /// out of its own entry.
+    pub eleventy_2: bool,
 }
 
 /// `iso639.getNativeName(code)`, for a valid ISO 639-1 code.
@@ -494,6 +498,7 @@ mod tests {
             url_filter: "locale_url".into(),
             links_filter: "locale_links".into(),
             error_mode: mode.into(),
+            eleventy_2: false,
         }
     }
 
@@ -510,6 +515,43 @@ mod tests {
         .collect();
         let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
         LocaleMap::new(options(mode), &templates, &pages, &[])
+    }
+
+    fn map_2x(pages: &[(&str, &str)]) -> LocaleMap {
+        let pages: Vec<(String, String)> = pages
+            .iter()
+            .map(|(u, i)| (u.to_string(), i.to_string()))
+            .collect();
+        let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
+        let mut o = options("allow-fallback");
+        o.eleventy_2 = true;
+        LocaleMap::new(o, &templates, &pages, &[])
+    }
+
+    #[test]
+    fn eleventy_2_leaves_a_page_out_of_its_own_entry_and_has_no_lang_fallback() {
+        let m = map_2x(&[
+            ("/en/", "./src/en/index.njk"),
+            ("/fr/", "./src/fr/index.njk"),
+            ("/plain/", "./src/plain.njk"),
+            ("/en/p1/", "./src/en/p.njk"),
+            ("/en/p2/", "./src/en/p.njk"),
+            ("/fr/p1/", "./src/fr/p.njk"),
+        ]);
+        let urls = |u: &str| -> Vec<String> {
+            m.locale_urls
+                .get(u)
+                .map(|l| l.iter().map(|e| e.url.clone()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(urls("/en/"), ["/fr/"]);
+        assert_eq!(urls("/fr/"), ["/en/"]);
+        // no language folder: no entry of its own, and the links hold no `lang`
+        assert!(urls("/plain/").is_empty());
+        // a paginated template is listed once per language (its first page)
+        assert_eq!(urls("/en/p1/"), ["/fr/p1/"]);
+        assert_eq!(urls("/fr/p1/"), ["/en/p1/"]);
+        assert!(!m.locale_urls.contains_key("/en/p2/"));
     }
 
     #[test]

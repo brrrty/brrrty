@@ -295,6 +295,7 @@ pub fn apply(
             url_filter: get_text("url"),
             links_filter: get_text("links"),
             error_mode: get_text("errorMode"),
+            eleventy_2: false,
         });
     }
 
