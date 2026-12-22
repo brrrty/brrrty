@@ -126,6 +126,12 @@ function eleventyPackageExports() {
   return eleventyExports;
 }
 
+// 11ty 2.x's i18n plugin: the package's own `EleventyI18nPlugin` export, with no `eleventyPackage`
+// (3.x's has one, and is also exported).
+function i18nOf2x(fn) {
+  return eleventyPackageExports().i18n.has(fn) && fn.eleventyPackage === undefined;
+}
+
 // The Brrrty-native name of 11ty 3.1.8's built-in plugins (src/Plugins/IdAttributePlugin.js,
 // HtmlBasePlugin.js and InputPathToUrl.js), told by function name and the source each has; null for any other.
 function nativePlugin(fn) {
@@ -140,7 +146,7 @@ function nativePlugin(fn) {
   const own = eleventyPackageExports();
   if (own.render.has(fn)) return "render";
   // Likewise 11ty 2.x's i18n plugin (`EleventyPlugin`, no `eleventyPackage`), by its body.
-  if (own.i18n.has(fn) && src.includes("__locale_page_resolved")) return "i18n";
+  if (i18nOf2x(fn) && src.includes("__locale_page_resolved")) return "i18n";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
@@ -1478,7 +1484,7 @@ function configRecorder() {
     const filters = given.filters && typeof given.filters === "object" ? given.filters : {};
     values.i18n = {
       // Which 11ty's behavior the plugin has: the `@11ty/eleventy` package's own export is 2.x's.
-      eleventy: eleventyPackageExports().i18n.has(fn) ? 2 : 3,
+      eleventy: i18nOf2x(fn) ? 2 : 3,
       defaultLanguage: String(given.defaultLanguage),
       url: filters.url === undefined ? "locale_url" : String(filters.url),
       links: filters.links === undefined ? "locale_links" : String(filters.links),
