@@ -180,3 +180,39 @@ fn a_before_handler_does_not_stop_the_serial_rerun() {
     let one = fs::read_to_string(t.path().join("_site/one/index.html")).unwrap();
     assert_eq!(one.trim(), "b,a set", "{}", text(&o));
 }
+
+/// A build that is sent back twice (the data files' walk, then the serial order) starts its
+/// third worker like the second: walking, not freezing again.
+#[test]
+fn a_build_sent_back_for_the_walk_and_then_for_the_order_still_loads_its_config() {
+    if !has_node() {
+        return;
+    }
+    let config = MEMO.replace(
+        "const cache",
+        "import \"sloppy-pkg\";\nimport vm from \"node:vm\";\nif (vm.runInNewContext(\"1\") !== 1) throw new Error(\"vm\");\nconst cache",
+    );
+    let t = site(
+        &config,
+        &[
+            (
+                "src/one.njk",
+                "---\ntags: [b, a, x]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+            (
+                "src/two.njk",
+                "---\ntags: [a, x, b]\n---\n{{ tags | memoTags | join(\",\") }}",
+            ),
+            (
+                "node_modules/sloppy-pkg/package.json",
+                r#"{"name":"sloppy-pkg","version":"1.0.0","main":"index.js"}"#,
+            ),
+            ("node_modules/sloppy-pkg/index.js", "exports.y = 2;\n"),
+        ],
+    );
+    let out = build(t.path());
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(!all.contains("did not load again"), "{all}");
+    assert!(t.path().join("_site/one/index.html").exists(), "{all}");
+}
