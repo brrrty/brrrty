@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.174 - 2026-12-22
+
+- `eleventyConfig.setUseTemplateCache` no longer refuses pages: it only toggles 11ty's in-memory template compile cache, so doctor warns and the build goes on. `brrrty init` leaves the line out with a note instead of a TODO (#939, #940).
+
 ## 0.2.173 - 2026-12-22
 
 - A site on 11ty 2.x that adds the `EleventyI18nPlugin` from `@11ty/eleventy` is no longer refused: Brrrty now emulates the 2.x plugin. `locale_url`, `locale_links`, `locale_page` and `page.lang` follow 11ty 2.0.1's rules: a page's language comes from its input path only, a paginated template is listed once per language (its first page), and a page is left out of its own `locale_links`. Before, Brrrty refused these sites (#932, #935).
