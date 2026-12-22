@@ -111,21 +111,19 @@ function configPlace() {
 }
 
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
-let eleventyRenderFns;
-let eleventyI18nFns;
-function eleventyRenderExports() {
-  if (!eleventyRenderFns) {
-    eleventyRenderFns = new Set();
-    eleventyI18nFns = new Set();
+let eleventyExports;
+function eleventyPackageExports() {
+  if (!eleventyExports) {
+    eleventyExports = { render: new Set(), i18n: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
       for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
-        if (m && typeof m[k] === "function") eleventyRenderFns.add(m[k]);
+        if (m && typeof m[k] === "function") eleventyExports.render.add(m[k]);
       }
-      if (m && typeof m.EleventyI18nPlugin === "function") eleventyI18nFns.add(m.EleventyI18nPlugin);
+      if (m && typeof m.EleventyI18nPlugin === "function") eleventyExports.i18n.add(m.EleventyI18nPlugin);
     } catch {}
   }
-  return eleventyRenderFns;
+  return eleventyExports;
 }
 
 // The Brrrty-native name of 11ty 3.1.8's built-in plugins (src/Plugins/IdAttributePlugin.js,
@@ -139,9 +137,10 @@ function nativePlugin(fn) {
   }
   // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
   // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
-  if (eleventyRenderExports().has(fn)) return "render";
+  const own = eleventyPackageExports();
+  if (own.render.has(fn)) return "render";
   // Likewise 11ty 2.x's i18n plugin (`EleventyPlugin`, no `eleventyPackage`), by its body.
-  if (eleventyI18nFns.has(fn) && src.includes("__locale_page_resolved")) return "i18n";
+  if (own.i18n.has(fn) && src.includes("__locale_page_resolved")) return "i18n";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
@@ -1478,6 +1477,8 @@ function configRecorder() {
     const given = options && typeof options === "object" ? options : {};
     const filters = given.filters && typeof given.filters === "object" ? given.filters : {};
     values.i18n = {
+      // Which 11ty's behavior the plugin has: the `@11ty/eleventy` package's own export is 2.x's.
+      eleventy: eleventyPackageExports().i18n.has(fn) ? 2 : 3,
       defaultLanguage: String(given.defaultLanguage),
       url: filters.url === undefined ? "locale_url" : String(filters.url),
       links: filters.links === undefined ? "locale_links" : String(filters.links),
