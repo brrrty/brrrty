@@ -91,6 +91,7 @@ const JS_HARMLESS: &[&str] = &[
     "browserSyncConfig",
     "setQuietMode",
     "setFreezeReservedData",
+    "setUseTemplateCache",
     "addLinter",
 ];
 
@@ -3646,6 +3647,27 @@ impl<'o, 'l> Reader<'o, 'l> {
                         a,
                         b,
                         "Brrrty always deep-merges data as 11ty 3 does by default; `false` changes what 11ty writes, so port what depends on it",
+                        PORTING,
+                    );
+                }
+                false
+            }
+            "setUseTemplateCache" => {
+                if args
+                    .iter()
+                    .all(|&arg| js::literal(&self.m.toks, arg.0, arg.1).is_some())
+                {
+                    self.left_out(
+                        a,
+                        b,
+                        "this only toggles 11ty's in-memory template compile cache and doesn't change the files 11ty writes",
+                        DOCS,
+                    );
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "this only toggles 11ty's template cache, but its argument runs code when 11ty loads the config; port what it does if it changes files 11ty reads, or delete this line",
                         PORTING,
                     );
                 }
