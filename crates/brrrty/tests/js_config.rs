@@ -10278,3 +10278,29 @@ fn a_config_loads_once_when_no_page_calls_a_function() {
     let loads = fs::read_to_string(t.path().join("loads.log")).unwrap();
     assert_eq!(loads, "x", "the config loaded {} times", loads.len());
 }
+
+/// `setUseTemplateCache` only toggles 11ty's in-memory compile cache: it never changes written
+/// pages, so it must not refuse them (brrrty#939).
+#[test]
+fn set_use_template_cache_does_not_refuse_pages() {
+    if !has_node() {
+        return;
+    }
+    for arg in ["true", "false"] {
+        let cfg = format!(
+            "module.exports = function (c) {{\n  c.setUseTemplateCache({arg});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", &cfg),
+            ("src/index.njk", "hello"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{arg}: {}", text(&o));
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "hello",
+            "{arg}"
+        );
+    }
+}
