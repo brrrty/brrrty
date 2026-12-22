@@ -1917,7 +1917,9 @@ fn load_page_inner(
                     &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
                 ),
         added_last: feed.is_some(),
-        js: js.is_some(),
+        // Only a `.11ty.js` template waits on `import()`; a page a config
+        // extension compiles is read like any other file.
+        js: js.is_some() && is_js_template(rel),
     };
     let templ = |pages: Pages| {
         let raw = membership.exclude == Some(collections::Exclude::All);
