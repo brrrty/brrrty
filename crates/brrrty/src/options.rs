@@ -175,11 +175,7 @@ fn js_options(
                                 ));
                             }
                         }
-                        _ => {
-                            return Err(format!(
-                                "{file} did not load again for the second run of the build"
-                            ));
-                        }
+                        other => return Err(reload_failure(file, &other)),
                     }
                 }
                 Ok(Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
@@ -193,4 +189,73 @@ fn js_options(
         }
     }
     js
+}
+
+/// Why the config did not load again for the second run of the build: the load's own error,
+/// so the site can see what to change.
+fn reload_failure(
+    file: &str,
+    result: &brrrty_js::runtime::JsResult<brrrty_js::runtime::Decoded>,
+) -> String {
+    use brrrty_js::runtime::JsResult;
+    let why = match result {
+        JsResult::Ok(_) => String::new(),
+        JsResult::Thrown(e) => {
+            if e.name.is_empty() {
+                e.message.clone()
+            } else {
+                format!("{}: {}", e.name, e.message)
+            }
+        }
+        JsResult::Refused(r) => r.why.clone(),
+        JsResult::Failed(f) => {
+            let mut w = f.message.clone();
+            for line in &f.stderr_tail {
+                w.push_str("\n  ");
+                w.push_str(line);
+            }
+            w
+        }
+    };
+    if why.is_empty() {
+        format!("{file} did not load again for the second run of the build")
+    } else {
+        format!("{file} did not load again for the second run of the build: {why}")
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::reload_failure;
+    use brrrty_js::runtime::{JsError, JsResult, Refusal, RuntimeFailure};
+
+    #[test]
+    fn reload_failure_names_the_thrown_error() {
+        let e = JsError {
+            name: "Error".into(),
+            message: "ENOENT: cannot open favicon.png".into(),
+            ..JsError::default()
+        };
+        let m = reload_failure(".eleventy.js", &JsResult::Thrown(e));
+        assert!(m.contains(".eleventy.js did not load again"), "{m}");
+        assert!(m.contains("ENOENT: cannot open favicon.png"), "{m}");
+    }
+
+    #[test]
+    fn reload_failure_names_a_refusal_and_a_stopped_runtime() {
+        let m = reload_failure(
+            "c.js",
+            &JsResult::Refused(Refusal::new("it reads the clock")),
+        );
+        assert!(m.contains("it reads the clock"), "{m}");
+        let f = RuntimeFailure {
+            message: "Node exited with status 3".into(),
+            stderr_tail: vec!["boom line".into()],
+            stopped: false,
+            again: false,
+        };
+        let m = reload_failure("c.js", &JsResult::Failed(f));
+        assert!(m.contains("Node exited with status 3"), "{m}");
+        assert!(m.contains("boom line"), "{m}");
+    }
 }
