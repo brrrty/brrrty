@@ -91,6 +91,7 @@ const JS_HARMLESS: &[&str] = &[
     "browserSyncConfig",
     "setQuietMode",
     "setFreezeReservedData",
+    "setUseTemplateCache",
     "addLinter",
 ];
 
@@ -3651,6 +3652,27 @@ impl<'o, 'l> Reader<'o, 'l> {
                 }
                 false
             }
+            "setUseTemplateCache" => {
+                if args
+                    .iter()
+                    .all(|&arg| js::literal(&self.m.toks, arg.0, arg.1).is_some())
+                {
+                    self.left_out(
+                        a,
+                        b,
+                        "this only toggles 11ty's in-memory template compile cache and doesn't change the files 11ty writes",
+                        DOCS,
+                    );
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "this only toggles 11ty's template cache, but its argument runs code when 11ty loads the config; port what it does if it changes files 11ty reads, or delete this line",
+                        PORTING,
+                    );
+                }
+                false
+            }
             "setQuietMode"
             | "setWatchThrottleWaitTime"
             | "setServerOptions"
@@ -5422,6 +5444,25 @@ module.exports = function (eleventyConfig) {
         assert!(!t.contains("could change any setting"), "{t}");
         assert!(t.contains("// Left out: this is for 11ty's watcher"), "{t}");
         assert!(t.contains("c.browserSyncConfig"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_literal_arg_is_left_out_without_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(false);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("// Left out:"), "{t}");
+        assert!(t.contains("in-memory template compile cache"), "{t}");
+        assert!(!t.contains("TODO"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_non_literal_arg_is_a_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(process.env.X);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("TODO"), "{t}");
+        assert!(t.contains("its argument runs code"), "{t}");
     }
 
     #[test]
