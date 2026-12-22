@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.169 - 2026-12-22
+
+- A build that ran again twice (once to check the JavaScript data files' values after every call, then once to render pages one at a time in 11ty's order) now loads its 11ty config again for the last run. Before, a config whose code loads `node:vm` stopped the build with "did not load again for the second run of the build" (#921, #923).
+
 ## 0.2.168 - 2026-12-22
 
 - YAML front matter whose flow sequence or mapping has its closing `]` or `}` at column 0 under a block key (for example `items: [` ... `]`) now parses, as js-yaml does, instead of being refused with `invalid indentation` (#916, #917).
