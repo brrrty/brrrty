@@ -51,7 +51,8 @@ pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
 /// network (`unshare -rn`), where 11ty's reference builds run. A site's own
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
 /// then fails as it does for 11ty, rather than succeeding and differing.
-pub fn brrrty_build_in(brrrty: &Path, _root: &Path, offline: bool) -> std::process::Command {
+pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+    let _ = root; // no preload: the worker freezes its own clock
     let mut c = brrrty_in(brrrty, offline);
     c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string());
     c
