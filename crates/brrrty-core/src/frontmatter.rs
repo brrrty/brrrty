@@ -706,6 +706,28 @@ mod tests {
         assert!(split_front_matter("---\na:\n\tb: 1\n---\n").is_err());
     }
 
+    /// js-yaml does not check the indentation of a flow collection's closing
+    /// bracket, so `]` or `}` at column 0 under a block key is accepted.
+    #[test]
+    fn flow_collection_closer_at_column_zero() {
+        let (m, _) = split_front_matter(
+            "---\ntitle: T\nitems: [\n  {\n    \"a\": \"x\"\n  },\n  {\n    \"a\": \"y\"\n  }\n]\nafter: 1\n---\nbody",
+        )
+        .unwrap();
+        let Value::Array(items) = &m["items"] else {
+            panic!("not a list: {:?}", m["items"]);
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(m["after"], n(1.0));
+        let (m, _) =
+            split_front_matter("---\nk: {\n  a: 1,\n  b: [\n    2\n]\n}\nz: 3\n---\n").unwrap();
+        assert_eq!(m["z"], n(3.0));
+        let Value::Object(o) = &m["k"] else {
+            panic!("not a map: {:?}", m["k"]);
+        };
+        assert_eq!(o.len(), 2);
+    }
+
     #[test]
     fn closing_delimiter_without_body_newline() {
         let (m, body) = split_front_matter("---\na: 1\n---").unwrap();
