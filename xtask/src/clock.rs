@@ -52,7 +52,8 @@ pub fn brrrty_build(brrrty: &Path) -> std::process::Command {
 /// `brrrty_build`, and with `offline` inside a network namespace with no
 /// network (`unshare -rn`), where 11ty's reference builds run. A site's own
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
-/// then fails as it does for 11ty, rather than succeeding and differing.
+/// then fails as it does for 11ty, rather than succeeding and differing. Both
+/// set the harness clock switch.
 pub fn brrrty_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
     let mut c = brrrty_in(brrrty, offline);
     c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
