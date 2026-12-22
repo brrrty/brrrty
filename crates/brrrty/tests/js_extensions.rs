@@ -1047,3 +1047,51 @@ fn passthrough_file_stays_when_compile_returns_nothing_for_it() {
         "A{B:C}"
     );
 }
+
+/// A custom-extension template (here `.js` files compiled by the config) is not a `.11ty.js`
+/// template, and 11ty reads it like any other file, so it leaves the order of the templates
+/// known: a `getAll()` collection whose sort ties (`node-js` and `nodejs` compare equal with
+/// `ignorePunctuation`) builds in that order.
+#[test]
+fn get_all_sorted_collection_builds_beside_a_custom_extension_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addTemplateFormats("js");
+  c.addExtension("js", {
+    outputFileExtension: "js",
+    compile: (content) => () => content,
+  });
+  c.addCollection("tags", (collection) => {
+    const m = new Map();
+    for (const item of collection.getAll()) {
+      if ("tags" in item.data) for (const tag of item.data.tags) m.set(tag, (m.get(tag) ?? 0) + 1);
+    }
+    const out = [];
+    m.forEach((number, tag) => out.push({ tag, number }));
+    out.sort((a, b) => a.tag.localeCompare(b.tag, "en", { ignorePunctuation: true }));
+    return out;
+  });
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/assets/app.js", "console.log(1);\n"),
+        ("src/a.md", "---\ntags: [node-js]\n---\nA\n"),
+        ("src/b.md", "---\ntags: [nodejs]\n---\nB\n"),
+        (
+            "src/index.njk",
+            "{% for t in collections.tags %}{{ t.tag }}={{ t.number }};{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(!out.contains("(.11ty.js)"), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "node-js=1;nodejs=1;", "{out}");
+}
