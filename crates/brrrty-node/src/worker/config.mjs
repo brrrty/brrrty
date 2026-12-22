@@ -744,7 +744,11 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      // Brrrty's own opt-in, a promise the order check can't verify: a filter registered with
+      // `{ brrrtyPure: true }` (as the third argument) gives the same result in any order of calls,
+      // so the check doesn't replay it. 11ty ignores a third argument it doesn't use.
+      const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is

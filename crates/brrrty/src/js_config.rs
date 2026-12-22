@@ -692,9 +692,13 @@ pub fn apply(
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            if let (Some("markdownRunner"), Some(Value::Function(h))) =
-                (text(get(f, "kind")).as_deref(), get(f, "fn"))
-            {
+            let exempt = match text(get(f, "kind")).as_deref() {
+                Some("markdownRunner") => true,
+                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
+                _ => false,
+            };
+            if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
         }
