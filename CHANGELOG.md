@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.171 - 2026-12-22
+
+- A filter registered with `{ brrrtyPure: true }` as the third argument of `addFilter` is not replayed by the order check, so a site can promise a filter gives the same result in any order of calls and skip the extra runs. 11ty ignores the argument (#118, #930).
+
 ## 0.2.170 - 2026-12-22
 
 - A Markdown code block (a ```` ```markdown ```` fence or `{% highlight markdown %}`) whose content starts with front matter now builds when no page 11ty renders before it loaded YAML. Its front matter is written as text, as Prism does when Markdown is loaded before YAML. Before, Brrrty refused the page and every page that read its content (#925, #926).
