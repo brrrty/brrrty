@@ -197,8 +197,31 @@ fn reload_failure(
     file: &str,
     result: &brrrty_js::runtime::JsResult<brrrty_js::runtime::Decoded>,
 ) -> String {
-    let _ = result;
-    format!("{file} did not load again for the second run of the build")
+    use brrrty_js::runtime::JsResult;
+    let why = match result {
+        JsResult::Ok(_) => String::new(),
+        JsResult::Thrown(e) => {
+            if e.name.is_empty() {
+                e.message.clone()
+            } else {
+                format!("{}: {}", e.name, e.message)
+            }
+        }
+        JsResult::Refused(r) => r.why.clone(),
+        JsResult::Failed(f) => {
+            let mut w = f.message.clone();
+            for line in &f.stderr_tail {
+                w.push_str("\n  ");
+                w.push_str(line);
+            }
+            w
+        }
+    };
+    if why.is_empty() {
+        format!("{file} did not load again for the second run of the build")
+    } else {
+        format!("{file} did not load again for the second run of the build: {why}")
+    }
 }
 
 #[cfg(test)]
