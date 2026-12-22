@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use brrrty_js::Value;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 
-use crate::plugins::syntaxhighlight::{Record, Recording, YAML_ORDER};
+use crate::plugins::syntaxhighlight::{Record, Recording};
 use crate::problem::{Problem, codes};
-use crate::render::{Engines, HIGHLIGHT_HELP, Job, Output, Pipeline};
+use crate::render::{Engines, Job, Output, Pipeline};
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -169,6 +169,8 @@ struct Run<'a, 'p> {
     live: Arc<Live>,
     waits: Mutex<Waits>,
     states: Vec<Mutex<Option<State>>>,
+    /// The pages 11ty renders with no YAML loaded before them.
+    no_yaml: &'a [bool],
     /// The pages each waiting page waits for, for a page left blocked.
     pending: Vec<Mutex<Vec<usize>>>,
 }
@@ -184,7 +186,7 @@ impl Run<'_, '_> {
             format!("content {}", self.pages[i].label()),
         );
         let guard = traps::install(self.live.clone());
-        let recording = Recording::start();
+        let recording = Recording::start(self.no_yaml[i]);
         let own = brrrty_js::functions::OwnPageGuard::enter(self.pages[i].job.data);
         let result = self.pipeline.content(&self.pages[i].job);
         drop(own);
@@ -351,6 +353,31 @@ pub(crate) fn render_all(
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
+    // Markdown's front matter is highlighted as YAML only when a page 11ty
+    // renders before it loaded YAML. Which pages those are is known only
+    // once the pages are rendered, so the pages with none are rendered again
+    // with it as text.
+    let mut no_yaml = vec![false; pages.len()];
+    loop {
+        let mut contents = render_pass(pipeline, pages, check, &no_yaml);
+        let order = contents.replay(pages);
+        let unmet = contents.yaml_unmet(&order);
+        let mut again = false;
+        for i in unmet {
+            again |= !std::mem::replace(&mut no_yaml[i], true);
+        }
+        if !again {
+            return contents;
+        }
+    }
+}
+
+fn render_pass(
+    pipeline: &Pipeline<'_>,
+    pages: &[ContentPage<'_>],
+    check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
+    no_yaml: &[bool],
+) -> Contents {
     let n = pages.len();
     let ids: HashMap<usize, usize> = pages
         .iter()
@@ -375,6 +402,7 @@ pub(crate) fn render_all(
             count: vec![0; n],
         }),
         states: (0..n).map(|_| Mutex::new(None)).collect(),
+        no_yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
     rayon::scope(|s| {
@@ -403,7 +431,7 @@ pub(crate) fn render_all(
             }
         })
         .collect();
-    let mut contents = Contents {
+    Contents {
         ids,
         labels: pages.iter().map(ContentPage::label).collect(),
         shown: pages.iter().map(|p| p.job.shown.to_path_buf()).collect(),
@@ -412,24 +440,7 @@ pub(crate) fn render_all(
         states,
         settled: vec![false; n],
         late: (0..n).map(|_| None).collect(),
-    };
-    // A page whose highlighting needs YAML loaded by an earlier page is
-    // refused when no page 11ty renders before it loads YAML, and so is
-    // every page that read its content; then the passes are replayed again.
-    loop {
-        let order = contents.replay(pages);
-        let unmet = contents.yaml_unmet(&order);
-        if unmet.is_empty() {
-            break;
-        }
-        for (i, p) in unmet {
-            contents.states[i] = State::Failed(p);
-        }
-        contents.refuse_readers();
-        contents.settled = vec![false; n];
-        contents.late = (0..n).map(|_| None).collect();
     }
-    contents
 }
 
 impl Contents {
@@ -443,61 +454,20 @@ impl Contents {
     }
 
     /// The pages that need YAML loaded by a page 11ty renders before them
-    /// (in `order`) when none does, with their problems.
-    fn yaml_unmet(&self, order: &[usize]) -> Vec<(usize, Problem)> {
+    /// (in `order`) when none does.
+    fn yaml_unmet(&self, order: &[usize]) -> Vec<usize> {
         let mut loaded = false;
         let mut unmet = Vec::new();
         for &i in order {
             let State::Done { highlight, .. } = &self.states[i] else {
                 continue;
             };
-            if let Some((at, language)) = &highlight.needs_yaml
-                && !loaded
-            {
-                let p = Problem::error(
-                    codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-                    match language {
-                        Some(language) => format!(
-                            "the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
-                        ),
-                        None => format!(
-                            "this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
-                        ),
-                    },
-                )
-                .with_help(HIGHLIGHT_HELP);
-                let p = match at {
-                    Some((file, line)) => p.with_path(file).at(*line, 1),
-                    None => p.with_path(&self.shown[i]),
-                };
-                unmet.push((i, p));
+            if highlight.needs_yaml.is_some() && !loaded {
+                unmet.push(i);
             }
             loaded |= highlight.loaded_yaml;
         }
         unmet
-    }
-
-    /// A page that read the content of a page that has none reads nothing
-    /// that 11ty gives it either.
-    fn refuse_readers(&mut self) {
-        loop {
-            let mut changed = false;
-            for i in 0..self.states.len() {
-                let State::Done { reads, .. } = &self.states[i] else {
-                    continue;
-                };
-                if let Some(&r) = reads
-                    .iter()
-                    .find(|&&r| !matches!(self.states[r], State::Done { .. }))
-                {
-                    self.states[i] = State::Needs(r);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
     }
 
     /// 11ty's two passes, replayed from what each page read. Gives the

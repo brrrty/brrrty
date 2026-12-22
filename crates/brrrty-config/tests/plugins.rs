@@ -1213,7 +1213,10 @@ fn markdown_front_matter_is_yaml_only_after_a_page_loaded_yaml() {
     let a = out(&t, "a/index.html").unwrap();
     let c = out(&t, "c/index.html").unwrap();
     assert!(a.contains(NOT_YAML), "{a}");
-    assert!(!c.contains(NOT_YAML) && c.contains("token key atrule"), "{c}");
+    assert!(
+        !c.contains(NOT_YAML) && c.contains("token key atrule"),
+        "{c}"
+    );
 }
 
 /// A page that loads YAML itself, earlier in 11ty's order (Liquid tags in

@@ -36,6 +36,12 @@ pub trait Languages {
     fn get(&self, name: &str) -> Result<Option<GrammarId>, Refusal>;
     /// `Prism.languages[name] = grammar`.
     fn set(&mut self, name: &str, grammar: GrammarId);
+    /// A grammar that was not in `Prism.languages` when the grammar that
+    /// refers to it was loaded, so its patterns leave their matches as
+    /// text.
+    fn without_inside(&self) -> Option<GrammarId> {
+        None
+    }
 }
 
 /// Names `Prism.languages` has that aren't grammars: its own functions and
@@ -386,6 +392,7 @@ impl Highlighter<'_> {
         Tokenizer {
             g: grammars(),
             budget: &mut self.budget,
+            without: self.languages.without_inside(),
         }
         .tokenize(code, grammar, self.depth)
     }

@@ -63,6 +63,7 @@ pub fn tokenize(text: &[u16], grammar: GrammarId) -> Result<Vec<Item>, Refusal> 
     Tokenizer {
         g: grammars(),
         budget: &mut budget,
+        without: None,
     }
     .tokenize(text, grammar, 0)
 }
@@ -70,6 +71,9 @@ pub fn tokenize(text: &[u16], grammar: GrammarId) -> Result<Vec<Item>, Refusal> 
 pub(crate) struct Tokenizer<'a> {
     pub g: &'static Grammars,
     pub budget: &'a mut BacktrackBudget,
+    /// A grammar no pattern tokenizes its match with (it was not loaded
+    /// when the grammar holding the pattern was).
+    pub without: Option<GrammarId>,
 }
 
 /// The rematch state of a nested `matchGrammar` call: stop at the pattern
@@ -368,7 +372,7 @@ impl Tokenizer<'_> {
                     list.remove_range(remove_from, remove_count);
 
                     let matched = &text[match_start..match_end];
-                    let content = match pattern.inside {
+                    let content = match pattern.inside.filter(|&g| self.without != Some(g)) {
                         Some(inside) => {
                             Content::Items(self.tokenize(matched, inside, depth + 1)?)
                         }
