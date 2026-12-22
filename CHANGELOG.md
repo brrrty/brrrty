@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.172 - 2026-12-22
+
+- A site on 11ty 2.x that adds the `EleventyI18nPlugin` from `@11ty/eleventy` is now refused with a message saying Brrrty only emulates the 3.x plugin, whose `locale_url`, `locale_links` and `page.lang` differ from 2.x's. Before, Brrrty ran the plugin as JavaScript and stopped on its `eleventyConfig.on("eleventy.contentMap")` call (#932, #933).
+
 ## 0.2.171 - 2026-12-22
 
 - A filter registered with `{ brrrtyPure: true }` as the third argument of `addFilter` is not replayed by the order check, so a site can promise a filter gives the same result in any order of calls and skip the extra runs. 11ty ignores the argument (#118, #930).
