@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.170 - 2026-12-22
+
+- A Markdown code block (a ```` ```markdown ```` fence or `{% highlight markdown %}`) whose content starts with front matter now builds when no page 11ty renders before it loaded YAML. Its front matter is written as text, as Prism does when Markdown is loaded before YAML. Before, Brrrty refused the page and every page that read its content (#925, #926).
+
 ## 0.2.169 - 2026-12-22
 
 - A build that ran again twice (once to check the JavaScript data files' values after every call, then once to render pages one at a time in 11ty's order) now loads its 11ty config again for the last run. Before, a config whose code loads `node:vm` stopped the build with "did not load again for the second run of the build" (#921, #923).
