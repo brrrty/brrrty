@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.167 - 2026-12-21
+
+- `doctor --verify` now freezes the clock of Brrrty's Node worker at the same instant as 11ty's, so a JavaScript data file or template that prints `new Date()` or `Date.now()` matches in the comparison. Outside `--verify`, `SOURCE_DATE_EPOCH` still leaves JavaScript's clock live, as in 11ty (#909, #913).
+
 ## 0.2.166 - 2026-12-21
 
 - Nunjucks `sort` by an attribute that is a Date on some items and missing on others (for example `data.date` when only some pages set `date`) now builds instead of being refused, in the same order as 11ty, which follows V8's sort. A sort over dates that includes an Invalid Date now follows V8's order too (#908, #911).
