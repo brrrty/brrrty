@@ -676,6 +676,10 @@ pub(crate) struct Entry {
     /// sort by): every collection it publishes to is poisoned from where
     /// 11ty adds it.
     pub poison: bool,
+    /// 11ty adds the template when its file has loaded (a JavaScript
+    /// template, or a page a config extension compiles), so its place
+    /// among the others isn't known.
+    pub unplaced: bool,
 }
 
 /// What building the collections gave.
@@ -730,6 +734,7 @@ fn collection_input(
     sorted: &mut Vec<usize>,
     dirty: &mut bool,
     undated: &[UndatedPage],
+    unplaced: &HashSet<String>,
 ) -> CollectionInput {
     sort_added(added, sorted, dirty);
     CollectionInput {
@@ -739,6 +744,7 @@ fn collection_input(
                 item: p.item.clone(),
                 input_path: p.input_path.clone(),
                 tags: p.tags.iter().filter(|t| *t != "all").cloned().collect(),
+                unplaced: unplaced.contains(&p.input_path),
             })
             .collect(),
         sorted: sorted.clone(),
@@ -829,6 +835,11 @@ pub(crate) fn build(
             _ => graph.template(&e.input_path, &e.membership),
         }
     }
+    let unplaced: HashSet<String> = entries
+        .iter()
+        .filter(|e| e.unplaced)
+        .map(|e| e.input_path.clone())
+        .collect();
     let by_path: HashMap<String, usize> = entries
         .iter()
         .enumerate()
@@ -870,7 +881,7 @@ pub(crate) fn build(
     macro_rules! run_config {
         ($name:expr) => {{
             let name: &ConfigCollection = $name;
-            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
+            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated, &unplaced);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
             match (name.run)(&input) {
@@ -1069,6 +1080,7 @@ mod tests {
             all_excluded: false,
             pages: None,
             poison: false,
+            unplaced: false,
         }
     }
 

@@ -1917,9 +1917,7 @@ fn load_page_inner(
                     &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
                 ),
         added_last: feed.is_some(),
-        // Only a `.11ty.js` template waits on `import()`; a page a config
-        // extension compiles is read like any other file.
-        js: js.is_some() && is_js_template(rel),
+        js: js.is_some(),
     };
     let templ = |pages: Pages| {
         let raw = membership.exclude == Some(collections::Exclude::All);
@@ -4126,7 +4124,30 @@ fn build_once(
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
     let order_unknown: Option<String> = if js_pages > 0 {
-        Some("whose order 11ty decides by file-read timing on this site: it adds a JavaScript template (.11ty.js) to its template map when the file has loaded".to_string())
+        // A page a config extension compiles is added the same way, so say
+        // which kind this site has.
+        let what = match templates
+            .iter()
+            .find(|t| t.order.js && !is_js_template(&t.order.rel))
+        {
+            Some(t)
+                if !templates
+                    .iter()
+                    .any(|t| t.order.js && is_js_template(&t.order.rel)) =>
+            {
+                let ext = t
+                    .order
+                    .rel
+                    .extension()
+                    .map(|e| e.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                format!("a page a config extension compiles (`.{ext}`)")
+            }
+            _ => "a JavaScript template (.11ty.js)".to_string(),
+        };
+        Some(format!(
+            "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
+        ))
     } else if let Some((a, b)) = &js_data_clash {
         Some(format!(
             "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"
@@ -4201,6 +4222,7 @@ fn build_once(
             all_excluded: t.all_excluded,
             pages,
             poison,
+            unplaced: t.order.js,
         });
         slots.push(slot);
     }

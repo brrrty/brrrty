@@ -1247,7 +1247,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
         if input.unordered.is_some()
-            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
+            && let (Ok(a), Ok(b)) = (
+                run_once(&reordered(input, false), true),
+                run_once(&reordered(input, true), true),
+            )
             && same_result(&a, &b)
         {
             return Ok(a);
@@ -1257,9 +1260,12 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     std::sync::Arc::new(run)
 }
 
-/// `input` with its templates added in the opposite order. The pages of one template are
-/// always added together and in order (11ty), so they keep their order.
-fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
+/// `input` with its templates added in another order, for the two runs of the trial. The
+/// pages of one template are always added together and in order (11ty), so they keep their
+/// order. When some templates have no known place (`unplaced`), only those move: to the end
+/// (`flip` false) or to the front (`flip` true), and the rest keep Brrrty's order, which is
+/// 11ty's. When none is marked, the order is unknown as a whole: `flip` reverses it.
+fn reordered(input: &brrrty_core::CollectionInput, flip: bool) -> brrrty_core::CollectionInput {
     let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
     for (i, p) in input.pages.iter().enumerate() {
         match groups.last_mut() {
@@ -1267,7 +1273,20 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
             _ => groups.push(i..i + 1),
         }
     }
-    let order: Vec<usize> = groups.iter().rev().flat_map(|g| g.clone()).collect();
+    let order: Vec<usize> = if input.pages.iter().any(|p| p.unplaced) {
+        let moves = |g: &&std::ops::Range<usize>| input.pages[g.start].unplaced;
+        let (moved, kept): (Vec<_>, Vec<_>) = groups.iter().partition(moves);
+        let (first, last) = if flip { (moved, kept) } else { (kept, moved) };
+        first
+            .into_iter()
+            .chain(last)
+            .flat_map(|g| g.clone())
+            .collect()
+    } else if flip {
+        groups.iter().rev().flat_map(|g| g.clone()).collect()
+    } else {
+        (0..input.pages.len()).collect()
+    };
     let mut new_pos = vec![0; order.len()];
     for (new, &old) in order.iter().enumerate() {
         new_pos[old] = new;
