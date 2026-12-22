@@ -1336,7 +1336,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let actual = d.outs.join("_brrrty");
     let _ = fs::remove_dir_all(&actual);
     let _ = fs::create_dir_all(&actual);
-    let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+    let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
     c.args(["build", "--quiet", "--output"])
         .arg(&actual)
         .current_dir(&host);
@@ -1416,7 +1416,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .current_dir(&host);
@@ -1437,7 +1437,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // One more build, not timed, with the phase trace on: the log says where the time went.
     if !t.brrrty_host_ms.is_empty() {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .env("BRRRTY_JS_TRACE", "1")
