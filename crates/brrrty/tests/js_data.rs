@@ -3605,7 +3605,11 @@ fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
         ),
         ("src/index.njk", "{{ 'a' | up }}"),
     ]);
-    let o = build(t.path(), &["--js-config", "node", "--js-data", "node"], &[TRACE]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
