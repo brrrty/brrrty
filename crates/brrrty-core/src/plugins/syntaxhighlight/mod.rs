@@ -191,6 +191,7 @@ impl SyntaxHighlight {
                 keys: self.loaded.clone(),
                 added: HashMap::new(),
                 mutated: self.mutated.clone(),
+                no_yaml: false,
             },
         }
     }
@@ -295,6 +296,8 @@ struct State {
     added: HashMap<String, GrammarId>,
     /// The grammars another page could change.
     mutated: Arc<scan::Mutated>,
+    /// Markdown was loaded before YAML: its front matter is not tokenized.
+    no_yaml: bool,
 }
 
 impl State {
@@ -350,6 +353,14 @@ impl Languages for State {
 
     fn set(&mut self, name: &str, grammar: GrammarId) {
         self.added.insert(name.to_string(), grammar);
+    }
+
+    fn without_inside(&self) -> Option<GrammarId> {
+        if self.no_yaml {
+            grammars().language("yaml")
+        } else {
+            None
+        }
     }
 }
 
@@ -453,8 +464,15 @@ impl Page<'_> {
 
     /// `Prism.highlight(code, grammar, language)`.
     fn prism(&mut self, code: &str, grammar: GrammarId, language: &str) -> Result<String, Error> {
+        // A page 11ty renders with no YAML loaded before it (see `Record`)
+        // gets Markdown's front matter as text.
+        let no_yaml = !self.state.keys.contains("yaml")
+            && RECORD.with(|r| r.borrow().as_ref().is_some_and(|rec| rec.no_yaml));
+        self.state.no_yaml = no_yaml;
         let html = brrrty_prism::highlight(code, grammar, language, &mut self.state)
-            .map_err(|r| Error::Unsupported(r.0))?;
+            .map_err(|r| Error::Unsupported(r.0));
+        self.state.no_yaml = false;
+        let html = html?;
         // prism-markdown is loaded again when YAML is loaded after it, which
         // adds its hooks a second time: a code block in a language then has
         // that class twice. Whether that happened, and whether its front
@@ -468,6 +486,9 @@ impl Page<'_> {
             self.state
                 .unchanged("yaml")
                 .map_err(|r| Error::Unsupported(r.0))?;
+            if no_yaml {
+                return Ok(html);
+            }
             // A fence or a tag: the problem, if no earlier page loaded YAML,
             // names which.
             let what = match (&self.fence, self.tag) {
@@ -605,8 +626,8 @@ thread_local! {
 /// knows (see `content.rs`), and `Prism.languages` keeps what each loaded.
 /// Markdown's front matter in a Markdown fence is highlighted as YAML only
 /// once YAML is loaded. Recorded, such a fence is written as YAML is
-/// highlighted, and the page is kept only if a page 11ty renders before
-/// it loaded YAML.
+/// highlighted; if no page 11ty renders before it loaded YAML, the page is
+/// rendered again with `no_yaml`, which writes the front matter as text.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Record {
     /// The first fence that needs YAML loaded by an earlier page: its file
@@ -615,6 +636,9 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
+    /// No page 11ty renders before this one loads YAML: Markdown's front
+    /// matter is text, until this page loads YAML itself.
+    pub no_yaml: bool,
 }
 
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).
@@ -625,8 +649,13 @@ pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 pub(crate) struct Recording(Option<Record>);
 
 impl Recording {
-    pub fn start() -> Recording {
-        Recording(RECORD.with(|r| r.borrow_mut().replace(Record::default())))
+    pub fn start(no_yaml: bool) -> Recording {
+        Recording(RECORD.with(|r| {
+            r.borrow_mut().replace(Record {
+                no_yaml,
+                ..Record::default()
+            })
+        }))
     }
 
     pub fn finish(mut self) -> Record {
