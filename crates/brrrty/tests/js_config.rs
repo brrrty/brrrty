@@ -10253,3 +10253,28 @@ fn the_i18n_plugin_of_eleventy_2x_is_built_with_2x_rules() {
     // 2.x leaves the page out of its own entry: 3.x would list `en=/en/p/` too.
     assert_eq!(en, "fr=/fr/p/;");
 }
+
+#[test]
+fn a_config_loads_once_when_no_page_calls_a_function() {
+    if !has_node() {
+        return;
+    }
+    // The config registers a filter, but no page uses it: the order check has no calls to
+    // replay, so it must not load the config in two more Nodes.
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (eleventyConfig) {
+  require("fs").appendFileSync(__dirname + "/loads.log", "x");
+  eleventyConfig.addFilter("up", (s) => String(s).toUpperCase());
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/index.njk", "plain"),
+    ]);
+    let o = run(t.path(), "build", &["--js-config", "node"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let loads = fs::read_to_string(t.path().join("loads.log")).unwrap();
+    assert_eq!(loads, "x", "the config loaded {} times", loads.len());
+}
