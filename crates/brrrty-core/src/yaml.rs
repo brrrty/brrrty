@@ -191,9 +191,20 @@ fn indent_quoted_continuations(text: &str, line: usize, column: usize) -> Option
     changed.then_some(out)
 }
 
+/// Stands in for a blank that js-yaml keeps before a line fold in a quoted
+/// scalar while the parser strips it; turned back into a space in the value.
+const KEPT_BLANK: char = '\u{E000}';
+
 fn load_once(text: &str) -> Result<Value, YamlError> {
+    load_scanning(text, !text.contains(KEPT_BLANK))
+}
+
+fn load_scanning(text: &str, scan: bool) -> Result<Value, YamlError> {
     let mut events: Events<'_> = Parser::new_from_str(text).peekable();
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        text: (scan && (text.contains(" \n") || text.contains(" \r\n"))).then_some(text),
+        ..Builder::default()
+    };
     let mut result = Value::Null;
     let mut documents = 0;
     while let Some(event) = events.next() {
@@ -221,7 +232,47 @@ fn load_once(text: &str) -> Result<Value, YamlError> {
             result = builder.node(&mut events, 0)?;
         }
     }
-    Ok(result)
+    if builder.kept.is_empty() {
+        return Ok(result);
+    }
+    // js-yaml keeps the blanks before a line break in a quoted scalar (the spec
+    // strips them): mark the last one so the parser keeps it, then read again.
+    let marked = mark_kept_blanks(text, &builder.kept);
+    load_scanning(&marked, false)
+}
+
+/// Replaces the last blank before each line break inside the quoted scalars at
+/// `ranges` (char index ranges into `text`) with `KEPT_BLANK`.
+fn mark_kept_blanks(text: &str, ranges: &[(usize, usize)]) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    for &(start, end) in ranges {
+        let double = chars[start] == '"';
+        for i in start + 2..end.min(chars.len()) {
+            let line_end =
+                chars[i] == '\n' || (chars[i] == '\r' && chars[i + 1..].starts_with(&['\n']));
+            if !line_end || chars[i - 1] != ' ' {
+                continue;
+            }
+            // A blank right after a backslash is an escaped one, which the parser keeps.
+            let slashes = chars[start..i - 1]
+                .iter()
+                .rev()
+                .take_while(|c| **c == '\\')
+                .count();
+            if double && slashes % 2 == 1 {
+                continue;
+            }
+            // Only a line with content: blanks alone are indentation.
+            let mut j = i - 1;
+            while j > start && chars[j] == ' ' {
+                j -= 1;
+            }
+            if j > start && chars[j] != '\n' {
+                chars[i - 1] = KEPT_BLANK;
+            }
+        }
+    }
+    chars.into_iter().collect()
 }
 
 fn error(span: Span, message: impl Into<String>) -> YamlError {
@@ -233,7 +284,7 @@ fn error(span: Span, message: impl Into<String>) -> YamlError {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
     /// Anchored values with their nesting height and expanded size.
     anchors: HashMap<usize, (Value, usize, usize)>,
     /// Nesting height of the value `node` returned last (0 for a scalar).
@@ -243,6 +294,10 @@ struct Builder {
     size: usize,
     /// Entries copied by `<<` merges so far.
     merged: usize,
+    /// The source, while quoted scalars are still checked for blanks before a fold.
+    text: Option<&'a str>,
+    /// Char ranges of quoted scalars with a blank before a line break.
+    kept: Vec<(usize, usize)>,
 }
 
 /// The most entries `<<` merges may copy in one document. Chained merges copy
@@ -272,7 +327,7 @@ fn grow(total: &mut usize, n: usize, span: Span) -> Result<(), YamlError> {
     Ok(())
 }
 
-impl Builder {
+impl Builder<'_> {
     fn next<'a>(&self, events: &mut Events<'a>) -> Result<(Event<'a>, Span), YamlError> {
         match events.next() {
             Some(Ok(pair)) => Ok(pair),
@@ -305,6 +360,15 @@ impl Builder {
                 return Ok(value);
             }
             Event::Scalar(text, style, anchor, tag) => {
+                if let Some(src) = self.text
+                    && matches!(style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
+                {
+                    let (from, to) = (span.start.index(), span.end.index());
+                    let raw: String = src.chars().skip(from).take(to - from).collect();
+                    if raw.contains(" \n") || raw.contains(" \r\n") {
+                        self.kept.push((from, to));
+                    }
+                }
                 self.height = 0;
                 self.size = 1;
                 (scalar(&text, style, tag.as_deref(), span)?, anchor)
@@ -447,6 +511,7 @@ fn scalar(
     tag: Option<&Tag>,
     span: Span,
 ) -> Result<Value, YamlError> {
+    let text = &*text.replace(KEPT_BLANK, " ");
     if let Some(tag) = tag {
         if !tag.is_yaml_core_schema() {
             return Err(error(span, format!("unknown tag {tag}")));
