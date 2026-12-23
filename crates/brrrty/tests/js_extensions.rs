@@ -1047,3 +1047,62 @@ fn passthrough_file_stays_when_compile_returns_nothing_for_it() {
         "A{B:C}"
     );
 }
+
+/// `addTemplate(path, content, data)`: a virtual template, rendered from its path's extension,
+/// with the data object as front matter.
+#[test]
+fn add_template_builds_a_virtual_template() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplate("virt/hello.md", "# Hello {{ n }}", { permalink: "/hello/", n: 1 });
+};
+"##;
+    let t = site(&[("eleventy.config.js", config), ("src/index.md", "hi\n")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("addTemplate"), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("hello/index.html")).unwrap(),
+        "<h1>Hello 1</h1>\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<p>hi</p>\n"
+    );
+}
+
+/// A virtual `.njk` template takes a `layout` from its data, and can be made in a loop.
+#[test]
+fn add_template_takes_a_layout_from_its_data() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  for (const n of ["a", "b"]) {
+    c.addTemplate(`pages/${n}.njk`, "<p>{{ title }}</p>", { layout: "base.njk", title: n, permalink: `/${n}/` });
+  }
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/_includes/base.njk",
+            "<main>{{ content | safe }}</main>",
+        ),
+        ("src/index.md", "hi\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "<main><p>a</p></main>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("b/index.html")).unwrap(),
+        "<main><p>b</p></main>"
+    );
+}
