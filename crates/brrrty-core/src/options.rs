@@ -45,6 +45,9 @@ pub struct FrontMatterExcerpt {
 pub struct FrontMatterDelimiters {
     pub open: String,
     pub close: String,
+    /// Keep the blanks before a line break in a quoted YAML scalar, as 11ty
+    /// before 3.0.0 does. Set from the site's 11ty version when a build starts.
+    pub keep_fold_blanks: bool,
 }
 
 impl Default for FrontMatterDelimiters {
@@ -52,6 +55,7 @@ impl Default for FrontMatterDelimiters {
         FrontMatterDelimiters {
             open: "---".into(),
             close: "---".into(),
+            keep_fold_blanks: false,
         }
     }
 }
@@ -59,7 +63,7 @@ impl Default for FrontMatterDelimiters {
 impl FrontMatterDelimiters {
     /// Whether the config changed them.
     pub fn is_custom(&self) -> bool {
-        *self != Self::default()
+        self.open != "---" || self.close != "---"
     }
 
     /// A line that is the closing fence: the delimiter, then only whitespace.

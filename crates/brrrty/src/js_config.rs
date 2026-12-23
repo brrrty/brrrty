@@ -444,7 +444,11 @@ pub fn apply(
     if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
         && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
     {
-        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters { open, close };
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters {
+            open,
+            close,
+            ..Default::default()
+        };
     }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
