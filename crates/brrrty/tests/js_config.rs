@@ -10304,3 +10304,33 @@ fn set_use_template_cache_does_not_refuse_pages() {
         );
     }
 }
+
+const LOGGER_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", async () => {
+    eleventyConfig.logger.logWithOptions({ prefix: "[x]", message: "done", type: "info" });
+    eleventyConfig.logger.info("plain info");
+    eleventyConfig.logger.warn("plain warn");
+    eleventyConfig.logger.log("plain log");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn the_config_logger_has_the_console_logger_methods() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", LOGGER_CONFIG),
+        ("src/index.md", "# hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(o.status.success(), "{}", text(&o));
+    for line in ["[x] done", "plain info", "plain warn", "plain log"] {
+        assert!(err.contains(line), "missing {line:?} on stderr: {err}");
+    }
+    assert!(t.path().join("_site/index.html").exists());
+}
