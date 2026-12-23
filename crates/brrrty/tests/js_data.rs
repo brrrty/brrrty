@@ -3016,6 +3016,56 @@ fn a_computed_function_reads_the_collections_after_they_are_built() {
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
 }
 
+/// An item's `data` holds `collections` (and keys other pages compute late):
+/// copying or listing it hands those on without reading them, so only a use
+/// of the copied value is refused.
+#[test]
+fn a_computed_function_may_spread_or_list_a_collection_items_data() {
+    if !has_node() {
+        return;
+    }
+    for body in [
+        "Object.entries(v.data).length > 0",
+        "Object.keys({ ...v.data }).length > 0",
+        "Object.values(v.data).length > 0",
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            (
+                "src/_data/eleventyComputed.js",
+                &format!(
+                    "module.exports = {{ graph: async (data) => JSON.stringify(data.collections.note.map(v => {body})) }};"
+                ),
+            ),
+            ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
+            ("src/b.njk", "---\ntags: note\n---\n{{ graph }}"),
+        ]);
+        let o = build(t.path(), &[], &[]);
+        assert_eq!(o.status.code(), Some(0), "{body}: {}", text(&o));
+        let want = "[true,true]";
+        assert_eq!(written(&t, "a/index.html").as_deref(), Some(want), "{body}");
+        assert_eq!(written(&t, "b/index.html").as_deref(), Some(want), "{body}");
+    }
+}
+
+#[test]
+fn a_computed_function_using_a_listed_items_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { graph: async (data) => JSON.stringify(data.collections.note.map(v => Object.entries(v.data).filter(e => e[0] === 'collections')[0][1])) };",
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{}", text(&o));
+}
+
 #[test]
 fn collection_items_hold_the_computed_values_pages_get_after_the_collections() {
     if !has_node() {
