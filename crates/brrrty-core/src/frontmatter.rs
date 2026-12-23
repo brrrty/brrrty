@@ -470,6 +470,22 @@ mod tests {
         assert_eq!(v("\"a \\ \n b\""), s("a   b"));
         assert_eq!(v("one two.  \n  three"), s("one two. three"));
         assert_eq!(v("\"a\\ \n b\""), s("a  b"));
+        // Tabs are blanks too, and so is a first line of only blanks.
+        assert_eq!(v("\"one\t\n three\""), s("one\t three"));
+        assert_eq!(v("\"  \n three\""), s("   three"));
+        assert_eq!(v("'it''s \\ \"x\"  \n b'"), s("it's \\ \"x\"   b"));
+        // A blank line in the middle is indentation, not content.
+        assert_eq!(v("\"a\n  \n b\""), s("a\nb"));
+    }
+
+    /// A private-use char (icon fonts) next to a fold is left alone.
+    #[test]
+    fn private_use_char_survives_fold_fix() {
+        let doc = "[\"\u{E000} home\", \"one two.  \n three\"]";
+        assert_eq!(
+            v(doc),
+            Value::Array(Arc::new(vec![s("\u{E000} home"), s("one two.   three")]))
+        );
     }
 
     /// Probed with 11ty 3.1.8: `0123`, `08` and `02134` print as `123`, `8`

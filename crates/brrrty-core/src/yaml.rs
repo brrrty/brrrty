@@ -191,18 +191,19 @@ fn indent_quoted_continuations(text: &str, line: usize, column: usize) -> Option
     changed.then_some(out)
 }
 
-/// Stands in for a blank that js-yaml keeps before a line fold in a quoted
-/// scalar while the parser strips it; turned back into a space in the value.
-const KEPT_BLANK: char = '\u{E000}';
-
 fn load_once(text: &str) -> Result<Value, YamlError> {
-    load_scanning(text, !text.contains(KEPT_BLANK))
+    load_scanning(text, true)
 }
 
 fn load_scanning(text: &str, scan: bool) -> Result<Value, YamlError> {
     let mut events: Events<'_> = Parser::new_from_str(text).peekable();
     let mut builder = Builder {
-        text: (scan && (text.contains(" \n") || text.contains(" \r\n"))).then_some(text),
+        text: (scan && has_blank_before_break(text)).then(|| {
+            // Char index -> byte offset, built once.
+            let mut offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            offsets.push(text.len());
+            (text, offsets)
+        }),
         ..Builder::default()
     };
     let mut result = Value::Null;
@@ -236,43 +237,96 @@ fn load_scanning(text: &str, scan: bool) -> Result<Value, YamlError> {
         return Ok(result);
     }
     // js-yaml keeps the blanks before a line break in a quoted scalar (the spec
-    // strips them): mark the last one so the parser keeps it, then read again.
-    let marked = mark_kept_blanks(text, &builder.kept);
-    load_scanning(&marked, false)
+    // strips them): rewrite those scalars so the parser keeps them, read again.
+    let (src, offsets) = builder.text.take().expect("kept ranges come from a scan");
+    let rewritten = rewrite_kept_blanks(src, &offsets, &builder.kept);
+    load_scanning(&rewritten, false)
 }
 
-/// Replaces the last blank before each line break inside the quoted scalars at
-/// `ranges` (char index ranges into `text`) with `KEPT_BLANK`.
-fn mark_kept_blanks(text: &str, ranges: &[(usize, usize)]) -> String {
-    let mut chars: Vec<char> = text.chars().collect();
-    for &(start, end) in ranges {
-        let double = chars[start] == '"';
-        for i in start + 2..end.min(chars.len()) {
-            let line_end =
-                chars[i] == '\n' || (chars[i] == '\r' && chars[i + 1..].starts_with(&['\n']));
-            if !line_end || chars[i - 1] != ' ' {
-                continue;
-            }
-            // A blank right after a backslash is an escaped one, which the parser keeps.
-            let slashes = chars[start..i - 1]
-                .iter()
-                .rev()
-                .take_while(|c| **c == '\\')
-                .count();
-            if double && slashes % 2 == 1 {
-                continue;
-            }
-            // Only a line with content: blanks alone are indentation.
-            let mut j = i - 1;
-            while j > start && chars[j] == ' ' {
-                j -= 1;
-            }
-            if j > start && chars[j] != '\n' {
-                chars[i - 1] = KEPT_BLANK;
+fn has_blank_before_break(text: &str) -> bool {
+    [" \n", "\t\n", " \r\n", "\t\r\n"]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
+fn blank_before_break(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    (1..b.len()).any(|i| {
+        (b[i] == b'\n' || (b[i] == b'\r' && b.get(i + 1) == Some(&b'\n')))
+            && matches!(b[i - 1], b' ' | b'\t')
+    })
+}
+
+/// Rewrites each quoted scalar at `ranges` (char index ranges into the text)
+/// as a double-quoted one whose blanks before a line break are escapes, which
+/// the parser keeps. Other text is copied as is, so no input can collide.
+fn rewrite_kept_blanks(text: &str, offsets: &[usize], ranges: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut at = 0;
+    for &(from, to) in ranges {
+        let (start, end) = (offsets[from], offsets[to]);
+        out.push_str(&text[at..start]);
+        at = end;
+        let raw = &text[start..end];
+        let double = raw.starts_with('"');
+        let inner = &raw[1..raw.len() - 1];
+        out.push('"');
+        let chars: Vec<char> = inner.chars().collect();
+        let mut i = 0;
+        // True when the previous char is content on its line (the opening
+        // quote counts), so blanks after it that end the line are kept.
+        let mut content = true;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' && double {
+                out.push(c);
+                if let Some(&n) = chars.get(i + 1) {
+                    out.push(n);
+                }
+                i += 2;
+                content = true;
+            } else if c == ' ' || c == '\t' {
+                let mut j = i;
+                while j < chars.len() && matches!(chars[j], ' ' | '\t') {
+                    j += 1;
+                }
+                let at_break = chars.get(j) == Some(&'\n')
+                    || (chars.get(j) == Some(&'\r') && chars.get(j + 1) == Some(&'\n'));
+                for &b in &chars[i..j] {
+                    match (content && at_break, b) {
+                        (true, ' ') => out.push_str("\\ "),
+                        (true, _) => out.push_str("\\t"),
+                        (false, _) => out.push(b),
+                    }
+                }
+                i = j;
+                content = true;
+            } else {
+                match c {
+                    '\n' => content = false,
+                    '\r' => {}
+                    _ => content = true,
+                }
+                if double {
+                    out.push(c);
+                } else {
+                    match c {
+                        '\'' if chars.get(i + 1) == Some(&'\'') => {
+                            out.push('\'');
+                            i += 1;
+                        }
+                        '\\' => out.push_str("\\\\"),
+                        '"' => out.push_str("\\\""),
+                        _ => out.push(c),
+                    }
+                }
+                i += 1;
             }
         }
+        out.push('"');
     }
-    chars.into_iter().collect()
+    out.push_str(&text[at..]);
+    out
 }
 
 fn error(span: Span, message: impl Into<String>) -> YamlError {
@@ -295,7 +349,7 @@ struct Builder<'a> {
     /// Entries copied by `<<` merges so far.
     merged: usize,
     /// The source, while quoted scalars are still checked for blanks before a fold.
-    text: Option<&'a str>,
+    text: Option<(&'a str, Vec<usize>)>,
     /// Char ranges of quoted scalars with a blank before a line break.
     kept: Vec<(usize, usize)>,
 }
@@ -360,12 +414,11 @@ impl Builder<'_> {
                 return Ok(value);
             }
             Event::Scalar(text, style, anchor, tag) => {
-                if let Some(src) = self.text
+                if let Some((src, offsets)) = &self.text
                     && matches!(style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
                 {
                     let (from, to) = (span.start.index(), span.end.index());
-                    let raw: String = src.chars().skip(from).take(to - from).collect();
-                    if raw.contains(" \n") || raw.contains(" \r\n") {
+                    if blank_before_break(&src[offsets[from]..offsets[to]]) {
                         self.kept.push((from, to));
                     }
                 }
@@ -511,7 +564,6 @@ fn scalar(
     tag: Option<&Tag>,
     span: Span,
 ) -> Result<Value, YamlError> {
-    let text = &*text.replace(KEPT_BLANK, " ");
     if let Some(tag) = tag {
         if !tag.is_yaml_core_schema() {
             return Err(error(span, format!("unknown tag {tag}")));
