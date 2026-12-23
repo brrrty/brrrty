@@ -1253,6 +1253,9 @@ function configRecorder() {
   };
   // `addWatchTarget` only feeds 11ty's watcher and dev server; it never changes the files a build writes.
   methods.addWatchTarget = () => {};
+  // `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server.
+  methods.setServerOptions = () => {};
+  methods.setServerPassthroughCopyBehavior = () => {};
   // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
   // 11ty stores `!!enabled`, so any value (or none) is valid.
   methods.setUseGitIgnore = (v) => {
@@ -1491,7 +1494,21 @@ function configRecorder() {
       errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
     };
   };
-  const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
+  // 11ty's ConsoleLogger as a config sees it: every method writes to stderr (stdout carries the
+  // worker protocol), `logWithOptions` takes a prefix like the real one.
+  const writeLog = (msg) => process.stderr.write(`${msg}\n`);
+  const logger = {
+    log: writeLog,
+    message: writeLog,
+    info: writeLog,
+    warn: writeLog,
+    error: writeLog,
+    forceLog: writeLog,
+    logWithOptions({ message, prefix, type, force } = {}) {
+      writeLog(prefix ? `${prefix} ${message}` : `${message}`);
+    },
+  };
+  const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories, logger };
   // The members the proxy models: `get` and `has` both read these tables, so `key in
   // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
   // `"getFilter" in eleventyConfig`). Any other string key still answers `get` with a recording

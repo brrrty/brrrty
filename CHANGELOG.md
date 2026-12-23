@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.176 - 2026-12-23
+
+- On sites using 11ty 1.0.x, Brrrty now renders `renderData` front matter values on every page, as 11ty 1.0.x does. Before, it left them as raw template strings (for example `{{ tag }}` in a tag page title). 11ty 2.0 and later still treat `renderData` as plain data (#949, #950).
+- `eleventyConfig.setServerOptions` and `setServerPassthroughCopyBehavior` are accepted as build no-ops without a warning (#948).
+
+## 0.2.175 - 2026-12-23
+
+- `eleventyConfig.logger` now exists in JS configs, with the ConsoleLogger methods (`log`, `info`, `warn`, `error`, `message`, `forceLog`, `logWithOptions`), writing to stderr. Plugins such as the official Vite plugin no longer fail in `eleventy.after` (#944, #946).
+
 ## 0.2.174 - 2026-12-22
 
 - `eleventyConfig.setUseTemplateCache` no longer refuses pages: it only toggles 11ty's in-memory template compile cache, so doctor warns and the build goes on. `brrrty init` leaves the line out with a note instead of a TODO (#939, #940).

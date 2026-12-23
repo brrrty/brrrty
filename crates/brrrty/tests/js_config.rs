@@ -1947,6 +1947,30 @@ fn add_watch_target_builds_without_a_warning() {
     assert!(t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server,
+/// so a build neither warns nor changes output.
+#[test]
+fn server_config_methods_build_without_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) { c.setServerPassthroughCopyBehavior("copy"); c.setServerOptions({ domDiff: false }); return { dir: { input: "src" } }; };"#,
+            ),
+            ("src/index.njk", "hi"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("setServer"), "{s}");
+    assert!(!s.contains("config-unsupported"), "{s}");
+    assert!(t.path().join("_site/index.html").exists(), "{s}");
+}
+
 /// `setDataDeepMerge(true)` is 11ty 3's default, so it changes nothing; `false` does.
 #[test]
 fn set_data_deep_merge_true_builds_and_false_refuses() {
@@ -10303,4 +10327,34 @@ fn set_use_template_cache_does_not_refuse_pages() {
             "{arg}"
         );
     }
+}
+
+const LOGGER_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", async () => {
+    eleventyConfig.logger.logWithOptions({ prefix: "[x]", message: "done", type: "info" });
+    eleventyConfig.logger.info("plain info");
+    eleventyConfig.logger.warn("plain warn");
+    eleventyConfig.logger.log("plain log");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn the_config_logger_has_the_console_logger_methods() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", LOGGER_CONFIG),
+        ("src/index.md", "# hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(o.status.success(), "{}", text(&o));
+    for line in ["[x] done", "plain info", "plain warn", "plain log"] {
+        assert!(err.contains(line), "missing {line:?} on stderr: {err}");
+    }
+    assert!(t.path().join("_site/index.html").exists());
 }
