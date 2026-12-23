@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.177 - 2026-12-23
+
+- On sites using 11ty before 3.0.0, a quoted YAML front matter scalar that continues onto the next line now keeps the spaces or tabs before the line break, as 11ty 1.x and 2.x do (`"one two.  ` then `three"` gives `one two.   three`). 11ty 3.0 and later strip them, and so does Brrrty for those sites (#942, #943).
+
 ## 0.2.176 - 2026-12-23
 
 - On sites using 11ty 1.0.x, Brrrty now renders `renderData` front matter values on every page, as 11ty 1.0.x does. Before, it left them as raw template strings (for example `{{ tag }}` in a tag page title). 11ty 2.0 and later still treat `renderData` as plain data (#949, #950).
