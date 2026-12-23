@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.175 - 2026-12-23
+
+- `eleventyConfig.logger` now exists in JS configs, with the ConsoleLogger methods (`log`, `info`, `warn`, `error`, `message`, `forceLog`, `logWithOptions`), writing to stderr. Plugins such as the official Vite plugin no longer fail in `eleventy.after` (#944, #946).
+
 ## 0.2.174 - 2026-12-22
 
 - `eleventyConfig.setUseTemplateCache` no longer refuses pages: it only toggles 11ty's in-memory template compile cache, so doctor warns and the build goes on. `brrrty init` leaves the line out with a note instead of a TODO (#939, #940).
