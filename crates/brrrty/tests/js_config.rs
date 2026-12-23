@@ -1947,6 +1947,30 @@ fn add_watch_target_builds_without_a_warning() {
     assert!(t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server,
+/// so a build neither warns nor changes output.
+#[test]
+fn server_config_methods_build_without_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) { c.setServerPassthroughCopyBehavior("copy"); c.setServerOptions({ domDiff: false }); return { dir: { input: "src" } }; };"#,
+            ),
+            ("src/index.njk", "hi"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("setServer"), "{s}");
+    assert!(!s.contains("config-unsupported"), "{s}");
+    assert!(t.path().join("_site/index.html").exists(), "{s}");
+}
+
 /// `setDataDeepMerge(true)` is 11ty 3's default, so it changes nothing; `false` does.
 #[test]
 fn set_data_deep_merge_true_builds_and_false_refuses() {

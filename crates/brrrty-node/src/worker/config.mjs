@@ -1253,6 +1253,9 @@ function configRecorder() {
   };
   // `addWatchTarget` only feeds 11ty's watcher and dev server; it never changes the files a build writes.
   methods.addWatchTarget = () => {};
+  // `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server.
+  methods.setServerOptions = () => {};
+  methods.setServerPassthroughCopyBehavior = () => {};
   // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
   // 11ty stores `!!enabled`, so any value (or none) is valid.
   methods.setUseGitIgnore = (v) => {
