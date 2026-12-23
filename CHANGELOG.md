@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.179 - 2026-12-23
+
+- A JavaScript computed-data function that copies or lists a collection item's `data` (`{ ...item.data }`, `Object.entries(item.data)`) is no longer refused just because that data holds `collections`. Using the copied `collections` is still refused. A key another page computes after the collections still refuses, now with a message naming that key ("reads `graph` of another page's `data`") instead of the generic `collections` one (#956, #957).
+
 ## 0.2.178 - 2026-12-23
 
 - `eleventyConfig.addTemplate(path, content, data)` now works in JS configs: each call adds a template with no file, after every file, with the data object merged over its front matter and the path's extension picking the template language. Before, it was skipped and its pages were missing (#953, #954).
