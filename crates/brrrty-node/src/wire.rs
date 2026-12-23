@@ -316,6 +316,17 @@ fn trap(out: &mut String, why: &str) {
     out.push('}');
 }
 
+/// A key that refuses a use of its value (a read of something in it, a
+/// listing of it), not the read of the key: a copy (`{ ...data }`,
+/// `Object.entries`) hands it on untouched. Only for a value 11ty also holds
+/// as an object (`collections`); never for a late key, whose value Brrrty
+/// doesn't have.
+fn trap_on_use(out: &mut String, why: &str) {
+    out.push_str("{\"$t\":");
+    string(out, why);
+    out.push_str(",\"u\":1}");
+}
+
 /// The `$c` of an object that traps a read or a listing, as JSON text.
 fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     let open = brrrty_js::traps::is_open_object(o);
@@ -589,7 +600,11 @@ impl Writer<'_> {
             } else if is_trap(k, x)
                 && !(top && brrrty_js::traps::CONTENT_KEYS.contains(&k.as_str()))
             {
-                trap(out, &trap_reason(k));
+                if k == "collections" {
+                    trap_on_use(out, &trap_reason(k));
+                } else {
+                    trap(out, &trap_reason(k));
+                }
             } else {
                 flags |= self.value(x, place, out)?;
             }
