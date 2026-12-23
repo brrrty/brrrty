@@ -208,6 +208,17 @@ impl RunMode {
     }
 }
 
+/// One `addTemplate(inputPath, content, data)` call: a template that has no file.
+#[derive(Debug, Clone)]
+pub struct VirtualTemplate {
+    /// The path in the input folder; its extension picks the template language.
+    pub input_path: String,
+    /// The template text (its own front matter, if any, comes first).
+    pub content: String,
+    /// The data object: it is merged over the front matter.
+    pub data: crate::frontmatter::Data,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -241,6 +252,9 @@ pub struct ConfigOptions {
     /// The feeds `feedPlugin` (`@11ty/eleventy-plugin-rss`) adds, in the
     /// order they were added: each is a virtual template.
     pub feeds: Vec<crate::plugins::rss::FeedOptions>,
+    /// `eleventyConfig.addTemplate(path, content, data)` calls, in order: each is a virtual
+    /// template, added after every file (and before the feeds' plugin templates).
+    pub virtual_templates: Vec<VirtualTemplate>,
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,

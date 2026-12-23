@@ -1267,6 +1267,10 @@ function configRecorder() {
   methods.addTemplateFormats = (formats) => {
     (values.templateFormatsAdded ||= []).push(...[].concat(formats));
   };
+  // `addTemplate(inputPath, content, data)`: a virtual template, built in Rust.
+  methods.addTemplate = (inputPath, content, data) => {
+    (values.virtualTemplates ||= []).push({ inputPath: String(inputPath), content: String(content), data: data ?? {} });
+  };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
     name = String(name);

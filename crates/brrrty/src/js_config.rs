@@ -483,6 +483,19 @@ pub fn apply(
             },
         };
         let mut added = Vec::new();
+        if let Some(Value::Array(a)) = val("virtualTemplates") {
+            for t in a.iter() {
+                let data = match get(t, "data") {
+                    Some(Value::Object(o)) => (**o).clone(),
+                    _ => Default::default(),
+                };
+                config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                    content: text(get(t, "content")).unwrap_or_default(),
+                    data,
+                });
+            }
+        }
         if let Some(Value::Array(a)) = val("templateFormatsAdded") {
             for x in a.iter() {
                 added.extend(normalize("`addTemplateFormats`", x)?);
