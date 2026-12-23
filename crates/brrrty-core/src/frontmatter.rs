@@ -460,6 +460,18 @@ mod tests {
         );
     }
 
+    /// js-yaml keeps the blanks before a line break in a quoted scalar (the YAML
+    /// spec strips them); a plain scalar still strips them. Seen in a corpus
+    /// site (brrrty#942).
+    #[test]
+    fn trailing_blanks_before_fold_in_quoted_scalars() {
+        assert_eq!(v("\"one two.  \n  three\""), s("one two.   three"));
+        assert_eq!(v("'one two.  \n  three'"), s("one two.   three"));
+        assert_eq!(v("\"a \\ \n b\""), s("a   b"));
+        assert_eq!(v("one two.  \n  three"), s("one two. three"));
+        assert_eq!(v("\"a\\ \n b\""), s("a  b"));
+    }
+
     /// Probed with 11ty 3.1.8: `0123`, `08` and `02134` print as `123`, `8`
     /// and `2134`; `0777` is decimal 777; `0x1F` is 31; `0o17` is 15.
     #[test]
