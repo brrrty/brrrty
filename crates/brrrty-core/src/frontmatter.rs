@@ -478,6 +478,21 @@ mod tests {
         assert_eq!(v("\"a\n  \n b\""), s("a\nb"));
     }
 
+    /// The rewrite only touches the quoted token: tags, anchors, a span that
+    /// runs past the closing quote, and an escaped break then a blank line.
+    #[test]
+    fn fold_fix_works_on_the_quoted_token_only() {
+        assert_eq!(v("!!str \"one  \n three\""), s("one   three"));
+        assert_eq!(v("&a \"one  \n three\""), s("one   three"));
+        assert_eq!(v("!!str 'one  \n three'"), s("one   three"));
+        assert_eq!(
+            v("[ 'x  \n y', \"p  \n q\" ]"),
+            Value::Array(Arc::new(vec![s("x   y"), s("p   q")]))
+        );
+        assert_eq!(v("\"a\\\n   \n b\""), s("a\nb"));
+        assert_eq!(v("\"a \\\n  b  \n c\""), s("a b   c"));
+    }
+
     /// A private-use char (icon fonts) next to a fold is left alone.
     #[test]
     fn private_use_char_survives_fold_fix() {
