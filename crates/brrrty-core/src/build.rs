@@ -3228,6 +3228,11 @@ fn build_once(
             return finish(report, strict, start);
         }
     };
+    // 11ty before 3.0.0 keeps the blanks before a line break in a quoted YAML scalar.
+    let fm_delimiters = crate::options::FrontMatterDelimiters {
+        keep_fold_blanks: brrrty_js::eleventy_version(&root).major() < 3,
+        ..opts.config.front_matter_delimiters.clone()
+    };
     // A plain build owns the whole output folder, so a serve session's staging folder left
     // there (by a session that was killed) goes. A serve build writes elsewhere and leaves it.
     if opts.write_to.is_none()
@@ -3424,7 +3429,7 @@ fn build_once(
                 layouts: Path::new(opts.config.layouts_dir()),
                 data: Path::new(opts.config.data_dir()),
                 yaml_engine: opts.config.front_matter_yaml_js,
-                delimiters: &opts.config.front_matter_delimiters,
+                delimiters: &fm_delimiters,
             },
         );
         all.extend(found.iter().cloned());
@@ -3821,10 +3826,7 @@ fn build_once(
     }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
-    let mut front_js = FrontJs::new(
-        opts.config.front_matter_yaml_js,
-        opts.config.front_matter_delimiters.clone(),
-    );
+    let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js, fm_delimiters.clone());
     if js_wanted {
         let pages = loadable
             .iter()
@@ -3833,11 +3835,7 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(
-                &full,
-                yaml_engine,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(text) = read_if_script_front_matter(&full, yaml_engine, &fm_delimiters) else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -3857,10 +3855,8 @@ fn build_once(
             };
             // The config's own YAML parser reads a plain front matter block.
             if yaml_engine
-                && let Some(block) = crate::frontmatter::front_matter_yaml_block(
-                    &text,
-                    &opts.config.front_matter_delimiters,
-                )
+                && let Some(block) =
+                    crate::frontmatter::front_matter_yaml_block(&text, &fm_delimiters)
             {
                 let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
@@ -3871,10 +3867,7 @@ fn build_once(
                     None => break,
                 }
             }
-            let Some(code) = crate::frontmatter::front_matter_script(
-                &text,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(code) = crate::frontmatter::front_matter_script(&text, &fm_delimiters) else {
                 continue;
             };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
@@ -5356,14 +5349,8 @@ fn build_once(
                 }
             }
         }
-        crate::scan::Scanner::new(
-            &langs,
-            template_engines,
-            &root,
-            &js_keys,
-            &opts.config.front_matter_delimiters,
-        )
-        .add_findings(&mut templates);
+        crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys, &fm_delimiters)
+            .add_findings(&mut templates);
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report

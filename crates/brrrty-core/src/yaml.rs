@@ -27,7 +27,11 @@ pub(crate) struct YamlError {
 type Events<'a> = std::iter::Peekable<Parser<'a, saphyr_parser::StrInput<'a>>>;
 
 /// Parses a single YAML document the way `js-yaml`'s `load` does.
-pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
+///
+/// `keep_fold_blanks`: 11ty before 3.0.0 keeps the blanks before a line break in a
+/// quoted scalar; 3.0.0 on strips them, as the YAML spec does (probed on 1.0.0, 2.0.1,
+/// 3.0.0 and 3.1.8).
+pub(crate) fn load(text: &str, keep_fold_blanks: bool) -> Result<Value, YamlError> {
     // js-yaml accepts a quoted scalar whose continuation lines are indented
     // less than the enclosing block (it only warns); saphyr rejects them.
     // Indenting those lines does not change the
@@ -35,7 +39,7 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
     // retry with them indented, once per offending scalar.
     let mut text = std::borrow::Cow::Borrowed(text);
     for _ in 0..1000 {
-        match load_once(&text) {
+        match load_scanning(&text, keep_fold_blanks) {
             Err(e) if e.message.contains("invalid indentation in quoted scalar") => {
                 match indent_quoted_continuations(&text, e.line, e.column) {
                     Some(fixed) => text = std::borrow::Cow::Owned(fixed),
@@ -67,7 +71,7 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
             other => return other,
         }
     }
-    load_once(&text)
+    load_scanning(&text, keep_fold_blanks)
 }
 
 /// Indents 1-based `line`, which must start with a flow closer (`]` or `}`), to one
@@ -189,10 +193,6 @@ fn indent_quoted_continuations(text: &str, line: usize, column: usize) -> Option
     }
     out.push_str(tail);
     changed.then_some(out)
-}
-
-fn load_once(text: &str) -> Result<Value, YamlError> {
-    load_scanning(text, true)
 }
 
 fn load_scanning(text: &str, scan: bool) -> Result<Value, YamlError> {
