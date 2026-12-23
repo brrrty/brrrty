@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.178 - 2026-12-23
+
+- `eleventyConfig.addTemplate(path, content, data)` now works in JS configs: each call adds a template with no file, after every file, with the data object merged over its front matter and the path's extension picking the template language. Before, it was skipped and its pages were missing (#953, #954).
+
 ## 0.2.177 - 2026-12-23
 
 - On sites using 11ty before 3.0.0, a quoted YAML front matter scalar that continues onto the next line now keeps the spaces or tabs before the line break, as 11ty 1.x and 2.x do (`"one two.  ` then `three"` gives `one two.   three`). 11ty 3.0 and later strip them, and so does Brrrty for those sites (#942, #943).
