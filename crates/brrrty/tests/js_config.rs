@@ -10358,3 +10358,105 @@ fn the_config_logger_has_the_console_logger_methods() {
     }
     assert!(t.path().join("_site/index.html").exists());
 }
+
+/// Plugin 4.2's export is an object, not a function. The stub's own markdown highlighter is
+/// what the site's markdown-it must get; Brrrty's native version never calls the rest.
+const HIGHLIGHT_4_STUB: &str = r#"module.exports = {
+  initArguments: {},
+  configFunction: function (c) {
+    c.addLiquidTag("highlight", () => ({}));
+    c.addMarkdownHighlighter((str) => "<pre>stub</pre>");
+  },
+};
+"#;
+
+fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let pkg = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let package_json = format!("{pkg}/package.json");
+    let main = format!("{pkg}/.eleventy.js");
+    let mut all = vec![
+        ("eleventy.config.js", config),
+        (
+            package_json.as_str(),
+            r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "4.2.0", "main": ".eleventy.js" }"#,
+        ),
+        (main.as_str(), HIGHLIGHT_4_STUB),
+    ];
+    all.extend_from_slice(files);
+    build_with(&all, &[])
+}
+
+const HIGHLIGHT_4_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// The expected files are real 11ty 3.1.6 with plugin 4.2.0 on these sources.
+#[test]
+fn syntaxhighlight_4_is_highlighted_as_plugin_4_does() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+            ("src/njk.njk", include_str!("data/syntaxhighlight-4/njk.njk")),
+            (
+                "src/liquid.liquid",
+                include_str!("data/syntaxhighlight-4/liquid.liquid"),
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, expected) in [
+        ("md", include_str!("data/syntaxhighlight-4/md.html")),
+        ("njk", include_str!("data/syntaxhighlight-4/njk.html")),
+        ("liquid", include_str!("data/syntaxhighlight-4/liquid.html")),
+    ] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got, expected, "{page}");
+    }
+}
+
+/// Plugin 4 throws on a language Prism doesn't have, and loads the diff plugin only when
+/// nothing loaded `diff` first, so a `diff-` language depends on render order.
+#[test]
+fn syntaxhighlight_4_refuses_what_it_cannot_match() {
+    if !has_node() {
+        return;
+    }
+    for (body, needle) in [
+        ("```nolang-xyz\nx\n```\n", "is not a valid Prism.js language"),
+        ("```diff-js\n+a\n```\n", "diff-js"),
+    ] {
+        let (_t, o) = build_highlight_4(HIGHLIGHT_4_CONFIG, &[("src/md.md", body)]);
+        assert!(!o.status.success(), "{body}: {}", text(&o));
+        assert!(text(&o).contains(needle), "{body}: {}", text(&o));
+    }
+}
+
+/// A site's own markdown-it gets the installed plugin's own highlighter.
+#[test]
+fn syntaxhighlight_4_gives_the_sites_markdown_library_its_highlighter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) { return options.highlight("x", "js"); },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_highlight_4(config, &[("src/md.md", "text\n")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(got, "<pre>stub</pre>");
+}
