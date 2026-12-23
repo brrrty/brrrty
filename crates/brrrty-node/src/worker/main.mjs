@@ -2674,8 +2674,9 @@ function register(fn) {
 }
 
 class Trap {
-  constructor(why) {
+  constructor(why, onUse = false) {
     this.why = why;
+    this.onUse = onUse;
   }
 }
 
@@ -2724,7 +2725,7 @@ function fromWire(w, def = false) {
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
     const v = fromWire(x, def);
-    if (v instanceof Trap) trapKey(w, k, v.why);
+    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
     else if (v !== x) w[k] = v;
   }
   return w;
@@ -2752,7 +2753,7 @@ function fromMarker(w, tag, def) {
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
-      return new Trap(w.$t);
+      return new Trap(w.$t, w.u === 1);
     case "$hole":
       return HOLE;
     case "$tpl": {
@@ -2784,7 +2785,7 @@ function fromMarker(w, tag, def) {
       for (const [k, x] of w.$o) {
         const v = fromWire(x, def);
         if (v instanceof Trap) {
-          trapKey(o, k, v.why);
+          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
         } else {
           // A key named `__proto__` is an own property, as in parsed JSON.
           defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
