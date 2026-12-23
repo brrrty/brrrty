@@ -318,11 +318,13 @@ fn trap(out: &mut String, why: &str) {
 
 /// A key that refuses a use of its value (a read of something in it, a
 /// listing of it), not the read of the key: a copy (`{ ...data }`,
-/// `Object.entries`) hands it on untouched.
-fn trap_on_use(out: &mut String, why: &str) {
+/// `Object.entries`) hands it on untouched. With `late` (a key another page
+/// computes later) only a copy or listing of the object holding it gets the
+/// placeholder; a direct read of the key refuses.
+fn trap_on_use(out: &mut String, why: &str, late: bool) {
     out.push_str("{\"$t\":");
     string(out, why);
-    out.push_str(",\"u\":1}");
+    out.push_str(if late { ",\"u\":2}" } else { ",\"u\":1}" });
 }
 
 /// The `$c` of an object that traps a read or a listing, as JSON text.
@@ -599,7 +601,7 @@ impl Writer<'_> {
                 && !(top && brrrty_js::traps::CONTENT_KEYS.contains(&k.as_str()))
             {
                 if k == "collections" {
-                    trap_on_use(out, &trap_reason(k));
+                    trap_on_use(out, &trap_reason(k), false);
                 } else {
                     trap(out, &trap_reason(k));
                 }
@@ -613,7 +615,7 @@ impl Writer<'_> {
         if let Some(keys) = brrrty_js::traps::withheld_keys(o) {
             for k in keys.iter().filter(|k| !o.contains_key(k.as_str())) {
                 entry(out, k);
-                trap_on_use(out, &withheld_reason(k));
+                trap_on_use(out, &withheld_reason(k), true);
                 if escaped {
                     out.push(']');
                 }

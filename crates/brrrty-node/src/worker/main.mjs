@@ -2674,7 +2674,7 @@ function register(fn) {
 }
 
 class Trap {
-  constructor(why, onUse = false) {
+  constructor(why, onUse = 0) {
     this.why = why;
     this.onUse = onUse;
   }
@@ -2720,15 +2720,23 @@ function fromWire(w, def = false) {
     objects[nextObject++] = w;
     keptObjects.add(w);
   }
+  let late = null;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
     const v = fromWire(x, def);
-    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
-    else if (v !== x) w[k] = v;
+    if (v instanceof Trap) {
+      if (v.onUse === 2) {
+        trapOnUse(w, k, v.why);
+        (late ||= new Map()).set(k, v.why);
+      } else (v.onUse === 1 ? trapOnUse : trapKey)(w, k, v.why);
+    } else if (v !== x) w[k] = v;
   }
-  return w;
+  if (late === null) return w;
+  const made = lateGuard(w, late);
+  if (def) objects[idOf.get(w)] = made;
+  return made;
 }
 
 function fromMarker(w, tag, def) {
@@ -2753,7 +2761,7 @@ function fromMarker(w, tag, def) {
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
-      return new Trap(w.$t, w.u === 1);
+      return new Trap(w.$t, w.u === undefined ? 0 : w.u);
     case "$hole":
       return HOLE;
     case "$tpl": {
@@ -2778,6 +2786,7 @@ function fromMarker(w, tag, def) {
     case "$o": {
       const o = {};
       const id = def ? nextObject++ : -1;
+      let late = null;
       if (def) {
         keptObjects.add(o);
         idOf.set(o, id);
@@ -2785,13 +2794,17 @@ function fromMarker(w, tag, def) {
       for (const [k, x] of w.$o) {
         const v = fromWire(x, def);
         if (v instanceof Trap) {
-          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
+          if (v.onUse === 2) {
+            trapOnUse(o, k, v.why);
+            (late ||= new Map()).set(k, v.why);
+          } else (v.onUse === 1 ? trapOnUse : trapKey)(o, k, v.why);
         } else {
           // A key named `__proto__` is an own property, as in parsed JSON.
           defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
         }
       }
-      const made = w.$c ? guarded(o, w.$c) : o;
+      let made = w.$c ? guarded(o, w.$c) : o;
+      if (late) made = lateGuard(made, late);
       if (def) objects[id] = made;
       return made;
     }
@@ -3696,6 +3709,41 @@ function trapOnUse(o, k, why) {
     getPrototypeOf: fail,
   });
   Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
+}
+
+// An object holding keys another page computes later: a copy or listing (`{ ...d }`,
+// `Object.entries(d)`: the key's descriptor, then its value, in listing order) gets the
+// placeholder, a direct read of the key refuses.
+function lateGuard(target, late) {
+  let queue = [];
+  let pending = null;
+  return new Proxy(target, {
+    ownKeys(t) {
+      const keys = Reflect.ownKeys(t);
+      queue = keys.filter((k) => typeof k === "string");
+      pending = null;
+      return keys;
+    },
+    getOwnPropertyDescriptor(t, k) {
+      pending = null;
+      if (queue.length !== 0 && queue[0] === k) {
+        queue.shift();
+        if (late.has(k)) pending = k;
+      } else queue = [];
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+    get(t, k, r) {
+      if (typeof k === "string" && late.has(k)) {
+        if (pending !== k) throw refuse(late.get(k));
+        pending = null;
+      } else pending = null;
+      return Reflect.get(t, k, r);
+    },
+    has(t, k) {
+      pending = null;
+      return Reflect.has(t, k);
+    },
+  });
 }
 
 // `this` for a call where 11ty passes something Brrrty doesn't model.

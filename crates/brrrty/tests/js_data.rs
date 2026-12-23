@@ -3048,22 +3048,55 @@ fn a_computed_function_may_spread_or_list_a_collection_items_data() {
     }
 }
 
+/// A refused build: exit 1, no page, and the refusal text names `want`.
+fn refused_computed(body: &str, want: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            &format!(
+                "module.exports = {{ graph: async (data) => JSON.stringify(data.collections.note.map(v => {body})) }};"
+            ),
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
+        ("src/b.njk", "---\ntags: note\n---\n{{ graph }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{body}: {}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{body}: {}", text(&o));
+    assert!(text(&o).contains(want), "{body}: {}", text(&o));
+}
+
 #[test]
 fn a_computed_function_using_a_listed_items_collections_is_refused() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", ON),
-        (
-            "src/_data/eleventyComputed.js",
-            "module.exports = { graph: async (data) => JSON.stringify(data.collections.note.map(v => Object.entries(v.data).filter(e => e[0] === 'collections')[0][1])) };",
-        ),
-        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
-    ]);
-    let o = build(t.path(), &[], &[]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert_eq!(written(&t, "a/index.html"), None, "{}", text(&o));
+    refused_computed(
+        "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1]",
+        "reads `collections`",
+    );
+    refused_computed(
+        "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1].note",
+        "reads `collections`",
+    );
+}
+
+#[test]
+fn a_computed_function_reading_a_late_key_of_an_items_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let late = "reads `graph` of another page's `data`";
+    for body in [
+        "!!v.data.graph",
+        "typeof v.data.graph",
+        "v.data.graph === undefined",
+        "v.data.graph ?? 1",
+        "Object.entries(v.data).filter(e => e[0] === 'graph').map(e => e[1].x)",
+    ] {
+        refused_computed(body, late);
+    }
 }
 
 #[test]
