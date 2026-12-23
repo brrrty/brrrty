@@ -2396,7 +2396,8 @@ impl Deferred {
 
 /// Whether the installed 11ty renders `renderData` values. 0.5 to 0.10 did it
 /// only in `getRenderedData()`, which the build calls for pagination pages;
-/// 0.11 and 0.12 moved it into computed data, so every page. 1.0 dropped it.
+/// 0.11 and 0.12 moved it into computed data, so every page; 1.0.x kept that.
+/// 2.0 dropped it.
 /// (In 0.11/0.12 it runs after the first computed round, so an
 /// `eleventyComputed` value reading `renderData.x` sees the raw string there;
 /// Brrrty gives it the rendered one. Rare, left as is.)
@@ -2408,8 +2409,10 @@ fn renders_render_data(global: &Data, paginated: bool) -> bool {
         return false;
     };
     let mut parts = v.split('.');
-    if parts.next() != Some("0") {
-        return false;
+    match parts.next() {
+        Some("0") => {}
+        Some("1") => return true,
+        _ => return false,
     }
     let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
     minor >= 11 || paginated
