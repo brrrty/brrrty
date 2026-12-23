@@ -327,6 +327,8 @@ fn parse_json(text: &str) -> Result<Data, Problem> {
 
 /// Parses front matter YAML as js-yaml does (see [`crate::yaml`]), so scalars such as
 /// `0123`, `.inf` and `2020-01-02` resolve to the numbers and dates 11ty sees.
+/// With `keep_fold_blanks` (the site runs 11ty before 3.0.0) blanks before a fold in a quoted
+/// scalar are kept: see `crate::yaml::load`.
 fn parse_yaml(yaml: &str, keep_fold_blanks: bool) -> Result<Data, Problem> {
     match crate::yaml::load(yaml, keep_fold_blanks) {
         Ok(Value::Object(map)) => Ok(Arc::unwrap_or_clone(map)),
