@@ -68,6 +68,7 @@ const JS_RUNS: &[&str] = &[
     "setTemplateFormats",
     "setUseGitIgnore",
     "addTemplateFormats",
+    "addTemplate",
     "addPlugin",
     "on",
     "once",
