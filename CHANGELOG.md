@@ -5,6 +5,9 @@
 - Pages of an extension the config adds with `addExtension` (`.js` or `.scss` assets, say) now take their place in the collections in 11ty's order. Before, a site with such pages could be refused for `.11ty.js` file-read timing although it had no `.11ty.js` template. A page whose layout uses an extension whose order isn't known is still refused, and the error names the extension (#919, #920).
 - WebC pages now come before Markdown pages in that order, as in 11ty. Before, they came after (#919, #920).
 - A page of an extension with a dot in it now reads its own data file (`a.json` for `a.mod.css`). Before, it was built without it and no warning (#919, #920).
+- Pages that list the names in `collections`, or make one page per name, now build when two `.11tydata.js` files cover different templates and their output doesn't depend on the order of the names. 11ty's order there changes between builds, so Brrrty tries several orders. A page whose output changes with the order is still refused (#975, #992).
+- `@11ty/eleventy-plugin-syntaxhighlight` 2.0.3 (what `^2.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30, or 11ty 0.x, it still runs as JavaScript, with a warning that says why (#573, #1007).
+- Sites with a JavaScript config that do slow work such as image encoding build faster: one page's calls no longer wait for another's, and a feed rendered before its posts are ready no longer runs the site's transforms twice. Pages are unchanged (#604, #1009).
 
 ## 0.2.187 - 2026-12-24
 
