@@ -12033,6 +12033,27 @@ fn front_matter_that_depends_on_yaml_from_a_javascript_template_is_refused() {
     }
 }
 
+/// Front matter is text until the page itself loads YAML, and highlighted from there on.
+#[test]
+fn front_matter_is_highlighted_once_the_template_itself_loaded_yaml() {
+    if !has_node() {
+        return;
+    }
+    let page = "const front = \"---\\ntitle: x\\n---\\n\";\nmodule.exports = function () { return [this.highlight(\"markdown\", front), this.highlight(\"yaml\", \"a: 1\"), this.highlight(\"markdown\", front)].join(\"<hr>\"); };\n";
+    let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &[("src/js.11ty.js", page)]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    let parts: Vec<&str> = got.split("<hr>").collect();
+    assert!(
+        parts[0].contains("language-yaml\">title: x</span>"),
+        "{got}"
+    );
+    assert!(
+        parts[2].contains("<span class=\"token key atrule\">title</span>"),
+        "{got}"
+    );
+}
+
 /// The page order refusal says a JavaScript template asked for the language.
 #[test]
 fn a_diff_refusal_names_the_javascript_function() {
