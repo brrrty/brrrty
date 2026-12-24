@@ -58,7 +58,8 @@ pub(crate) struct Spec {
 
 impl Spec {
     /// The template's pagination, if `data` has the key: refused where 11ty
-    /// stops or where Brrrty can't follow it.
+    /// stops or where Brrrty can't follow it. `before_gets_functions` is
+    /// `EleventyVersion::pagination_before_gets_functions` for the site.
     pub fn new(data: &Data, before_gets_functions: bool) -> Result<Option<Spec>, Problem> {
         let Some(value) = data.get("pagination") else {
             return Ok(None);
