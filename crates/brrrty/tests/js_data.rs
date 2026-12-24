@@ -4215,3 +4215,97 @@ fn a_plugin_function_doesnt_make_the_worker_load_11ty() {
     );
     assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }
+
+/// A config that requires a sloppy file (which the worker loads as strict) and then `code`.
+fn config_after_sloppy_file(code: &str) -> tempfile::TempDir {
+    let config = format!(
+        "const tag = require('./helper.js');\n{code}\nmodule.exports = function (eleventyConfig) {{\n  eleventyConfig.addFilter('tag', tag);\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"
+    );
+    site(&[
+        (
+            "helper.js",
+            "module.exports = function (s) { return '<' + s + '>'; };\n",
+        ),
+        (".eleventy.js", &config),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ])
+}
+
+/// Loading `node:vm` runs nothing, so it doesn't make the config load a second time.
+#[test]
+fn loading_vm_without_using_it_doesnt_load_the_config_again() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "require('vm');",
+        "require('node:vm');",
+        "process.getBuiltinModule('node:vm');",
+    ] {
+        let t = config_after_sloppy_file(code);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(!out.contains("sent back"), "{code}: {out}");
+        assert!(!out.contains(FROZEN), "{code}: {out}");
+    }
+}
+
+/// Using it does: code the worker never saw may tell that a file runs as strict.
+#[test]
+fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "require('node:vm').runInThisContext('1');",
+        "new (require('node:vm').Script)('1');",
+        "new (require('node:vm').Script.prototype.constructor)('1');",
+        "process.getBuiltinModule('node:vm').runInNewContext('1');",
+        "require('node:v8');",
+    ] {
+        let t = config_after_sloppy_file(code);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(out.contains("sent back"), "{code}: {out}");
+    }
+}
+
+/// The replay check's workers load files as strict only to watch frozen values: where the build
+/// walks, rewriting every file again only makes them slow to load.
+#[test]
+fn a_walking_builds_replay_check_loads_files_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "helper.js",
+            "const made = {};\nmodule.exports = function (s) { return made[s] || (made[s] = '<' + s + '>'); };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const tag = require('./helper.js');\nrequire('node:vm');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/a.njk", "{{ 'a' | tag | safe }}"),
+        ("src/b.njk", "{{ 'b' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("2 files run as strict (worker)"), "{out}");
+    assert!(out.contains("0 files run as strict (replay)"), "{out}");
+    assert!(!out.contains("2 files run as strict (replay)"), "{out}");
+}

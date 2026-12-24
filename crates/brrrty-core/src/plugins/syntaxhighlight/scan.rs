@@ -34,13 +34,36 @@ use crate::frontmatter::{Data, split_front_matter_body as split_front_matter};
 use crate::options::{TemplateEngines, TemplateLanguage as Lang};
 use crate::render::{DataEngine, Engines, engines_for};
 
+/// Where code is highlighted from, as problems name it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Place {
+    /// A file, as shown in problems, and the line in it (1-based).
+    Line(PathBuf, usize),
+    /// A `{% highlight %}` tag rendered with a language no file names.
+    #[default]
+    Tag,
+    /// A JavaScript template's `this.highlight()`.
+    JsFunction,
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // A language the scan found has its line; one found only as pages rendered has its
+            // file, when a fence asked.
+            Place::Line(path, 0) => write!(f, "{}", path.display()),
+            Place::Line(path, line) => write!(f, "{}:{line}", path.display()),
+            Place::Tag => f.write_str("a `{% highlight %}` tag"),
+            Place::JsFunction => f.write_str("`this.highlight()` in a JavaScript template"),
+        }
+    }
+}
+
 /// A language some file could load that changes grammars Brrrty has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
-    /// The file, as shown in problems.
-    pub path: PathBuf,
-    /// 1-based.
-    pub line: usize,
+    /// What names it.
+    pub at: Place,
     /// The language as written.
     pub language: String,
     /// The `Prism.languages` keys it changes, and [`DIFF_PLUGIN`] or [`DIFF_LOADED`].
@@ -170,8 +193,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
         let mut add = |line: usize, language: String| {
             if let Some(keys) = changes(&language, cx.diff_plugin, cx.grammars) {
                 out.push(Found {
-                    path: f.shown.clone(),
-                    line,
+                    at: Place::Line(f.shown.clone(), line),
                     language,
                     keys,
                 });
@@ -981,10 +1003,9 @@ fn unescape(word: &str) -> String {
     out
 }
 
-/// What other pages change, by `Prism.languages` key: the first file and
-/// line (in path order) that names a language changing it, and that
-/// language.
-pub type Mutated = BTreeMap<String, (PathBuf, usize, String)>;
+/// What other pages change, by `Prism.languages` key: the first place (in path order) that
+/// names a language changing it, with that language as written.
+pub type Mutated = BTreeMap<String, (Place, String)>;
 
 /// `found`, by the keys each changes.
 pub fn by_key(found: &[Found]) -> Mutated {
@@ -992,7 +1013,7 @@ pub fn by_key(found: &[Found]) -> Mutated {
     for f in found {
         for k in &f.keys {
             out.entry(k.clone())
-                .or_insert_with(|| (f.path.clone(), f.line, f.language.clone()));
+                .or_insert_with(|| (f.at.clone(), f.language.clone()));
         }
     }
     out
@@ -1144,7 +1165,7 @@ mod tests {
         let mut got: Vec<String> =
             scan(dir.path(), Path::new("src"), &dir.path().join("_site"), cx)
                 .into_iter()
-                .map(|f| format!("{}:{}", f.path.display(), f.line))
+                .map(|f| f.at.to_string())
                 .collect();
         got.dedup();
         got

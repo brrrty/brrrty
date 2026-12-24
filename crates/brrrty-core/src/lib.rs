@@ -57,7 +57,7 @@ pub use options::{
     FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions,
-    JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems,
+    JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis, JsUnsupported, LateProblems,
     MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed,
     RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage,
     UndatedPage, VirtualTemplate,
