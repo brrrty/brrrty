@@ -287,7 +287,15 @@ fn the_diff_plugin_loads_as_each_version_does() {
             "{version} {language} {other}"
         );
     }
-    for version in ["4.1.0", "4.2.1", "5.0", "5.0.0-beta.1", "5.1.0", "3.2.2"] {
+    for version in [
+        "4.1.0",
+        "4.2.1",
+        "5.0",
+        "5.0.0-beta.1",
+        "5.0.3",
+        "5.1.0",
+        "3.2.2",
+    ] {
         assert!(Options::for_version(version).is_none(), "{version}");
     }
 }

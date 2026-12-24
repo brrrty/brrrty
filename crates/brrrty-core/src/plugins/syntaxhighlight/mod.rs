@@ -188,12 +188,7 @@ impl Options {
                 empty_diff_grammar: true,
                 ..latest
             },
-            v if v
-                .strip_prefix("5.0.")
-                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
-            {
-                latest
-            }
+            "5.0.2" => latest,
             _ => return None,
         })
     }

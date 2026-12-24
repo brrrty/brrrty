@@ -159,12 +159,30 @@ function nativePlugin(fn) {
   return null;
 }
 
+const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
+// The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
+// `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
+// diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
+const HIGHLIGHT_VERSIONS = {
+  "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
+  "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
+  "5.0.1": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+  "5.0.2": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+};
+
+// `options` without the ones the installed version of `pkg` ignores (a later version reads them).
+function optionsRead(pkg, options) {
+  const version = pkg.versions && Object.hasOwn(pkg.versions, pkg.version) ? pkg.versions[pkg.version] : null;
+  if (!version || !options || typeof options !== "object" || Array.isArray(options)) return options;
+  return Object.fromEntries(Object.entries(options).filter(([k]) => version.reads.includes(k) || !pkg.keys.includes(k)));
+}
+
 // Brrrty's own versions of two npm plugins, and the versions each is byte-identical for.
 // `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "4.2 and 5.0", ok: (v) => /^(?:4\.2\.0|5\.0\.\d+)$/.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -177,9 +195,6 @@ function bundleMajor(version) {
   if (/^1\.0\.(?:[2-9]|\d{2,})(?!\d)/.test(version) || /^1\.(?:[1-9]\d*)\./.test(version)) return 1;
   return null;
 }
-
-// Plugin 4 ignores these, so Brrrty doesn't read them for it.
-const HIGHLIGHT_5_ONLY_KEYS = ["errorOnInvalidLanguage", "languages"];
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
 // the `pathPrefix`: `runPlugins` checks it).
@@ -835,9 +850,10 @@ function configRecorder() {
     // and the rss filters' options are not).
     const pkg = native ? null : packageOf(fn);
     if (pkg) {
-      const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+      const given = optionsRead(pkg, options);
+      const plain = given === undefined || given === null || (typeof given === "object" && !Array.isArray(given) && !holdsFunction(given) && !("init" in options));
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k) || (pkg.native === "syntaxhighlight" && /^4\./.test(pkg.version) && HIGHLIGHT_5_ONLY_KEYS.includes(k))) : undefined;
+      const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
@@ -852,10 +868,10 @@ function configRecorder() {
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: given ?? {} });
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
-          lazyDiffPlugin = pkg.version === "4.2.0" || pkg.version === "5.0.0";
+          lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
         }
         return;
       }
