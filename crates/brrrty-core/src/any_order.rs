@@ -68,10 +68,11 @@ pub(crate) fn names_of(run: &[Made<'_>]) -> HashSet<String> {
         if let Some(Value::Object(p)) = page.data.get("pagination")
             && let Some(Value::Array(items)) = p.get("items")
         {
-            names.extend(items.iter().filter_map(|v| match v {
-                Value::String(s) => Some(s.to_string()),
-                _ => None,
-            }));
+            for item in items.iter() {
+                if let Value::String(s) = item {
+                    names.insert(s.to_string());
+                }
+            }
         }
     }
     names
@@ -153,6 +154,7 @@ fn same(a: &Value, b: &Value) -> bool {
                         .zip(y.iter())
                         .all(|((k, p), (l, q))| k == l && same(p, q))
         }
+        // value-wildcard-ok: any other two values are compared whole
         _ => a == b,
     }
 }
@@ -206,6 +208,8 @@ pub(crate) fn render<T>(
         }
         refusal = Some(first);
     }
+    // They may print the time, which isn't what the tries are to show.
+    let _clock = brrrty_js::clock::StopGuard::now();
     let mut kept: Option<Attempt<T>> = None;
     for n in 0..ORDERS {
         let mut data = job.data.clone();

@@ -14,6 +14,8 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde_json::Value as Json;
 
+use brrrty_js::clock::StopGuard;
+
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, Membership, Page};
 use crate::content::{self, ContentPage};
@@ -2229,11 +2231,13 @@ impl Place<'_, '_> {
         type First = (Located, BTreeSet<String>, Drawn);
         // A page (none for `permalink: false`) and what it read undefined.
         type Generated = (Option<Prepared>, BTreeSet<String>);
+        let stopped = brrrty_js::clock::stopped();
         let first: Vec<Result<First, Problem>> = (0..paging.len())
             .into_par_iter()
             .map(|n| {
                 let _unit =
                     UnitGuard::enter(format!("2 place {} {n}", self.source.shown.display()));
+                let _clock = StopGuard::at(stopped);
                 let draws = PageGuard::enter(
                     &self.source.shown,
                     format!("place {} {n}", self.source.shown.display()),
@@ -2268,6 +2272,7 @@ impl Place<'_, '_> {
             .enumerate()
             .map(|(n, (found, _, placed))| {
                 let _unit = UnitGuard::enter(format!("3 page {} {n}", self.source.shown.display()));
+                let _clock = StopGuard::at(stopped);
                 let draws = PageGuard::enter(
                     &self.source.shown,
                     format!("page {} {n}", self.source.shown.display()),
@@ -2393,6 +2398,8 @@ impl Deferred {
             Err(_) if !unsure.is_empty() => Ok(None),
             Err(p) => Err(p),
         };
+        // The pages' data may hold the time, which isn't what is compared.
+        let _clock = StopGuard::now();
         // The names it makes pages from, which the orders are of.
         let known = Arc::new(known);
         let Some(first) = place(&known)? else {
