@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.180 - 2026-12-23
+
+- When JavaScript config collections share a `getFilteredByGlob` list and a later one sorts or reverses it in place, the earlier collections now show the new order, as in 11ty, including lists inside a returned object. Before, this was refused, or a list inside an object silently kept its old order. Any other change to a shared list, such as a splice, is still refused, naming both collections (#637, #962).
+- Each JavaScript collection callback is called once, as in 11ty, unless it asks for the order pages were added in and Brrrty can't know it (#962).
+
 ## 0.2.179 - 2026-12-23
 
 - A JavaScript computed-data function that copies or lists a collection item's `data` (`{ ...item.data }`, `Object.entries(item.data)`) is no longer refused just because that data holds `collections`. Using the copied `collections` is still refused. A key another page computes after the collections still refuses, now with a message naming that key ("reads `graph` of another page's `data`") instead of the generic `collections` one (#956, #957).
