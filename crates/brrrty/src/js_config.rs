@@ -1328,8 +1328,8 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // 11ty calls the callback once, and one that keeps state (a memo, a counter) may answer
     // another call differently, so the first call is the real one: it is refused only when the
     // callback asks for the order 11ty added the pages in and that is unknown. A result that is
-    // the same under two opposite orders (a total sort) doesn't depend on it, so then the
-    // callback is tried that way, and the refusal kept for a result that differs (ties, no
+    // the same whichever pages come first and last (a total sort) doesn't depend on it, so then the
+    // callback is tried in those orders, and the refusal kept for a result that differs (ties, no
     // sort). Each try is a render of its own in the replay check: what a second call finds the
     // first one left isn't 11ty's.
     #[allow(clippy::result_large_err)]
@@ -1349,9 +1349,9 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             run_once(input, true)
         };
         if let Ok(a) = trial(input)
-            && other_orders(input)
-                .iter()
-                .all(|other| trial(other).is_ok_and(|b| same_result(&a.value, &b.value)))
+            && other_orders(input).all(|order| {
+                trial(&reordered(input, &order)).is_ok_and(|b| same_result(&a.value, &b.value))
+            })
         {
             return Ok(a);
         }
@@ -1360,34 +1360,44 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     std::sync::Arc::new(run)
 }
 
-/// `input` with its pages added in other orders 11ty could add them in. What may move as one is a
-/// template's pages (11ty always adds them together and in order), or all the pages of a load group
-/// (see [`brrrty_core::CollectionPage::load_group`]), which keep their order.
+/// Other orders to add the pages of `input` in, as indexes into its pages, to tell whether a result
+/// follows the order. The pages of one template always stay together and in order (11ty).
 ///
-/// Templates are reversed. Load groups needn't be together in `input`, so they are gathered in two
-/// opposite orders: between the two, every pair from different groups swaps.
-fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<brrrty_core::CollectionInput> {
-    let grouped = input.pages.iter().any(|p| p.load_group.is_some());
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut seen = std::collections::HashMap::new();
-    for (i, p) in input.pages.iter().enumerate() {
-        let key = match p.load_group {
-            Some(g) => (Some(g), ""),
-            None => (None, p.input_path.as_str()),
-        };
-        let at = *seen.entry(key).or_insert(groups.len());
-        if at == groups.len() {
-            groups.push(Vec::new());
+/// A list of the pages differs in two opposite orders if any two of its pages can swap, but a value
+/// made from them needn't: a tag list keeps the first place each tag is seen, and a value every page
+/// overwrites is the last page's, so those can follow a group that is neither first nor last in
+/// both. So each group that moves as one (a load group, see
+/// [`brrrty_core::CollectionPage::load_group`], or a template that can't be placed) is also first in
+/// one order and last in another: every rotation of the groups.
+fn other_orders(input: &brrrty_core::CollectionInput) -> impl Iterator<Item = Vec<usize>> {
+    fn gather<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<Vec<usize>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut seen = std::collections::HashMap::new();
+        for (i, key) in keys.enumerate() {
+            let at = *seen.entry(key).or_insert(groups.len());
+            if at == groups.len() {
+                groups.push(Vec::new());
+            }
+            groups[at].push(i);
         }
-        groups[at].push(i);
+        groups
     }
-    let mut orders: Vec<Vec<usize>> = Vec::new();
-    if grouped {
-        orders.push(groups.concat());
-    }
-    groups.reverse();
-    orders.push(groups.concat());
-    orders.into_iter().map(|o| reordered(input, &o)).collect()
+    let groups = gather(input.pages.iter().map(|p| match p.load_group {
+        Some(g) => (Some(g), ""),
+        None => (None, p.input_path.as_str()),
+    }));
+    // The opposite order comes first: it tells most results that follow the order at once. Beside
+    // a template that can't be placed, no order is taken as known, so every template is reversed.
+    let opposite = if input.pages.iter().all(|p| p.load_group.is_some()) {
+        groups.iter().rev().flatten().copied().collect()
+    } else {
+        let templates = gather(input.pages.iter().map(|p| p.input_path.as_str()));
+        templates.into_iter().rev().flatten().collect()
+    };
+    std::iter::once(opposite).chain((0..groups.len()).map(move |first| {
+        let (before, from) = groups.split_at(first);
+        from.iter().chain(before).flatten().copied().collect()
+    }))
 }
 
 /// `input` with its pages added in `order` (indexes into its pages).
