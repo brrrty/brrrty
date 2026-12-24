@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brrrty_js::runtime::RuntimeFailure;
 use serde_json::{Value as Json, json};
@@ -644,6 +644,10 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
         });
         let mut ids: VecDeque<u64> = VecDeque::new();
         let mut sent = 0;
+        // What each kind of call cost this Node, which runs them one after another: the time
+        // since the reply before (`BRRRTY_JS_TRACE`).
+        let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
+        let mut last = Instant::now();
         let out = 'all: {
             for (done, &i) in sequence.iter().enumerate() {
                 while sent < sequence.len() && sent - done < AHEAD {
@@ -682,6 +686,13 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
                         Err(f) => break 'all Err(failed(f)),
                     }
                 };
+                if crate::client::trace() {
+                    let now = Instant::now();
+                    let e = costs.entry((r.op, r.handle)).or_default();
+                    e.0 += 1;
+                    e.1 += now - last;
+                    last = now;
+                }
                 if ids.pop_front() != Some(got.id) {
                     break 'all Err(runtime("the replay check got a reply out of order"));
                 }
@@ -700,6 +711,16 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
         };
         w.answers_feed = None;
         drop(tx);
+        if crate::client::trace() {
+            let mut costs: Vec<_> = costs.into_iter().collect();
+            costs.sort_by_key(|c| std::cmp::Reverse(c.1.1));
+            for ((op, handle), (n, took)) in costs.into_iter().take(20) {
+                let of = handle
+                    .map(|h| format!(" of function #{h}"))
+                    .unwrap_or_default();
+                eprintln!("note:   replay: {n} {op}{of}, {:.3} s", took.as_secs_f64());
+            }
+        }
         if out.is_err() {
             // The writer may be blocked on a Node that no longer reads.
             w.stop();

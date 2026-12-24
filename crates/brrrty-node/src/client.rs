@@ -2978,7 +2978,7 @@ fn node_cpu_secs(pid: u32) -> Option<f64> {
     Some((u + s) as f64 / 100.0)
 }
 
-fn trace() -> bool {
+pub(crate) fn trace() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("BRRRTY_JS_TRACE").is_some());
     *ON
