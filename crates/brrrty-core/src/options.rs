@@ -1135,6 +1135,9 @@ pub struct PassthroughEntry {
     /// Where to copy it, relative to the output folder. `None` keeps its
     /// path, relative to the input folder when it is inside it.
     pub to: Option<String>,
+    /// The `filter` option: globs for the files to copy, each read against
+    /// a file's path inside `from`. `None` copies everything.
+    pub filter: Option<Vec<String>>,
 }
 
 /// Resolve `.` and `..` lexically, without touching the filesystem.

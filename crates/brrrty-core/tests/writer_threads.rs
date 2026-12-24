@@ -28,6 +28,7 @@ fn opts(root: &Path, entries: &[(&str, Option<&str>)]) -> BuildOptions {
             .map(|(from, to)| PassthroughEntry {
                 from: from.to_string(),
                 to: to.map(str::to_string),
+                filter: None,
             })
             .collect(),
         ..Default::default()

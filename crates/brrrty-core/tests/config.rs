@@ -32,6 +32,7 @@ fn entry(from: &str, to: Option<&str>) -> PassthroughEntry {
     PassthroughEntry {
         from: from.into(),
         to: to.map(Into::into),
+        filter: None,
     }
 }
 

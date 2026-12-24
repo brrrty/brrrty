@@ -313,7 +313,7 @@ fn passthrough_options_are_a_warning() {
         &[
             (
                 "eleventy.config.js",
-                r#"module.exports = (c) => { c.addPassthroughCopy("a", { filter: "*.txt" }); };"#,
+                r#"module.exports = (c) => { c.addPassthroughCopy("a", { expand: true }); };"#,
             ),
             ("a/x.txt", "x"),
             ("index.html", "hi"),
@@ -321,7 +321,36 @@ fn passthrough_options_are_a_warning() {
         &[],
     );
     let s = text(&o);
-    assert!(s.contains("filter") || s.contains("options"), "{s}");
+    assert!(s.contains("options other than `filter`"), "{s}");
+}
+
+#[test]
+fn a_passthrough_filter_that_is_not_globs_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    for filter in [
+        "(p) => true",
+        "/txt$/",
+        "[\"*.txt\", () => true]",
+        "\"@(a|b).txt\"",
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{ c.addPassthroughCopy("a", {{ filter: {filter} }}); }};"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config.as_str()),
+                ("a/x.txt", "x"),
+                ("index.html", "hi"),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(!o.status.success(), "{filter}: {s}");
+        assert!(s.contains("filter"), "{filter}: {s}");
+        assert!(!t.path().join("_site/a/x.txt").exists(), "{filter}: {s}");
+    }
 }
 
 #[test]
