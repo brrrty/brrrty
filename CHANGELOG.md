@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.187 - 2026-12-24
+
+- `pagination.before` can now use `this`, which 11ty sets to the site's filters and shortcodes (`this.myFilter(list)`). Before, Brrrty refused the page. A write to `this` or to anything in it is refused, because 11ty keeps it for the rest of the build. On 11ty before 2.0.0-canary.17, where `this` is the page's `pagination` object, using it is still refused (#973, #991).
+- When a layout fails because it reads a collection that couldn't be built, the error now names that collection. Before, it showed the error the missing value caused in a filter (#973, #991).
+
+## 0.2.186 - 2026-12-24
+
+- JavaScript configs that use plugins written without "use strict" (`@11ty/eleventy-navigation`, `debug` and the like) or that require an ES module now build much faster: their values are handed over frozen instead of watched read by read. A plugin function no longer makes Brrrty load 11ty itself, which had the same slowing effect. An error thrown on the first line of such a file is reported at the right column. Pages are unchanged (#735, #995).
+
 ## 0.2.185 - 2026-12-24
 
 - `brrrty init` now reads the 11ty command given to `netlify dev -c "…"`, and a variable set to a command's output that the config reads (`BUILD_DATE=$(date) eleventy`) is a note to give `brrrty build` the same variable. Both were blocking TODOs (#971, #986).

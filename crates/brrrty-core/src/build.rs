@@ -322,6 +322,8 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
+    /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
+    before_gets_functions: bool,
     langs: &'a Langs<'a>,
     /// `markdownTemplateEngine` and `htmlTemplateEngine`.
     template_engines: TemplateEngines,
@@ -1878,7 +1880,7 @@ fn load_page_inner(
     // Computed `tags` decide membership per page; Brrrty can't follow them
     // into the collection graph yet (`eleventyExcludeFromCollections` it can).
     let computed_tags = plan.as_ref().is_some_and(|p| p.sets_root("tags"));
-    let spec = Spec::new(&values).map_err(|p| {
+    let spec = Spec::new(&values, shared.before_gets_functions).map_err(|p| {
         pagination_problem(p, from("pagination"), key_line(&text, "pagination"), &shown)
     })?;
     let order_files = shared.dir_data.files(rel);
@@ -4147,6 +4149,8 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        before_gets_functions: brrrty_js::eleventy_version(&root)
+            .pagination_before_gets_functions(),
         langs: &langs,
         template_engines,
         excerpt: opts.config.front_matter_excerpt.as_ref(),
@@ -5093,7 +5097,7 @@ fn build_once(
                         continue;
                     }
                     break Attempt {
-                        result: rendered.map_err(|p| (p, BTreeSet::new())),
+                        result: rendered,
                         reads,
                         more: (),
                     };
@@ -5131,7 +5135,10 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let mut rendered = rendered.map_err(|(p, _)| {
+            // A read of something Brrrty can't give is why the layouts failed,
+            // not the error the missing value caused.
+            let mut rendered = rendered.map_err(|(p, undefined)| {
+                let p = check(i, &undefined).unwrap_or(p);
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }

@@ -1423,7 +1423,7 @@ impl Worker {
                 let safe_string = match this {
                     This::Nunjucks(_) => "keep",
                     This::Guarded(..) => "text",
-                    This::Value(_) | This::Opaque(_) => "refuse",
+                    This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
                 let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 match this {
@@ -1475,6 +1475,7 @@ impl Worker {
                         }
                         text.push_str("]}");
                     }
+                    This::JavascriptFunctions => text.push_str(",\"javascriptFunctions\":true"),
                     This::Opaque(what) => {
                         text.push_str(",\"opaque\":");
                         crate::wire::string(&mut text, what);
