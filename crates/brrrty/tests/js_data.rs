@@ -1344,6 +1344,40 @@ fn the_time_a_data_file_read_as_it_loaded_is_fine() {
     assert!(o.status.success(), "{}", text(&o));
 }
 
+/// The corpus harness seeds 11ty's `Math.random` with a preload; with the same
+/// seed, Brrrty's Node worker draws the same numbers.
+#[test]
+fn a_seeded_math_random_matches_the_harness_preload() {
+    if !has_node() {
+        return;
+    }
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/draws.js",
+            "module.exports = [Math.random(), Math.random(), Math.random()].join();",
+        ),
+        ("src/a.njk", "{{ draws }}"),
+    ]);
+    let eleventy = Command::new("node")
+        .args(["--require", shim, "-p", "require('./src/_data/draws.js')"])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RANDOM_SEED", "1")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(
+        page.trim(),
+        String::from_utf8_lossy(&eleventy.stdout).trim()
+    );
+}
+
 #[test]
 fn a_computed_key_inside_shared_global_data_stays_the_pages_own() {
     if !has_node() {
