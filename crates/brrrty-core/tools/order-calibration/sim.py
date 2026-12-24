@@ -10,12 +10,16 @@ at once up to its first yield. It yields
 and its own promise settles when it returns.
 """
 from collections import deque
+import os
 
 # Microtasks: engine load per language; engine -> layout.getData() call;
 # engine -> end with no layout; layout data -> end; layout file's engine ->
 # its front matter. Same as engine_cost, TO_LAYOUT, PLAIN, AFTER_LAYOUT and
-# FRONT_MATTER in src/order.rs.
+# FRONT_MATTER in src/order.rs (engine loads: OrderEngine::load).
 E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
+# `import("./Custom.js")`, which the engines of all config extensions share
+# (`gen_site.py ext`): CUSTOM_CLASS in src/order.rs. EXT_COST tries others.
+EXT_COST = int(os.environ.get("EXT_COST", "15"))
 T_LAYOUT, T_PLAIN, T_AFTER, FM_AFTER = 13, 19, 6, 10
 
 
@@ -81,7 +85,7 @@ def simulate(templates, layouts, input_dir="."):
     layouts: spelled key -> (normalized key, file ext, parent spelled key or None).
     Returns [(gen, path)] in completion order."""
     sim = Sim()
-    eng, fm, mp, data = {}, {}, {}, {}
+    eng, fm, mp, data, custom = {}, {}, {}, {}, {}
     done = []
     cache = {}
     insts = []
@@ -108,7 +112,14 @@ def simulate(templates, layouts, input_dir="."):
         return cache[key]
 
     def eng_proc(name):
-        yield ("hop", E[name])
+        if name in E:
+            yield ("hop", E[name])
+        else:
+            yield ("use", shared(custom, "class", custom_class_proc))
+            yield ("hop", 1)
+
+    def custom_class_proc(_):
+        yield ("hop", EXT_COST)
 
     def fm_proc(i):
         yield ("use", shared(eng, insts[i][0], eng_proc))
