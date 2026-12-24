@@ -1220,6 +1220,16 @@ fn native_reference(
     Some(ok)
 }
 
+/// Runs one build into an output folder and leaves its files in `outs/name`.
+fn build_into(outs: &Path, name: &str, build: impl FnOnce(&Path) -> Step) -> Step {
+    build(&outs.join(name))
+}
+
+/// Makes git report the same state in `host` as in `build`.
+fn same_git_state(_build: Option<&Path>, _host: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// The native runner's two trees: `build`, where npm installs and 11ty
 /// builds, and `host`, where Brrrty builds. Both are hard links to the clone's
 /// files. A page with no date is dated by its file's creation time, which no
@@ -1879,6 +1889,84 @@ mod tests {
         };
         assert_eq!(times(&build), times(&host));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn both_builds_write_to_the_same_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let outs = dir.path();
+        let mut seen = Vec::new();
+        for name in ["_ref", "_brrrty"] {
+            // A site that prints where it was built, as a template can.
+            let step = build_into(outs, name, |out| {
+                seen.push(out.to_path_buf());
+                fs::create_dir_all(out).unwrap();
+                fs::write(out.join("index.html"), out.display().to_string()).unwrap();
+                Step {
+                    ok: true,
+                    ..Step::default()
+                }
+            });
+            assert!(step.ok, "{step:?}");
+        }
+        assert_eq!(seen[0], seen[1]);
+        let page = |name: &str| fs::read_to_string(outs.join(name).join("index.html")).unwrap();
+        assert_eq!(page("_ref"), page("_brrrty"));
+    }
+
+    #[test]
+    fn both_builds_see_the_same_git_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let [clone, build, host] = ["clone", "build", "host"].map(|n| dir.path().join(n));
+        fs::create_dir_all(&clone).unwrap();
+        fs::write(clone.join("package.json"), "{}\n").unwrap();
+        fs::write(clone.join("package-lock.json"), "{}\n").unwrap();
+        fs::write(clone.join(".gitignore"), "node_modules\n").unwrap();
+        let git = |root: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&clone, &["init", "-q"]);
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-qm", "site"]);
+        assert!(native_trees(&clone, &build, &host));
+        let status = |root: &Path| git(root, &["status", "--porcelain", "-uall"]);
+        // As `brrrty init` does in Brrrty's tree: a changed tracked file, and new ones.
+        fs::remove_file(host.join("package.json")).unwrap();
+        fs::write(host.join("package.json"), "{\"devDependencies\":{}}\n").unwrap();
+        fs::write(host.join("brrrty.config.rhai"), "// ported\n").unwrap();
+        fs::write(host.join("new [1].js"), "\n").unwrap();
+
+        same_git_state(Some(&build), &host).unwrap();
+        assert_eq!(status(&host), "");
+        git(&host, &["diff", "--quiet", "HEAD"]);
+        // Only git's view changed: Brrrty still reads what init wrote.
+        assert!(
+            fs::read_to_string(host.join("package.json"))
+                .unwrap()
+                .contains("devDependencies")
+        );
+        assert!(host.join("brrrty.config.rhai").is_file());
+
+        // An install that rewrote the lockfile and left a file made 11ty's tree dirty.
+        fs::remove_file(build.join("package-lock.json")).unwrap();
+        fs::write(build.join("package-lock.json"), "{\"v\":3}\n").unwrap();
+        fs::write(build.join("installed.txt"), "\n").unwrap();
+        same_git_state(Some(&build), &host).unwrap();
+        assert_eq!(status(&host), status(&build));
+        // The clone the trees are linked to is untouched.
+        assert_eq!(
+            fs::read_to_string(clone.join("package-lock.json")).unwrap(),
+            "{}\n"
+        );
+        assert_eq!(status(&clone), "");
     }
 
     #[test]

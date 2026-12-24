@@ -13,6 +13,9 @@ pub const SHIM: &str = include_str!("freeze-time.cjs");
 /// date is the same in every time zone.
 pub const COMPAT_EPOCH: u64 = 1_767_268_800;
 
+/// What both builds seed JavaScript's `Math.random` with.
+pub const RANDOM_SEED: u64 = 1;
+
 /// The local zone both compat builds run in. A zone with daylight saving
 /// time exercises the local-date code, and it is the zone the first
 /// references were made in.
@@ -118,6 +121,26 @@ mod tests {
         assert!(envs.iter().all(|(k, _)| *k != "NODE_OPTIONS"));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
         assert!(envs.contains(&("BRRRTY_JS_FREEZE_CLOCK".as_ref(), Some("1".as_ref()))));
+    }
+
+    #[test]
+    fn both_builds_seed_math_random() {
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
+        let draw = || {
+            let out = std::process::Command::new("node")
+                .arg("--require")
+                .arg(&shim)
+                .args(["-p", "[Math.random(), Math.random()].join()"])
+                .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(draw(), draw());
+        let cmd = brrrty_build(Path::new("brrrty"));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("BRRRTY_JS_RANDOM_SEED".as_ref(), Some("1".as_ref()))));
     }
 
     #[test]
