@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.185 - 2026-12-24
+
+- `brrrty init` now reads the 11ty command given to `netlify dev -c "…"`, and a variable set to a command's output that the config reads (`BUILD_DATE=$(date) eleventy`) is a note to give `brrrty build` the same variable. Both were blocking TODOs (#971, #986).
+
 ## 0.2.184 - 2026-12-24
 
 - `@11ty/eleventy-plugin-syntaxhighlight` 3.2.2 (what `^3.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it: the language's class always comes first, a tag's CRLF lines keep their `\r`, and `njk` is not a language it knows. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30 installed it still runs as JavaScript, with a warning that says why, and so do other 3.x versions, 4.0 and 4.1 (#573, #990).
