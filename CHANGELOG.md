@@ -8,6 +8,7 @@
 - Pages that list the names in `collections`, or make one page per name, now build when two `.11tydata.js` files cover different templates and their output doesn't depend on the order of the names. 11ty's order there changes between builds, so Brrrty tries several orders. A page whose output changes with the order is still refused (#975, #992).
 - `@11ty/eleventy-plugin-syntaxhighlight` 2.0.3 (what `^2.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30, or 11ty 0.x, it still runs as JavaScript, with a warning that says why (#573, #1007).
 - Sites with a JavaScript config that do slow work such as image encoding build faster: one page's calls no longer wait for another's, and a feed rendered before its posts are ready no longer runs the site's transforms twice. Pages are unchanged (#604, #1009).
+- `config.add_plugin("syntaxhighlight")` in `brrrty.config.rhai` now writes what the installed plugin version writes (5.x, 4.2.0 or 3.2.2). Before, it always wrote 5.0.2's HTML, so a site on 4.2.0 or 3.2.2 got different pages with no error. Another version is now a config error that names it (#961, #1014).
 
 ## 0.2.187 - 2026-12-24
 
