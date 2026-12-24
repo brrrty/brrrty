@@ -5062,6 +5062,12 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    case "asWritten": {
+      // The replay check of a build that walks: nothing is frozen, so there
+      // is nothing a file loaded as strict would help to see.
+      noStrictify = true;
+      return { okText: "null" };
+    }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();
