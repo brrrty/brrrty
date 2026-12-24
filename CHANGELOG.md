@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.182 - 2026-12-23
+
+- JavaScript config filters that are given a large collection on every page now build much faster: where Brrrty can check every file of the config, lists and collection items are handed over frozen and read directly, and a large value is no longer searched again on each call. Pages are unchanged. A write to these values is still refused, including one from a timer or a promise nothing waits for (#735, #968).
+
 ## 0.2.181 - 2026-12-23
 
 - `@11ty/eleventy-plugin-syntaxhighlight` 4.2.0 and 5.0.0 are now highlighted by Brrrty's own version of the plugin, each as that version writes it. Before, every page was refused at `addLiquidTag`. Versions 3.x, 4.0 and 4.1 still run as JavaScript (#573, #960).
