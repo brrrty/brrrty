@@ -225,7 +225,7 @@ fn a_kept_collection_is_read_like_a_plain_list() {
         r#"
 const pick = (coll, url) => coll.filter((i) => {
   let n = 0;
-  for (let k = 0; k < 10; k++) if (i.url === url || i.inputPath === url) n++;
+  for (let k = 0; k < 10; k++) if (i.url === url || (i.data && i.data.nav) || i.data.title === url) n++;
   return n > 0;
 });
 let plain;
