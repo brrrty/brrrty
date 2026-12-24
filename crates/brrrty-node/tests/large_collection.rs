@@ -214,6 +214,7 @@ fn kept(n: usize) -> (Value, Value) {
 }
 
 /// Where every file is strict, a kept collection's items are read with no trap at all.
+/// About 3.4 times a plain list's time, and 34 before; a bound of 5 failed once on a busy machine.
 #[test]
 fn a_kept_collection_is_read_like_a_plain_list() {
     let Some(node) = node() else { return };
@@ -248,7 +249,7 @@ export default {
         panic!("not a number")
     };
     eprintln!("kept ratio {ratio}");
-    assert!(ratio < 5.0, "{ratio} times a plain list's time");
+    assert!(ratio < 12.0, "{ratio} times a plain list's time");
 }
 
 /// What a kept collection's items look like to a function: as a plain list's.
