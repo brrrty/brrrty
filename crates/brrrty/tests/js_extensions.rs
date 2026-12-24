@@ -1154,3 +1154,88 @@ fn add_template_takes_a_layout_from_its_data() {
         "<main><p>b</p></main>"
     );
 }
+
+/// Where 11ty puts a page a plain `compile` extension handles (measured with
+/// `tools/order-calibration ext`): its engine loads after Liquid's and HTML's and before
+/// Markdown's, so `getAll()` lists it between them.
+#[test]
+fn get_all_puts_a_custom_extension_page_where_11ty_adds_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { outputFileExtension: "txt", compile: (content) => () => content });
+  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "---\ndate: 2020-01-01\n---\nA\n"),
+        ("src/b.liquid", "---\ndate: 2020-01-01\n---\nB\n"),
+        ("src/c.html", "---\ndate: 2020-01-01\n---\nC\n"),
+        ("src/x.txt2", "---\ndate: 2020-01-01\n---\nX\n"),
+        (
+            "src/list.liquid",
+            "---\ndate: 2020-01-01\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\n{% for p in collections.inputs %}{{ p }};{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let list = fs::read_to_string(t.path().join("_site/list.txt")).unwrap();
+    assert_eq!(
+        list,
+        "./src/b.liquid;./src/c.html;./src/x.txt2;./src/a.md;"
+    );
+}
+
+/// Only a plain `compile` extension was measured. One that reads its data with
+/// `getData`, or is an alias of `11ty.js` (which `import()`s the file), keeps the order
+/// unknown, and the refusal names it rather than a `.11ty.js` the site doesn't have.
+#[test]
+fn get_all_order_is_refused_beside_an_unmeasured_extension_and_names_it() {
+    if !has_node() {
+        return;
+    }
+    for (entry, source) in [
+        (
+            r#"getData: true, getInstanceFromInputPath: async () => ({ data: {} }), compile: (content) => () => content"#,
+            "X\n",
+        ),
+        (
+            r#"getData: () => ({}), compile: (content) => () => content"#,
+            "X\n",
+        ),
+        (r#"key: "11ty.js""#, "module.exports = () => \"X\";\n"),
+    ] {
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", {{ outputFileExtension: "txt", {entry} }});
+  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let t = site(&[
+            ("eleventy.config.js", &config),
+            ("src/a.md", "A\n"),
+            ("src/x.txt2", source),
+            (
+                "src/list.liquid",
+                "{% for p in collections.inputs %}{{ p }};{% endfor %}",
+            ),
+        ]);
+        let o = build(t.path());
+        let out = text(&o);
+        assert!(!o.status.success(), "{entry}: {out}");
+        assert!(
+            out.contains("a page a config extension compiles (`.txt2`)"),
+            "{entry}: {out}"
+        );
+        assert!(!out.contains(".11ty.js"), "{entry}: {out}");
+    }
+}
