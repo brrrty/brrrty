@@ -89,7 +89,140 @@ const CASES: &[(&str, bool)] = &[
     ("class A {}", false),
     ("function* (u) { yield u; }", false),
     ("(u) => { const { a } = outer; return a; }", false),
+    // its own name is the same object in every call: it may only be called (#988)
+    (
+        "function count(v) { count.n = (count.n || 0) + 1; return v + count.n; }",
+        false,
+    ),
+    (
+        "function count(v) { const s = count; s.n++; return v + s.n; }",
+        false,
+    ),
+    ("function count(v) { return v + count.n; }", false),
+    (
+        "function count(v) { return [count].map((c) => c.n)[0] + v; }",
+        false,
+    ),
+    ("function count(v) { count = v; return v; }", false),
+    ("function count(v) { return new count(v); }", false),
+    (
+        "function fact(n) { return n < 2 ? 1 : n * fact(n - 1); }",
+        true,
+    ),
+    // so is a built-in: called, an allowed member called or a constant read, nothing else (#988)
+    (
+        "(v) => { Math.floor.n = (Math.floor.n || 0) + 1; return v + Math.floor.n; }",
+        false,
+    ),
+    ("(v) => { Math.floor.n++; return v; }", false),
+    ("(v) => { ++Math.floor.n; return v; }", false),
+    ("(v) => { JSON.parse.n++; return v; }", false),
+    ("(v) => { [Math.floor.n] = [v]; return v; }", false),
+    (
+        "(v) => { const m = Math; m.n = (m.n || 0) + 1; return v + m.n; }",
+        false,
+    ),
+    ("(v) => { const s = String; s.n++; return v + s.n; }", false),
+    (
+        "(v) => { const f = Math.floor; f.n++; return v + f.n; }",
+        false,
+    ),
+    (
+        "(v) => { const o = { String }; o.String.n++; return v; }",
+        false,
+    ),
+    ("(v) => v + String.n", false),
+    ("(v) => v + Math.floor.n", false),
+    ("(v) => ((s) => s.n)(String) + v", false),
+    (
+        "(v) => { const o = []; o.map = (f) => f.n; return o.map(String) + v; }",
+        false,
+    ),
+    ("(v) => Math.floor(v) + Math.PI", true),
+    ("(v) => v.split(\",\").map(Number).filter(Boolean)", true),
+    ("(v) => [...new Set(v)].map(String).join()", true),
+    (
+        "(v) => new RegExp(v, \"g\").test(\"a\") ? NaN : undefined",
+        true,
+    ),
+    // a built-in reached through a value is shared too: only an object made here is written to
+    (
+        "(v) => { v.trim.n = (v.trim.n || 0) + 1; return v + v.trim.n; }",
+        false,
+    ),
+    ("(v) => { const t = v.trim; t.n++; return v + t.n; }", false),
+    ("(v) => { [].map.n++; return v; }", false),
+    ("(v) => { ++v.trim.n; return v; }", false),
+    ("(v) => { [v.trim.n] = [1]; return v; }", false),
+    ("(v) => { for (v.trim.n of [1]) { } return v; }", false),
+    ("(v) => { const a = [v.trim][0]; a.n++; return v; }", false),
+    ("(v) => { let a = []; a = v.trim; a.n++; return v; }", false),
+    (
+        "(v) => { const a = []; [v.trim].forEach((a) => { a.n++; }); return v; }",
+        false,
+    ),
+    (
+        "(v) => { const o = {}; for (const k of v) { o[k] = 1; o.last = k; } return o; }",
+        true,
+    ),
+    // a division is not a regex that hides a name, nor the other way round (#988)
+    ("(v) => { let i = 1; return i++ / g / 1; }", false),
+    ("(c) => c.of / g / 1", false),
+    ("(c) => c.return / g / 1", false),
+    (
+        "(v) => { if (v) /'/.test(v), g++, \"'\"; return v; }",
+        false,
+    ),
+    (
+        "(v) => { if (v) { } /'/.test(v), g++, \"'\"; return v; }",
+        false,
+    ),
+    ("(v) => (v + 1) / 2 / v.length", true),
+    // other text that could hide an outer name
+    ("(v) => v + of", false),
+    ("(v) => { // note\r g++; return v; }", false),
+    ("(v) => { // note\u{2028} g++; return v; }", false),
+    ("(v) => 1..constructor.n + v", false),
+    ("(v) => `${ (() => { return 1 } )() + g }` + v", false),
+    ("(v) => { const z = `${1, g = 2}`; return v + z; }", false),
+    ("(v) => `a${ v ? `${v}b` : { v }.v }c`", true),
+    // a local reaches no further than its scope
+    ("(v) => v ? g => g : g", false),
+    ("(v) => { const f = g => g + 1\n return g }", false),
+    ("(v) => { let a = 1\n f(v), g = 2; return a }", false),
+    (
+        "(v) => { for (const g of v) if (g) { v.at(g); } return g + 1; }",
+        false,
+    ),
+    ("(v) => { let a = 1,\n b = 2\n return a + b + v }", true),
+    (
+        "(v) => { const f = (x) => x\n .trim()\n .toUpperCase()\n return f(v) }",
+        true,
+    ),
 ];
+
+/// A method the site added to a built-in prototype, or a built-in it replaced, is the site's own
+/// code: the text of the function calling it proves nothing about it.
+#[test]
+fn a_function_that_calls_a_patched_built_in_is_not_pure() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        "{}\nlet n = 0;\nString.prototype.stamp = function () {{ return this + ++n; }};\nMath.round = (v) => v + ++n;\nconsole.log(JSON.stringify([isPureFunction((v) => v.stamp()), isPureFunction((v) => Math.round(v)), isPureFunction((v) => Math.floor(v.trim()))]));\n",
+        include_str!("../src/worker/pure.mjs"),
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "[false,false,true]"
+    );
+}
 
 #[test]
 fn only_self_contained_functions_are_pure() {
@@ -112,7 +245,11 @@ fn only_self_contained_functions_are_pure() {
     let o = Command::new("node").arg(&file).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
-    for ((src, want), got) in CASES.iter().zip(got) {
-        assert_eq!(got, *want, "{src}");
-    }
+    let wrong: Vec<String> = CASES
+        .iter()
+        .zip(got)
+        .filter(|((_, want), got)| got != want)
+        .map(|((src, _), got)| format!("pure = {got}: {src}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

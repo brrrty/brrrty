@@ -63,6 +63,8 @@ pub(crate) struct Loads {
     /// How many of `loads` loaded global data.
     pub global_end: usize,
     pub load_handles: u64,
+    /// The first run gave lists and items as frozen stand-ins: the replay does as it did.
+    pub plain: bool,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
 }
@@ -288,7 +290,15 @@ fn work_with(
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
     let mut early = loads_reordered(w, loads, reverse, cancelled).and_then(|()| {
-        let begun = send(w, r#"{"op":"callsBegin"}"#, None)?;
+        let begun = send(
+            w,
+            if loads.plain {
+                r#"{"op":"callsBegin","plain":true}"#
+            } else {
+                r#"{"op":"callsBegin"}"#
+            },
+            None,
+        )?;
         if begun.head.get("handles").and_then(Json::as_u64) != Some(loads.load_handles) {
             return Err(Failure::Differs(
                 "the JavaScript data gave different functions when it loaded again, so Brrrty can't check that the functions' results don't depend on the order pages call them".into(),
