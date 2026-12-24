@@ -233,10 +233,12 @@ struct Holders {
 
 impl Holders {
     fn holds_item(&mut self, v: &Value) -> bool {
-        let at = match v {
-            Value::Object(o) => traps::object_id(o),
-            Value::Array(l) => Arc::as_ptr(l) as usize,
-            _ => return false,
+        let at = if let Value::Object(o) = v {
+            traps::object_id(o)
+        } else if let Value::Array(l) = v {
+            Arc::as_ptr(l) as usize
+        } else {
+            return false;
         };
         if self.items.contains(&at) {
             return true;
@@ -244,12 +246,13 @@ impl Holders {
         if let Some(known) = self.seen.get(&at) {
             return *known;
         }
-        let holds = match v {
-            Value::Object(o) => o
-                .iter()
-                .any(|(k, x)| k != "collections" && self.holds_item(x)),
-            Value::Array(l) => l.iter().any(|x| self.holds_item(x)),
-            _ => false,
+        let holds = if let Value::Object(o) = v {
+            o.iter()
+                .any(|(k, x)| k != "collections" && self.holds_item(x))
+        } else if let Value::Array(l) = v {
+            l.iter().any(|x| self.holds_item(x))
+        } else {
+            false
         };
         self.seen.insert(at, holds);
         holds

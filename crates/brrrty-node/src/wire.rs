@@ -844,9 +844,9 @@ mod tests {
                 Value::Object(Arc::new(o))
             })
             .collect();
-        let id = |v: &Value| match v {
-            Value::Object(o) => traps::object_id(o),
-            _ => panic!(),
+        let id = |v: &Value| {
+            let Value::Object(o) = v else { panic!() };
+            traps::object_id(o)
         };
         for (i, d) in datas.iter().enumerate() {
             let next = datas[(i + 1) % n].clone();
