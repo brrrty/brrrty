@@ -10757,6 +10757,93 @@ fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
     assert!(text(&o).contains("Prism 1.26.0"), "{}", text(&o));
 }
 
+/// 2.x reads only `templateFormats`, wraps every line, gives Prism no language name in a tag
+/// (so templating languages are highlighted without their markup), and its Liquid tag writes an
+/// empty block, as liquidjs 9 and later give its tokens no `raw`. The expected files are real
+/// 11ty 3.1.8 with plugin 2.0.3 on these sources.
+#[test]
+fn syntaxhighlight_2_is_highlighted_as_plugin_2_does() {
+    if !has_node() {
+        return;
+    }
+    let options = r#"{ alwaysWrapLineHighlights: false, lineSeparator: "\n", preAttributes: { tabindex: 0 }, codeAttributes: { "data-lang": "x" }, trim: false, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut sites = vec![
+        ("syntaxhighlight-2", HIGHLIGHT_4_CONFIG.to_string()),
+        ("syntaxhighlight-2-edges", highlight_config(options)),
+        ("syntaxhighlight-2-crlf", HIGHLIGHT_4_CONFIG.to_string()),
+    ];
+    for language in ["diff", "django", "html", "jsx", "liquid", "markdown", "php"] {
+        let dir = format!("syntaxhighlight-2-lang/{language}");
+        sites.push((dir.leak(), HIGHLIGHT_4_CONFIG.to_string()));
+    }
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut wrong = Vec::new();
+    for (site, config) in sites {
+        let read = |file: String| fs::read_to_string(data.join(site).join(file)).unwrap();
+        let pages: Vec<_> = ["md.md", "njk.njk", "liquid.liquid"]
+            .iter()
+            .map(|file| (format!("src/{file}"), read(file.to_string())))
+            .collect();
+        let files: Vec<_> = pages.iter().map(|(p, s)| (&**p, &**s)).collect();
+        let (t, o) = build_highlight("2.0.3", &config, &files);
+        for name in ["md", "njk", "liquid"] {
+            let expected = read(format!("{name}.html"));
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 2.x has no `diff-` languages and no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_2_throws_on_diff_prefixes_and_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["diff-js", "njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("2.0.3", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// With 11ty 0.x, the Liquid tag of 2.x writes its code (liquidjs 6 tokens have `raw`), and
+/// with a Prism before 1.29 the grammars differ: such a site's plugin isn't Brrrty's to run.
+#[test]
+fn syntaxhighlight_2_needs_the_prism_and_11ty_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    for (file, package, said) in [
+        (
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.23.0" }"#,
+            "Prism 1.23.0",
+        ),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{ "name": "@11ty/eleventy", "version": "0.12.1" }"#,
+            "11ty 0.12.1",
+        ),
+    ] {
+        let (_t, o) = build_highlight(
+            "2.0.3",
+            HIGHLIGHT_4_CONFIG,
+            &[(file, package), ("src/md.md", "```js\nx\n```\n")],
+        );
+        assert!(text(&o).contains(said), "{}", text(&o));
+    }
+}
+
 /// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
 const HIGHLIGHT_LIBRARY_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
 module.exports = function (c) {
