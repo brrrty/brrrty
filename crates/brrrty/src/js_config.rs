@@ -439,6 +439,7 @@ pub fn apply(
                     output: text(get(e, "output"))?,
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
+                    plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
                 })
             })
             .collect(),
@@ -1732,7 +1733,7 @@ fn date_parsing_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             match get(&out, "changed") {
                 Some(Value::Bool(true)) => Ok(get(&out, "value").cloned()),
                 _ => Ok(None),
@@ -1786,7 +1787,7 @@ fn preprocess_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             let (Some(Value::Bool(skipped)), Some(Value::String(content)), Some(Value::Object(d))) = (
                 get(&out, "skipped"),
                 get(&out, "content"),

@@ -48,8 +48,44 @@ pub fn now_ms() -> f64 {
     system_now_ms()
 }
 
-/// The system clock, in milliseconds since 1970.
+thread_local! {
+    static STOPPED: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time this thread's clock is stopped at, if it is.
+pub fn stopped() -> Option<f64> {
+    STOPPED.with(std::cell::Cell::get)
+}
+
+/// This thread's clock stands still until the guard drops: for Brrrty, and
+/// for the JavaScript functions it calls. Renders of one page that are
+/// compared with each other must not differ by the time each began.
+pub struct StopGuard(Option<f64>);
+
+impl StopGuard {
+    /// Stop it now, or leave it at the time it is stopped at.
+    pub fn now() -> StopGuard {
+        StopGuard::at(Some(system_now_ms()))
+    }
+
+    /// As another thread's [`stopped`] has it.
+    pub fn at(time: Option<f64>) -> StopGuard {
+        StopGuard(STOPPED.with(|s| s.replace(time)))
+    }
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        STOPPED.with(|s| s.set(self.0));
+    }
+}
+
+/// The system clock, in milliseconds since 1970, or the time it is stopped
+/// at on this thread.
 pub fn system_now_ms() -> f64 {
+    if let Some(ms) = stopped() {
+        return ms;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_millis() as f64)
@@ -58,6 +94,20 @@ pub fn system_now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_clock_stands_still_until_the_guard_drops() {
+        let guard = StopGuard::now();
+        let at = system_now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert_eq!(system_now_ms(), at);
+        let inner = StopGuard::now();
+        assert_eq!(system_now_ms(), at);
+        drop(inner);
+        assert_eq!(stopped(), Some(at));
+        drop(guard);
+        assert!(system_now_ms() > at);
+    }
 
     #[test]
     fn parses_whole_seconds_only() {

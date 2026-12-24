@@ -41,6 +41,8 @@ function freshState() {
     liveOwn: null,
     callClock: [],
     clockFeed: null,
+    // The time this call's clock is stopped at (`req.now`), or null.
+    stoppedNow: null,
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
@@ -340,8 +342,17 @@ function sawStrict(why) {
   if (strictified.size > 0) redo(why);
 }
 
+// What `this` as a value is in a file loaded as strict (see `strictEdits`):
+// itself where it is an object, and an error the watcher sees where sloppy
+// mode would have made it one. It asks nothing a Proxy could notice.
+const BEFORE_THIS = '(typeof this!="object"&&typeof this!="function"||!this?null[""]:';
+const CHECKED_THIS = `${BEFORE_THIS}this)`;
+// Whether a loaded file has one.
+let thisChecked = false;
+
 // The worker's own stand-ins for built-in functions print as the
-// functions they stand in for.
+// functions they stand in for (and a function with a checked `this` as it
+// was written).
 const disguises = new WeakMap();
 function disguise(standIn, original) {
   if (typeof standIn === "function" && typeof original === "function") disguises.set(standIn, original);
@@ -353,7 +364,8 @@ function disguise(standIn, original) {
     toString() {
       let f = this;
       while (disguises.has(f)) f = disguises.get(f);
-      return original.call(f);
+      const text = original.call(f);
+      return thisChecked ? text.replaceAll(CHECKED_THIS, "this") : text;
     },
   }.toString;
   disguise(standIn, original);
@@ -462,12 +474,13 @@ function strictByTree(text) {
 //   sloppy mode would have made the global object: each throws a
 //   TypeError or ReferenceError, which the watcher thread sees, caught or
 //   not, and the build runs again with every file as it was written;
+// - `this` used as a value in a function is made loud: it would be
+//   `undefined` or a primitive, not the global object or a wrapper, so it
+//   gets a check that throws for those (`CHECKED_THIS`);
 // - what strict mode changes without a sound is refused up front: the
-//   `arguments` object (it stops tracking the parameters), `eval` (its
-//   variables stop leaking), `this` used as a value in a function (it
-//   would be `undefined` or a primitive, not the global object or a
-//   wrapper), and a function declared inside a block (its name stops
-//   leaking out).
+//   `arguments` object (it stops tracking the parameters; its `length`
+//   never did), `eval` (its variables stop leaking), and a function
+//   declared inside a block (its name stops leaking out).
 // A file that passes is loaded with "use strict" before its first
 // character, on the same line, so every line number stays.
 const rawBinding = typeof process.binding === "function" ? process.binding.bind(process) : null;
@@ -495,9 +508,13 @@ function acornParser() {
 
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 
-// Whether the syntax tree of a sloppy script has nothing in it that strict
-// mode changes in silence.
-function sameInStrict(ast) {
+// Where each `this` that needs a check is in a sloppy script, in order, or
+// null when it has something else that strict mode changes in silence.
+function strictEdits(ast) {
+  const edits = [];
+  // Where statements that are an expression start: a `(` there could make
+  // a call of the line above.
+  const statements = new Set();
   // (node, the node holding it, the key it is held under, whether inside
   // a function that has its own `this`)
   const stack = [[ast, null, "", false]];
@@ -510,23 +527,30 @@ function sameInStrict(ast) {
         // Strict already, all of it.
         continue;
       case "WithStatement":
-        return false;
+        return null;
       case "Identifier":
         if (node.name === "arguments" || node.name === "eval") {
+          if (node.name === "arguments" && inFunction && parent.type === "MemberExpression" && key === "object" && !parent.computed && parent.property.name === "length") continue;
           const named =
             parent &&
             !parent.computed &&
             ((parent.type === "MemberExpression" && key === "property") ||
               ((parent.type === "Property" || parent.type === "MethodDefinition" || parent.type === "PropertyDefinition") && key === "key"));
-          if (!named) return false;
+          if (!named) return null;
         }
         continue;
       case "ThisExpression":
-        if (inFunction && !(parent && parent.type === "MemberExpression" && key === "object" && !parent.optional)) return false;
+        if (inFunction && !(parent.type === "MemberExpression" && key === "object" && !parent.optional)) {
+          if (statements.has(node.start)) return null;
+          edits.push(node.start);
+        }
         continue;
+      case "ExpressionStatement":
+        statements.add(node.start);
+        break;
       case "FunctionDeclaration":
         // Only at the top of a script or of a function's body.
-        if (!(parent && (parent.type === "Program" || parent.functionBody === true))) return false;
+        if (!(parent && (parent.type === "Program" || parent.functionBody === true))) return null;
         inside = true;
         break;
       case "FunctionExpression":
@@ -557,7 +581,7 @@ function sameInStrict(ast) {
       }
     }
   }
-  return true;
+  return edits.sort((a, b) => a - b);
 }
 
 const USE_STRICT = '"use strict";';
@@ -575,15 +599,62 @@ function useStrictAt(source) {
   return [at, line];
 }
 
-// `source` with "use strict" ahead of it.
-function withUseStrict(source) {
+// `source` with "use strict" ahead of it and a check around each `this`
+// at `edits`.
+function withUseStrict(source, edits) {
   const [at] = useStrictAt(source);
-  return `${source.slice(0, at)}${USE_STRICT}${source.slice(at)}`;
+  let out = `${source.slice(0, at)}${USE_STRICT}`;
+  let from = at;
+  for (const start of edits) {
+    out += `${source.slice(from, start)}${CHECKED_THIS}`;
+    from = start + "this".length;
+  }
+  return out + source.slice(from);
 }
 
-// The files loaded as strict that were written sloppy, and the line (from
-// 0) "use strict" went on.
+// Where each line of `text` begins, as V8 counts lines.
+function lineStarts(text) {
+  const starts = [0];
+  for (const m of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) starts.push(m.index + m[0].length);
+  return starts;
+}
+
+// The files loaded as strict that were written sloppy, each with what was
+// put in: by line (from 0), in order, the column it went in at (from 0, as
+// the file is written) and its length. Nothing put in has a line end, so
+// lines stay as they are.
 const strictLines = new Map();
+
+// What `withUseStrict` puts in, for `strictLines`.
+function insertions(source, edits) {
+  const lines = new Map([[useStrictAt(source)[1], [[0, USE_STRICT.length]]]]);
+  const starts = lineStarts(source);
+  let line = 0;
+  const add = (offset, length) => {
+    while (line + 1 < starts.length && starts[line + 1] <= offset) line++;
+    if (!lines.has(line)) lines.set(line, []);
+    lines.get(line).push([offset - starts[line], length]);
+  };
+  for (const start of edits) {
+    add(start, BEFORE_THIS.length);
+    add(start + "this".length, 1);
+  }
+  return lines;
+}
+
+// The column (from 0) the file has where its strict text has `column`, on
+// `line` (from 0). A place inside what was put in is where it went in.
+function writtenColumn(file, line, column) {
+  const put = strictLines.get(file)?.get(line);
+  if (put === undefined) return column;
+  let shift = 0;
+  for (const [at, length] of put) {
+    if (column < at + shift) break;
+    if (column < at + shift + length) return at;
+    shift += length;
+  }
+  return column - shift;
+}
 
 // The files loaded as strict that were written sloppy, by the hash of
 // their path (see `pathHash`), each with the places where strict mode
@@ -595,7 +666,7 @@ const strictified = new Map();
 // throws:
 // - `this`: wherever a property of `this` is read, set or called. In a
 //   plain call `this` is `undefined` in strict mode, and the global object
-//   as written.
+//   as written. And the check around a `this` used as a value.
 // - `assign`: wherever a plain `=` (or a `for...in`, `for...of`) assigns to
 //   a name. A name nothing declares makes a global as written, and a
 //   ReferenceError in strict mode. (`+=`, `++` and the like read the name
@@ -604,8 +675,7 @@ const strictified = new Map();
 // counting. `starts` has where each line begins, for the inspector's
 // lines and columns.
 function strictPlaces(tree, text) {
-  const places = { this: [], assign: [], starts: [0] };
-  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) places.starts.push(i + 1);
+  const places = { this: [], assign: [], starts: lineStarts(text) };
   const named = (pattern) => {
     switch (pattern && pattern.type) {
       case "Identifier":
@@ -628,6 +698,8 @@ function strictPlaces(tree, text) {
     if (node.type === "MemberExpression" && node.object && node.object.type === "ThisExpression") {
       const around = parent || node;
       places.this.push(around.start, around.end);
+    } else if (node.type === "ConditionalExpression" && text.startsWith(CHECKED_THIS, node.start - 1)) {
+      places.this.push(node.start, node.end);
     } else if (node.type === "AssignmentExpression" && node.operator === "=" && named(node.left)) {
       places.assign.push(node.start, node.end);
     } else if ((node.type === "ForInStatement" || node.type === "ForOfStatement") && named(node.left)) {
@@ -677,16 +749,21 @@ function asStrict(source, file) {
   if (acorn === null) return null;
   try {
     const options = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
-    if (!sameInStrict(acorn.parse(source, options))) return null;
-    const strict = withUseStrict(source);
+    const edits = strictEdits(acorn.parse(source, options));
+    if (edits === null) return null;
+    const strict = withUseStrict(source, edits);
     // It must still be a program, to acorn and to V8, as Node wraps it.
     const tree = acorn.parse(strict, options);
     const at = strict.indexOf('"use strict";');
     new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
     if (typeof file === "string") {
       strictified.set(pathHash(file), strictPlaces(tree, strict));
-      strictLines.set(file, useStrictAt(source)[1]);
+      strictLines.set(file, insertions(source, edits));
+    } else if (edits.length > 0) {
+      // Nothing to look its errors up by.
+      return null;
     }
+    if (edits.length > 0) thisChecked = true;
     return strict;
   } catch {
     return null;
@@ -753,7 +830,8 @@ if (loadHooks) {
   const compile = nodeModule.prototype._compile;
   if (typeof compile === "function" && !walkOnly) {
     compileStandIn = function (content, ...rest) {
-      if (typeof content === "string" && !isStrictSource(content)) {
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
         if (strict !== null) {
           content = strict;
@@ -1552,6 +1630,36 @@ function dropPersistent() {
 
 const OriginalDate = Date;
 const originalNow = Date.now;
+// A seeded `Math.random`, the same code in xtask's preload (`seed-random.cjs`)
+// and Brrrty's Node worker. Each place in the code that calls it has its own
+// mulberry32 stream, so calls made elsewhere (11ty's dependencies draw as they
+// load) don't shift a site's numbers. `below` is the `Math.random` called.
+function seededRandom(seed) {
+  const streams = new Map();
+  return (below) => {
+    const trace = {};
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 8;
+    Error.captureStackTrace(trace, below);
+    const stack = String(trace.stack);
+    Error.stackTraceLimit = limit;
+    // The caller's file name, line and column: the two builds' folders differ.
+    const frame = stack.split("\n").map((line) => /([^\/\\( ]+):(\d+:\d+)\)?$/.exec(line.replace(/\?[^:)]*/, ""))).find(Boolean);
+    const place = frame ? `${frame[1]}:${frame[2]}` : "";
+    let a = streams.get(place);
+    if (a === undefined) {
+      a = 0x811c9dc5;
+      for (const c of `${seed}:${place}`) a = Math.imul(a ^ c.codePointAt(0), 0x01000193) >>> 0;
+    }
+    a = (a + 0x6d2b79f5) >>> 0;
+    streams.set(place, a);
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+// `BRRRTY_JS_RANDOM_SEED` is set only by Brrrty's corpus and compat harness.
+const seeded = process.env.BRRRTY_JS_RANDOM_SEED !== undefined ? seededRandom(process.env.BRRRTY_JS_RANDOM_SEED) : null;
 const originalRandom = Math.random;
 let clockPhase = "load"; // "load" | "calls"
 const clockRecord = [];
@@ -1595,7 +1703,7 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
 // live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
 // it, instead of preloading a shim that would send the worker to the walk.
 const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
-const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : S().stoppedNow !== null ? S().stoppedNow : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
@@ -1674,7 +1782,7 @@ if (typeof nativeStructuredClone === "function") {
   };
 }
 Math.random = function random() {
-  return ambient("random", () => originalRandom.call(Math));
+  return ambient("random", () => (seeded === null ? originalRandom.call(Math) : seeded(random)));
 };
 
 // `Intl.DateTimeFormat`: with no date, `format` and `formatToParts` read
@@ -1965,8 +2073,9 @@ if (!walkOnly) {
 
 // --- Stack traces. ---
 //
-// A file loaded as strict has `"use strict";` ahead of its first line, so
-// V8 counts that line's columns from further left than the file has them.
+// A file loaded as strict has `"use strict";` ahead of its first line and a
+// check around each `this` used as a value, so V8 counts the columns after
+// them from further left than the file has them.
 // Node formats a stack trace with `Error.prepareStackTrace` (its own
 // function, unless the site's code sets one), so the worker's stands in
 // for it: Node's own, handed frames whose text has the columns the file
@@ -2042,24 +2151,22 @@ function asWrittenFrames(trace) {
   return out === null ? trace : out;
 }
 
-// `text` with every place in `file`, on the line "use strict" went on,
-// at the column the file has it.
+// `text` with every place in `file` at the column the file has it.
 function columnsAsWritten(text, file) {
-  const needle = `${file}:${strictLines.get(file) + 1}:`;
+  const needle = `${file}:`;
   let out = "";
   let from = 0;
   for (;;) {
     const at = text.indexOf(needle, from);
     if (at === -1) break;
     const start = at + needle.length;
-    let end = start;
-    while (end < text.length && text.charCodeAt(end) >= 48 && text.charCodeAt(end) <= 57) end++;
+    const place = /^(\d+):(\d+)/.exec(text.slice(start, start + 40));
     out += text.slice(from, start);
-    if (end > start) {
-      const column = Number(text.slice(start, end));
-      out += String(column > USE_STRICT.length ? column - USE_STRICT.length : column);
+    from = start;
+    if (place !== null) {
+      out += `${place[1]}:${writtenColumn(file, Number(place[1]) - 1, Number(place[2]) - 1) + 1}`;
+      from += place[0].length;
     }
-    from = end;
   }
   return out + text.slice(from);
 }
@@ -3843,28 +3950,13 @@ function renderRefusal(inst) {
 
 // --- Errors. ---
 
-// Places in `text` (a stack trace) as the files are written: on the line
-// "use strict" was put on, a file loaded as strict has every column that
-// much further right.
-function asWritten(text) {
-  for (const [file, line] of strictLines) {
-    for (const name of [file, pathToFileURL(file).href]) {
-      if (!text.includes(name)) continue;
-      text = text.replaceAll(new RegExp(`(${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:${line + 1}:)(\\d+)`, "g"), (all, head, column) =>
-        Number(column) > USE_STRICT.length ? `${head}${Number(column) - USE_STRICT.length}` : all,
-      );
-    }
-  }
-  return text;
-}
-
 function thrown(e) {
   if (e instanceof Error || (e && typeof e === "object" && typeof e.stack === "string")) {
     return {
       name: toWellFormed(String(e.name || "Error")),
       message: toWellFormed(String(e.message ?? "")),
-      stack: asWritten(toWellFormed(String(e.stack || ""))),
-      inspect: asWritten(toWellFormed(String(e.brrrtyPlace || util.inspect(e)))),
+      stack: toWellFormed(String(e.stack || "")),
+      inspect: toWellFormed(String(e.brrrtyPlace || util.inspect(e))),
     };
   }
   const text = typeof e === "string" ? JSON.stringify(e) : util.inspect(e);
@@ -4014,6 +4106,51 @@ function opaqueThis(what) {
     isExtensible: () => fail(),
     preventExtensions: () => fail(),
   });
+}
+
+// `config.javascriptFunctions` as `this` of `pagination.before`. 11ty's is one object for the
+// whole build, functions included, so a later call sees what this one wrote anywhere in it:
+// Brrrty's is new each time, and refuses the write. Every object read out of it is wrapped the
+// same way, so there is no unguarded one to write to.
+function sharedThis(functions) {
+  const wrapped = new WeakMap();
+  const wrap = (value, path) => {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+    let proxy = wrapped.get(value);
+    if (proxy === undefined) {
+      proxy = guard(value, path);
+      wrapped.set(value, proxy);
+    }
+    return proxy;
+  };
+  const guard = (target, path) => {
+    const fail = (at) => {
+      throw refuse(`writes \`${at}\`, which 11ty keeps for every later \`pagination.before\``);
+    };
+    const failKey = (_t, k) => fail(`${path}.${String(k)}`);
+    // What the target itself holds; an inherited value (`call`, `Object.prototype`) isn't 11ty's.
+    // A proxy must give a fixed property's own value.
+    const own = (k, d) => {
+      const fixed = !d.configurable && !d.writable;
+      return "value" in d && !fixed ? { ...d, value: wrap(d.value, `${path}.${String(k)}`) } : d;
+    };
+    return new Proxy(target, {
+      get(t, k, receiver) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d !== undefined && "value" in d ? own(k, d).value : Reflect.get(t, k, receiver);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d === undefined ? d : own(k, d);
+      },
+      set: failKey,
+      defineProperty: failKey,
+      deleteProperty: failKey,
+      setPrototypeOf: () => fail(path),
+      preventExtensions: () => fail(path),
+    });
+  };
+  return wrap(functions, "this");
 }
 
 // The guard lists calls name: one value each, so its Map and proxy handler are built once.
@@ -4175,10 +4312,7 @@ function fnPlace(fn) {
     if (!file) return null;
     const rel = path.relative(root, file);
     const shown = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : file;
-    // In a file loaded as strict, the line "use strict" went on is
-    // that much longer than the file's own.
-    const shift = strictLines.get(file) === loc.lineNumber && loc.columnNumber >= USE_STRICT.length ? USE_STRICT.length : 0;
-    return `${shown.split(path.sep).join("/")}:${loc.lineNumber + 1}:${loc.columnNumber + 1 - shift}`;
+    return `${shown.split(path.sep).join("/")}:${loc.lineNumber + 1}:${writtenColumn(file, loc.lineNumber, loc.columnNumber) + 1}`;
   } catch {
     return null;
   } finally {
@@ -4793,7 +4927,9 @@ async function handle(req) {
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
-        req.opaque !== undefined
+        req.javascriptFunctions !== undefined
+          ? sharedThis(withBundleShortcodes(filterFunctions()))
+          : req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
             ? nunjucksThis(fromWire(req.this), set, req.njk)
@@ -5262,6 +5398,7 @@ async function handleRequest(line, prior, after) {
     if (calling) {
       s.callClock = [];
       s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+      s.stoppedNow = typeof req.now === "number" ? req.now : null;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
@@ -5296,6 +5433,7 @@ async function handleRequest(line, prior, after) {
     let clock = null;
     if (calling) {
       s.clockFeed = null;
+      s.stoppedNow = null;
       clock = s.callClock;
       s.callClock = [];
     } else {
