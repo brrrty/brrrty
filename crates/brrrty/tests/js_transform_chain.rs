@@ -89,6 +89,45 @@ fn a_pages_transforms_go_to_node_in_one_request() {
     assert_eq!(requests(&all, "call"), None, "{all}");
 }
 
+/// `page.rawInput` of a JavaScript template refuses to be read, and `this.page` holds it: only
+/// a transform that reads it is refused, not one after another transform.
+#[test]
+fn a_javascript_templates_page_goes_through_all_its_transforms() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        FOUR,
+        &[("src/t.11ty.js", "module.exports = () => \"T\";\n")],
+    );
+    let (o, all) = run(t.path(), &["build"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(page(t.path(), "t"), "T123true4/t/");
+    assert_eq!(requests(&all, "chain"), Some(1), "{all}");
+}
+
+/// Each transform gets a `this` of its own, as in 11ty: what one sets there the next doesn't see.
+#[test]
+fn each_transform_gets_its_own_this() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const mark = { v: "" };
+module.exports = function (c) {
+  c.addTransform("one", function (content) { return content + ("note" in this) + mark.v; });
+  c.addTransform("two", function (content) { return content + Object.keys(this).join() + mark.v; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(config, &[("src/a.njk", "A")]);
+    let (o, all) = run(t.path(), &["build"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(
+        page(t.path(), "a"),
+        "AfalseinputPath,outputPath,url,page,baseHref"
+    );
+}
+
 /// The page is refused naming the transform that threw, and the ones after it don't run.
 #[test]
 fn a_transform_that_throws_in_the_middle_is_the_one_named() {
@@ -129,6 +168,10 @@ fn a_transform_in_the_middle_that_cant_be_followed_is_the_one_named() {
             "changes the data it is given",
         ),
         ("return () => 1;", "the transform `second`"),
+        (
+            "return content + '\\ud800';",
+            "a string with a lone surrogate",
+        ),
     ] {
         let config = format!(
             r#"const mark = {{ v: "" }};
