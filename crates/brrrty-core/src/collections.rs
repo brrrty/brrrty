@@ -811,9 +811,10 @@ impl ItemWrites {
             };
             let mut written = written.clone();
             if let Some(data) = now.get("data").and_then(object) {
+                let links = brrrty_js::traps::links(data).unwrap_or_default();
                 for (k, v) in &mut written.data {
-                    if let Some(now) = brrrty_js::traps::read(data, k, data.get(k).cloned()) {
-                        *v = now;
+                    if let Some(now) = links.get(k).or_else(|| data.get(k)) {
+                        *v = now.clone();
                     }
                 }
             }
