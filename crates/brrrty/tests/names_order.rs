@@ -18,6 +18,7 @@ const CONFIG: &str = r#"module.exports = function (config) {
   config.addFilter("getKeys", (o) => Object.keys(o));
   config.addFilter("sorted", (list) => [...list].sort());
   config.addFilter("middle", (list) => list[Math.floor(list.length / 2)]);
+  config.addShortcode("builtAt", () => new Date().toISOString());
   const seen = new Set();
   config.addFilter("once", (list, key) => (seen.has(key) ? "again" : (seen.add(key), "first")));
   return { dir: { input: "src" } };
@@ -116,6 +117,34 @@ fn a_page_that_sorts_the_names_builds() {
         Some(format!("{names}|x"))
     );
     assert_eq!(written(&t, "count/index.html").as_deref(), Some("6"));
+}
+
+#[test]
+fn a_page_that_prints_the_build_time_builds() {
+    if !has_node() {
+        return;
+    }
+    // Milliseconds: two renders of a page never print the same time on a running clock.
+    let t = site(&[
+        (
+            "src/_includes/built.njk",
+            "{{ content | safe }}<!-- {% builtAt %} -->",
+        ),
+        (
+            "src/list.njk",
+            "---\nlayout: built.njk\n---\n{{ collections | getKeys | sorted | length }} {% builtAt %}",
+        ),
+        (
+            "src/tag-pages.njk",
+            &tag_pages(&format!("{EXCLUDED}layout: built.njk\n"), "{{ tag }}"),
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    for page in ["list", "tags/post"] {
+        let html = written(&t, &format!("{page}/index.html")).unwrap();
+        assert!(html.contains("<!-- 20"), "{html}");
+    }
 }
 
 #[test]
