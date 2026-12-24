@@ -10856,8 +10856,9 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
 /// does: in a `setImmediate`, around the `@11ty/eleventy` the site installed. `body` runs
 /// before the original, with 11ty's instance as `this`.
 fn write_wrapping_site(version: &str, body: &str) -> (tempfile::TempDir, Output) {
-    let package =
-        format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"Eleventy.js\"}}");
+    let package = format!(
+        "{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"src/Eleventy.js\"}}"
+    );
     let config = format!(
         "const fs = require(\"fs\");\nconst path = require(\"path\");\nmodule.exports = (c) => {{\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  setImmediate(() => {{\n    const Eleventy = require(\"@11ty/eleventy\");\n    const original = Eleventy.prototype.write;\n    let first = true;\n    Eleventy.prototype.write = function wrapped() {{\n      return (async () => {{\n        if (first) {{\n          first = false;\n          {body}\n        }}\n        return original.apply(this, arguments);\n      }})();\n    }};\n  }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
     );
@@ -10865,7 +10866,7 @@ fn write_wrapping_site(version: &str, body: &str) -> (tempfile::TempDir, Output)
         &[
             ("node_modules/@11ty/eleventy/package.json", &package),
             (
-                "node_modules/@11ty/eleventy/Eleventy.js",
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
                 "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n",
             ),
             ("eleventy.config.js", &config),

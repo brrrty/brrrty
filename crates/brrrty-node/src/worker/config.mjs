@@ -1539,6 +1539,41 @@ function configRecorder() {
   };
   methods.on = onEvent;
   methods.once = onEvent;
+  // A plugin can wrap `Eleventy.prototype.write` to write files of its own
+  // (`eleventy-plugin-tailwindcss` 0.3). Brrrty never calls 11ty's `write`, so `runEvents`
+  // calls the wrapper itself, where 11ty does: before `beforeBuild`. Its original is
+  // `return this.executeBuild(...)`, which the stand-in `this` answers with nothing.
+  let wrappedWrite;
+  const findWrappedWrite = async () => {
+    // Plugins wrap it in a `setImmediate`: let those queued while the config loaded run.
+    await new Promise((resolve) => setImmediate(resolve));
+    let file;
+    try {
+      file = requireHere.resolve("@11ty/eleventy");
+    } catch {
+      return;
+    }
+    // Only a copy of 11ty the site's code loaded can have been wrapped.
+    const loaded = requireHere.cache[file]?.exports;
+    const Eleventy = loaded?.default ?? loaded;
+    const write = Eleventy?.prototype?.write;
+    if (typeof write !== "function" || /^async write\s*\(/.test(String(write))) return;
+    if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt("a plugin that wraps Eleventy's write, in serve");
+    wrappedWrite = { write, version: requireHere(path.join(path.dirname(file), "..", "package.json")).version };
+  };
+  const runWrappedWrite = async () => {
+    const { write, version } = wrappedWrite;
+    // 11ty 3 has the normalized `./x/` folders; 1.x and 2.x keep them as written.
+    const normalized = parseInt(version, 10) >= 3;
+    await write.call(
+      modelled("the Eleventy instance a plugin's `write` wrapper reads", {
+        inputDir: normalized ? directories.input : (dirValue("input") ?? "."),
+        outputDir: normalized ? directories.output : (dirValue("output") ?? "_site"),
+        isDryRun: false,
+        executeBuild: async () => [],
+      }),
+    );
+  };
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
@@ -1546,9 +1581,11 @@ function configRecorder() {
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
-    for (const name of names) {
+    const steps = wrappedWrite && names.includes("beforeBuild") ? ["Eleventy.write", ...names] : names;
+    for (const name of steps) {
       try {
-        await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+        if (name === "Eleventy.write") await runWrappedWrite();
+        else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
       } catch (e) {
         // A throwing handler stops the build: report which event, what and where.
         const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
@@ -1703,7 +1740,8 @@ function configRecorder() {
         if (typeof data === "function") values.globalData[name] = await data();
       }
       values.ignores = [...ignores];
-      if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
+      await findWrappedWrite();
+      if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
