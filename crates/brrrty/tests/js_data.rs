@@ -3711,3 +3711,41 @@ fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
     assert!(o.status.success(), "{out}");
     assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }
+
+/// A plugin written the way `@11ty/eleventy-navigation` and what it loads are, with no "use strict"
+/// (`this` handed on as a value, and `arguments.length`), keeps the build frozen: walking instead
+/// made a filter given `collections.all` on every page many times slower than in 11ty.
+#[test]
+fn a_sloppy_plugin_that_hands_on_this_keeps_the_build_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "const nav = require('./nav.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('nav', nav.find);\n  eleventyConfig.addFilter('navHtml', nav.html);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        (
+            "nav.js",
+            "function Graph() { this.nodes = new Map(); }\nGraph.prototype = { add: function (k, v) { if (arguments.length === 2) { this.nodes.set(k, v); } else { this.nodes.set(k, k); } } };\nfunction urlOf(ctx) { return ctx.page.url; }\nfunction find(nodes) { const g = new Graph(); for (const n of nodes) { if (n.data.nav) g.add(n.data.nav, n.url); } return [...g.nodes].map(([key, url]) => ({ key, url })); }\nfunction html(entries) { const at = urlOf(this); return entries.map((e) => e.key + (e.url === at ? '*' : '')).join(' '); }\nmodule.exports = { find, html };\n",
+        ),
+        (
+            "src/a.njk",
+            "---\nnav: A\n---\n{{ collections.all | nav | navHtml }}",
+        ),
+        (
+            "src/b.njk",
+            "---\nnav: B\n---\n{{ collections.all | nav | navHtml }}",
+        ),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("A* B"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("A B*"));
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}

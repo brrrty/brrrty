@@ -139,6 +139,13 @@ fn sloppy_commonjs_that_strict_mode_leaves_alone_is_frozen() {
         "var self = this;\nmodule.exports = { list: [typeof self], f: function () { return 1; } };",
         // A function that is strict already keeps its own rules.
         "module.exports = { list: [], f: function () { 'use strict'; return this; } };",
+        // `this` as a value, where the calls give an object.
+        "module.exports = { list: [], f: function () { return this === module.exports; } };",
+        "module.exports = { list: [], f: function () { return typeof this; } };",
+        "module.exports = { list: [], f: function () { return this?.x; } };",
+        "function url(ctx) { return ctx.x; }\nmodule.exports = { list: [], f: function () { const { x } = this; return url(this) || x; } };",
+        // How many arguments there are: a parameter never changes it.
+        "module.exports = { list: [], f: function (a) { a = 2; return arguments.length; } };",
         // A file it requires, sloppy too.
         "module.exports = { list: require('./lib.js'), f: () => 1 };",
     ] {
@@ -158,10 +165,11 @@ fn sloppy_commonjs_that_strict_mode_would_change_is_walked() {
         "module.exports = { list: [], f: function (a) { a = 2; return arguments[0]; } };",
         // `eval`'s variables stop leaking.
         "module.exports = { list: [], f: function () { eval('var x = 1'); return typeof x; } };",
-        // `this` as a value: the global object, or undefined.
-        "module.exports = { list: [], f: function () { return this; } };",
-        "module.exports = { list: [], f: function () { return typeof this; } };",
-        "module.exports = { list: [], f: function () { return this?.x; } };",
+        // The arguments object as a value, or read by place.
+        "module.exports = { list: [], f: function (a) { return Array.from(arguments); } };",
+        "module.exports = { list: [], f: function (a) { return arguments[0]; } };",
+        // `this` first in a statement that no `;` comes before.
+        "module.exports = { list: [], f: function () { var a = String\nthis?.x\nreturn a; } };",
         // A function declared in a block leaks out of it.
         "if (true) { function inner() { return 1; } }\nmodule.exports = { list: [], f: function () { return inner(); } };",
         // What strict mode refuses outright.
@@ -214,6 +222,24 @@ fn what_strict_mode_makes_loud_sends_the_build_back() {
         (
             "function plain() { return this.Array === Array; }\nmodule.exports = { f: function () { return plain(); } };",
             Value::Bool(true),
+        ),
+        // The same, read as a value.
+        (
+            "function plain() { return typeof this; }\nmodule.exports = { f: function () { return plain(); } };",
+            Value::String("object".into()),
+        ),
+        (
+            "function plain() { var self = this; return self === globalThis; }\nmodule.exports = { f: function () { return plain(); } };",
+            Value::Bool(true),
+        ),
+        (
+            "function plain() { try { return this === globalThis; } catch (e) { return 'threw'; } }\nmodule.exports = { f: function () { return plain.call(null); } };",
+            Value::Bool(true),
+        ),
+        // A string or a number called on is an object of its own.
+        (
+            "function kind() { return typeof this; }\nmodule.exports = { f: function () { return kind.call('a') + kind.call(1); } };",
+            Value::String("objectobject".into()),
         ),
         // A property set on a string goes nowhere.
         (
@@ -719,6 +745,40 @@ fn stack_text_is_as_the_file_was_written() {
         "{here}"
     );
     assert_eq!(w.verify(), JsResult::Ok(()));
+}
+
+/// A file that uses `this` as a value has a check around each one when it is loaded as strict. The
+/// site's code can't tell: a stack trace has the file's own columns, before, between and after
+/// them, and a function prints as it was written.
+#[test]
+fn a_file_with_this_as_a_value_shows_as_it_was_written() {
+    let Some(node) = node() else { return };
+    let line = "  f: function () { var a = new Error('a'), me = this, b = new Error('b'), us = [this, this], c = new Error('c'); return [a, b, c].map(function (e) { return e.stack.split('\\n')[1].match(/:(\\d+:\\d+)\\)?$/)[1]; }).join(' ') + (me === us[1]); },";
+    let print = "function () { return [this, String(this.print)].length + String(this.print); }";
+    // The other line ends JavaScript has count as lines too.
+    for newline in ["\n", "\r\n", "\u{2028}"] {
+        let body =
+            format!("module.exports = {{ list: [1],{newline}{line}{newline}  print: {print} }};");
+        let t = site(&[("d.js", &body)]);
+        let (mut w, d) = begun(&node, &t);
+        assert_eq!(w.exports_frozen(), Ok(()));
+        let column = |needle: &str| line.find(needle).unwrap() + 1;
+        let want = format!(
+            "2:{} 2:{} 2:{}true",
+            column("new Error('a')"),
+            column("new Error('b')"),
+            column("new Error('c')")
+        );
+        assert_eq!(
+            ok(call(&mut w, &d, "f")).value,
+            Value::String(want.as_str().into())
+        );
+        assert_eq!(
+            ok(call(&mut w, &d, "print")).value,
+            Value::String(format!("2{print}").as_str().into())
+        );
+        assert_eq!(w.verify(), JsResult::Ok(()));
+    }
 }
 
 /// The worker's stand-ins for built-in functions print as the built-ins
