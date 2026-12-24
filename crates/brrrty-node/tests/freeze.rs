@@ -429,7 +429,7 @@ fn every_kind_of_write_sends_the_build_back_to_the_walk() {
                 ("package.json", package),
                 (
                     "sloppy.cjs",
-                    "module.exports = { n: (function () { return arguments.length; })() };",
+                    "module.exports = { n: (function (a) { return arguments[0]; })(1) };",
                 ),
                 (
                     "d.js",
@@ -779,6 +779,22 @@ fn a_file_with_this_as_a_value_shows_as_it_was_written() {
         );
         assert_eq!(w.verify(), JsResult::Ok(()));
     }
+}
+
+/// An error a call throws is reported at the file's own column too, once corrected and not twice.
+#[test]
+fn a_thrown_error_has_the_column_the_file_has() {
+    let Some(node) = node() else { return };
+    let body = "var pad = 'some text to move the columns along'; module.exports = { list: [1], f: function () { var me = this; me.nope(); } };";
+    let t = site(&[("d.js", body)]);
+    let (mut w, d) = begun(&node, &t);
+    assert_eq!(w.exports_frozen(), Ok(()));
+    let JsResult::Thrown(e) = call(&mut w, &d, "f") else {
+        panic!("it throws")
+    };
+    let want = format!("d.js:1:{}", body.find("nope()").unwrap() + 1);
+    let shown = format!("{e:?}");
+    assert!(shown.contains(&want), "{want}: {shown}");
 }
 
 /// The worker's stand-ins for built-in functions print as the built-ins
