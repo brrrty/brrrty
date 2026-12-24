@@ -148,6 +148,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dependencys_draws_do_not_shift_the_sites() {
+        // 11ty's own dependencies call `Math.random` as they load, which Brrrty never runs.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("dep.js"), "Math.random();\n").unwrap();
+        std::fs::write(
+            dir.path().join("site.js"),
+            "module.exports = () => Math.random();\n",
+        )
+        .unwrap();
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
+        let draw = |script: &str| {
+            let out = std::process::Command::new("node")
+                .arg("--require")
+                .arg(&shim)
+                .args(["-p", script])
+                .current_dir(dir.path())
+                .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(
+            draw("require('./site.js')()"),
+            draw("require('./dep.js'); require('./site.js')()")
+        );
+    }
+
+    #[test]
     fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
         let cmd = brrrty_build_in(Path::new("/bin/brrrty"), true);
         assert_eq!(cmd.get_program(), "unshare");
