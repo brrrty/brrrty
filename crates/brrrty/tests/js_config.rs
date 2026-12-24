@@ -10851,3 +10851,59 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
     );
     assert!(text(&o).contains("5.0.3"), "{}", text(&o));
 }
+
+/// A plugin that wraps `Eleventy.prototype.write` the way `eleventy-plugin-tailwindcss` 0.3
+/// does: in a `setImmediate`, around the `@11ty/eleventy` the site installed. `body` runs
+/// before the original, with 11ty's instance as `this`.
+fn write_wrapping_site(version: &str, body: &str) -> (tempfile::TempDir, Output) {
+    let package =
+        format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"Eleventy.js\"}}");
+    let config = format!(
+        "const fs = require(\"fs\");\nconst path = require(\"path\");\nmodule.exports = (c) => {{\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  setImmediate(() => {{\n    const Eleventy = require(\"@11ty/eleventy\");\n    const original = Eleventy.prototype.write;\n    let first = true;\n    Eleventy.prototype.write = function wrapped() {{\n      return (async () => {{\n        if (first) {{\n          first = false;\n          {body}\n        }}\n        return original.apply(this, arguments);\n      }})();\n    }};\n  }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    build_with(
+        &[
+            ("node_modules/@11ty/eleventy/package.json", &package),
+            (
+                "node_modules/@11ty/eleventy/Eleventy.js",
+                "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n",
+            ),
+            ("eleventy.config.js", &config),
+            ("src/index.md", "page\n"),
+        ],
+        &[],
+    )
+}
+
+const WRITE_NOTE: &str = "fs.mkdirSync(\"_site\", { recursive: true });\n          fs.writeFileSync(path.join(this.outputDir, \"note.txt\"), `${this.inputDir} ${this.outputDir} ${this.isDryRun}`);\n          fs.appendFileSync(\"order.txt\", \"write\\n\");";
+
+/// What the wrapper writes is part of 11ty's output. The folders are what real 11ty 3.1.8
+/// and 1.0.0 give it, and it runs before `beforeBuild`.
+#[test]
+fn a_plugin_that_wraps_eleventy_write_runs() {
+    if !has_node() {
+        return;
+    }
+    for (version, dirs) in [("3.1.8", "./src/ ./_site/"), ("1.0.0", "src _site")] {
+        let (t, o) = write_wrapping_site(version, WRITE_NOTE);
+        assert!(o.status.success(), "{}", text(&o));
+        let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
+        assert_eq!(note, format!("{dirs} false"), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("order.txt")).unwrap(),
+            "write\nbeforeBuild\n"
+        );
+    }
+}
+
+/// Brrrty has no 11ty instance to give the wrapper, so anything else it reads is named.
+#[test]
+fn a_wrapped_eleventy_write_that_needs_more_of_eleventy_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = write_wrapping_site("3.1.8", "await this.initWatch();");
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("`initWatch` is not supported"), "{s}");
+}
