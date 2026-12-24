@@ -4047,13 +4047,48 @@ function opaqueThis(what) {
 }
 
 // `config.javascriptFunctions` as `this` of `pagination.before`. 11ty's is one object for the
-// whole build, so a later call sees what this one wrote: Brrrty's is new each time, and refuses
-// the write.
+// whole build, functions included, so a later call sees what this one wrote anywhere in it:
+// Brrrty's is new each time, and refuses the write. Every object read out of it is wrapped the
+// same way, so there is no unguarded one to write to.
 function sharedThis(functions) {
-  const fail = (_t, k) => {
-    throw refuse(`writes \`this.${String(k)}\`, which 11ty keeps for every later \`pagination.before\``);
+  const wrapped = new WeakMap();
+  const wrap = (value, path) => {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+    let proxy = wrapped.get(value);
+    if (proxy === undefined) {
+      proxy = guard(value, path);
+      wrapped.set(value, proxy);
+    }
+    return proxy;
   };
-  return new Proxy(functions, { set: fail, defineProperty: fail, deleteProperty: fail });
+  const guard = (target, path) => {
+    const fail = (at) => {
+      throw refuse(`writes \`${at}\`, which 11ty keeps for every later \`pagination.before\``);
+    };
+    const failKey = (_t, k) => fail(`${path}.${String(k)}`);
+    // What the target itself holds; an inherited value (`call`, `Object.prototype`) isn't 11ty's.
+    // A proxy must give a fixed property's own value.
+    const own = (k, d) => {
+      const fixed = !d.configurable && !d.writable;
+      return "value" in d && !fixed ? { ...d, value: wrap(d.value, `${path}.${String(k)}`) } : d;
+    };
+    return new Proxy(target, {
+      get(t, k, receiver) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d !== undefined && "value" in d ? own(k, d).value : Reflect.get(t, k, receiver);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d === undefined ? d : own(k, d);
+      },
+      set: failKey,
+      defineProperty: failKey,
+      deleteProperty: failKey,
+      setPrototypeOf: () => fail(path),
+      preventExtensions: () => fail(path),
+    });
+  };
+  return wrap(functions, "this");
 }
 
 // The guard lists calls name: one value each, so its Map and proxy handler are built once.
