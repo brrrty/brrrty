@@ -1219,7 +1219,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
+    let call = move |input: &brrrty_core::CollectionInput, orders: Option<Vec<Vec<usize>>>| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1290,12 +1290,20 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 })
                 .collect(),
         );
+        // The orders to try the callback in, when this is a trial.
+        let trial = orders.is_some();
+        let orders = orders.map_or(Value::Undefined, |orders| {
+            let numbers =
+                |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
+            list(orders.into_iter().map(numbers).collect())
+        });
         let this = Value::Undefined;
         caller
             .call(
                 h,
                 This::Value(&this),
                 &[
+                    orders,
                     items,
                     sorted,
                     tags,
@@ -1330,11 +1338,11 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // callback asks for the order 11ty added the pages in and that is unknown. A result that is
     // the same whichever pages come first and last (a total sort) doesn't depend on it, so then the
     // callback is tried in those orders, and the refusal kept for a result that differs (ties, no
-    // sort). Each try is a render of its own in the replay check: what a second call finds the
-    // first one left isn't 11ty's.
+    // sort). The trial is a render of its own in the replay check: what it finds the first call
+    // left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
-        let first = run_once(input, false);
+        let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
             _ => false,
@@ -1342,20 +1350,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         if !asked_order {
             return first;
         }
-        // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
-        // dates (the worker does that), so only the callback's own result decides.
-        let trial = |input: &brrrty_core::CollectionInput| {
-            let _own = brrrty_js::functions::UnitGuard::enter("");
-            run_once(input, true)
-        };
-        if let Ok(a) = trial(input)
-            && other_orders(input).all(|order| {
-                trial(&reordered(input, &order)).is_ok_and(|b| same_result(&a.value, &b.value))
-            })
-        {
-            return Ok(a);
-        }
-        first
+        // A trial lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied dates
+        // (the worker does that), so only the callback's own result decides.
+        let _own = brrrty_js::functions::UnitGuard::enter("");
+        call(input, Some(other_orders(input))).or(first)
     };
     std::sync::Arc::new(run)
 }
@@ -1369,7 +1367,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
 /// both. So each group that moves as one (a load group, see
 /// [`brrrty_core::CollectionPage::load_group`], or a template that can't be placed) is also first in
 /// one order and last in another: every rotation of the groups.
-fn other_orders(input: &brrrty_core::CollectionInput) -> impl Iterator<Item = Vec<usize>> {
+fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
     fn gather<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<Vec<usize>> {
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut seen = std::collections::HashMap::new();
@@ -1394,28 +1392,11 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> impl Iterator<Item = Ve
         let templates = gather(input.pages.iter().map(|p| p.input_path.as_str()));
         templates.into_iter().rev().flatten().collect()
     };
-    std::iter::once(opposite).chain((0..groups.len()).map(move |first| {
+    let rotated = (0..groups.len()).map(|first| {
         let (before, from) = groups.split_at(first);
         from.iter().chain(before).flatten().copied().collect()
-    }))
-}
-
-/// `input` with its pages added in `order` (indexes into its pages).
-fn reordered(
-    input: &brrrty_core::CollectionInput,
-    order: &[usize],
-) -> brrrty_core::CollectionInput {
-    let mut new_pos = vec![0; order.len()];
-    for (new, &old) in order.iter().enumerate() {
-        new_pos[old] = new;
-    }
-    let map = |v: &[usize]| v.iter().map(|&i| new_pos[i]).collect::<Vec<_>>();
-    brrrty_core::CollectionInput {
-        pages: order.iter().map(|&i| input.pages[i].clone()).collect(),
-        sorted: map(&input.sorted),
-        by_date: map(&input.by_date),
-        ..input.clone()
-    }
+    });
+    std::iter::once(opposite).chain(rotated).collect()
 }
 
 /// A collection callback's result, with the earlier collections it sorted and what it wrote onto
@@ -1465,18 +1446,6 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
             })
             .collect(),
     }
-}
-
-/// Whether two results of a collection callback are the same list of the same pages.
-fn same_result(a: &Value, b: &Value) -> bool {
-    if let (Value::Array(x), Value::Array(y)) = (a, b) {
-        return x.len() == y.len()
-            && x.iter()
-                .zip(y.iter())
-                .all(|(p, q)| p.strict_equals(q) || p == q);
-    }
-
-    a == b
 }
 
 /// A transform from the JS config.
