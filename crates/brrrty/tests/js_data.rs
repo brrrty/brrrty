@@ -3749,3 +3749,40 @@ fn a_sloppy_plugin_that_hands_on_this_keeps_the_build_frozen() {
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("A B*"));
     assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }
+
+/// The worker loads the installed 11ty to tell its own plugins apart only when the site's code
+/// loaded it: 11ty loads `node:vm`, which sent every build with a plugin function back to the walk.
+#[test]
+fn a_plugin_function_doesnt_make_the_worker_load_11ty() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "require('node:vm');\nrequire('fs').writeFileSync(require('path').join(__dirname, 'loaded'), '');\nmodule.exports = {};\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = function (eleventyConfig) {\n  eleventyConfig.addPlugin(function mine(c) { c.addFilter('up', (s) => s.toUpperCase()); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | up }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("A"));
+    assert!(
+        !t.path().join("node_modules/@11ty/eleventy/loaded").exists(),
+        "{out}"
+    );
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}
