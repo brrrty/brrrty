@@ -1159,6 +1159,12 @@ function plainGetter(k) {
   return get;
 }
 
+// A write to a key with a getter alone throws an error the watcher doesn't count, so the setter
+// says it.
+function plainSetter() {
+  noteWrite();
+}
+
 // The frozen stand-in for `v`, or null where a Proxy must do.
 function plainOf(v) {
   if (!idOf.has(v)) return null;
@@ -1176,7 +1182,7 @@ function plainOf(v) {
     for (const k of keys) {
       const d = reflectOwnDescriptor(v, k);
       const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || d.value instanceof OriginalDate);
-      defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get: plainGetter(k), enumerable: true });
+      defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get: plainGetter(k), set: plainSetter, enumerable: true });
     }
   }
   objectFreeze(p);
