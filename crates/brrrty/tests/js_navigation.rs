@@ -183,6 +183,67 @@ fn a_replaced_built_in_is_called_every_time() {
     }
 }
 
+/// A function the config puts in the published plugin's export isn't the plugin's, whatever its
+/// name, its source or the file it is found under: every call is made.
+#[test]
+fn a_function_put_in_the_plugins_export_is_called_every_time() {
+    if !has_node() {
+        return;
+    }
+    // The last one has the published function's own source, with another `Object`.
+    let from = NAVIGATION.find("function findNavigationEntries").unwrap();
+    let to = NAVIGATION.find("function findDependencies").unwrap();
+    let source = &NAVIGATION[from..to];
+    for put in [
+        "function findNavigationEntries() { return [{ title: \"call\" + ++n }]; }",
+        "function findNavigationEntries(nodes, key) { return own(nodes, key).map((e) => ({ ...e, title: \"call\" + ++n })); }",
+        &format!(
+            "((Object) => {{ {source}\nreturn findNavigationEntries; }})({{ assign: (...a) => ({{ ...Object.assign(...a), title: \"call\" + ++n }}), values: Object.values }})"
+        ),
+    ] {
+        let config = CONFIG.replacen(
+            "module.exports",
+            &format!(
+                "const own = nav.findNavigationEntries;\nlet n = 0;\nnav.findNavigationEntries = {put};\nmodule.exports"
+            ),
+            1,
+        );
+        let t = site(&config, NAVIGATION, 4);
+        fs::write(
+            t.path().join("src/_includes/l.njk"),
+            "{% for e in collections.all | eleventyNavigation %}[{{ e.title }}]{% endfor %}",
+        )
+        .unwrap();
+        let o = never_remembered(t.path(), put);
+        assert!(o.status.success(), "{put}: {}", text(&o));
+        let menus: std::collections::BTreeSet<String> = ["p0", "p1", "p2", "p3", "top"]
+            .iter()
+            .map(|p| fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap())
+            .collect();
+        assert_eq!(menus.len(), 5, "{put}: {menus:?}");
+    }
+}
+
+/// An ES module config imports the plugin another way than `require` does.
+#[test]
+fn an_imported_plugin_is_remembered_too() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"import nav from "@11ty/eleventy-navigation/eleventy-navigation.js";
+export default function (c) {
+  c.addFilter("eleventyNavigation", nav.findNavigationEntries);
+  return { dir: { input: "src" } };
+}
+"#;
+    let t = site(config, NAVIGATION, 40);
+    fs::write(t.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
+    let o = build(t.path(), false);
+    assert!(o.status.success(), "{}", text(&o));
+    let n = remembered(&text(&o));
+    assert!(n >= 100, "{n} calls remembered\n{}", text(&o));
+}
+
 /// Navigation data that holds more than texts and numbers could change between calls.
 #[test]
 fn navigation_data_that_can_change_is_read_every_time() {
@@ -211,6 +272,7 @@ const say = [
   (l) => console.log("A", l[0]), (l) => console.info("%O", l[0].data), (l) => console.error([l[0]]), (l) => console.warn({ a: l[0].data }),
   (l) => console.debug(l), (l) => console.dir(l[0], { depth: 1 }), (l) => console.table([l[0].page]), (l) => console.group(l[0].data),
   () => console.groupEnd(), (l) => console.assert(false, l[0]), (l) => own.log(l[0]), (l) => console.dirxml(l[0]),
+  (l) => { for (const c of [console, own]) { c.time("t"); c.timeLog("t", l[0]); } },
 ];
 module.exports = function (c) {
   c.addFilter("print", (l) => { for (const f of say) { process.stderr.write("<<\n"); f(l); process.stderr.write(">>\n"); } return l.length; });
@@ -245,8 +307,19 @@ module.exports = function (c) {
     assert!(traced.contains("values are frozen"), "{traced}");
     let frozen = printed(false);
     let walked = printed(true);
-    assert!(walked.len() >= 12, "{walked:?}");
-    for (i, (f, w)) in frozen.iter().zip(&walked).take(12).enumerate() {
-        assert_eq!(f, w, "print {i}");
+    assert!(walked.len() >= 13, "{walked:?}");
+    // `timeLog` prints the time that passed before the values.
+    let values = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(
+                |l| match l.strip_prefix("t: ").and_then(|l| l.split_once(' ')) {
+                    Some((_, rest)) => rest.to_string(),
+                    None => l.to_string(),
+                },
+            )
+            .collect()
+    };
+    for (i, (f, w)) in frozen.iter().zip(&walked).take(13).enumerate() {
+        assert_eq!(values(f), values(w), "print {i}");
     }
 }
