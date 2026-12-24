@@ -1342,7 +1342,18 @@ function dropPersistent() {
 
 const OriginalDate = Date;
 const originalNow = Date.now;
-const originalRandom = Math.random;
+// `BRRRTY_JS_RANDOM_SEED`, set only by Brrrty's corpus and compat harness,
+// seeds `Math.random` as its preload seeds 11ty's (mulberry32 in both).
+function seededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const originalRandom = process.env.BRRRTY_JS_RANDOM_SEED !== undefined ? seededRandom(Number(process.env.BRRRTY_JS_RANDOM_SEED)) : Math.random;
 let clockPhase = "load"; // "load" | "calls"
 const clockRecord = [];
 

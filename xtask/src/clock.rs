@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// The preload script, also hashed into the reference stamp.
 pub const SHIM: &str = include_str!("freeze-time.cjs");
 
+/// The preload that seeds 11ty's `Math.random`, also hashed into the stamp.
+pub const SEED_SHIM: &str = include_str!("seed-random.cjs");
+
 /// The instant both compat builds run at: 2026-01-01T12:00:00Z. Noon, so the
 /// date is the same in every time zone.
 pub const COMPAT_EPOCH: u64 = 1_767_268_800;
@@ -60,7 +63,8 @@ pub fn brrrty_build(brrrty: &Path) -> std::process::Command {
 pub fn brrrty_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
     let mut c = brrrty_in(brrrty, offline);
     c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("BRRRTY_JS_FREEZE_CLOCK", "1");
+        .env("BRRRTY_JS_FREEZE_CLOCK", "1")
+        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string());
     c
 }
 

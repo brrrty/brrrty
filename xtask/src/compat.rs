@@ -8,7 +8,8 @@ use brrrty_compat::{AllowList, Counts, compare_dirs};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, SHIM, brrrty_build, pin_env, shim_path,
+    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, RANDOM_SEED, SEED_SHIM, SHIM, brrrty_build, pin_env,
+    shim_path,
 };
 use crate::settings::SiteSettings;
 
@@ -93,6 +94,8 @@ fn stamp_from_parts(
     // The reference is built at a frozen time, by the preload script.
     part("epoch", COMPAT_EPOCH.to_string().as_bytes());
     part("shim", SHIM.as_bytes());
+    part("seed-shim", SEED_SHIM.as_bytes());
+    part("seed", RANDOM_SEED.to_string().as_bytes());
     // ... in a pinned zone and locale.
     part("tz", COMPAT_TZ.as_bytes());
     part("locale", COMPAT_LOCALE.as_bytes());
@@ -201,8 +204,11 @@ fn ensure_reference(
     let out = pin_env(&mut Command::new("node"))
         .arg("--require")
         .arg(shim_path(root))
+        .arg("--require")
+        .arg(shim_path(root).with_file_name("seed-random.cjs"))
         .arg(&bin)
         .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
         .arg("--quiet")
         .arg(format!("--output={}", reference.display()))
         .current_dir(site_dir)
