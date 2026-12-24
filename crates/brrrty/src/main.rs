@@ -354,6 +354,8 @@ fn verify_epoch() -> u64 {
 
 fn run_doctor(args: DoctorArgs) -> ExitCode {
     use brrrty::doctor::{self, verify};
+    // Its report says how long each of the config's functions took.
+    brrrty_js::functions::time_each_function();
 
     let root = match std::env::current_dir() {
         Ok(r) => r,

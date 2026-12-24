@@ -392,6 +392,9 @@ impl Mux {
 enum Shape {
     /// As they are: the list ends with the first that isn't a value.
     List,
+    /// One request that calls several functions in turn: a result for each that ran, only the
+    /// last with its value. The reply says which it was (`at`).
+    Chain,
     /// A page opened, one function called, the page closed: the call's
     /// result.
     Once,
@@ -605,8 +608,8 @@ struct Stats {
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
-    /// how many requests, and the wait.
-    by_kind: std::collections::BTreeMap<String, (u64, Duration)>,
+    /// how many requests, the wait, and the bytes of the replies.
+    by_kind: std::collections::BTreeMap<String, (u64, Duration, u64)>,
     /// The wait of the calls, by the function called (its handle): how many calls, and the
     /// wait, shared evenly over a ticket's requests.
     by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
@@ -903,10 +906,11 @@ impl Worker {
         );
         let mut kinds: Vec<_> = s.by_kind.iter().collect();
         kinds.sort_by_key(|a| std::cmp::Reverse(a.1.1));
-        for (kind, (n, wait)) in kinds {
+        for (kind, (n, wait, bytes)) in kinds {
             eprintln!(
-                "note:   {kind}: {n} requests, {:.3} s waiting on Node",
-                wait.as_secs_f64()
+                "note:   {kind}: {n} requests, {:.3} s waiting on Node, {:.1} MB of replies",
+                wait.as_secs_f64(),
+                *bytes as f64 / 1e6
             );
         }
         let mut fns: Vec<_> = s.by_function.iter().collect();
@@ -1138,6 +1142,7 @@ impl Worker {
             let e = self.stats.by_kind.entry(ops.join("+")).or_default();
             e.0 += sent.len() as u64;
             e.1 += waited;
+            e.2 += frames.iter().map(|f| f.body.len() as u64).sum::<u64>();
             if !sent.is_empty() {
                 let share = waited / sent.len() as u32;
                 for h in sent
@@ -1271,6 +1276,18 @@ impl Worker {
             let Some(frame) = frame else {
                 continue;
             };
+            if shape == Shape::Chain {
+                let before = frame.head.get("at").and_then(Json::as_u64).unwrap_or(0);
+                results.extend((0..before).map(|_| {
+                    JsResult::Ok(Decoded {
+                        value: Value::Undefined,
+                        functions: Vec::new(),
+                        refused: Vec::new(),
+                        safe: false,
+                        buffer: false,
+                    })
+                }));
+            }
             let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
             if !on_collection.is_empty()
@@ -1317,7 +1334,7 @@ impl Worker {
         // The list ends with the first reply that isn't a value.
         let bad = results.iter().position(|r| !matches!(r, JsResult::Ok(_)));
         match shape {
-            Shape::List => {
+            Shape::List | Shape::Chain => {
                 if let Some(bad) = bad {
                     results.truncate(bad + 1);
                 }
@@ -1523,6 +1540,32 @@ impl Worker {
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
+            }
+            Op::Chain { fns, this, args } => {
+                let mut added = Added::default();
+                let mut text = String::with_capacity(256);
+                text.push_str("{\"op\":\"chain\",\"handles\":[");
+                for (i, f) in fns.iter().enumerate() {
+                    let _ = write!(text, "{}{}", if i > 0 { "," } else { "" }, f.0);
+                }
+                text.push_str("],\"this\":");
+                let This::Value(v) = this else {
+                    return Err("a chain of calls needs a plain `this`".to_string());
+                };
+                self.table.argument(v, false, &mut text, &mut added)?;
+                text.push_str(",\"args\":[");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        text.push(',');
+                    }
+                    self.table.argument(a, true, &mut text, &mut added)?;
+                }
+                text.push_str("]}");
+                let req = Request {
+                    added,
+                    ..Request::new("chain", text)
+                };
+                (vec![req], Shape::Chain, None, "the config's transforms")
             }
             Op::PageOnce {
                 data,
@@ -2371,6 +2414,20 @@ impl JsRuntime for Worker {
         )
     }
 
+    fn skips_check(&mut self, f: FnHandle) -> bool {
+        // Without the check nothing is run again, so nothing is left out of it.
+        if !self.order_check {
+            return false;
+        }
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"transform\":true", f.0);
+        });
+        match self.request(Request::new("isPure", text), "a transform's purity") {
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            _ => false,
+        }
+    }
+
     fn is_pure(&mut self, f: FnHandle) -> bool {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{}", f.0);
@@ -2978,7 +3035,7 @@ fn node_cpu_secs(pid: u32) -> Option<f64> {
     Some((u + s) as f64 / 100.0)
 }
 
-fn trace() -> bool {
+pub(crate) fn trace() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("BRRRTY_JS_TRACE").is_some());
     *ON

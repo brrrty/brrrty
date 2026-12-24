@@ -86,6 +86,38 @@ pub trait Caller: Send + Sync {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String>;
+
+    /// Call each of `fns` in turn, awaiting it, with `this` and `args`: the first is handed
+    /// `args[0]` and each one after it the text the one before gave, as 11ty runs a page's
+    /// transforms (only the first gets what `args` holds after 11ty's two). `Err` is the first that didn't give text, by its place in `fns`, and why;
+    /// the ones after it don't run.
+    fn call_chain(
+        &self,
+        fns: &[FnHandle],
+        this: This<'_>,
+        args: &[Value],
+    ) -> Result<Value, (usize, ChainStop)>;
+}
+
+/// Why [`Caller::call_chain`] stopped at a function.
+pub enum ChainStop {
+    /// It gave this value, which isn't text.
+    NotText(Value),
+    /// Its call failed: see [`Caller::call`].
+    Failed(String),
+}
+
+static TIME_EACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on this process calls the config's functions one at a time, also where a page's
+/// could go to the runtime together, so that each one's time is its own (`brrrty doctor`).
+pub fn time_each_function() {
+    TIME_EACH.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`time_each_function`] was asked for.
+pub fn times_each_function() -> bool {
+    TIME_EACH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 thread_local! {
