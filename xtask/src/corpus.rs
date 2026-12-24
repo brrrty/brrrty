@@ -2089,6 +2089,56 @@ mod tests {
         assert_eq!(page("_ref"), page("_brrrty"));
     }
 
+    /// The timed 11ty and Brrrty commands, run on stand-ins for both that
+    /// write down the conditions they were given.
+    #[test]
+    fn timed_builds_leave_math_random_unseeded_on_both_sides() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let site = dir.path().join("site");
+        let bin = site.join("node_modules/@11ty/eleventy");
+        fs::create_dir_all(&bin).unwrap();
+        let seen = |name: &str| fs::read_to_string(site.join(name)).unwrap();
+        fs::write(
+            bin.join("cmd.cjs"),
+            "const { SOURCE_DATE_EPOCH: e, BRRRTY_JS_RANDOM_SEED: s = 'none' } = process.env;\n\
+             const fs = require('fs');\n\
+             fs.appendFileSync('eleventy.txt', `clock=${e} seed=${s}\\n`);\n\
+             fs.appendFileSync('draws.txt', `${Math.random()}\\n`);\n",
+        )
+        .unwrap();
+        let stub = dir.path().join("brrrty");
+        fs::write(
+            &stub,
+            "#!/bin/sh\necho \"clock=$SOURCE_DATE_EPOCH seed=${BRRRTY_JS_RANDOM_SEED-none}\" >> brrrty.txt\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shims = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut eleventy = Command::new("sh");
+        let ok = bare_env(&mut eleventy)
+            .args(["-c", &timed_eleventy(2, "", &shims)])
+            .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+            .env("T", dir.path().join("t"))
+            .current_dir(&site)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        for _ in 0..2 {
+            let ok = timed_brrrty(&stub, false, &dir.path().join("t"), &site)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        assert_eq!(seen("eleventy.txt"), seen("brrrty.txt"));
+        assert!(seen("eleventy.txt").contains("seed=none"));
+        // Not just the variable: 11ty's draws are the real ones.
+        let draws = seen("draws.txt");
+        let draws: Vec<&str> = draws.lines().collect();
+        assert_ne!(draws[0], draws[1]);
+    }
+
     #[test]
     fn both_builds_see_the_same_git_state() {
         let dir = tempfile::tempdir().unwrap();
