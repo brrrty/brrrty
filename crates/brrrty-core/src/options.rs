@@ -388,6 +388,10 @@ pub struct CustomExtension {
     /// `useLayouts` is not `false`: the page is wrapped in its layouts. 11ty skips them for
     /// an extension that sets `useLayouts: false`.
     pub use_layouts: bool,
+    /// 11ty reads the page's data as it was measured (`tools/order-calibration ext`), so its
+    /// place in the template order is known: a plain `compile` entry, with no `getData`,
+    /// no `read: false` and no alias of `11ty.js`.
+    pub plain_data: bool,
 }
 
 impl CustomExtension {

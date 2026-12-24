@@ -11291,3 +11291,37 @@ fn js_collection_changing_a_value_it_wrote_reaches_the_page() {
         "<p>later</p>\n"
     );
 }
+
+/// A layout that fails because a collection it reads couldn't be built names
+/// that collection, not the error the missing value caused in a filter.
+#[test]
+fn a_layout_reading_a_failed_collection_names_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addFilter("urls", function (list) { return list.filter((e) => e.url).join(); });
+  c.addCollection("broken", () => { throw new Error("boom in broken"); });
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/l.njk",
+            "{% set name = \"broken\" %}{{ collections[name] | urls }}{{ content | safe }}",
+        ),
+        ("src/a.md", "---\nlayout: l.njk\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("reads `collections.broken`, which failed"),
+        "{said}"
+    );
+    assert!(!said.contains("TypeError"), "{said}");
+}

@@ -1080,6 +1080,11 @@ impl Worker {
                 self.next_id += 1;
                 let id = self.next_id;
                 let _ = write!(lines, "{{\"id\":{id},\"t\":{ticket},");
+                // Not in the request's text: a replay is handed the times
+                // the call read.
+                if let Some(ms) = brrrty_js::clock::stopped() {
+                    let _ = write!(lines, "\"now\":{ms},");
+                }
                 lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
                 lines.push('\n');
                 if !req.one_way {
@@ -1418,7 +1423,7 @@ impl Worker {
                 let safe_string = match this {
                     This::Nunjucks(_) => "keep",
                     This::Guarded(..) => "text",
-                    This::Value(_) | This::Opaque(_) => "refuse",
+                    This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
                 let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 match this {
@@ -1470,6 +1475,7 @@ impl Worker {
                         }
                         text.push_str("]}");
                     }
+                    This::JavascriptFunctions => text.push_str(",\"javascriptFunctions\":true"),
                     This::Opaque(what) => {
                         text.push_str(",\"opaque\":");
                         crate::wire::string(&mut text, what);

@@ -107,7 +107,7 @@ const CONFIG_PROPS = new Set(["dir", "pathPrefix", "logger", "plugins", "events"
 // Where the config (or a module it calls) called from: the first stack
 // frame in a file, as `path:line` from the site's root.
 function configPlace() {
-  const lines = asWritten(String(new Error().stack)).split("\n").slice(1);
+  const lines = String(new Error().stack).split("\n").slice(1);
   for (const line of lines) {
     const m = /(?:\(|at )((?:file:\/\/)?\/[^()]*?):(\d+):\d+\)?$/.exec(line);
     if (!m || m[1].endsWith("[eval1]") || m[1].endsWith("brrrty-worker-source.mjs")) continue;
@@ -117,10 +117,27 @@ function configPlace() {
   return "the config";
 }
 
-// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
+// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
+// the worker can't tell, so it says yes.
+function eleventyLoaded() {
+  if (!loadHooks) return true;
+  try {
+    // The package's folder: its main file may be in a folder below it.
+    let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+    while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    for (const file of reads) if (file.startsWith(dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
+  } catch {}
+  return false;
+}
+
+// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
+// site can only hold one of them once it has loaded the package itself, so until then there are
+// none, and the worker doesn't load it: 11ty loads `node:vm`, which would have the values walked.
+const NO_EXPORTS = { render: new Set(), i18n: new Set() };
 let eleventyExports;
 function eleventyPackageExports() {
   if (!eleventyExports) {
+    if (!eleventyLoaded()) return NO_EXPORTS;
     eleventyExports = { render: new Set(), i18n: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
@@ -1336,7 +1353,7 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true) });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         const permalink = entry.compileOptions?.permalink;
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);

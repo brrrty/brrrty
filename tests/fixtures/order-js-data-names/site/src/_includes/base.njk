@@ -1,0 +1,2 @@
+<nav>{% for tag in collections | getKeys | withoutStage | sortAlphabetically %}{{ tag }} {% endfor %}</nav>
+{{ content | safe }}
