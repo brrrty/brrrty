@@ -38,6 +38,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/pure.mjs"),
     "\n",
+    include_str!("worker/navigation.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -167,9 +169,6 @@ pub(crate) struct Frame {
     /// The worker proved that the call neither read nor changed state other
     /// calls share: the replay check has nothing to learn from it.
     pub state_free: bool,
-    /// Its place among the frames Node sent. Node runs one request at a
-    /// time and answers each as it ends, so this is the order it ran them.
-    pub seq: u64,
 }
 
 impl Frame {
@@ -233,11 +232,11 @@ pub(crate) struct Record {
     /// It ran after a call sent with it changed a value the worker kept:
     /// what it gave isn't used, and a replay's won't be the same.
     pub unchecked: bool,
-    /// When Node ran it: its reply's place among Node's frames, and for a
-    /// request with no reply, its place after the one before it. Threads
-    /// take their replies in any order, so the log is put in this order
-    /// before the replay check reads it.
-    pub at: (u64, u32),
+    /// When Node started it: the request's id, as Node starts requests in
+    /// the order they are sent. Replies come as calls end and threads take
+    /// them in any order, so the log is put in this order before the replay
+    /// check reads it.
+    pub at: u64,
 }
 
 /// Where notes about a slow request go.
@@ -536,9 +535,6 @@ pub struct Worker {
     /// load's reply said so.
     fixed: std::collections::HashSet<(bool, PathBuf)>,
     last_fixed: bool,
-    /// The latest of Node's frames a request of this worker's was
-    /// answered by (see [`Frame::seq`]).
-    last_seq: u64,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -814,7 +810,6 @@ impl Worker {
             earlier: None,
             fixed: std::collections::HashSet::new(),
             last_fixed: false,
-            last_seq: 0,
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
@@ -1160,8 +1155,6 @@ impl Worker {
         // A call in the group changed a value the worker kept: the ones
         // after it ran on what it left, which a replay doesn't have.
         let mut unchecked = false;
-        // When Node ran the last request of these that it answered.
-        let mut last_at = (self.last_seq, 0u32);
         let mut frames = frames.into_iter();
         let mut asked = asked.into_iter();
         for req in sent {
@@ -1250,19 +1243,8 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
-                let at = match &frame {
-                    Some(f) => {
-                        self.last_seq = self.last_seq.max(f.seq);
-                        last_at = (f.seq, 0);
-                        last_at
-                    }
-                    None => {
-                        last_at.1 += 1;
-                        last_at
-                    }
-                };
                 self.call_log.push(Record {
-                    at,
+                    at: req.id,
                     unit,
                     label,
                     page,
@@ -2782,7 +2764,7 @@ impl JsRuntime for Worker {
         };
         let calls = Arc::new(crate::replay::Calls {
             records: {
-                // The order Node ran them in, not the order the render
+                // The order Node started them in, not the order the render
                 // threads took their replies: the replay check's orders are
                 // made from this one, and must differ from it.
                 let mut records = std::mem::take(&mut self.call_log);
@@ -3160,9 +3142,7 @@ fn read_frames_to(
     mux: &Mux,
 ) {
     let mut r = BufReader::with_capacity(1 << 16, stdout);
-    let mut seq = 0u64;
     loop {
-        seq += 1;
         let mut header = Vec::new();
         match r.read_until(b'\n', &mut header) {
             Ok(0) => return,
@@ -3226,7 +3206,6 @@ fn read_frames_to(
                 clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
                 made: kind == "f",
                 state_free: kind == "s",
-                seq,
             }
         });
         // A frame a ticket waits for goes to it; any other to the worker.

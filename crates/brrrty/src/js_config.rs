@@ -374,6 +374,10 @@ pub fn apply(
                 format!(
                     "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
                 )
+            } else if let Some(eleventy) = text(get(p, "eleventy")) {
+                format!(
+                    "{name} {version} is installed with 11ty {eleventy}, and Brrrty's own version of it writes what it writes with 11ty 1.0 and later, so the plugin runs as JavaScript instead"
+                )
             } else if let Some(o) = &option {
                 format!(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
