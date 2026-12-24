@@ -493,7 +493,8 @@ impl JsConfigReport {
                 (Some(f), None) => f.clone(),
                 _ => "the config".to_string(),
             };
-            let _ = writeln!(out, "  not supported yet: eleventyConfig.{method} at {at}");
+            let member = crate::js_config::config_member(method);
+            let _ = writeln!(out, "  not supported yet: {member} at {at}");
         }
         out.push('\n');
         out
