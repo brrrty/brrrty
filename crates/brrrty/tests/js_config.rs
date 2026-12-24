@@ -11369,6 +11369,91 @@ fn js_collection_leaving_a_path_without_an_extension_is_refused() {
     }
 }
 
+/// `eleventyAllowMissingExtension` holds for the path a callback moves the page to, as for its
+/// permalink (probe `item-outputpath-edges`, 11ty 3.0.0 and 3.1.8).
+#[test]
+fn js_collection_moves_a_flagged_page_to_a_path_without_an_extension() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("w", (col) => {
+    for (const p of col.getAllSorted()) p.outputPath = "./_site/moved-flag";
+    return [];
+  });
+  c.addTransform("t", (content, o) => `${content}[${o}]`);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/flag.njk",
+                "---\npermalink: /flag\neleventyAllowMissingExtension: true\n---\nflag {{ page.url }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/moved-flag")).unwrap(),
+        "flag /flag\n[./_site/flag]"
+    );
+    assert!(!t.path().join("_site/flag").exists());
+}
+
+/// Up to 3.0.0-alpha.10, 11ty hands transforms the path a callback set, as their argument and as
+/// `this.outputPath`; `this.page.outputPath` stays what the permalink gave. From alpha.11 on all
+/// three are the permalink's (probes `item-outputpath` and `item-outputpath-transform`).
+#[test]
+fn transforms_get_the_moved_path_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("moved", (col) => {
+    const posts = col.getFilteredByGlob("src/posts/*.md");
+    for (const p of posts) p.outputPath += "/index.html";
+    return posts;
+  });
+  c.addTransform("min", function (content, outputPath) {
+    const out = outputPath.endsWith(".html") ? content.replace(/\s+/g, " ") + "<!--min-->" : content;
+    return `${out}[${outputPath},${this.outputPath},${this.page.outputPath}]`;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let moved = "<p>Body</p> <p>a</p> <!--min-->[./_site/2020/a/index.html,./_site/2020/a/index.html,./_site/2020/a]";
+    let kept = "<p>Body</p>\n<p>a</p>\n[./_site/2020/a,./_site/2020/a,./_site/2020/a]";
+    for (version, expected) in [
+        ("1.0.2", moved),
+        ("2.0.1", moved),
+        ("3.0.0-alpha.10", moved),
+        ("3.0.0-alpha.11", kept),
+        ("3.0.0", kept),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                (".eleventy.js", config),
+                (
+                    "src/posts/a.md",
+                    "---\npermalink: /2020/a\n---\nBody\n\na\n",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/2020/a/index.html")).unwrap(),
+            expected,
+            "{version}"
+        );
+    }
+}
+
 /// Two pages moved to one path collide, as in 11ty, which checks after the callbacks.
 #[test]
 fn js_collection_moving_two_pages_to_one_path_collides() {
