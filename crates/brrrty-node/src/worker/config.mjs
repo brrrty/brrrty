@@ -189,8 +189,9 @@ const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttribu
 // diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
 const HIGHLIGHT_VERSIONS = {
   // 2.0 reads only `templateFormats`. Its Liquid tag writes its code empty with liquidjs 9 and
-  // later (11ty 1.0 and later), which is what Brrrty's version does.
-  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, prism: /^1\.(?:29|30)\./, eleventy: /^(?!0\.)/ },
+  // later (11ty 1.0 and later), which is what Brrrty's version does; with 11ty 0.x Brrrty
+  // refuses the tag. Brrrty also has Prism 1.23.0's grammars, which 2.0 sites are locked to.
+  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, prism: /^1\.(?:23\.0$|29\.|30\.)/ },
   // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
   "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
   "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
@@ -1045,13 +1046,10 @@ function configRecorder() {
       const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       const prism = pkg.versions?.[pkg.version]?.prism;
-      const eleventy = pkg.versions?.[pkg.version]?.eleventy;
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
       } else if (prism && !prism.test(pkg.prism)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, prism: pkg.prism, kind: pkg.kind });
-      } else if (eleventy && pkg.eleventy && !eleventy.test(pkg.eleventy)) {
-        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, eleventy: pkg.eleventy, kind: pkg.kind });
       } else if (unknown !== undefined || twice) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
       } else if (pkg.native === "bundle" && plain) {
@@ -1063,7 +1061,7 @@ function configRecorder() {
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: given ?? {} });
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;

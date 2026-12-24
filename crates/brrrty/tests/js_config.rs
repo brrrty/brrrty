@@ -10972,7 +10972,10 @@ fn syntaxhighlight_2_with_prism_1_23_highlights_as_that_release_does() {
         HIGHLIGHT_4_CONFIG,
         &[
             (PRISM_PACKAGE, PRISM_1_23),
-            (ELEVENTY_PACKAGE, r#"{ "name": "@11ty/eleventy", "version": "0.8.3" }"#),
+            (
+                ELEVENTY_PACKAGE,
+                r#"{ "name": "@11ty/eleventy", "version": "0.8.3" }"#,
+            ),
             ("src/md.md", &md),
             ("src/njk.njk", &njk),
         ],
@@ -10982,6 +10985,31 @@ fn syntaxhighlight_2_with_prism_1_23_highlights_as_that_release_does() {
             .unwrap_or_else(|_| text(&o));
         assert_eq!(got, read(&format!("{name}.html")), "{name}");
     }
+}
+
+/// The ported config reads the installed Prism too.
+#[test]
+fn syntaxhighlight_2_ported_config_highlights_with_the_installed_prism_1_23() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "2.0.3" }"#,
+            ),
+            (PRISM_PACKAGE, PRISM_1_23),
+            ("src/md.md", &md),
+        ],
+        &[],
+    );
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
 }
 
 /// With 11ty 0.x, the Liquid tag of 2.x writes its code (liquidjs 6 tokens have `raw`), which
@@ -10995,12 +11023,22 @@ fn syntaxhighlight_2_refuses_its_liquid_tag_with_11ty_0() {
         "2.0.3",
         HIGHLIGHT_4_CONFIG,
         &[
-            (ELEVENTY_PACKAGE, r#"{ "name": "@11ty/eleventy", "version": "0.12.1" }"#),
-            ("src/a.liquid", "{% highlight js %}\nx\n{% endhighlight %}\n"),
+            (
+                ELEVENTY_PACKAGE,
+                r#"{ "name": "@11ty/eleventy", "version": "0.12.1" }"#,
+            ),
+            (
+                "src/a.liquid",
+                "{% highlight js %}\nx\n{% endhighlight %}\n",
+            ),
         ],
     );
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("Liquid tag with 11ty 0.x"), "{}", text(&o));
+    assert!(
+        text(&o).contains("Liquid tag with 11ty 0.x"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// With a Prism whose grammars Brrrty doesn't have, the plugin isn't Brrrty's to run.
@@ -11013,7 +11051,10 @@ fn syntaxhighlight_2_needs_a_prism_brrrty_has() {
         "2.0.3",
         HIGHLIGHT_4_CONFIG,
         &[
-            (PRISM_PACKAGE, r#"{ "name": "prismjs", "version": "1.22.0" }"#),
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.22.0" }"#,
+            ),
             ("src/md.md", "```js\nx\n```\n"),
         ],
     );

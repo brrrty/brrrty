@@ -18,6 +18,7 @@ exclude = [
     "tests/probes.rs",
     "tests/probes/",
     "tests/highlight.rs",
+    "tests/highlight_1_23.rs",
     "tests/highlight_node.rs",
     "tests/backtrack.rs",
 ]

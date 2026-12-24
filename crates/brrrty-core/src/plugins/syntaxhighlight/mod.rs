@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_prism::grammar::{GrammarId, grammars};
+use brrrty_prism::grammar::{GrammarId, Grammars, grammars, grammars_1_23};
 use brrrty_prism::{AllLoaded, Languages, Refusal};
 
 use lines::HighlightLinesGroup;
@@ -127,6 +127,17 @@ fn loads_diff(language: &str) -> bool {
     normalize(language.strip_prefix("diff-").unwrap_or(language)) == "diff"
 }
 
+/// What the plugin's Liquid `{% highlight %}` tag writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiquidTag {
+    Highlights,
+    /// 2.0's joins its tokens' `raw`, which liquidjs 9 and later don't set: it
+    /// highlights nothing.
+    Empty,
+    /// 2.0's with the older liquidjs of 11ty 0.x, which Brrrty doesn't have.
+    Unsupported,
+}
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -149,9 +160,10 @@ pub struct Options {
     /// 2.0 gives Prism no language name in a tag, so the hooks that check it (templating
     /// languages, JSX) don't run there.
     pub tag_without_language: bool,
-    /// 2.0's Liquid tag joins its tokens' `raw`, which liquidjs 9 and later don't set: it
-    /// highlights nothing.
-    pub empty_liquid_tag: bool,
+    /// What Liquid's `{% highlight %}` does.
+    pub liquid_tag: LiquidTag,
+    /// The grammars of the installed Prism ([`Options::with_installed`]).
+    pub grammars: &'static Grammars,
     /// `lineSeparator`: what joins the lines; empty means `<br>`.
     pub line_separator: String,
     pub error_on_invalid_language: bool,
@@ -179,7 +191,8 @@ impl Default for Options {
             keeps_carriage_returns: false,
             looks_up_written_name: false,
             tag_without_language: false,
-            empty_liquid_tag: false,
+            liquid_tag: LiquidTag::Highlights,
+            grammars: grammars(),
             line_separator: "\n".into(),
             error_on_invalid_language: false,
             always_wrap_line_highlights: false,
@@ -203,7 +216,7 @@ impl Options {
                 diff_plugin: DiffPlugin::Never,
                 looks_up_written_name: true,
                 tag_without_language: true,
-                empty_liquid_tag: true,
+                liquid_tag: LiquidTag::Empty,
                 always_wrap_line_highlights: true,
                 ..Self::for_version("3.2.2")?
             },
@@ -231,6 +244,32 @@ impl Options {
             "5.0.2" => latest,
             _ => return None,
         })
+    }
+
+    /// [`Options::for_version`] for a plugin installed with `prism` and `eleventy`, as far
+    /// as they are known. Only 2.0 depends on them: Prism 1.23.0 has grammars of its own,
+    /// and 11ty 0.x has a liquidjs that its Liquid tag reads differently.
+    pub fn for_installed(
+        version: &str,
+        prism: Option<&str>,
+        eleventy: Option<&str>,
+    ) -> Option<Self> {
+        let mut options = Self::for_version(version)?;
+        options.installed(prism, eleventy);
+        Some(options)
+    }
+
+    /// [`Options::for_installed`] on options already made.
+    pub fn installed(&mut self, prism: Option<&str>, eleventy: Option<&str>) {
+        if self.liquid_tag == LiquidTag::Highlights {
+            return;
+        }
+        if prism == Some("1.23.0") {
+            self.grammars = grammars_1_23();
+        }
+        if eleventy.is_some_and(|v| v.starts_with("0.")) {
+            self.liquid_tag = LiquidTag::Unsupported;
+        }
     }
 
     /// `hasTemplateFormat(options.templateFormats, format)`.
@@ -261,10 +300,11 @@ impl SyntaxHighlight {
     pub fn new(options: Options) -> Result<Self, String> {
         let mut plugin = Self {
             options,
-            loaded: grammars().base_keys.iter().cloned().collect(),
+            loaded: HashSet::new(),
             mutated: Arc::default(),
             asked: Arc::default(),
         };
+        plugin.loaded = plugin.options.grammars.base_keys.iter().cloned().collect();
         let mut page = plugin.page();
         // `PrismLoader(language)`, without the options.
         page.error_on_invalid = false;
@@ -316,6 +356,7 @@ impl SyntaxHighlight {
             fence: None,
             tag: false,
             state: State {
+                g: self.options.grammars,
                 keys: self.loaded.clone(),
                 added: HashMap::new(),
                 mutated: self.mutated.clone(),
@@ -355,10 +396,15 @@ impl SyntaxHighlight {
 
     /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
     pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
-        let body = if self.options.empty_liquid_tag {
-            ""
-        } else {
-            js_trim(body)
+        let body = match self.options.liquid_tag {
+            LiquidTag::Highlights => js_trim(body),
+            LiquidTag::Empty => "",
+            LiquidTag::Unsupported => {
+                return Err(Error::Unsupported(
+                    "plugin 2.0's Liquid tag with 11ty 0.x writes what Brrrty doesn't reproduce"
+                        .into(),
+                ));
+            }
         };
         self.tag(args, body)
     }
@@ -411,11 +457,16 @@ const OBJECT_KEYS: &[&str] = &[
 /// `PrismNormalizeAlias`: a Prism component's id for `language`, an alias
 /// of one, or `language` as it is.
 pub fn normalize(language: &str) -> String {
+    normalize_in(grammars(), language)
+}
+
+/// [`normalize`] with the components of the release `g`.
+fn normalize_in(g: &Grammars, language: &str) -> String {
     let language = match language {
         "njk" | "nunjucks" => "jinja2",
         l => l,
     };
-    let components = &grammars().components;
+    let components = &g.components;
     if components.iter().any(|(id, _)| id == language) {
         return language.to_string();
     }
@@ -431,10 +482,9 @@ pub fn normalize(language: &str) -> String {
 /// pattern ignores case, but it only sees a name the plugin highlights
 /// with, which starts with a lower case `diff-`: 11ty writes `DIFF-js`
 /// plain on every page.
-fn could_be_loaded(name: &str) -> bool {
-    grammars().language(name).is_some()
-        || grammars()
-            .components
+fn could_be_loaded(g: &Grammars, name: &str) -> bool {
+    g.language(name).is_some()
+        || g.components
             .iter()
             .any(|(id, aliases)| id == name || aliases.iter().any(|a| a == name))
         || name.starts_with("diff-")
@@ -443,6 +493,8 @@ fn could_be_loaded(name: &str) -> bool {
 /// `Prism.languages`, as far as one page can know it.
 #[derive(Debug, Clone)]
 struct State {
+    /// The installed Prism's grammars.
+    g: &'static Grammars,
     /// Names surely loaded.
     keys: HashSet<String>,
     /// Names set to a grammar (`diff-<x>`).
@@ -489,6 +541,10 @@ impl State {
 }
 
 impl Languages for State {
+    fn grammars(&self) -> &'static Grammars {
+        self.g
+    }
+
     fn diff_highlight(&self) -> bool {
         self.diff_plugin
     }
@@ -500,14 +556,14 @@ impl Languages for State {
         }
         if self.keys.contains(name) {
             self.unchanged(name)?;
-            return Ok(grammars().language(name));
+            return Ok(self.g.language(name));
         }
-        if could_be_loaded(name) {
+        if could_be_loaded(self.g, name) {
             return Err(Refusal(format!(
                 "Prism looks up `{name}` here, and whether 11ty has loaded it by then depends on the order it renders pages in"
             )));
         }
-        AllLoaded::default().get(name)
+        AllLoaded::of(self.g).get(name)
     }
 
     fn set(&mut self, name: &str, grammar: GrammarId) {
@@ -516,7 +572,7 @@ impl Languages for State {
 
     fn without_inside(&self) -> Option<GrammarId> {
         if self.no_yaml {
-            grammars().language("yaml")
+            self.g.language("yaml")
         } else {
             None
         }
@@ -545,7 +601,8 @@ impl Page<'_> {
 
     /// Notes what highlighting in `language` changes for other pages ([`scan::changes`]).
     fn ask(&self, language: &str) {
-        if let Some(keys) = scan::changes(language, self.options.diff_plugin) {
+        if let Some(keys) = scan::changes(language, self.options.diff_plugin, self.options.grammars)
+        {
             let (path, line) = self.at.clone().unwrap_or_default();
             self.asked
                 .lock()
@@ -592,14 +649,14 @@ impl Page<'_> {
         let aliased = if !self.options.nunjucks_aliases && matches!(written, "njk" | "nunjucks") {
             written.to_string()
         } else {
-            normalize(written)
+            normalize_in(self.state.g, written)
         };
         if OBJECT_KEYS.contains(&aliased.as_str()) {
             return Err(Error::Unsupported(format!(
                 "`{aliased}` names a property of Prism's objects, not a language"
             )));
         }
-        let g = grammars();
+        let g = self.state.g;
         if g.components.iter().any(|(id, _)| *id == aliased) {
             // `loadLanguages(aliased)` when Prism doesn't have it yet; once
             // it has, everything loading it brings is there too.
