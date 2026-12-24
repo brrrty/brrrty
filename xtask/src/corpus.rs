@@ -42,7 +42,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in, shim_path,
+    Build, COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in,
+    shims_dir,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.
@@ -471,6 +472,44 @@ const TIMED: &str = r#"timed() { s=$(date +%s%N); "$@"; rc=$?; e=$(date +%s%N); 
 /// The 11ty command inside the container.
 const ELEVENTY: &str =
     r#"B=node_modules/@11ty/eleventy/cmd.cjs; [ -f "$B" ] || B=node_modules/@11ty/eleventy/cmd.js"#;
+
+/// Shell that exports `env`.
+fn export(env: &[(&'static str, String)]) -> String {
+    let vars: Vec<String> = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}", sh_quote(v)))
+        .collect();
+    format!("export {}", vars.join(" "))
+}
+
+/// The conditions 11ty builds under, as shell: what to export first, and the
+/// `node` command with its preloads. `shims` is the folder with the preloads,
+/// as the shell sees it.
+fn eleventy_node(build: Build, shims: &Path) -> (String, String) {
+    let mut node = String::from("node");
+    for preload in build.eleventy_preloads(shims) {
+        node += &format!(" --require {}", sh_quote(&preload.to_string_lossy()));
+    }
+    (export(&build.eleventy_env()), node)
+}
+
+/// Shell that builds with 11ty `runs` times into `$T`, printing each time.
+/// `shims` is the folder with the preloads, as the shell sees it.
+fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
+    let (env, node) = eleventy_node(Build::Timed, shims);
+    format!(
+        "{TIMED}; {env}; {ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed {node} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+    )
+}
+
+/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`.
+fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path) -> Command {
+    let mut c = brrrty_build_in(brrrty, offline, Build::Timed);
+    c.args(["build", "--quiet", "--output"])
+        .arg(out)
+        .current_dir(site);
+    c
+}
 
 /// The flags the site's own build script passes to 11ty that decide what it
 /// builds (`--config`, `--input`), as shell words with a leading space, for
@@ -1097,16 +1136,20 @@ fn docker_reference(
 
     // The reference: 11ty at the frozen time, with no network. It comes out
     // as one tar file, so the host side never sees colliding names.
-    let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+    let shim_dir = shims_dir(ctx.root);
     let reference = d.outs.join("_ref");
     let _ = fs::remove_dir_all(&reference);
     let tarball = d.work.join("ref.tar");
     let _ = fs::remove_file(&tarball);
     let flags = reference_flags(&d.clone.join(&d.sub));
     let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
+    // The path Brrrty writes to on the host, here inside the container.
+    let out = sh_quote(&d.outs.join(OUT).to_string_lossy());
+    let (env, node) = eleventy_node(Build::Compared, Path::new("/shim"));
     let script = format!(
-        "{TIMED}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
-         timed node --require /shim/freeze-time.cjs \"$B\" --quiet{flags} --output=/tmp/_ref || exit $?; \
+        "{TIMED}; {env}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
+         timed {node} \"$B\" --quiet{flags} --output={out} || exit $?; \
+         mv {out} /tmp/_ref; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
     let name = docker_name("ref", &r.slug);
@@ -1164,6 +1207,7 @@ fn native_reference(
     d: &Dirs,
     installer: Installer,
     deadline: Instant,
+    git_seen: &mut BTreeMap<String, String>,
 ) -> Option<bool> {
     r.node_image = Some(format!("host node {}", ctx.node));
     let build = d.build();
@@ -1191,33 +1235,187 @@ fn native_reference(
 
     // The reference: 11ty at the frozen time, with no network when the host
     // allows it.
-    let reference = d.outs.join("_ref");
-    let _ = fs::remove_dir_all(&reference);
     let flags = reference_flags(&d.clone.join(&d.sub));
+    let (env, node) = eleventy_node(Build::Compared, &shims_dir(ctx.root));
     let script = format!(
-        "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
-         timed node --require \"$SHIM\" --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
+        "{TIMED}; {env}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
+         timed {node} --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
+    // The git state the site's code sees, which Brrrty's tree gets too. This
+    // also refreshes the index, so `git diff-index` sees no stale file times.
+    match git_status(&build) {
+        Ok(s) => *git_seen = s,
+        Err(e) => println!("  warning: {e}"),
+    }
     let mut c = ctx.native(&script, &build.join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
-        .env("SHIM", shim_path(ctx.root))
-        .env(
-            "ORDER_SHIM",
-            shim_path(ctx.root).with_file_name("dump-order.cjs"),
-        )
-        .env("REF_OUT", &reference);
+        .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"));
     // A traced run also lists the order 11ty adds pages to its collection.
     if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
         c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
     }
     let log = d.logs.join("reference.log");
-    let mut step = run(&mut c, left(deadline), None, &log);
+    let mut step = build_into(&d.outs, "_ref", |out| {
+        c.env("REF_OUT", out);
+        run(&mut c, left(deadline), None, &log)
+    });
     if let Some(ms) = build_ms(&log).first() {
         step.secs = *ms as f64 / 1000.0;
     }
     let ok = keep_going(r, "reference", &step);
     r.reference = Some(step);
     Some(ok)
+}
+
+/// The folder, under a site's outputs, that each build writes to in turn.
+const OUT: &str = "_out";
+
+/// Runs one build and leaves its files in `outs/name`. Both builds write to
+/// the same absolute folder, which is then moved away, so a page that prints
+/// its output path reads the same in both.
+fn build_into(outs: &Path, name: &str, build: impl FnOnce(&Path) -> Step) -> Step {
+    let (out, to) = (outs.join(OUT), outs.join(name));
+    let _ = fs::remove_dir_all(&out);
+    let _ = fs::remove_dir_all(&to);
+    let mut step = build(&out);
+    if out.exists()
+        && let Err(e) = fs::rename(&out, &to)
+    {
+        step.ok = false;
+        step.error = Some(format!("cannot move {} away: {e}", out.display()));
+    }
+    step
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    // Site code may have written to `.git/config`: run no fsmonitor or hook it
+    // names there. Its clean and process filters still run, so git gets no
+    // runner variables, as the site's own code doesn't.
+    let mut c = Command::new("git");
+    let out = bare_env(&mut c)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            root.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out.stdout)
+}
+
+/// What `git status` lists in `root`: each path with its two state letters.
+fn git_status(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    // Hard-linking the trees left the index's file times stale, which
+    // `git diff-index` reads as a change until something refreshes it.
+    let _ = git_output(root, &["update-index", "-q", "--refresh"]);
+    let out = git_output(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter_map(|e| Some((e.get(3..)?.to_string(), e.get(..2)?.to_string())))
+        .collect())
+}
+
+/// An `info/exclude` line matching just `path`.
+fn exclude_line(path: &str) -> String {
+    let mut line = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\' | ' ') {
+            line.push('\\');
+        }
+        line.push(c);
+    }
+    line
+}
+
+/// Makes git report in `host`, where Brrrty builds, what it did (`theirs`)
+/// in `build` as 11ty's build started: a site can print the commit and whether the tree
+/// is dirty. What only `host` has (the files `brrrty init` writes) is hidden
+/// from git, not removed; what only `build` has (a lockfile the install
+/// rewrote) is copied over. In Docker `theirs` is empty, so this only hides.
+fn same_git_state(
+    build: &Path,
+    theirs: &BTreeMap<String, String>,
+    host: &Path,
+) -> Result<(), String> {
+    let ours = git_status(host)?;
+    let mut exclude = String::new();
+    for (path, state) in ours.iter().filter(|(p, _)| !theirs.contains_key(*p)) {
+        if state == "??" {
+            exclude += &exclude_line(path);
+            exclude.push('\n');
+        } else {
+            git_output(
+                host,
+                &[
+                    "--literal-pathspecs",
+                    "update-index",
+                    "--assume-unchanged",
+                    "--",
+                    path,
+                ],
+            )?;
+        }
+    }
+    for path in theirs.keys().filter(|p| !ours.contains_key(*p)) {
+        let (from, to) = (build.join(path), host.join(path));
+        // Removed first: writing in place would change the linked clone too.
+        let _ = fs::remove_file(&to);
+        if fs::symlink_metadata(&from).is_ok() {
+            if let Some(parent) = to.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let copied = Command::new("cp")
+                .arg("-a")
+                .arg(&from)
+                .arg(&to)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !copied {
+                return Err(format!("cannot copy {path} for Brrrty's build"));
+            }
+        }
+    }
+    if !exclude.is_empty() {
+        let info = host.join(".git").join("info");
+        let file = info.join("exclude");
+        let old = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(&file);
+        fs::create_dir_all(&info)
+            .and_then(|()| fs::write(&file, format!("{old}\n{exclude}")))
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
+    let left = git_status(host)?;
+    if &left != theirs {
+        let paths: Vec<&String> = left
+            .keys()
+            .chain(theirs.keys())
+            .filter(|p| left.get(*p) != theirs.get(*p))
+            .take(5)
+            .collect();
+        return Err(format!("git state still differs: {paths:?}"));
+    }
+    Ok(())
 }
 
 /// The native runner's two trees: `build`, where npm installs and 11ty
@@ -1304,6 +1502,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
 
     // 2 and 3. Install, then build the reference with 11ty.
     let native = ctx.runner == Runner::Native;
+    let mut git_seen = BTreeMap::new();
     let ref_ok = if native {
         r.runner = Some(
             if ctx.offline {
@@ -1314,7 +1513,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             .into(),
         );
         let before = file_stamps(&d.clone);
-        let built = native_reference(ctx, r, d, installer, deadline);
+        let built = native_reference(ctx, r, d, installer, deadline, &mut git_seen);
         if let Err(e) = restore_written(&d.clone, &d.work.join("host"), &before) {
             r.init = Some(failed(e));
             return;
@@ -1414,14 +1613,20 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
 
     // 5. Brrrty's build, compared with the reference. When doctor says some
     // pages can't build, the pages it does build are still compared.
+    if let Err(e) = same_git_state(&d.build(), &git_seen, &host_root) {
+        println!("  warning: {e}");
+        let _ = fs::write(d.logs.join("git-state.log"), format!("{e}\n"));
+    }
     let actual = d.outs.join("_brrrty");
-    let _ = fs::remove_dir_all(&actual);
-    let _ = fs::create_dir_all(&actual);
-    let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
-    c.args(["build", "--quiet", "--output"])
-        .arg(&actual)
-        .current_dir(&host);
-    let step = run(&mut c, left(deadline), None, &d.logs.join("build.log"));
+    let step = build_into(&d.outs, "_brrrty", |out| {
+        // A build that writes nothing still leaves a folder to compare.
+        let _ = fs::create_dir_all(out);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
+        c.args(["build", "--quiet", "--output"])
+            .arg(out)
+            .current_dir(&host);
+        run(&mut c, left(deadline), None, &d.logs.join("build.log"))
+    });
     let built = step.ok;
     keep_going(r, "build", &step);
     r.build = Some(step);
@@ -1439,15 +1644,11 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
     let flags = reference_flags(&d.clone.join(&d.sub));
-    let loop_11ty = |input: &str, shim: &str| {
-        format!(
-            "{TIMED}; {input}{ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
-        )
-    };
     if native {
-        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build().join(&d.sub), true);
-        c.env("SHIM", shim_path(ctx.root))
-            .env("T", d.outs.join("_time11ty"));
+        let shims = shims_dir(ctx.root);
+        let script = timed_eleventy(runs, &flags, &shims);
+        let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
+        c.env("T", d.outs.join("_time11ty"));
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), None, &log);
         t.eleventy_native_ms = build_ms(&log);
@@ -1456,7 +1657,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         }
     } else {
         let image = r.node_image.clone().unwrap_or_default();
-        let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let shim_dir = shims_dir(ctx.root);
         let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
         let name = docker_name("time11ty", &r.slug);
         let mut c = docker_run(&name, false);
@@ -1469,7 +1670,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                 &image,
                 "sh",
                 "-c",
-                &loop_11ty(&format!("cd {site}; "), "/shim/freeze-time.cjs"),
+                &format!(
+                    "cd {site}; {}",
+                    timed_eleventy(runs, &flags, Path::new("/shim"))
+                ),
             ]);
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), Some(&name), &log);
@@ -1480,7 +1684,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         if let Some(linux) = ctx.opts.linux_brrrty.clone() {
             let name = docker_name("timebrrrty", &r.slug);
             let script = format!(
-                "{TIMED}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done"
+                "{TIMED}; {}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done",
+                export(&Build::Timed.brrrty_env())
             );
             let mut c = docker_run(&name, false);
             c.args(["--mount", &mount(&host, "/src", true)])
@@ -1497,10 +1702,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
-        c.args(["build", "--quiet", "--output"])
-            .arg(&tmp)
-            .current_dir(&host);
+        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
         let step = run(
             &mut c,
             left(deadline),
@@ -1518,11 +1720,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // One more build, not timed, with the phase trace on: the log says where the time went.
     if !t.brrrty_host_ms.is_empty() {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
-        c.args(["build", "--quiet", "--output"])
-            .arg(&tmp)
-            .env("BRRRTY_JS_TRACE", "1")
-            .current_dir(&host);
+        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
+        c.env("BRRRTY_JS_TRACE", "1");
         run(
             &mut c,
             left(deadline),
@@ -1879,6 +2078,138 @@ mod tests {
         };
         assert_eq!(times(&build), times(&host));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn both_builds_write_to_the_same_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let outs = dir.path();
+        let mut seen = Vec::new();
+        for name in ["_ref", "_brrrty"] {
+            // A site that prints where it was built, as a template can.
+            let step = build_into(outs, name, |out| {
+                seen.push(out.to_path_buf());
+                fs::create_dir_all(out).unwrap();
+                fs::write(out.join("index.html"), out.display().to_string()).unwrap();
+                Step {
+                    ok: true,
+                    ..Step::default()
+                }
+            });
+            assert!(step.ok, "{step:?}");
+        }
+        assert_eq!(seen[0], seen[1]);
+        let page = |name: &str| fs::read_to_string(outs.join(name).join("index.html")).unwrap();
+        assert_eq!(page("_ref"), page("_brrrty"));
+    }
+
+    /// The timed 11ty and Brrrty commands, run on stand-ins for both that
+    /// write down the conditions they were given.
+    #[test]
+    fn timed_builds_leave_math_random_unseeded_on_both_sides() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let site = dir.path().join("site");
+        let bin = site.join("node_modules/@11ty/eleventy");
+        fs::create_dir_all(&bin).unwrap();
+        let seen = |name: &str| fs::read_to_string(site.join(name)).unwrap();
+        fs::write(
+            bin.join("cmd.cjs"),
+            "const { SOURCE_DATE_EPOCH: e, BRRRTY_JS_RANDOM_SEED: s = 'none' } = process.env;\n\
+             const fs = require('fs');\n\
+             fs.appendFileSync('eleventy.txt', `clock=${e} seed=${s}\\n`);\n\
+             fs.appendFileSync('draws.txt', `${Math.random()}\\n`);\n",
+        )
+        .unwrap();
+        let stub = dir.path().join("brrrty");
+        fs::write(
+            &stub,
+            "#!/bin/sh\necho \"clock=$SOURCE_DATE_EPOCH seed=${BRRRTY_JS_RANDOM_SEED-none}\" >> brrrty.txt\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shims = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut eleventy = Command::new("sh");
+        let ok = bare_env(&mut eleventy)
+            .args(["-c", &timed_eleventy(2, "", &shims)])
+            .env("T", dir.path().join("t"))
+            .current_dir(&site)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        for _ in 0..2 {
+            let ok = timed_brrrty(&stub, false, &dir.path().join("t"), &site)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        assert_eq!(seen("eleventy.txt"), seen("brrrty.txt"));
+        assert!(seen("eleventy.txt").contains("seed=none"));
+        // Not just the variable: 11ty's draws are the real ones.
+        let draws = seen("draws.txt");
+        let draws: Vec<&str> = draws.lines().collect();
+        assert_ne!(draws[0], draws[1]);
+    }
+
+    #[test]
+    fn both_builds_see_the_same_git_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let [clone, build, host] = ["clone", "build", "host"].map(|n| dir.path().join(n));
+        fs::create_dir_all(&clone).unwrap();
+        fs::write(clone.join("package.json"), "{}\n").unwrap();
+        fs::write(clone.join("package-lock.json"), "{}\n").unwrap();
+        fs::write(clone.join(".gitignore"), "node_modules\n").unwrap();
+        let git = |root: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&clone, &["init", "-q"]);
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-qm", "site"]);
+        assert!(native_trees(&clone, &build, &host));
+        let status = |root: &Path| git(root, &["status", "--porcelain", "-uall"]);
+        // As `brrrty init` does in Brrrty's tree: a changed tracked file, and new ones.
+        fs::remove_file(host.join("package.json")).unwrap();
+        fs::write(host.join("package.json"), "{\"devDependencies\":{}}\n").unwrap();
+        fs::write(host.join("brrrty.config.rhai"), "// ported\n").unwrap();
+        fs::write(host.join("new [1].js"), "\n").unwrap();
+
+        same_git_state(&build, &git_status(&build).unwrap(), &host).unwrap();
+        assert_eq!(status(&host), "");
+        git(&host, &["diff", "--quiet", "HEAD"]);
+        // Only git's view changed: Brrrty still reads what init wrote.
+        assert!(
+            fs::read_to_string(host.join("package.json"))
+                .unwrap()
+                .contains("devDependencies")
+        );
+        assert!(host.join("brrrty.config.rhai").is_file());
+
+        // An install that rewrote the lockfile and left a file made 11ty's tree dirty.
+        fs::remove_file(build.join("package-lock.json")).unwrap();
+        fs::write(build.join("package-lock.json"), "{\"v\":3}\n").unwrap();
+        fs::write(build.join("installed.txt"), "\n").unwrap();
+        let theirs = git_status(&build).unwrap();
+        // What 11ty's build writes afterwards isn't handed to Brrrty.
+        fs::write(build.join("generated.css"), "\n").unwrap();
+        same_git_state(&build, &theirs, &host).unwrap();
+        fs::remove_file(build.join("generated.css")).unwrap();
+        assert!(!host.join("generated.css").exists());
+        assert_eq!(status(&host), status(&build));
+        // The clone the trees are linked to is untouched.
+        assert_eq!(
+            fs::read_to_string(clone.join("package-lock.json")).unwrap(),
+            "{}\n"
+        );
+        assert_eq!(status(&clone), "");
     }
 
     #[test]
