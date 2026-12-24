@@ -205,3 +205,156 @@ fn a_write_to_an_item_is_refused_however_it_is_reached() {
         assert_eq!(s.json("url", args), before, "after {code}");
     }
 }
+
+/// A list Brrrty holds in more than one place is kept by the worker under an id, as every
+/// collection is; the second handle is what makes it so.
+fn kept(n: usize) -> (Value, Value) {
+    let v = items(n);
+    (v.clone(), v)
+}
+
+/// Where every file is strict, a kept collection's items are read with no trap at all.
+#[test]
+fn a_kept_collection_is_read_like_a_plain_list() {
+    let Some(node) = node() else { return };
+    if !node.load_hooks {
+        return;
+    }
+    let mut s = site(
+        &node,
+        r#"
+const pick = (coll, url) => coll.filter((i) => {
+  let n = 0;
+  for (let k = 0; k < 10; k++) if (i.url === url || i.inputPath === url) n++;
+  return n > 0;
+});
+let plain;
+const time = (f) => { const t = performance.now(); for (let k = 0; k < 20; k++) f(); return performance.now() - t; };
+export default {
+  ratio(coll) {
+    plain ??= JSON.parse(JSON.stringify(coll));
+    let a = Infinity, b = Infinity;
+    for (let n = 0; n < 12; n++) {
+      a = Math.min(a, time(() => pick(coll, "/p1/")));
+      b = Math.min(b, time(() => pick(plain, "/p1/")));
+    }
+    return a / b;
+  },
+};
+"#,
+    );
+    let (coll, _held) = kept(3000);
+    let Value::Number(ratio) = s.json("ratio", &[coll]) else {
+        panic!("not a number")
+    };
+    eprintln!("kept ratio {ratio}");
+    assert!(ratio < 5.0, "{ratio} times a plain list's time");
+}
+
+/// What a kept collection's items look like to a function: as a plain list's.
+#[test]
+fn a_kept_collection_looks_like_a_plain_list() {
+    let Some(node) = node() else { return };
+    let mut s = site(
+        &node,
+        r#"
+import util from "node:util";
+const probe = (list) => [
+  list, Object.keys(list[0]), { ...list[1] }, Object.entries(list[2]).length, "url" in list[0],
+  list.slice(1).concat(list[0]).map((i) => i.url), [...list].reverse()[0].data.title,
+  Object.create(list[0]).data.title, Object.create(list[0]).url, list[0] instanceof Object,
+  structuredClone(list[0]), structuredClone(list).length,
+  util.inspect(list[0], { depth: 9 }), util.inspect({ a: list[0], b: [list[1]] }, { depth: 9 }), util.format("%o", "x"),
+];
+export default {
+  wrapped: (list) => JSON.stringify(probe(list)),
+  plain: (list) => JSON.stringify(probe(JSON.parse(JSON.stringify(list)))),
+};
+"#,
+    );
+    let (coll, _held) = kept(3);
+    let args = std::slice::from_ref(&coll);
+    assert_eq!(s.json("wrapped", args), s.json("plain", args));
+    assert_eq!(s.w.verify(), JsResult::Ok(()));
+}
+
+/// An item is one object wherever it is reached from, in every call.
+#[test]
+fn a_kept_collections_items_are_the_same_objects_in_every_call() {
+    let Some(node) = node() else { return };
+    let mut s = site(
+        &node,
+        r#"
+const seen = new Set();
+export default {
+  first(list) { for (const i of list) seen.add(i).add(i.data).add(i.page).add(list); return seen.size; },
+  again(o) { return [seen.has(o.list), o.list.every((i) => seen.has(i) && seen.has(i.data) && seen.has(i.page))].join(); },
+};
+"#,
+    );
+    let (coll, _held) = kept(3);
+    let args = std::slice::from_ref(&coll);
+    assert_eq!(s.json("first", args), Value::Number(10.0));
+    let holder = Value::Object(std::sync::Arc::new(
+        [("list".to_string(), coll.clone())].into_iter().collect(),
+    ));
+    assert_eq!(
+        s.json("again", &[holder]),
+        Value::String("true,true".into())
+    );
+}
+
+/// A write to a kept collection never passes unseen: the call is refused, or the build is sent
+/// back to run with every write trapped, whatever the site's code catches.
+#[test]
+fn a_write_to_a_kept_collection_never_passes() {
+    const WRITES: &[&str] = &[
+        "l[0].url = 'x'",
+        "l[0].x = 1",
+        "delete l[0].url",
+        "l[0].data = {}",
+        "l[0].page = {}",
+        "Object.create(l[0]).data = {}",
+        "l[0].data.title = 'x'",
+        "l[0].page.url = 'x'",
+        "l[0].data.tags.push('x')",
+        "l.sort(() => 1)",
+        "l.reverse()",
+        "l.length = 0",
+        "l.push(1)",
+        "l.splice(0, 1)",
+        "Object.assign(l[0], { x: 1 })",
+        "Object.defineProperty(l[0], 'x', { value: 1 })",
+        "Reflect.set(l[0], 'url', 'x')",
+        "Reflect.set({}, 'url', 'x', l[0])",
+        "Reflect.defineProperty(l[0], 'url', { value: 'x' })",
+        "Reflect.deleteProperty(l[0], 'url')",
+        "Reflect.setPrototypeOf(l[0], null)",
+        "l[0].__defineGetter__('url', () => 'x')",
+        // Not a write, but it would show the stand-in.
+        "Object.getOwnPropertyDescriptor(l[0], 'data').get",
+        "Object.isFrozen(l[0])",
+    ];
+    let Some(node) = node() else { return };
+    std::thread::scope(|sc| {
+        for lane in 0..4 {
+            let node = &node;
+            sc.spawn(move || {
+                for code in WRITES.iter().skip(lane).step_by(4) {
+                    for code in [code.to_string(), format!("try {{ {code}; }} catch {{}}")] {
+                        let mut s = site(
+                            node,
+                            &format!("export default {{ w(l) {{ {code}; return 1; }} }};"),
+                        );
+                        let (coll, _held) = kept(3);
+                        let r = s.call("w", &[coll]);
+                        assert!(
+                            !matches!(r, JsResult::Ok(_)) || s.w.verify() != JsResult::Ok(()),
+                            "{code}: {r:?}"
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
