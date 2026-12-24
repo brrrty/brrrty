@@ -997,9 +997,8 @@ fn unescape(word: &str) -> String {
     out
 }
 
-/// What other pages change, by `Prism.languages` key: the first place (in
-/// path order) that names a language changing it, and that
-/// language.
+/// What other pages change, by `Prism.languages` key: the first place (in path order) that
+/// names a language changing it, with that language as written.
 pub type Mutated = BTreeMap<String, (Place, String)>;
 
 /// `found`, by the keys each changes.
