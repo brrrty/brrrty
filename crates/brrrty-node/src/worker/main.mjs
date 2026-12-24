@@ -41,6 +41,8 @@ function freshState() {
     liveOwn: null,
     callClock: [],
     clockFeed: null,
+    // The time this call's clock is stopped at (`req.now`), or null.
+    stoppedNow: null,
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
@@ -340,8 +342,28 @@ function sawStrict(why) {
   if (strictified.size > 0) redo(why);
 }
 
+// A builtin of `UNSEEN_BUILTINS` was loaded. `node:vm` runs nothing until one
+// of its functions is called, and each of those is watched (below), so loading
+// it only rules out freezing: a file already loaded as strict doesn't send the
+// build back, which would load the config a second time.
+function sawBuiltin(id) {
+  const why = `the site's code loads ${id}`;
+  if (id !== "node:vm") return sawStrict(why);
+  cantVouch(why);
+  noStrictify = true;
+}
+
+// What `this` as a value is in a file loaded as strict (see `strictEdits`):
+// itself where it is an object, and an error the watcher sees where sloppy
+// mode would have made it one. It asks nothing a Proxy could notice.
+const BEFORE_THIS = '(typeof this!="object"&&typeof this!="function"||!this?null[""]:';
+const CHECKED_THIS = `${BEFORE_THIS}this)`;
+// Whether a loaded file has one.
+let thisChecked = false;
+
 // The worker's own stand-ins for built-in functions print as the
-// functions they stand in for.
+// functions they stand in for (and a function with a checked `this` as it
+// was written).
 const disguises = new WeakMap();
 function disguise(standIn, original) {
   if (typeof standIn === "function" && typeof original === "function") disguises.set(standIn, original);
@@ -353,7 +375,8 @@ function disguise(standIn, original) {
     toString() {
       let f = this;
       while (disguises.has(f)) f = disguises.get(f);
-      return original.call(f);
+      const text = original.call(f);
+      return thisChecked ? text.replaceAll(CHECKED_THIS, "this") : text;
     },
   }.toString;
   disguise(standIn, original);
@@ -462,12 +485,13 @@ function strictByTree(text) {
 //   sloppy mode would have made the global object: each throws a
 //   TypeError or ReferenceError, which the watcher thread sees, caught or
 //   not, and the build runs again with every file as it was written;
+// - `this` used as a value in a function is made loud: it would be
+//   `undefined` or a primitive, not the global object or a wrapper, so it
+//   gets a check that throws for those (`CHECKED_THIS`);
 // - what strict mode changes without a sound is refused up front: the
-//   `arguments` object (it stops tracking the parameters), `eval` (its
-//   variables stop leaking), `this` used as a value in a function (it
-//   would be `undefined` or a primitive, not the global object or a
-//   wrapper), and a function declared inside a block (its name stops
-//   leaking out).
+//   `arguments` object (it stops tracking the parameters; its `length`
+//   never did), `eval` (its variables stop leaking), and a function
+//   declared inside a block (its name stops leaking out).
 // A file that passes is loaded with "use strict" before its first
 // character, on the same line, so every line number stays.
 const rawBinding = typeof process.binding === "function" ? process.binding.bind(process) : null;
@@ -495,9 +519,13 @@ function acornParser() {
 
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 
-// Whether the syntax tree of a sloppy script has nothing in it that strict
-// mode changes in silence.
-function sameInStrict(ast) {
+// Where each `this` that needs a check is in a sloppy script, in order, or
+// null when it has something else that strict mode changes in silence.
+function strictEdits(ast) {
+  const edits = [];
+  // Where statements that are an expression start: a `(` there could make
+  // a call of the line above.
+  const statements = new Set();
   // (node, the node holding it, the key it is held under, whether inside
   // a function that has its own `this`)
   const stack = [[ast, null, "", false]];
@@ -510,23 +538,30 @@ function sameInStrict(ast) {
         // Strict already, all of it.
         continue;
       case "WithStatement":
-        return false;
+        return null;
       case "Identifier":
         if (node.name === "arguments" || node.name === "eval") {
+          if (node.name === "arguments" && inFunction && parent.type === "MemberExpression" && key === "object" && !parent.computed && parent.property.name === "length") continue;
           const named =
             parent &&
             !parent.computed &&
             ((parent.type === "MemberExpression" && key === "property") ||
               ((parent.type === "Property" || parent.type === "MethodDefinition" || parent.type === "PropertyDefinition") && key === "key"));
-          if (!named) return false;
+          if (!named) return null;
         }
         continue;
       case "ThisExpression":
-        if (inFunction && !(parent && parent.type === "MemberExpression" && key === "object" && !parent.optional)) return false;
+        if (inFunction && !(parent.type === "MemberExpression" && key === "object" && !parent.optional)) {
+          if (statements.has(node.start)) return null;
+          edits.push(node.start);
+        }
         continue;
+      case "ExpressionStatement":
+        statements.add(node.start);
+        break;
       case "FunctionDeclaration":
         // Only at the top of a script or of a function's body.
-        if (!(parent && (parent.type === "Program" || parent.functionBody === true))) return false;
+        if (!(parent && (parent.type === "Program" || parent.functionBody === true))) return null;
         inside = true;
         break;
       case "FunctionExpression":
@@ -557,7 +592,7 @@ function sameInStrict(ast) {
       }
     }
   }
-  return true;
+  return edits.sort((a, b) => a - b);
 }
 
 const USE_STRICT = '"use strict";';
@@ -575,15 +610,62 @@ function useStrictAt(source) {
   return [at, line];
 }
 
-// `source` with "use strict" ahead of it.
-function withUseStrict(source) {
+// `source` with "use strict" ahead of it and a check around each `this`
+// at `edits`.
+function withUseStrict(source, edits) {
   const [at] = useStrictAt(source);
-  return `${source.slice(0, at)}${USE_STRICT}${source.slice(at)}`;
+  let out = `${source.slice(0, at)}${USE_STRICT}`;
+  let from = at;
+  for (const start of edits) {
+    out += `${source.slice(from, start)}${CHECKED_THIS}`;
+    from = start + "this".length;
+  }
+  return out + source.slice(from);
 }
 
-// The files loaded as strict that were written sloppy, and the line (from
-// 0) "use strict" went on.
+// Where each line of `text` begins, as V8 counts lines.
+function lineStarts(text) {
+  const starts = [0];
+  for (const m of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) starts.push(m.index + m[0].length);
+  return starts;
+}
+
+// The files loaded as strict that were written sloppy, each with what was
+// put in: by line (from 0), in order, the column it went in at (from 0, as
+// the file is written) and its length. Nothing put in has a line end, so
+// lines stay as they are.
 const strictLines = new Map();
+
+// What `withUseStrict` puts in, for `strictLines`.
+function insertions(source, edits) {
+  const lines = new Map([[useStrictAt(source)[1], [[0, USE_STRICT.length]]]]);
+  const starts = lineStarts(source);
+  let line = 0;
+  const add = (offset, length) => {
+    while (line + 1 < starts.length && starts[line + 1] <= offset) line++;
+    if (!lines.has(line)) lines.set(line, []);
+    lines.get(line).push([offset - starts[line], length]);
+  };
+  for (const start of edits) {
+    add(start, BEFORE_THIS.length);
+    add(start + "this".length, 1);
+  }
+  return lines;
+}
+
+// The column (from 0) the file has where its strict text has `column`, on
+// `line` (from 0). A place inside what was put in is where it went in.
+function writtenColumn(file, line, column) {
+  const put = strictLines.get(file)?.get(line);
+  if (put === undefined) return column;
+  let shift = 0;
+  for (const [at, length] of put) {
+    if (column < at + shift) break;
+    if (column < at + shift + length) return at;
+    shift += length;
+  }
+  return column - shift;
+}
 
 // The files loaded as strict that were written sloppy, by the hash of
 // their path (see `pathHash`), each with the places where strict mode
@@ -595,7 +677,7 @@ const strictified = new Map();
 // throws:
 // - `this`: wherever a property of `this` is read, set or called. In a
 //   plain call `this` is `undefined` in strict mode, and the global object
-//   as written.
+//   as written. And the check around a `this` used as a value.
 // - `assign`: wherever a plain `=` (or a `for...in`, `for...of`) assigns to
 //   a name. A name nothing declares makes a global as written, and a
 //   ReferenceError in strict mode. (`+=`, `++` and the like read the name
@@ -604,8 +686,7 @@ const strictified = new Map();
 // counting. `starts` has where each line begins, for the inspector's
 // lines and columns.
 function strictPlaces(tree, text) {
-  const places = { this: [], assign: [], starts: [0] };
-  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) places.starts.push(i + 1);
+  const places = { this: [], assign: [], starts: lineStarts(text) };
   const named = (pattern) => {
     switch (pattern && pattern.type) {
       case "Identifier":
@@ -628,6 +709,8 @@ function strictPlaces(tree, text) {
     if (node.type === "MemberExpression" && node.object && node.object.type === "ThisExpression") {
       const around = parent || node;
       places.this.push(around.start, around.end);
+    } else if (node.type === "ConditionalExpression" && text.startsWith(CHECKED_THIS, node.start - 1)) {
+      places.this.push(node.start, node.end);
     } else if (node.type === "AssignmentExpression" && node.operator === "=" && named(node.left)) {
       places.assign.push(node.start, node.end);
     } else if ((node.type === "ForInStatement" || node.type === "ForOfStatement") && named(node.left)) {
@@ -677,16 +760,21 @@ function asStrict(source, file) {
   if (acorn === null) return null;
   try {
     const options = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
-    if (!sameInStrict(acorn.parse(source, options))) return null;
-    const strict = withUseStrict(source);
+    const edits = strictEdits(acorn.parse(source, options));
+    if (edits === null) return null;
+    const strict = withUseStrict(source, edits);
     // It must still be a program, to acorn and to V8, as Node wraps it.
     const tree = acorn.parse(strict, options);
     const at = strict.indexOf('"use strict";');
     new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
     if (typeof file === "string") {
       strictified.set(pathHash(file), strictPlaces(tree, strict));
-      strictLines.set(file, useStrictAt(source)[1]);
+      strictLines.set(file, insertions(source, edits));
+    } else if (edits.length > 0) {
+      // Nothing to look its errors up by.
+      return null;
     }
+    if (edits.length > 0) thisChecked = true;
     return strict;
   } catch {
     return null;
@@ -707,7 +795,7 @@ if (loadHooks) {
     resolve(specifier, context, nextResolve) {
       const r = nextResolve(specifier, context);
       if (r && typeof r.url === "string" && UNSEEN_BUILTINS.has(r.url)) {
-        sawStrict(`the site's code loads ${r.url}`);
+        sawBuiltin(r.url);
       }
       return r;
     },
@@ -727,7 +815,10 @@ if (loadHooks) {
             if (typeof source !== "string" || !isStrictSource(source)) {
               const file = url.startsWith("file:") ? fileURLToPath(url.split("?")[0]) : null;
               const strict = typeof source === "string" && file !== null ? asStrict(source, file) : null;
-              if (strict !== null) return { ...r, source: strict };
+              if (strict !== null) {
+                navigationText(file, source, strict);
+                return { ...r, source: strict };
+              }
               cantVouch(`${file !== null ? relFile(file) : url} is not in strict mode, and has code that strict mode changes`);
             }
           }
@@ -753,7 +844,9 @@ if (loadHooks) {
   const compile = nodeModule.prototype._compile;
   if (typeof compile === "function" && !walkOnly) {
     compileStandIn = function (content, ...rest) {
-      if (typeof content === "string" && !isStrictSource(content)) {
+      const written = content;
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
         if (strict !== null) {
           content = strict;
@@ -761,7 +854,10 @@ if (loadHooks) {
           cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
         }
       }
-      return compile.call(this, content, ...rest);
+      navigationText(rest[0], written, content);
+      const result = compile.call(this, content, ...rest);
+      navigationCompiled(this, rest[0], content);
+      return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
     Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
@@ -774,7 +870,7 @@ if (loadHooks) {
     if (!walkOnly) {
       const standIn = {
         getBuiltinModule(id) {
-          if (typeof id === "string" && names.has(id)) sawStrict(`the site's code loads ${id.startsWith("node:") ? id : `node:${id}`}`);
+          if (typeof id === "string" && names.has(id)) sawBuiltin(id.startsWith("node:") ? id : `node:${id}`);
           return original.apply(this, arguments);
         },
       }.getBuiltinModule;
@@ -805,9 +901,14 @@ if (loadHooks) {
             },
           });
           try {
+            // A class is also reached through its own instances' `constructor`.
+            const proto = d.value.prototype;
+            if (proto && ownDescriptor(proto, "constructor")?.value === d.value) {
+              defineProperty(proto, "constructor", { ...ownDescriptor(proto, "constructor"), value: standIn });
+            }
             defineProperty(mod, k, { ...d, value: disguise(standIn, d.value) });
           } catch {
-            // Left as it is: its name still gives it away.
+            // Left as it is.
           }
         }
       }
@@ -1206,6 +1307,12 @@ function plainSetter() {
 // The functions a look at a stand-in's properties would find, where the value has none.
 const plainAccessors = new WeakSet([itemData, plainSetter]);
 
+// The only way a stand-in gets a getter. Freezing doesn't stop a setter, so it must always be the
+// one that notes the write: another (a trap's own, say) would let a change through unseen.
+function standInAccessor(p, k, get) {
+  defineProperty(p, k, { get, set: plainSetter, enumerable: true });
+}
+
 // Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
 // elements.
 function plainKeys(v, extra) {
@@ -1233,7 +1340,15 @@ function plainOf(v) {
   // Before its elements: a list may hold itself.
   membraneOf.set(v, p);
   targetOf.set(p, v);
-  for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
+  const trapped = trappedLists.has(v);
+  for (let i = 0; i < v.length; i++) {
+    if (!hasOwn.call(v, i)) continue;
+    // A trap stays one: read here, it would refuse a call that never reads the element, and leave
+    // this list half filled for the next.
+    const d = trapped ? reflectOwnDescriptor(v, i) : undefined;
+    if (d !== undefined && d.get) standInAccessor(p, i, d.get);
+    else p[i] = plainDate(watch(v[i]));
+  }
   return sealStandIn(p);
 }
 
@@ -1248,7 +1363,8 @@ function plainObject(v, handler) {
     const d = reflectOwnDescriptor(v, k);
     const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || isDateValue(d.value));
     const get = k === "data" && handler === membrane ? itemData : plainGetter(k);
-    defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get, set: plainSetter, enumerable: true });
+    if (fixed) defineProperty(p, k, { value: plainDate(d.value), enumerable: true });
+    else standInAccessor(p, k, get);
   }
   return sealStandIn(p);
 }
@@ -1556,6 +1672,36 @@ function dropPersistent() {
 
 const OriginalDate = Date;
 const originalNow = Date.now;
+// A seeded `Math.random`, the same code in xtask's preload (`seed-random.cjs`)
+// and Brrrty's Node worker. Each place in the code that calls it has its own
+// mulberry32 stream, so calls made elsewhere (11ty's dependencies draw as they
+// load) don't shift a site's numbers. `below` is the `Math.random` called.
+function seededRandom(seed) {
+  const streams = new Map();
+  return (below) => {
+    const trace = {};
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 8;
+    Error.captureStackTrace(trace, below);
+    const stack = String(trace.stack);
+    Error.stackTraceLimit = limit;
+    // The caller's file name, line and column: the two builds' folders differ.
+    const frame = stack.split("\n").map((line) => /([^\/\\( ]+):(\d+:\d+)\)?$/.exec(line.replace(/\?[^:)]*/, ""))).find(Boolean);
+    const place = frame ? `${frame[1]}:${frame[2]}` : "";
+    let a = streams.get(place);
+    if (a === undefined) {
+      a = 0x811c9dc5;
+      for (const c of `${seed}:${place}`) a = Math.imul(a ^ c.codePointAt(0), 0x01000193) >>> 0;
+    }
+    a = (a + 0x6d2b79f5) >>> 0;
+    streams.set(place, a);
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+// `BRRRTY_JS_RANDOM_SEED` is set only by Brrrty's corpus and compat harness.
+const seeded = process.env.BRRRTY_JS_RANDOM_SEED !== undefined ? seededRandom(process.env.BRRRTY_JS_RANDOM_SEED) : null;
 const originalRandom = Math.random;
 let clockPhase = "load"; // "load" | "calls"
 const clockRecord = [];
@@ -1599,7 +1745,7 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
 // live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
 // it, instead of preloading a shim that would send the worker to the walk.
 const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
-const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : S().stoppedNow !== null ? S().stoppedNow : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
@@ -1678,7 +1824,7 @@ if (typeof nativeStructuredClone === "function") {
   };
 }
 Math.random = function random() {
-  return ambient("random", () => originalRandom.call(Math));
+  return ambient("random", () => (seeded === null ? originalRandom.call(Math) : seeded(random)));
 };
 
 // `Intl.DateTimeFormat`: with no date, `format` and `formatToParts` read
@@ -1969,8 +2115,9 @@ if (!walkOnly) {
 
 // --- Stack traces. ---
 //
-// A file loaded as strict has `"use strict";` ahead of its first line, so
-// V8 counts that line's columns from further left than the file has them.
+// A file loaded as strict has `"use strict";` ahead of its first line and a
+// check around each `this` used as a value, so V8 counts the columns after
+// them from further left than the file has them.
 // Node formats a stack trace with `Error.prepareStackTrace` (its own
 // function, unless the site's code sets one), so the worker's stands in
 // for it: Node's own, handed frames whose text has the columns the file
@@ -2046,24 +2193,22 @@ function asWrittenFrames(trace) {
   return out === null ? trace : out;
 }
 
-// `text` with every place in `file`, on the line "use strict" went on,
-// at the column the file has it.
+// `text` with every place in `file` at the column the file has it.
 function columnsAsWritten(text, file) {
-  const needle = `${file}:${strictLines.get(file) + 1}:`;
+  const needle = `${file}:`;
   let out = "";
   let from = 0;
   for (;;) {
     const at = text.indexOf(needle, from);
     if (at === -1) break;
     const start = at + needle.length;
-    let end = start;
-    while (end < text.length && text.charCodeAt(end) >= 48 && text.charCodeAt(end) <= 57) end++;
+    const place = /^(\d+):(\d+)/.exec(text.slice(start, start + 40));
     out += text.slice(from, start);
-    if (end > start) {
-      const column = Number(text.slice(start, end));
-      out += String(column > USE_STRICT.length ? column - USE_STRICT.length : column);
+    from = start;
+    if (place !== null) {
+      out += `${place[1]}:${writtenColumn(file, Number(place[1]) - 1, Number(place[2]) - 1) + 1}`;
+      from += place[0].length;
     }
-    from = end;
   }
   return out + text.slice(from);
 }
@@ -2234,6 +2379,31 @@ for (const name of ["inspect", "format", "formatWithOptions"]) {
   });
   if (!walkOnly) setFn(util, name, disguise(standIn, original));
 }
+// `console` formats with Node's own copy of these, not with the ones above. (`console.trace` is left
+// as it is: it leaves itself out of the stack it prints, but not a function in front of it.)
+function printValues(target) {
+  for (const name of ["log", "info", "debug", "warn", "error", "dir", "dirxml", "table", "group", "groupCollapsed", "assert"]) {
+    const original = target[name];
+    if (typeof original !== "function") continue;
+    const standIn = new Proxy(original, {
+      apply(t, self, args) {
+        if (plainReads) args = args.map((x) => forPrinting(x));
+        return Reflect.apply(t, self, args);
+      },
+    });
+    setFn(target, name, disguise(standIn, original));
+  }
+  return target;
+}
+if (!walkOnly) {
+  const { Console } = console;
+  const standIn = new Proxy(Console, {
+    apply: (t, self, args) => printValues(Reflect.apply(t, self, args)),
+    construct: (t, args, newTarget) => printValues(Reflect.construct(t, args, newTarget === standIn ? t : newTarget)),
+  });
+  printValues(console);
+  setFn(console, "Console", disguise(standIn, Console));
+}
 nodeModule.syncBuiltinESMExports();
 
 const BUILTIN_PROTOS = [
@@ -2356,22 +2526,47 @@ function recordRoot(root, file) {
   }
 }
 
+// Roots recorded by their surface only.
+const surfaceRoots = new WeakSet();
+let anySurface = false;
+
+// A root too large to record whole: its surface (the plain objects, lists and
+// Maps, down to the functions and class instances) is recorded like any other
+// root, so every guard that watches loaded roots covers all a page can read.
+// The functions and instances it stops at are marked `uncheckable`, which
+// makes every encoding refuse them. False where even the surface is too large.
+function recordSurface(root, file) {
+  surfaceRoots.add(root);
+  if (recordRoot(root, file)) return (anySurface = true);
+  surfaceRoots.delete(root);
+  return false;
+}
+
+// Record `root`, then encode it. Where even its surface is too large to
+// record, every read of it is refused.
+function encodeRoot(root, file) {
+  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register);
+  return { $x: TOO_LARGE_TEXT };
+}
+
 // A root's record again, for comparing with the one taken at load. A root
 // that has grown past the limit since is never the same: a fresh list that
 // matches nothing, so it is reported as changed.
-function recheckRecord(v, mark = false, byShape = false) {
+function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.has(v)) {
   try {
-    return completeRecord(v, mark, byShape);
+    return completeRecord(v, mark, byShape, surface);
   } catch (e) {
     if (!(e instanceof RecordTooLarge)) throw e;
     return [{}];
   }
 }
 
-function completeRecord(v, mark, byShape = false) {
+// With `surface`, it stops at each function and class instance, and marks it.
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v)) {
   const out = [];
   const seen = new Map();
   const stack = [[v, byShape]];
+  const stopped = [];
   while (stack.length) {
     const [x, viaGetter] = stack.pop();
     if (x === null || (typeof x !== "object" && typeof x !== "function")) {
@@ -2380,6 +2575,7 @@ function completeRecord(v, mark, byShape = false) {
     }
     if (typeof x === "function") {
       out.push(x);
+      if (surface) stopped.push(x);
       continue;
     }
     if (seen.has(x)) {
@@ -2390,8 +2586,18 @@ function completeRecord(v, mark, byShape = false) {
     if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
+    if (surface && !crossesOpen(x)) {
+      stopped.push(x);
+      continue;
+    }
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
     if (utilTypes.isProxy(x)) continue;
+    // A Map's entries aren't properties, and templates read them.
+    if (utilTypes.isMap(x)) {
+      const entries = mapItems(x);
+      out.push(entries.length);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i], viaGetter]);
+    }
     const keys = Reflect.ownKeys(x);
     out.push(keys.length);
     for (let i = keys.length - 1; i >= 0; i--) {
@@ -2407,6 +2613,16 @@ function completeRecord(v, mark, byShape = false) {
       }
     }
   }
+  // Only a record that is whole marks anything.
+  for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
+  return out;
+}
+
+// A Map's keys and values, in turn.
+const mapForEach = Map.prototype.forEach;
+function mapItems(m) {
+  const out = [];
+  mapForEach.call(m, (v, k) => out.push(k, v));
   return out;
 }
 
@@ -2431,11 +2647,14 @@ function quickRecord(v, freezing = false) {
   const out = [];
   const seen = new Set();
   const stack = [v];
+  const surface = surfaceRoots.has(v);
   while (stack.length) {
     const x = stack.pop();
     if (x === null || typeof x !== "object" || seen.has(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
+    // An instance in a surface-recorded root: a page can't read inside it.
+    if (surface && !crossesOpen(x)) continue;
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
@@ -2452,6 +2671,12 @@ function quickRecord(v, freezing = false) {
       if (!freezing) out.push(x, proto, 1, OriginalDate.prototype.getTime.call(x), 0);
       continue;
     }
+    if (utilTypes.isMap(x) && !utilTypes.isProxy(x)) {
+      // Freezing doesn't hold a Map's entries.
+      const items = mapItems(x);
+      out.push(x, proto, 3, items, 0);
+      for (const item of items) stack.push(item);
+    }
     const keys = Object.keys(x);
     const vals = new Array(keys.length);
     const getters = [];
@@ -2460,7 +2685,7 @@ function quickRecord(v, freezing = false) {
       if (d && !("value" in d)) {
         // What a getter gives is compared by its shape: it may build it anew.
         getters.push(i);
-        vals[i] = completeRecord(readGetter(x, keys[i]), false, true);
+        vals[i] = recheckRecord(readGetter(x, keys[i]), false, true, surface);
       } else {
         vals[i] = d ? d.value : undefined;
         stack.push(vals[i]);
@@ -2472,6 +2697,7 @@ function quickRecord(v, freezing = false) {
   // `soft`: something in the value can still change (what is recorded
   // here, or behind a key this walk doesn't follow).
   if (out.length) out.soft = true;
+  out.surface = surface;
   return out;
 }
 
@@ -2517,6 +2743,8 @@ function quickSame(rec) {
     } else if (kind === 1) {
       const t = OriginalDate.prototype.getTime.call(x);
       if (t !== rec[j + 3] && !(t !== t && rec[j + 3] !== rec[j + 3])) return false;
+    } else if (kind === 3) {
+      if (!sameList(mapItems(x), rec[j + 3])) return false;
     } else {
       const [keys, vals, getters] = rec[j + 3];
       let gi = 0;
@@ -2524,7 +2752,7 @@ function quickSame(rec) {
         const was = vals[i];
         if (gi < getters.length && getters[gi] === i) {
           gi++;
-          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true), was)) return false;
+          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true, rec.surface), was)) return false;
           continue;
         }
         const now = x[keys[i]];
@@ -2964,6 +3192,9 @@ function untilSentBack(run) {
   });
 }
 
+// The handles below this are the config's functions.
+let configHandles = 0;
+
 function register(fn) {
   let at = handleOf.get(fn);
   if (at === undefined) {
@@ -2999,19 +3230,46 @@ let brokenTicket = null;
 const PAGE_STEPS = new Set(["pageOpen", "pageVars", "pageCall", "pageSet"]);
 const HOLE = new Trap("a hole");
 
-// A value from its wire form, in place where it can be: what `JSON.parse`
+// A value from its wire form. One that is itself a trap (an argument Brrrty can't hand over) has
+// no key whose read could refuse, so it refuses here: a stand-in would answer `typeof`, `===` or
+// a truth test wrongly.
+function fromWire(w, def = false) {
+  const v = decodeWire(w, def);
+  if (v instanceof Trap) throw refuse(v.why);
+  return v;
+}
+
+// Put what `decodeWire` gave at `k` of the list or object `o`: a trap as a key that refuses.
+// Everything `decodeWire` builds is filled through here, so no `Trap` is ever a plain value.
+function place(o, k, v) {
+  if (v === HOLE) {
+    delete o[k];
+  } else if (v instanceof Trap) {
+    (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
+    if (Array.isArray(o)) trappedLists.add(o);
+  } else if (hasOwn.call(o, k)) {
+    o[k] = v;
+  } else {
+    // A key named `__proto__` is an own property, as in parsed JSON.
+    defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+  }
+}
+// The lists with an element that is a trap.
+const trappedLists = new WeakSet();
+
+// A value from its wire form, in place where it can be, or a `Trap`: what `JSON.parse`
 // made is the value, with each marker in it replaced. With `def`, every
 // list and object takes the next id, in the order Brrrty wrote them.
-function fromWire(w, def = false) {
+// Only `fromWire` and `place` may take what it gives.
+function decodeWire(w, def) {
   if (w === null || typeof w !== "object") return w;
   if (Array.isArray(w)) {
     if (def) idOf.set(w, nextObject), (objects[nextObject++] = w);
     for (let i = 0; i < w.length; i++) {
       const x = w[i];
       if (x === null || typeof x !== "object") continue;
-      const v = fromWire(x, def);
-      if (v === HOLE) delete w[i];
-      else if (v !== x) w[i] = v;
+      const v = decodeWire(x, def);
+      if (v !== x) place(w, i, v);
     }
     return w;
   }
@@ -3026,9 +3284,8 @@ function fromWire(w, def = false) {
     const k = keys[i];
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
-    const v = fromWire(x, def);
-    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
-    else if (v !== x) w[k] = v;
+    const v = decodeWire(x, def);
+    if (v !== x) place(w, k, v);
   }
   return w;
 }
@@ -3048,8 +3305,12 @@ function fromMarker(w, tag, def) {
       return new Date(w.$d);
     case "$D":
       return new Date(NaN);
-    case "$m":
-      return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
+    case "$m": {
+      // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
+      // entry is read first: each takes its ids.
+      const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
+      return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
+    }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
@@ -3084,15 +3345,7 @@ function fromMarker(w, tag, def) {
         keptObjects.add(o);
         idOf.set(o, id);
       }
-      for (const [k, x] of w.$o) {
-        const v = fromWire(x, def);
-        if (v instanceof Trap) {
-          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
-        } else {
-          // A key named `__proto__` is an own property, as in parsed JSON.
-          defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
-        }
-      }
+      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
       const made = w.$c ? guarded(o, w.$c) : o;
       if (def) objects[id] = made;
       return made;
@@ -3353,9 +3606,9 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const ok = recordRoot(root, req.path);
+    const wire = encodeRoot(root, req.path);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-    return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+    return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
   const early = preloaded.get(req.path);
   if (early) {
@@ -3367,9 +3620,9 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  const ok = recordRoot(root, req.path);
+  const wire = encodeRoot(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+  return { template: templates.length - 1, okText: JSON.stringify(wire) };
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -3847,28 +4100,13 @@ function renderRefusal(inst) {
 
 // --- Errors. ---
 
-// Places in `text` (a stack trace) as the files are written: on the line
-// "use strict" was put on, a file loaded as strict has every column that
-// much further right.
-function asWritten(text) {
-  for (const [file, line] of strictLines) {
-    for (const name of [file, pathToFileURL(file).href]) {
-      if (!text.includes(name)) continue;
-      text = text.replaceAll(new RegExp(`(${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:${line + 1}:)(\\d+)`, "g"), (all, head, column) =>
-        Number(column) > USE_STRICT.length ? `${head}${Number(column) - USE_STRICT.length}` : all,
-      );
-    }
-  }
-  return text;
-}
-
 function thrown(e) {
   if (e instanceof Error || (e && typeof e === "object" && typeof e.stack === "string")) {
     return {
       name: toWellFormed(String(e.name || "Error")),
       message: toWellFormed(String(e.message ?? "")),
-      stack: asWritten(toWellFormed(String(e.stack || ""))),
-      inspect: asWritten(toWellFormed(String(e.brrrtyPlace || util.inspect(e)))),
+      stack: toWellFormed(String(e.stack || "")),
+      inspect: toWellFormed(String(e.brrrtyPlace || util.inspect(e))),
     };
   }
   const text = typeof e === "string" ? JSON.stringify(e) : util.inspect(e);
@@ -4018,6 +4256,51 @@ function opaqueThis(what) {
     isExtensible: () => fail(),
     preventExtensions: () => fail(),
   });
+}
+
+// `config.javascriptFunctions` as `this` of `pagination.before`. 11ty's is one object for the
+// whole build, functions included, so a later call sees what this one wrote anywhere in it:
+// Brrrty's is new each time, and refuses the write. Every object read out of it is wrapped the
+// same way, so there is no unguarded one to write to.
+function sharedThis(functions) {
+  const wrapped = new WeakMap();
+  const wrap = (value, path) => {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+    let proxy = wrapped.get(value);
+    if (proxy === undefined) {
+      proxy = guard(value, path);
+      wrapped.set(value, proxy);
+    }
+    return proxy;
+  };
+  const guard = (target, path) => {
+    const fail = (at) => {
+      throw refuse(`writes \`${at}\`, which 11ty keeps for every later \`pagination.before\``);
+    };
+    const failKey = (_t, k) => fail(`${path}.${String(k)}`);
+    // What the target itself holds; an inherited value (`call`, `Object.prototype`) isn't 11ty's.
+    // A proxy must give a fixed property's own value.
+    const own = (k, d) => {
+      const fixed = !d.configurable && !d.writable;
+      return "value" in d && !fixed ? { ...d, value: wrap(d.value, `${path}.${String(k)}`) } : d;
+    };
+    return new Proxy(target, {
+      get(t, k, receiver) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d !== undefined && "value" in d ? own(k, d).value : Reflect.get(t, k, receiver);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d === undefined ? d : own(k, d);
+      },
+      set: failKey,
+      defineProperty: failKey,
+      deleteProperty: failKey,
+      setPrototypeOf: () => fail(path),
+      preventExtensions: () => fail(path),
+    });
+  };
+  return wrap(functions, "this");
 }
 
 // The guard lists calls name: one value each, so its Map and proxy handler are built once.
@@ -4179,10 +4462,7 @@ function fnPlace(fn) {
     if (!file) return null;
     const rel = path.relative(root, file);
     const shown = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : file;
-    // In a file loaded as strict, the line "use strict" went on is
-    // that much longer than the file's own.
-    const shift = strictLines.get(file) === loc.lineNumber && loc.columnNumber >= USE_STRICT.length ? USE_STRICT.length : 0;
-    return `${shown.split(path.sep).join("/")}:${loc.lineNumber + 1}:${loc.columnNumber + 1 - shift}`;
+    return `${shown.split(path.sep).join("/")}:${loc.lineNumber + 1}:${writtenColumn(file, loc.lineNumber, loc.columnNumber) + 1}`;
   } catch {
     return null;
   } finally {
@@ -4222,6 +4502,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
+  // A menu made before from the same collection (see `navigationReply`).
+  const menu = page === null && link === null ? navigationReply(fn, args) : null;
+  const made = menu?.replies.get(menu.key);
+  if (made !== undefined) {
+    navigationHits++;
+    return { okText: made };
+  }
   let value;
   const before = S().liveRoot;
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
@@ -4294,6 +4581,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
     keptResults.set(link.keep, result);
   }
+  if (menu !== null) menu.replies.set(menu.key, text);
   return { okText: text, value: result };
 }
 
@@ -4624,14 +4912,11 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // Brrrty can't tell whether a function changes a too large root later, so no page may read it.
-      const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
+      // A root too large to record whole is recorded by its surface (see `encodeRoot`).
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(
-        tooLarge ? { $x: TOO_LARGE_TEXT } : encodeValue(root, register),
-      );
+      const text = JSON.stringify(root !== null && typeof root === "object" ? encodeRoot(root, req.path) : encodeValue(root, register));
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
@@ -4777,11 +5062,18 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    case "asWritten": {
+      // The replay check of a build that walks: nothing is frozen, so there
+      // is nothing a file loaded as strict would help to see.
+      noStrictify = true;
+      return { okText: "null" };
+    }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
       rebaselineProtos();
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
+      configHandles = handles.length;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -4793,11 +5085,16 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // It crossed before a page's own too large data marked it. The config's
+      // own functions aren't data.
+      if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
-        req.opaque !== undefined
+        req.javascriptFunctions !== undefined
+          ? sharedThis(withBundleShortcodes(filterFunctions()))
+          : req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
             ? nunjucksThis(fromWire(req.this), set, req.njk)
@@ -4878,6 +5175,7 @@ async function handle(req) {
         noStrictify = true;
         stopWatcher();
       }
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }
@@ -4887,7 +5185,9 @@ async function handle(req) {
       const out = [];
       for (const [v, file] of loadedRoots) {
         const now = recheckRecord(v);
-        if (!sameList(now, loadRecords.get(v))) {
+        // A root that crossed before a too large one marked a function they
+        // share crosses again, without it.
+        if (!sameList(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
@@ -4898,6 +5198,7 @@ async function handle(req) {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
+        if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
@@ -5122,11 +5423,13 @@ let queued = 0;
 // ran them one after another would be slower than 11ty. Such a request keeps its own state
 // (`freshState`), and the next starts when it first waits. The requests that change what
 // they read (a load, a definition of shared values, the end of the calls) wait for those
-// running to finish first.
+// running to finish first. `isPure` changes nothing and reads only a function's source, and
+// Brrrty holds every page's calls until it is answered, so it doesn't wait either.
 //
-// Replies still go out in the order the requests came: Brrrty's threads each read their own
-// replies in the order they sent the requests.
-const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose"]);
+// A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
+// it is by its id, and a page waiting for a quick call must not wait for the images of another.
+// The requests of one ticket run one after another, so their replies are in order.
+const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -5135,8 +5438,6 @@ const SERIAL = REPLAY_ROLE;
 const flying = new Set();
 // The last overlapped request of each ticket.
 const tickets = new Map();
-// Done once every request so far has sent its reply.
-let lastDone = Promise.resolve();
 
 function flush() {
   // Whatever the requests so far left unsent (they had no reply, or threw).
@@ -5154,14 +5455,13 @@ function handleLine(line) {
       // handleRequest says so.
     }
     const op = req !== null && typeof req === "object" ? req.op : undefined;
-    const prior = lastDone;
     if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
       // The requests Brrrty sent together (one ticket) run one after another, as a later one
       // may read what an earlier one set; so do the ones that name no ticket.
       // A page's steps do too, whichever ticket they came in.
       const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
       const after = Promise.all(keys.map((k) => tickets.get(k)));
-      const p = handleRequest(line, prior, after)
+      const p = handleRequest(line, after)
         .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
         .finally(() => {
           flying.delete(p);
@@ -5170,15 +5470,12 @@ function handleLine(line) {
         });
       for (const k of keys) tickets.set(k, p);
       flying.add(p);
-      lastDone = p;
       flush();
       return;
     }
     try {
       if (!LIGHT.has(op)) await Promise.all([...flying]);
-      const p = handleRequest(line, null);
-      if (!LIGHT.has(op)) lastDone = p.catch(() => {});
-      await p;
+      await handleRequest(line);
     } finally {
       flush();
     }
@@ -5204,20 +5501,16 @@ async function settled() {
   }
 }
 
-async function handleRequest(line, prior, after) {
-  if (after !== undefined) await after;
-  const overlapped = prior !== null;
-  // Where a reply waits for its turn: the replies of the requests before it are out.
-  const turn = async () => {
-    if (overlapped) await prior;
-  };
+// `after`: what a request that runs beside others waits for; left out for one that runs alone.
+async function handleRequest(line, after) {
+  const overlapped = after !== undefined;
+  if (overlapped) await after;
   if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
     let req;
     try {
       req = JSON.parse(line);
     } catch {
-      await turn();
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
@@ -5240,19 +5533,16 @@ async function handleRequest(line, prior, after) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
-      await turn();
       frame("r", req.id, { again }, null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
-      await turn();
       frame("r", req.id, { stale: true }, null);
       return;
     }
     if (req.t !== undefined && req.t === brokenTicket && PAGE_STEPS.has(req.op)) {
       // A step of this page before it failed: 11ty stops the page there,
       // so the functions after it don't run.
-      await turn();
       frame("r", req.id, { after: true }, null);
       return;
     }
@@ -5266,6 +5556,7 @@ async function handleRequest(line, prior, after) {
     if (calling) {
       s.callClock = [];
       s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+      s.stoppedNow = typeof req.now === "number" ? req.now : null;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
@@ -5300,6 +5591,7 @@ async function handleRequest(line, prior, after) {
     let clock = null;
     if (calling) {
       s.clockFeed = null;
+      s.stoppedNow = null;
       clock = s.callClock;
       s.callClock = [];
     } else {
@@ -5316,7 +5608,6 @@ async function handleRequest(line, prior, after) {
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
-    await turn();
     frame(s.mentionedMade ? "f" : stateFree ? "s" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {

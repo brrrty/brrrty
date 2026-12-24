@@ -313,7 +313,7 @@ fn passthrough_options_are_a_warning() {
         &[
             (
                 "eleventy.config.js",
-                r#"module.exports = (c) => { c.addPassthroughCopy("a", { filter: "*.txt" }); };"#,
+                r#"module.exports = (c) => { c.addPassthroughCopy("a", { expand: true }); };"#,
             ),
             ("a/x.txt", "x"),
             ("index.html", "hi"),
@@ -321,7 +321,36 @@ fn passthrough_options_are_a_warning() {
         &[],
     );
     let s = text(&o);
-    assert!(s.contains("filter") || s.contains("options"), "{s}");
+    assert!(s.contains("options other than `filter`"), "{s}");
+}
+
+#[test]
+fn a_passthrough_filter_that_is_not_globs_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    for filter in [
+        "(p) => true",
+        "/txt$/",
+        "[\"*.txt\", () => true]",
+        "\"@(a|b).txt\"",
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{ c.addPassthroughCopy("a", {{ filter: {filter} }}); }};"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config.as_str()),
+                ("a/x.txt", "x"),
+                ("index.html", "hi"),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(!o.status.success(), "{filter}: {s}");
+        assert!(s.contains("filter"), "{filter}: {s}");
+        assert!(!t.path().join("_site/a/x.txt").exists(), "{filter}: {s}");
+    }
 }
 
 #[test]
@@ -8256,6 +8285,117 @@ fn async_shortcodes_overlap_across_pages() {
     );
 }
 
+/// A page's quick calls get their replies while another page's slow call still waits: here the
+/// slow one ends only once the other page has made three calls, one after the other. Neither the
+/// replies nor the question whether a function is pure (asked at its first call) may wait for it.
+#[test]
+fn a_pages_calls_do_not_wait_for_another_pages_slow_call() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "eleventy.config.js",
+            r#"let begin;
+const begun = new Promise((r) => {
+  begin = r;
+  setTimeout(r, 4000).unref();
+});
+let calls = 0;
+export default function (cfg) {
+  cfg.addAsyncShortcode("slow", async () => {
+    begin();
+    const until = Date.now() + 4000;
+    while (calls < 3 && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+    return calls < 3 ? `gave up after ${calls}` : "saw all three";
+  });
+  cfg.addAsyncShortcode("quick", async (n) => {
+    await begun;
+    calls++;
+    return "q" + n;
+  });
+  return { dir: { input: "src" } };
+}
+"#,
+        ),
+        ("src/a.njk", "{% slow %}"),
+        ("src/b.njk", "{% quick 1 %}{% quick 2 %}{% quick 3 %}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src", "--js-config", "node"])
+        .args(["--js-data", "node", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        // Two pages at once, however few cores the machine has.
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let page =
+        |n: &str| fs::read_to_string(t.path().join(format!("_site/{n}/index.html"))).unwrap();
+    assert_eq!(page("b"), "q1q2q3");
+    assert_eq!(page("a"), "saw all three");
+}
+
+/// A feed that renders before its posts' content is ready renders again. The site's transforms
+/// run on its entries once, when all of them are there, not on the draft too: a plugin that
+/// encodes images would do all of its work twice.
+#[test]
+fn a_feeds_draft_does_not_run_the_sites_posthtml_plugins() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    // In strict mode: a sloppy one makes Brrrty run the build a second time.
+    files.extend(with_stub(&[]).iter().map(|(name, body)| {
+        let strict = if name.ends_with("posthtml/index.js") {
+            "\"use strict\";\n"
+        } else {
+            ""
+        };
+        (name.to_string(), format!("{strict}{body}"))
+    }));
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            r#"import {{ feedPlugin }} from "@11ty/eleventy-plugin-rss";
+export default (c) => {{
+  c.addPlugin(feedPlugin, {FEED_OPTIONS});
+  c.addAsyncShortcode("later", async () => {{
+    await new Promise((r) => setTimeout(r, 400));
+    return "later";
+  }});
+  c.htmlTransformer.addPosthtmlPlugin("html", (ctx) => (tree) => {{
+    process.stderr.write(`RAN ${{ctx.page.url}}\n`);
+    return tree;
+  }});
+}};
+"#
+        ),
+    ));
+    files.push((
+        "old.njk".into(),
+        "---\ntags: posts\ntitle: Old\ndate: 2024-01-02\n---\n<p>{% later %}</p>".into(),
+    ));
+    files.push((
+        "new.njk".into(),
+        "---\ntags: posts\ntitle: New\ndate: 2024-01-03\n---\n<p>now</p>".into(),
+    ));
+    let (t, o) = build_files(&files, &["--no-order-check"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(feed.contains("&lt;p&gt;later&lt;/p&gt;"), "{feed}");
+    assert!(feed.contains("&lt;p&gt;now&lt;/p&gt;"), "{feed}");
+    // Once for the page, once for the feed's entry.
+    for url in ["/old/", "/new/"] {
+        let ran = s.lines().filter(|l| *l == format!("RAN {url}")).count();
+        assert_eq!(ran, 2, "the plugin ran {ran} times for {url}\n{s}");
+    }
+}
+
 /// 11ty puts the universal shortcodes (`addShortcode`, `addAsyncShortcode`, `addPairedShortcode`)
 /// on `this` in a function-style JavaScript template, as it does the filters; the engine-only
 /// ones stay off it. A shortcode registered in a loop from a required module is no different.
@@ -10757,6 +10897,192 @@ fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
     assert!(text(&o).contains("Prism 1.26.0"), "{}", text(&o));
 }
 
+/// 2.x reads only `templateFormats`, wraps every line, gives Prism no language name in a tag
+/// (so templating languages are highlighted without their markup), and its Liquid tag writes an
+/// empty block, as liquidjs 9 and later give its tokens no `raw`. The expected files are real
+/// 11ty 3.1.8 with plugin 2.0.3 on these sources.
+#[test]
+fn syntaxhighlight_2_is_highlighted_as_plugin_2_does() {
+    if !has_node() {
+        return;
+    }
+    let options = r#"{ alwaysWrapLineHighlights: false, lineSeparator: "\n", preAttributes: { tabindex: 0 }, codeAttributes: { "data-lang": "x" }, trim: false, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut sites = vec![
+        ("syntaxhighlight-2", HIGHLIGHT_4_CONFIG.to_string()),
+        ("syntaxhighlight-2-edges", highlight_config(options)),
+        ("syntaxhighlight-2-crlf", HIGHLIGHT_4_CONFIG.to_string()),
+    ];
+    for language in ["diff", "django", "html", "jsx", "liquid", "markdown", "php"] {
+        let dir = format!("syntaxhighlight-2-lang/{language}");
+        sites.push((dir.leak(), HIGHLIGHT_4_CONFIG.to_string()));
+    }
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut wrong = Vec::new();
+    for (site, config) in sites {
+        let read = |file: String| fs::read_to_string(data.join(site).join(file)).unwrap();
+        let pages: Vec<_> = ["md.md", "njk.njk", "liquid.liquid"]
+            .iter()
+            .map(|file| (format!("src/{file}"), read(file.to_string())))
+            .collect();
+        let files: Vec<_> = pages.iter().map(|(p, s)| (&**p, &**s)).collect();
+        let (t, o) = build_highlight("2.0.3", &config, &files);
+        for name in ["md", "njk", "liquid"] {
+            let expected = read(format!("{name}.html"));
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 2.x has no `diff-` languages and no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_2_throws_on_diff_prefixes_and_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["diff-js", "njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("2.0.3", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// A site locked to Prism 1.23.0, with 11ty 0.x: 2.x highlights as that release does, whose
+/// `javascript` and `bash` grammars (and others) differ from 1.30.0's. The expected files are
+/// real 11ty 0.8.3 with plugin 2.0.3 and Prism 1.23.0 on these sources.
+#[test]
+fn syntaxhighlight_2_with_prism_1_23_highlights_as_that_release_does() {
+    if !has_node() {
+        return;
+    }
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let (md, njk) = (read("md.md"), read("njk.njk"));
+    let (t, o) = build_highlight(
+        "2.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (PRISM_PACKAGE, PRISM_1_23),
+            (
+                ELEVENTY_PACKAGE,
+                r#"{ "name": "@11ty/eleventy", "version": "0.8.3" }"#,
+            ),
+            ("src/md.md", &md),
+            ("src/njk.njk", &njk),
+        ],
+    );
+    for name in ["md", "njk"] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+            .unwrap_or_else(|_| text(&o));
+        assert_eq!(got, read(&format!("{name}.html")), "{name}");
+    }
+}
+
+/// The ported config reads the installed Prism too.
+#[test]
+fn syntaxhighlight_2_ported_config_highlights_with_the_installed_prism_1_23() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "2.0.3" }"#,
+            ),
+            (PRISM_PACKAGE, PRISM_1_23),
+            ("src/md.md", &md),
+        ],
+        &[],
+    );
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// With 11ty 0.x, the Liquid tag of 2.x writes its code (liquidjs 6 tokens have `raw`), which
+/// Brrrty doesn't reproduce: a page using the tag is refused.
+#[test]
+fn syntaxhighlight_2_refuses_its_liquid_tag_with_11ty_0() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "2.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                ELEVENTY_PACKAGE,
+                r#"{ "name": "@11ty/eleventy", "version": "0.12.1" }"#,
+            ),
+            (
+                "src/a.liquid",
+                "{% highlight js %}\nx\n{% endhighlight %}\n",
+            ),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Liquid tag with 11ty 0.x"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// With a Prism whose grammars Brrrty doesn't have, the plugin isn't Brrrty's to run.
+#[test]
+fn syntaxhighlight_2_needs_a_prism_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "2.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.22.0" }"#,
+            ),
+            ("src/md.md", "```js\nx\n```\n"),
+        ],
+    );
+    assert!(text(&o).contains("Prism 1.22.0"), "{}", text(&o));
+}
+
+/// Prism 1.23.0 has only the languages Brrrty has its grammars for: another is refused, not
+/// highlighted with 1.30.0's.
+#[test]
+fn syntaxhighlight_2_with_prism_1_23_refuses_a_language_it_lacks() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "2.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (PRISM_PACKAGE, PRISM_1_23),
+            ("src/md.md", "```ruby\nx\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`ruby` grammar"), "{}", text(&o));
+}
+
+const PRISM_1_23: &str = r#"{ "name": "prismjs", "version": "1.23.0" }"#;
+const ELEVENTY_PACKAGE: &str = "node_modules/@11ty/eleventy/package.json";
+
 /// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
 const HIGHLIGHT_LIBRARY_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
 module.exports = function (c) {
@@ -11070,9 +11396,10 @@ blue,green,red
 }
 
 /// 11ty's HTML pass goes by `page.outputPath`, which a write to the item's `outputPath` leaves as
-/// it was: a page moved to an `index.html` gets no heading ids (probe `item-outputpath-html`).
+/// it was: a page moved to an `index.html` gets no heading ids. Up to 3.0.0-alpha.10 the pass goes
+/// by the moved path, and it does (probe `item-outputpath-html`).
 #[test]
-fn js_collection_moved_page_gets_no_html_pass() {
+fn js_collection_moved_page_gets_the_html_pass_only_before_eleventy_3() {
     if !has_node() {
         return;
     }
@@ -11087,18 +11414,29 @@ module.exports = (c) => {
   return { dir: { input: \"src\" } };
 };
 ";
-    let (t, o) = build_with(
-        &[
-            ("eleventy.config.js", config),
-            ("src/posts/a.md", "---\npermalink: /2020/a\n---\n# Moved\n"),
-            ("src/plain.md", "# Plain\n"),
-        ],
-        &[],
-    );
-    assert!(o.status.success(), "{}", text(&o));
-    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
-    assert_eq!(read("2020/a/index.html"), "<h1>Moved</h1>\n");
-    assert_eq!(read("plain/index.html"), "<h1 id=\"plain\">Plain</h1>\n");
+    for (version, moved) in [
+        ("3.0.0-alpha.10", "<h1 id=\"moved\">Moved</h1>\n"),
+        ("3.1.8", "<h1>Moved</h1>\n"),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                ("eleventy.config.js", config),
+                ("src/posts/a.md", "---\npermalink: /2020/a\n---\n# Moved\n"),
+                ("src/plain.md", "# Plain\n"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(read("2020/a/index.html"), moved, "{version}");
+        assert_eq!(
+            read("plain/index.html"),
+            "<h1 id=\"plain\">Plain</h1>\n",
+            "{version}"
+        );
+    }
 }
 
 /// The extension check runs on the paths the callbacks leave, as in 11ty: a page none of them
@@ -11168,6 +11506,91 @@ fn js_collection_leaving_a_path_without_an_extension_is_refused() {
         assert!(!o.status.success(), "{write}: {out}");
         assert!(out.contains(why), "{write}: {out}");
         assert!(!t.path().join("_site/posts/a/index.html").exists(), "{out}");
+    }
+}
+
+/// `eleventyAllowMissingExtension` holds for the path a callback moves the page to, as for its
+/// permalink (probe `item-outputpath-edges`, 11ty 3.0.0 and 3.1.8).
+#[test]
+fn js_collection_moves_a_flagged_page_to_a_path_without_an_extension() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("w", (col) => {
+    for (const p of col.getAllSorted()) p.outputPath = "./_site/moved-flag";
+    return [];
+  });
+  c.addTransform("t", (content, o) => `${content}[${o}]`);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/flag.njk",
+                "---\npermalink: /flag\neleventyAllowMissingExtension: true\n---\nflag {{ page.url }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/moved-flag")).unwrap(),
+        "flag /flag\n[./_site/flag]"
+    );
+    assert!(!t.path().join("_site/flag").exists());
+}
+
+/// Up to 3.0.0-alpha.10, 11ty hands transforms the path a callback set, as their argument and as
+/// `this.outputPath`; `this.page.outputPath` stays what the permalink gave. From alpha.11 on all
+/// three are the permalink's (probes `item-outputpath` and `item-outputpath-transform`).
+#[test]
+fn transforms_get_the_moved_path_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("moved", (col) => {
+    const posts = col.getFilteredByGlob("src/posts/*.md");
+    for (const p of posts) p.outputPath += "/index.html";
+    return posts;
+  });
+  c.addTransform("min", function (content, outputPath) {
+    const out = outputPath.endsWith(".html") ? content.replace(/\s+/g, " ") + "<!--min-->" : content;
+    return `${out}[${outputPath},${this.outputPath},${this.page.outputPath}]`;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let moved = "<p>Body</p> <p>a</p> <!--min-->[./_site/2020/a/index.html,./_site/2020/a/index.html,./_site/2020/a]";
+    let kept = "<p>Body</p>\n<p>a</p>\n[./_site/2020/a,./_site/2020/a,./_site/2020/a]";
+    for (version, expected) in [
+        ("1.0.2", moved),
+        ("2.0.1", moved),
+        ("3.0.0-alpha.10", moved),
+        ("3.0.0-alpha.11", kept),
+        ("3.0.0", kept),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                (".eleventy.js", config),
+                (
+                    "src/posts/a.md",
+                    "---\npermalink: /2020/a\n---\nBody\n\na\n",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/2020/a/index.html")).unwrap(),
+            expected,
+            "{version}"
+        );
     }
 }
 
@@ -11622,5 +12045,921 @@ fn js_collection_writes_in_an_unknown_add_order_are_refused() {
             "-/-",
             "{write}"
         );
+    }
+}
+
+/// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as
+/// `brrrty init` ports it, plus `files`.
+fn build_ported_highlight(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![(
+        "brrrty.config.rhai",
+        "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+    )];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// The installed or locked plugin version picks what the Rhai highlighter writes.
+#[test]
+fn a_ported_syntaxhighlight_plugin_highlights_as_the_installed_version_does() {
+    for (path, json) in [
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "version": "4.2.0" }"#,
+        ),
+        (
+            "package-lock.json",
+            r#"{ "packages": { "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "4.2.0" } } }"#,
+        ),
+        (
+            "package.json",
+            r#"{ "devDependencies": { "@11ty/eleventy-plugin-syntaxhighlight": "^4.2.0" } }"#,
+        ),
+    ] {
+        let (t, o) = build_ported_highlight(&[
+            (path, json),
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+        ]);
+        assert!(o.status.success(), "{path}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-4/md.html"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_ported_syntaxhighlight_plugin_of_a_version_brrrty_lacks_is_an_error() {
+    for version in ["3.0.0", "4.0.0"] {
+        let manifest = format!(r#"{{ "version": "{version}" }}"#);
+        let (_t, o) = build_ported_highlight(&[
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                manifest.as_str(),
+            ),
+            ("src/md.md", "```js\nvar a;\n```\n"),
+        ]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{version}: {s}");
+        assert!(
+            s.contains("eleventy-plugin-syntaxhighlight") && s.contains(version),
+            "{version}: {s}"
+        );
+    }
+}
+
+/// A layout that fails because a collection it reads couldn't be built names
+/// that collection, not the error the missing value caused in a filter.
+#[test]
+fn a_layout_reading_a_failed_collection_names_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addFilter("urls", function (list) { return list.filter((e) => e.url).join(); });
+  c.addCollection("broken", () => { throw new Error("boom in broken"); });
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/l.njk",
+            "{% set name = \"broken\" %}{{ collections[name] | urls }}{{ content | safe }}",
+        ),
+        ("src/a.md", "---\nlayout: l.njk\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("reads `collections.broken`, which failed"),
+        "{said}"
+    );
+    assert!(!said.contains("TypeError"), "{said}");
+}
+
+/// brrrty#308: `htmlTemplateEngine: "webc"` with `.webc`, `.html` and `.md` pages in a `.webc`
+/// layout named by a layout alias. The expected bytes are what 11ty 3.1.8 with
+/// `@11ty/eleventy-plugin-webc` 0.11.2 writes for these files (brrrty/corpus
+/// `probes/webc-alias-layout`).
+#[test]
+fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.mjs",
+            "export default function (config) {\n  config.addLayoutAlias(\"default\", \"layouts/default.webc\");\n  return { dir: { input: \"src\" }, htmlTemplateEngine: \"webc\" };\n}\n",
+        ),
+        (
+            "src/_includes/layouts/default.webc",
+            "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main @html=\"content\"></main></body></html>\n",
+        ),
+        (
+            "src/page.webc",
+            "---\nlayout: default\n---\n<p>Hello <b>webc</b></p>\n",
+        ),
+        (
+            "src/index.html",
+            "---\nlayout: default\nname: there\n---\n<p @text=\"name\"></p>\n<p>{{ not liquid }}</p>\n",
+        ),
+        (
+            "src/post.md",
+            "---\nlayout: default\n---\n# Markdown\n\nA paragraph.\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, body) in [
+        ("index.html", "<p>there</p>\n<p>{{ not liquid }}</p>\n"),
+        ("page/index.html", "<p>Hello <b>webc</b></p>\n"),
+        (
+            "post/index.html",
+            "<h1>Markdown</h1>\n<p>A paragraph.</p>\n",
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>{body}</main>\n</body>\n</html>"
+            ),
+            "{out}"
+        );
+    }
+}
+
+/// 11ty's class as the installed package has it, with `write` as 1.x to 3.x spell it.
+const ELEVENTY_CJS: &str = "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n";
+
+/// A site with `version` of `@11ty/eleventy` installed and a config that can `wrap(body)` its
+/// `Eleventy.prototype.write`, as `eleventy-plugin-tailwindcss` 0.3 does. `body` runs with 11ty's
+/// instance as `this`, and `original` is 11ty's own `write`. `setup` is the config function.
+fn write_wrapping_site(
+    version: &str,
+    body: &str,
+    setup: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let package = format!(
+        "{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"src/Eleventy.js\"}}"
+    );
+    let config = format!(
+        r#"const fs = require("fs");
+const path = require("path");
+const read = () => fs.promises.readFile(__filename, "utf8");
+const wrap = () => {{
+  const Eleventy = require("@11ty/eleventy");
+  const original = Eleventy.prototype.write;
+  Eleventy.prototype.write = async function () {{
+    {body}
+  }};
+}};
+module.exports = {setup};
+"#
+    );
+    let mut all = vec![
+        ("node_modules/@11ty/eleventy/package.json", package.as_str()),
+        ("node_modules/@11ty/eleventy/src/Eleventy.js", ELEVENTY_CJS),
+        ("eleventy.config.js", config.as_str()),
+        ("src/index.md", "hi\n"),
+    ];
+    all.extend_from_slice(files);
+    build_with(&all, &[])
+}
+
+/// Writes `note.txt` into the output folder, then builds.
+const WRITE_NOTE: &str = "fs.mkdirSync(this.outputDir, { recursive: true });
+    fs.writeFileSync(path.join(this.outputDir, \"note.txt\"), `${this.inputDir} ${this.outputDir} ${this.isDryRun}`);
+    fs.appendFileSync(\"order.txt\", \"write\\n\");
+    return original.apply(this, arguments);";
+
+/// What 11ty does with a `write` wrapper installed from a `setImmediate`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Late {
+    Runs,
+    /// 11ty has called its own `write` by then, so it writes nothing of the wrapper's.
+    LeftOut,
+    /// 11ty itself does one or the other from build to build, or Brrrty can't tell.
+    Refused,
+}
+
+/// A wrapper installed from a `setImmediate` runs only when something 11ty awaits before `write()`
+/// waits on I/O. Each row but the refused ones is what 40 builds of real 11ty all did
+/// (`probes/write-wrapper-timing` in brrrty/corpus).
+fn check_late_wrappers(version: &str, rows: &[(&str, Late)]) {
+    if !has_node() {
+        return;
+    }
+    let json = ("src/_data/x.json", "{\"a\":1}");
+    let js = (
+        "src/_data/x.js",
+        "module.exports = async () => { await require(\"fs\").promises.readFile(__filename); return {}; };",
+    );
+    for &(case, expected) in rows {
+        let (then, files): (&str, &[(&str, &str)]) = match case {
+            "plain" => ("", &[]),
+            "json" => ("", &[json]),
+            "engine" => ("ret.dataTemplateEngine = \"njk\";", &[json]),
+            "engine, no data" => ("ret.dataTemplateEngine = \"njk\";", &[]),
+            "extension" => (
+                "c.addDataExtension(\"foo\", (s) => ({ s }));",
+                &[("src/_data/x.foo", "a")],
+            ),
+            "js data" => ("", &[js]),
+            "global data reads" => (
+                "c.addGlobalData(\"g\", async () => (await read()).length);",
+                &[],
+            ),
+            "global data" => ("c.addGlobalData(\"g\", async () => 1);", &[]),
+            "event reads" => (
+                "c.on(\"eleventy.config\", async () => { await read(); });",
+                &[],
+            ),
+            "plugin reads" => ("c.addPlugin(async () => { await read(); });", &[]),
+            "plugin" => ("c.addPlugin(async () => {});", &[]),
+            "config reads" => ("return read().then(() => ret);", &[]),
+            "config" => ("return Promise.resolve(ret);", &[]),
+            other => panic!("{other}"),
+        };
+        let setup = format!(
+            "(c) => {{\n  const ret = {{ dir: {{ input: \"src\" }} }};\n  setImmediate(wrap);\n  {then}\n  return ret;\n}}"
+        );
+        let (t, o) = write_wrapping_site(version, WRITE_NOTE, &setup, files);
+        let s = text(&o);
+        let note = t.path().join("_site/note.txt").exists();
+        let page = t.path().join("_site/index.html").exists();
+        let got = match (o.status.success(), note, page) {
+            (true, true, true) => Late::Runs,
+            (true, false, true) => Late::LeftOut,
+            (false, false, false) if s.contains("wraps Eleventy's `write`") => Late::Refused,
+            _ => panic!("{version}, {case}: note {note}, page {page}: {s}"),
+        };
+        assert_eq!(got, expected, "{version}, {case}: {s}");
+    }
+}
+
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_3() {
+    check_late_wrappers(
+        "3.1.8",
+        &[
+            ("plain", Late::LeftOut),
+            ("json", Late::LeftOut),
+            ("engine", Late::LeftOut),
+            ("extension", Late::LeftOut),
+            ("js data", Late::LeftOut),
+            ("global data reads", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::Runs),
+            ("plugin", Late::LeftOut),
+            ("config reads", Late::Runs),
+            ("config", Late::LeftOut),
+        ],
+    );
+}
+
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_2() {
+    check_late_wrappers(
+        "2.0.1",
+        &[
+            ("plain", Late::LeftOut),
+            ("engine", Late::LeftOut),
+            ("extension", Late::LeftOut),
+            ("js data", Late::LeftOut),
+            ("global data reads", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::LeftOut),
+        ],
+    );
+}
+
+/// 1.x loads the global data before `write()`.
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_1() {
+    check_late_wrappers(
+        "1.0.2",
+        &[
+            ("plain", Late::LeftOut),
+            ("json", Late::LeftOut),
+            ("engine", Late::Runs),
+            ("engine, no data", Late::LeftOut),
+            ("extension", Late::Runs),
+            ("js data", Late::Refused),
+            ("global data reads", Late::Runs),
+            ("global data", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::Refused),
+        ],
+    );
+}
+
+/// 1.0.0 with nothing to wait for ran it in 16 to 21 of 40 builds.
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_1_0_0() {
+    check_late_wrappers(
+        "1.0.0",
+        &[
+            ("plain", Late::Refused),
+            ("json", Late::Refused),
+            ("engine", Late::Runs),
+            ("extension", Late::Runs),
+            ("global data reads", Late::Runs),
+            ("event reads", Late::Runs),
+        ],
+    );
+}
+
+const WRAP_NOW: &str = "(c) => {\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  wrap();\n  return { dir: { input: \"src\" } };\n}";
+
+/// 11ty always runs a wrapper installed while the config loads. The folders are what real 11ty
+/// 3.1.8, 2.0.1 and 1.0.0 give it, and it runs before `beforeBuild`.
+#[test]
+fn a_plugin_that_wraps_eleventy_write_runs() {
+    if !has_node() {
+        return;
+    }
+    for (version, dirs) in [
+        ("3.1.8", "./src/ ./_site/"),
+        ("2.0.1", "src _site"),
+        ("1.0.0", "src _site"),
+    ] {
+        let (t, o) = write_wrapping_site(version, WRITE_NOTE, WRAP_NOW, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
+        assert_eq!(note, format!("{dirs} false"), "{version}: {}", text(&o));
+        // Once: the replay check's workers don't run it.
+        let order = fs::read_to_string(t.path().join("order.txt")).unwrap();
+        assert!(order.starts_with("write\nbeforeBuild\n"), "{order}");
+        assert_eq!(order.matches("write").count(), 1, "{version}: {order}");
+    }
+}
+
+/// What a wrapper does after 11ty's own `write` runs once the pages are written, and after the
+/// `eleventy.after` handlers.
+#[test]
+fn an_eleventy_write_wrapper_goes_on_after_the_build() {
+    if !has_node() {
+        return;
+    }
+    let body = "const r = await original.apply(this, arguments);
+    const page = fs.existsSync(path.join(this.outputDir, \"index.html\"));
+    fs.writeFileSync(path.join(this.outputDir, \"after.txt\"), `${page} ${fs.existsSync(\"after-event\")}`);
+    return r;";
+    let setup = "(c) => {\n  c.on(\"eleventy.after\", () => fs.writeFileSync(\"after-event\", \"\"));\n  wrap();\n  return { dir: { input: \"src\" } };\n}";
+    let (t, o) = write_wrapping_site("3.1.8", body, setup, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let after = fs::read_to_string(t.path().join("_site/after.txt")).unwrap();
+    assert_eq!(after, "true true", "{}", text(&o));
+}
+
+/// Brrrty has no 11ty instance or result to give the wrapper, so what it can't answer is named.
+#[test]
+fn an_eleventy_write_wrapper_that_needs_more_of_eleventy_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (body, named) in [
+        ("await this.initWatch();", "`initWatch` is not supported"),
+        (
+            "const r = await original.apply(this, arguments);\n    console.log(r.length);",
+            "`length` is not supported",
+        ),
+        (
+            "const [copied] = await original.apply(this, arguments);",
+            "`Symbol(Symbol.iterator)` is not supported",
+        ),
+        (
+            "await original.apply(this, arguments);\n    return original.apply(this, arguments);",
+            "builds more than once",
+        ),
+        ("return [];", "without calling 11ty's own `write`"),
+    ] {
+        let (_t, o) = write_wrapping_site("3.1.8", body, WRAP_NOW, &[]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{body}: {s}");
+        assert!(s.contains(named), "{body}: {s}");
+    }
+}
+
+/// A wrapper spelled like 11ty's own method is still a wrapper.
+#[test]
+fn an_eleventy_write_wrapper_written_as_a_method_runs() {
+    if !has_node() {
+        return;
+    }
+    let setup = "() => {\n  const Eleventy = require(\"@11ty/eleventy\");\n  const original = Eleventy.prototype.write;\n  Object.assign(Eleventy.prototype, {\n    async write() {\n      fs.mkdirSync(this.outputDir, { recursive: true });\n      fs.writeFileSync(path.join(this.outputDir, \"note.txt\"), \"x\");\n      return original.apply(this, arguments);\n    },\n  });\n  return { dir: { input: \"src\" } };\n}";
+    let (t, o) = write_wrapping_site("3.1.8", "", setup, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/note.txt").exists(), "{}", text(&o));
+}
+
+/// 11ty 3 is an ES module: a config that imports it wraps the same class.
+#[test]
+fn an_es_module_config_that_wraps_eleventy_write_runs() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.8","type":"module","main":"./src/Eleventy.js","exports":{".":{"import":"./src/Eleventy.js","require":"./src/EleventyCommonJs.cjs"}}}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "export class Eleventy {\n\tasync write() {\n\t\treturn this.executeBuild(\"fs\");\n\t}\n}\nexport default Eleventy;\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/EleventyCommonJs.cjs",
+                "module.exports = require(\"./Eleventy.js\");\n",
+            ),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "eleventy.config.js",
+                r#"import fs from "node:fs";
+import path from "node:path";
+import Eleventy from "@11ty/eleventy";
+const original = Eleventy.prototype.write;
+Eleventy.prototype.write = async function () {
+  fs.mkdirSync(this.outputDir, { recursive: true });
+  fs.writeFileSync(path.join(this.outputDir, "note.txt"), `${this.inputDir} ${this.outputDir}`);
+  return original.apply(this, arguments);
+};
+export default () => ({ dir: { input: "src" } });
+"#,
+            ),
+            ("src/index.md", "hi\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
+    assert_eq!(note, "./src/ ./_site/", "{}", text(&o));
+}
+
+/// The expected files under `data/syntaxhighlight-jsfn` are real 11ty 3.1.6 with plugin 4.2.0
+/// and 5.0.2 on these sources.
+fn highlight_js_function(
+    version: &str,
+    options: &str,
+    files: &[(&str, &str)],
+) -> tempfile::TempDir {
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addPlugin(highlight{options});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(version, &config, files);
+    assert!(o.status.success(), "{version}: {}", text(&o));
+    t
+}
+
+#[test]
+fn a_javascript_template_calls_the_syntaxhighlight_plugin_s_highlight() {
+    for version in ["4.2.0", "5.0.2"] {
+        let t = highlight_js_function(
+            version,
+            ", { alwaysWrapLineHighlights: true, lineSeparator: \"\\n\", preAttributes: { tabindex: 0 } }",
+            &[(
+                "src/fn.11ty.js",
+                "module.exports = class { render() { return this.highlight(\"js\", \"let a = 1;\\nlet b;\", \"0\"); } };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/fn/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-jsfn/fn.html"),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn the_highlight_function_reads_its_arguments_as_the_plugin_does() {
+    for (version, template, expected) in [
+        (
+            "4.2.0",
+            include_str!("data/syntaxhighlight-jsfn/args-4.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-4.html"),
+        ),
+        (
+            "5.0.2",
+            include_str!("data/syntaxhighlight-jsfn/args-5.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-5.html"),
+        ),
+    ] {
+        let t = highlight_js_function(
+            version,
+            "",
+            &[
+                ("src/args.11ty.js", template),
+                (
+                    "src/computed.11ty.js",
+                    include_str!("data/syntaxhighlight-jsfn/computed.11ty.js"),
+                ),
+            ],
+        );
+        for (page, html) in [
+            ("args", expected),
+            (
+                "computed",
+                include_str!("data/syntaxhighlight-jsfn/computed.html"),
+            ),
+        ] {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert_eq!(got, html, "{version} {page}");
+        }
+    }
+}
+
+/// 11ty runs the plugin after the config, so its `highlight` replaces the site's own.
+#[test]
+fn the_plugin_s_highlight_function_replaces_the_site_s_own() {
+    let mine = "(a, b) => `<mine>${a}|${b}</mine>`";
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addJavaScriptFunction(\"highlight\", {mine});\n  c.addPlugin(highlight);\n  c.addPairedShortcode(\"highlight\", {mine});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(
+        "5.0.2",
+        &config,
+        &[(
+            "src/js.11ty.js",
+            "module.exports = function () { return this.highlight(\"js\", \"let a = 1;\"); };\n",
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(
+        got,
+        "<pre class=\"language-js\"><code class=\"language-js\"><span class=\"token keyword\">let</span> a <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></code></pre>"
+    );
+}
+
+/// 3.2.2 adds no JavaScript function, and 4.2.0 only for the `11ty.js` format.
+#[test]
+fn a_plugin_that_adds_no_highlight_function_leaves_none() {
+    for (version, options) in [("3.2.2", ""), ("4.2.0", ", { templateFormats: [\"md\"] }")] {
+        let t = highlight_js_function(
+            version,
+            options,
+            &[(
+                "src/t.11ty.js",
+                "module.exports = function () { return `${typeof this.highlight}`; };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+        assert_eq!(got, "undefined", "{version}");
+    }
+    let t = highlight_js_function(
+        "5.0.2",
+        ", { templateFormats: [\"md\"] }",
+        &[(
+            "src/t.11ty.js",
+            "module.exports = function () { return `${typeof this.highlight}`; };\n",
+        )],
+    );
+    let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+    assert_eq!(got, "function");
+}
+
+/// Brrrty runs a second `addPlugin` of the highlighter as JavaScript. 11ty keeps the later
+/// registration, so that one's function is the one templates get.
+#[test]
+fn a_second_syntaxhighlight_plugin_s_highlight_function_wins() {
+    let package = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl); c.addPlugin(hl); return { dir: { input: \"src\" } }; };\n",
+            ),
+            (
+                &format!("{package}/package.json"),
+                "{\"name\":\"@11ty/eleventy-plugin-syntaxhighlight\",\"version\":\"5.0.2\",\"main\":\".eleventy.js\"}",
+            ),
+            (
+                &format!("{package}/.eleventy.js"),
+                "module.exports = (c) => { c.addJavaScriptFunction(\"highlight\", () => \"second\"); };\n",
+            ),
+            (
+                "src/js.11ty.js",
+                "module.exports = function () { return this.highlight(\"js\", \"let a;\"); };\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(got, "second");
+}
+
+/// The output with the lines of its wrapped messages joined.
+fn unwrapped(o: &Output) -> String {
+    let words: Vec<String> = text(o)
+        .split_whitespace()
+        .filter(|w| *w != "│")
+        .map(str::to_string)
+        .collect();
+    words.join(" ")
+}
+
+/// 11ty keeps JavaScript functions in one map, so a `highlight` registered after the plugin's
+/// replaces it, whichever kind it is and wherever the plugin was added. Real 11ty 3.1.8 with
+/// plugin 5.0.2 (corpus probes `1015-later` and `1015-nested`).
+#[test]
+fn a_highlight_function_registered_after_the_plugin_wins() {
+    if !has_node() {
+        return;
+    }
+    let mine = "(a, b) => `<mine>${a}|${b}</mine>`";
+    for (what, body) in [
+        (
+            "later",
+            format!(
+                "c.addPlugin(highlight); c.addPlugin((c) => c.addJavaScriptFunction(\"highlight\", {mine}));"
+            ),
+        ),
+        (
+            "nested",
+            format!(
+                "c.addPlugin((c) => {{ c.addPlugin(highlight); c.addFilter(\"highlight\", {mine}); }});"
+            ),
+        ),
+    ] {
+        let config = format!(
+            "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{ {body} return {{ dir: {{ input: \"src\" }} }}; }};\n"
+        );
+        let (t, o) = build_highlight(
+            "5.0.2",
+            &config,
+            &[(
+                "src/js.11ty.js",
+                "module.exports = function () { return this.highlight(\"js\", \"let a = 1;\"); };\n",
+            )],
+        );
+        assert!(o.status.success(), "{what}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+        assert_eq!(got, "<mine>js|let a = 1;</mine>", "{what}");
+    }
+}
+
+/// 11ty places a JavaScript template when its `import()` finishes, so whether YAML it loads is
+/// there for another page's Markdown front matter can't be known (real 11ty 3.1.8 rendered
+/// `b` first in the corpus probes `1015-yaml-first` and `1015-yaml-js-js`).
+#[test]
+fn front_matter_that_depends_on_yaml_from_a_javascript_template_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let yaml_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\"); };\n";
+    let yaml_md = "```yaml\na: 1\n```\n";
+    let front_js = "module.exports = function () { return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let front_md = "```markdown\n---\ntitle: x\n---\n# Hi\n```\n";
+    let own_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\") + this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let as_yaml = "<span class=\"token key atrule\">title</span>";
+    let as_text = "language-yaml\">title: x</span>";
+    // The files, and what page `b` has: a refusal naming the page that loads YAML, or HTML.
+    for (files, refused, html) in [
+        (
+            vec![("src/a.11ty.js", yaml_js), ("src/b.md", front_md)],
+            Some("src/a.11ty.js"),
+            "",
+        ),
+        (
+            vec![("src/a.11ty.js", yaml_js), ("src/b.11ty.js", front_js)],
+            Some("src/a.11ty.js"),
+            "",
+        ),
+        (
+            vec![("src/a.md", yaml_md), ("src/b.11ty.js", front_js)],
+            Some("src/a.md"),
+            "",
+        ),
+        // Loaded for sure: by a page 11ty can place, or by the template itself.
+        (
+            vec![
+                ("src/a.md", yaml_md),
+                ("src/b.md", front_md),
+                ("src/z.11ty.js", yaml_js),
+            ],
+            None,
+            as_yaml,
+        ),
+        (vec![("src/b.11ty.js", own_js)], None, as_yaml),
+        // Loaded by no page.
+        (vec![("src/b.11ty.js", front_js)], None, as_text),
+    ] {
+        let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+        let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &files);
+        let out = unwrapped(&o);
+        if let Some(loader) = refused {
+            assert!(!o.status.success(), "{names:?}: {out}");
+            let said = format!("{loader} loads YAML");
+            assert!(out.contains(&said), "{names:?}: {out}");
+            assert!(out.contains("JavaScript templates"), "{names:?}: {out}");
+        } else {
+            assert!(o.status.success(), "{names:?}: {out}");
+            let got = fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
+            assert!(got.contains(html), "{names:?}: {got}");
+        }
+    }
+}
+
+/// Front matter is text until the page itself loads YAML, and highlighted from there on.
+#[test]
+fn front_matter_is_highlighted_once_the_template_itself_loaded_yaml() {
+    if !has_node() {
+        return;
+    }
+    let page = "const front = \"---\\ntitle: x\\n---\\n\";\nmodule.exports = function () { return [this.highlight(\"markdown\", front), this.highlight(\"yaml\", \"a: 1\"), this.highlight(\"markdown\", front)].join(\"<hr>\"); };\n";
+    let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &[("src/js.11ty.js", page)]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    let parts: Vec<&str> = got.split("<hr>").collect();
+    assert!(
+        parts[0].contains("language-yaml\">title: x</span>"),
+        "{got}"
+    );
+    assert!(
+        parts[2].contains("<span class=\"token key atrule\">title</span>"),
+        "{got}"
+    );
+}
+
+/// 11ty computes every page's data before it renders any content, so YAML loaded there is
+/// loaded for every page, wherever 11ty places the one that loads it. A layout runs after
+/// every page's content, so what it loads isn't. Real 11ty 3.1.8 with plugin 5.0.2 (corpus
+/// probes `1015b-computed`, `1015b-permalink`, `1015b-layout` and `963c-*`).
+#[test]
+fn yaml_loaded_while_data_is_computed_is_loaded_for_every_page() {
+    if !has_node() {
+        return;
+    }
+    let front = "```markdown\n---\ntitle: x\n---\n# Hi\n```\n";
+    let front_js = "module.exports = function () { return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let yaml_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\"); };\n";
+    let data = "data: { eleventyComputed: { shown: function () { return this.highlight(\"yaml\", \"a: 1\"); } } }";
+    let computed = format!("module.exports = {{ {data}, render: (d) => d.shown }};\n");
+    let unread = format!("module.exports = {{ {data}, render: () => \"a\" }};\n");
+    let own = format!(
+        "module.exports = {{ {data}, render: function (d) {{ return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\") + d.shown; }} }};\n"
+    );
+    let permalink = "module.exports = { data: { permalink: function () { this.highlight(\"yaml\", \"a: 1\"); return \"/a/\"; } }, render: () => \"a\" };\n";
+    let layout_data = format!("module.exports = {{ {data}, render: (d) => d.content }};\n");
+    let layout = "module.exports = function (d) { return this.highlight(\"yaml\", \"a: 1\") + d.content; };\n";
+    let liquid = "---\neleventyComputed:\n  shown: \"{% highlight yaml %}a: 1{% endhighlight %}\"\n---\n{{ shown }}\n";
+    let as_yaml = "<span class=\"token key atrule\">title</span>";
+    let as_text = "language-yaml\">title: x</span>";
+    // The files, the pages with front matter, and how 11ty writes it.
+    for (what, files, pages, html) in [
+        (
+            "computed",
+            vec![("src/a.11ty.js", computed.as_str()), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "computed, not read",
+            vec![("src/a.11ty.js", &unread), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "computed by a later page",
+            vec![("src/a.md", front), ("src/b.11ty.js", &computed)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "computed, and a JavaScript page that loads YAML",
+            vec![
+                ("src/a.11ty.js", &computed),
+                ("src/b.md", front),
+                ("src/c.11ty.js", front_js),
+                ("src/z.11ty.js", yaml_js),
+            ],
+            vec!["b", "c"],
+            as_yaml,
+        ),
+        (
+            "the page's own computed data",
+            vec![("src/a.11ty.js", &own)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "permalink",
+            vec![("src/a.11ty.js", permalink), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "a layout's computed data",
+            vec![
+                ("src/_includes/l.11ty.js", &layout_data),
+                ("src/a.md", front),
+                ("src/b.md", "---\nlayout: l.11ty.js\n---\nhi\n"),
+            ],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "Liquid",
+            vec![("src/a.md", front), ("src/b.md", liquid)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "a layout",
+            vec![
+                ("src/_includes/l.11ty.js", layout),
+                ("src/a.md", "---\nlayout: l.11ty.js\n---\nhi\n"),
+                ("src/b.md", front),
+            ],
+            vec!["b"],
+            as_text,
+        ),
+    ] {
+        let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &files);
+        assert!(o.status.success(), "{what}: {}", unwrapped(&o));
+        for page in pages {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert!(got.contains(html), "{what}, {page}: {got}");
+        }
+    }
+}
+
+/// The page order refusal says a JavaScript template asked for the language.
+#[test]
+fn a_diff_refusal_names_the_javascript_function() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "4.2.0",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                "src/a.11ty.js",
+                "module.exports = function () { return this.highlight(\"diff\", \"+a\\n-b\"); };\n",
+            ),
+            ("src/b.md", "```diff-js\n+let a;\n-let b;\n```\n"),
+        ],
+    );
+    let out = unwrapped(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("`this.highlight()` in a JavaScript template names the language `diff`"),
+        "{out}"
+    );
+    assert!(!out.contains("{% highlight %}"), "{out}");
+}
+
+/// The plugin added in `brrrty.config.rhai` gives the function too, and a `highlight` function
+/// from the 11ty config still replaces it.
+#[test]
+fn a_rhai_syntaxhighlight_plugin_gives_the_function() {
+    if !has_node() {
+        return;
+    }
+    let page = "module.exports = function () { return this.highlight(\"js\", \"a\"); };\n";
+    for (own, expected) in [
+        (
+            "",
+            "<pre class=\"language-js\"><code class=\"language-js\">a</code></pre>",
+        ),
+        (
+            "c.addJavaScriptFunction(\"highlight\", (l, code) => `${l}|${code}`);",
+            "js|a",
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{ {own} return {{ dir: {{ input: \"src\" }} }}; }};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                (
+                    "brrrty.config.rhai",
+                    "config.set_js_config(\"node\");\nconfig.add_plugin(\"syntaxhighlight\");\n",
+                ),
+                ("eleventy.config.js", &config),
+                ("src/js.11ty.js", page),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+        assert_eq!(got, expected);
     }
 }

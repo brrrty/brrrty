@@ -77,6 +77,12 @@ pub struct State {
     pub collections: IndexMap<String, (FnPtr, Position)>,
     /// `add_plugin("syntaxhighlight", ...)`.
     pub syntax_highlight: Option<brrrty_core::plugins::syntaxhighlight::SyntaxHighlight>,
+    /// The version of the syntax highlighting plugin the site installs.
+    pub syntax_highlight_version: Option<String>,
+    /// The installed `prismjs` and `@11ty/eleventy`, which old versions of the plugin
+    /// depend on.
+    pub syntax_highlight_prism: Option<String>,
+    pub syntax_highlight_eleventy: Option<String>,
     /// `add_plugin("rss", ...)` feeds, in order.
     pub feeds: Vec<brrrty_core::plugins::rss::FeedOptions>,
     /// `add_plugin("rss", #{ feed: false })`: the plugin's filters, without a feed.
@@ -784,8 +790,14 @@ fn add_plugin(
                     pos,
                 ));
             }
-            let plugin = crate::highlight::syntax_highlight(options.as_ref())
-                .map_err(|why| invalid(why, pos))?;
+            let version = state.syntax_highlight_version.as_deref();
+            let plugin = crate::highlight::syntax_highlight(
+                options.as_ref(),
+                version,
+                state.syntax_highlight_prism.as_deref(),
+                state.syntax_highlight_eleventy.as_deref(),
+            )
+            .map_err(|why| invalid(why, pos))?;
             state.syntax_highlight = Some(plugin);
             Ok(())
         }

@@ -1,5 +1,6 @@
 //! `config.add_plugin("syntaxhighlight", #{ ... })`: the options of
-//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2, in snake_case.
+//! `@11ty/eleventy-plugin-syntaxhighlight`, in snake_case. The defaults are
+//! those of the version the site installs.
 
 use brrrty_core::plugins::syntaxhighlight::{Attributes, Options, SyntaxHighlight};
 use brrrty_js::Value;
@@ -7,6 +8,9 @@ use rhai::{Dynamic, FnPtr, Map};
 
 use crate::convert::to_value;
 use crate::object::JsObject;
+
+/// The package.
+pub(crate) const PACKAGE: &str = "@11ty/eleventy-plugin-syntaxhighlight";
 
 const CALL: &str = "add_plugin(\"syntaxhighlight\", ...)";
 
@@ -93,8 +97,41 @@ fn strings(name: &str, v: &Dynamic) -> Result<Vec<String>, String> {
 
 /// Read one `add_plugin("syntaxhighlight", options)` call. `Err` is the
 /// message for the config problem.
-pub fn syntax_highlight(options: Option<&Map>) -> Result<SyntaxHighlight, String> {
-    read(options, Options::default())
+/// `version` is what the site installs, as far as its files say.
+/// `prism` and `eleventy` are the installed versions, as far as they are known.
+pub fn syntax_highlight(
+    options: Option<&Map>,
+    version: Option<&str>,
+    prism: Option<&str>,
+    eleventy: Option<&str>,
+) -> Result<SyntaxHighlight, String> {
+    let mut defaults = match version {
+        Some(v) => defaults(v)?,
+        None => Options::default(),
+    };
+    defaults.installed(prism, eleventy);
+    read(options, defaults)
+}
+
+/// The defaults of an installed or locked version, or of a range in package.json.
+fn defaults(version: &str) -> Result<Options, String> {
+    let v = version.trim();
+    // A caret or `.x` range installs the newest release of its major version.
+    let range = v.starts_with('^') || v.ends_with(".x");
+    let major = crate::rss_version::major(v);
+    let found = match major {
+        // Anything wider (`*`, `>=4`, a tag) installs the newest release.
+        None => Some(Options::default()),
+        Some(5) => Some(Options::for_version(v).unwrap_or_default()),
+        Some(4) if range => Options::for_version("4.2.0"),
+        Some(3) if range => Options::for_version("3.2.2"),
+        _ => Options::for_version(v.trim_start_matches(['~', '=', 'v'])),
+    };
+    found.ok_or_else(|| {
+        format!(
+            "{CALL}: this site installs version {v} of {PACKAGE}, and Brrrty has no native version of it; update the plugin to 5.0.2, or build with 11ty"
+        )
+    })
 }
 
 fn read(options: Option<&Map>, mut o: Options) -> Result<SyntaxHighlight, String> {
@@ -141,8 +178,14 @@ fn read(options: Option<&Map>, mut o: Options) -> Result<SyntaxHighlight, String
 }
 
 /// Read the options of an `addPlugin(syntaxhighlight, options)` call in the 11ty config, under
-/// 11ty's own names (`lineSeparator`, ...). `version` is the installed plugin's.
-pub fn syntax_highlight_js(options: &Value, version: &str) -> Result<SyntaxHighlight, String> {
+/// 11ty's own names (`lineSeparator`, ...). `version` is the installed plugin's, `prism` and
+/// `eleventy` what it is installed with.
+pub fn syntax_highlight_js(
+    options: &Value,
+    version: &str,
+    prism: Option<&str>,
+    eleventy: Option<&str>,
+) -> Result<SyntaxHighlight, String> {
     let Value::Object(given) = options else {
         return Err("addPlugin(syntaxhighlight, ...): the options must be an object".into());
     };
@@ -154,7 +197,7 @@ pub fn syntax_highlight_js(options: &Value, version: &str) -> Result<SyntaxHighl
             .map_or(k.as_str(), |(rhai, _)| rhai);
         map.insert(key.into(), crate::convert::to_dynamic(v));
     }
-    let defaults = Options::for_version(version).ok_or_else(|| {
+    let defaults = Options::for_installed(version, prism, eleventy).ok_or_else(|| {
         format!("addPlugin(syntaxhighlight, ...): Brrrty has no native version of plugin {version}")
     })?;
     read(Some(&map), defaults)

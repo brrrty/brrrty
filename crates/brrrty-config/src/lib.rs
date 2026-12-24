@@ -293,7 +293,13 @@ impl SiteConfig {
             js_data: self.js_data,
             js_config: self.js_config,
             js_filters: Vec::new(),
-            js_this: Vec::new(),
+            // `add_plugin("syntaxhighlight")` gives JavaScript templates its function. The 11ty
+            // config's functions come after, so one of the same name replaces it.
+            js_this: self
+                .syntax_highlight
+                .iter()
+                .map(|_| ("highlight".to_string(), brrrty_core::JsThis::Highlight))
+                .collect(),
             js_shortcodes: Vec::new(),
             js_liquid_shortcodes: Vec::new(),
             js_transforms: Vec::new(),
@@ -430,6 +436,12 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
     let reads = brrrty_core::FileReads::default();
     let engine = api::engine(clock, root, reads.clone());
     let (config, state) = api::Config::new();
+    {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        state.syntax_highlight_version = rss_version::installed_package(root, highlight::PACKAGE);
+        state.syntax_highlight_prism = rss_version::installed_package(root, "prismjs");
+        state.syntax_highlight_eleventy = rss_version::installed_package(root, "@11ty/eleventy");
+    }
     let mut scope = rhai::Scope::new();
     scope.push("config", config);
     // With strict variables, a variable that isn't in scope is a syntax
@@ -542,7 +554,11 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         passthrough: state
             .passthrough
             .into_iter()
-            .map(|(from, to)| PassthroughEntry { from, to })
+            .map(|(from, to)| PassthroughEntry {
+                from,
+                to,
+                filter: None,
+            })
             .collect(),
         ignores: state.ignores.into_iter().collect(),
         global_data,

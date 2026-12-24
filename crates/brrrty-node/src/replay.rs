@@ -285,6 +285,10 @@ fn work_with(
     // request, so each request is allowed what all of the first run's
     // loads took together, four times over.
     w.deadline = Some(deadline(loads.took));
+    // Files run as strict only so a write to a frozen value is seen.
+    if !loads.plain {
+        send(w, r#"{"op":"asWritten"}"#, None)?;
+    }
     // The template and template/directory data modules run in the
     // reverse of the build's order in one worker, and rotated by one
     // (the first last) in the other: a rotation moves every module's
@@ -1046,7 +1050,7 @@ mod difference_tests {
             answers: Vec::new(),
             one_way: false,
             unchecked: false,
-            at: (0, 0),
+            at: 0,
         }
     }
 

@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rayon::prelude::*;
 
+use crate::minimatch;
 use crate::options::{BuildOptions, root_relative};
 use crate::problem::{Problem, codes};
 
@@ -85,13 +86,44 @@ pub(crate) fn copy_passthrough_avoiding(
         .config
         .passthrough
         .iter()
-        .map(|e| (e.from.as_str().into(), e.to.as_deref(), true))
-        .chain(opts.passthrough.iter().map(|p| (p.clone(), None, false)));
-    for (entry, to, from_config) in entries {
+        .map(|e| {
+            (
+                e.from.as_str().into(),
+                e.to.as_deref(),
+                e.filter.as_deref(),
+                true,
+            )
+        })
+        .chain(
+            opts.passthrough
+                .iter()
+                .map(|p| (p.clone(), None, None, false)),
+        );
+    for (entry, to, filter, from_config) in entries {
         let entry: PathBuf = entry;
+        let filter = match filter.map(Filter::new).transpose() {
+            Ok(f) => f,
+            Err(e) => {
+                c.problems.push(
+                    Problem::error(
+                        codes::PASSTHROUGH_UNSUPPORTED,
+                        format!(
+                            "the filter of passthrough path {} {e}, so Brrrty can't tell which files 11ty copies",
+                            entry.display()
+                        ),
+                    )
+                    .with_path(config_path(opts, &entry))
+                    .with_help(
+                        "use `*`, `?`, `**`, `[...]`, `{a,b}` and a leading `!` in the filter",
+                    ),
+                );
+                continue;
+            }
+        };
         if from_config && is_glob(&entry.to_string_lossy()) {
             if !is_negated(&entry.to_string_lossy()) {
-                collect_glob(&entry, to.filter(|t| !t.is_empty()), &input, &mut c, opts);
+                let to = to.filter(|t| !t.is_empty());
+                collect_glob(&entry, to, filter.as_ref(), &input, &mut c, opts);
                 continue;
             }
             c.problems.push(
@@ -190,10 +222,16 @@ pub(crate) fn copy_passthrough_avoiding(
             );
             continue;
         }
-        collect_entry(&source, &dest, &mut c);
+        collect_entry(&source, &dest, Path::new(""), filter.as_ref(), &mut c);
     }
     for rel in copies {
-        collect_entry(&input.join(rel), &out.join(rel), &mut c);
+        collect_entry(
+            &input.join(rel),
+            &out.join(rel),
+            Path::new(""),
+            None,
+            &mut c,
+        );
     }
     if dry_run {
         // A file that would land on a page's path is not copied.
@@ -219,8 +257,15 @@ pub(crate) fn copy_passthrough_avoiding(
 /// path minus the input folder, as a plain file entry would be; with one, each
 /// goes into the target folder by its file name alone, as 11ty does. A glob
 /// that matches nothing copies nothing. Matching ignores case and includes
-/// dotfiles.
-fn collect_glob(entry: &Path, to: Option<&str>, input: &Path, c: &mut Copier, opts: &BuildOptions) {
+/// dotfiles; `filter` then reads each file as an entry of its own.
+fn collect_glob(
+    entry: &Path,
+    to: Option<&str>,
+    filter: Option<&Filter>,
+    input: &Path,
+    c: &mut Copier,
+    opts: &BuildOptions,
+) {
     let target = to.map(|t| crate::options::normalize(&c.out.join(t.trim_start_matches('/'))));
     if let Some(dir) = &target
         && *dir != *c.out
@@ -275,7 +320,7 @@ fn collect_glob(entry: &Path, to: Option<&str>, input: &Path, c: &mut Copier, op
                 Err(_) => c.out.join(&rel),
             },
         };
-        collect_entry(&c.root.join(&rel), &dest, c);
+        collect_entry(&c.root.join(&rel), &dest, Path::new(""), filter, c);
     }
 }
 
@@ -348,7 +393,15 @@ fn config_path(opts: &BuildOptions, entry: &Path) -> PathBuf {
         .unwrap_or_else(|| entry.to_path_buf())
 }
 
-fn collect_entry(source: &Path, dest: &Path, c: &mut Copier) {
+/// Plans the copy of `source`. `inside` is its path within the entry being
+/// copied (empty for the entry itself), which is what `filter` reads.
+fn collect_entry(
+    source: &Path,
+    dest: &Path,
+    inside: &Path,
+    filter: Option<&Filter>,
+    c: &mut Copier,
+) {
     // Never copy the output folder into itself.
     if source == c.out || source == c.output {
         return;
@@ -400,11 +453,53 @@ fn collect_entry(source: &Path, dest: &Path, c: &mut Copier) {
             if child.file_type().is_ok_and(|t| t.is_symlink()) && path.is_dir() {
                 continue;
             }
-            collect_entry(&path, &dest.join(child.file_name()), c);
+            let name = child.file_name();
+            collect_entry(&path, &dest.join(&name), &inside.join(&name), filter, c);
         }
         return;
     }
-    c.plan.push((source.to_path_buf(), dest.to_path_buf()));
+    if filter.is_none_or(|f| f.allows(inside)) {
+        c.plan.push((source.to_path_buf(), dest.to_path_buf()));
+    }
+}
+
+/// The `filter` of one passthrough entry, read as 11ty's recursive-copy does
+/// (maximatch and minimatch 3 with `dot: true`): letters match in their own
+/// case, the globs apply in order, and a leading `!` takes back what the
+/// globs before it added.
+struct Filter(Vec<FilterRule>);
+
+struct FilterRule {
+    negated: bool,
+    glob: minimatch::Glob,
+}
+
+impl Filter {
+    fn new(globs: &[String]) -> Result<Filter, String> {
+        let mut rules = Vec::new();
+        for text in globs {
+            let (negated, rest) = match text.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, text.as_str()),
+            };
+            let glob = minimatch::Glob::new(rest).map_err(|why| {
+                format!("has the glob `{text}`, which Brrrty doesn't read: it has {why}")
+            })?;
+            rules.push(FilterRule { negated, glob });
+        }
+        Ok(Filter(rules))
+    }
+
+    fn allows(&self, inside: &Path) -> bool {
+        let names = minimatch::Names::new(inside);
+        self.0.iter().fold(false, |matched, rule| {
+            if rule.glob.matches(&names) {
+                !rule.negated
+            } else {
+                matched
+            }
+        })
+    }
 }
 
 /// Copy the collected files. Destinations claimed by two different sources are reported once
@@ -697,5 +792,42 @@ mod tests {
     fn names_differing_by_case_are_free_elsewhere() {
         let t = tangled_jobs(&jobs(&["y/Name.bin", "y/name.bin"]));
         assert_eq!(t, [false, false]);
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::Filter;
+    use std::path::Path;
+
+    fn allows(globs: &[&str], path: &str) -> bool {
+        let globs: Vec<String> = globs.iter().map(|g| g.to_string()).collect();
+        Filter::new(&globs).unwrap().allows(Path::new(path))
+    }
+
+    // recursive-copy passes `dot: true`; the real 11ty fixture can't hold these,
+    // since the artifact upload drops dot files.
+    #[test]
+    fn matches_dot_files() {
+        assert!(allows(&["**/*.txt"], ".a.txt"));
+        assert!(allows(&["**/*.txt"], ".d/a.txt"));
+        assert!(allows(&["*"], ".a"));
+    }
+
+    #[test]
+    fn refuses_what_it_does_not_read() {
+        for glob in [
+            "@(a|b)",
+            "a{1..3}",
+            "{a}",
+            "!!a",
+            "#a",
+            "a\\b",
+            "[!]",
+            "**/a/**/b/**",
+            "[",
+        ] {
+            assert!(Filter::new(&[glob.to_string()]).is_err(), "{glob}");
+        }
     }
 }

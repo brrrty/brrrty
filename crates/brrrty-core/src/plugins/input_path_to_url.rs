@@ -4,7 +4,7 @@
 //! that template's first page, keeping its `?query` and `#hash`. 11ty's content map is the
 //! list of those URLs by input path; a URL it can't find is left as it was.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use url::Url;
 
@@ -15,6 +15,8 @@ use super::rss::urls;
 /// `eleventy.contentMap` event gives them.
 pub struct ContentMap {
     urls: HashMap<String, Vec<String>>,
+    /// The templates whose first page isn't known (see `any_order`).
+    unplaced: HashSet<String>,
     /// The input folder as 11ty has it (`./src/`).
     input_dir: String,
 }
@@ -23,6 +25,7 @@ impl ContentMap {
     pub fn new(input_dir: String) -> Self {
         ContentMap {
             urls: HashMap::new(),
+            unplaced: HashSet::new(),
             input_dir,
         }
     }
@@ -40,6 +43,11 @@ impl ContentMap {
         self.urls.entry(input_path.to_string()).or_default();
     }
 
+    /// Which page of a template comes first isn't known: a link to it is refused.
+    pub fn unplaced(&mut self, input_path: &str) {
+        self.unplaced.insert(input_path.to_string());
+    }
+
     /// The suffix (`?query#hash`) and the input path a link names, as both of 11ty's
     /// callbacks find them; `None` for a full URL, which they return as it is.
     fn resolve(&self, target: &str, source: &str) -> Result<Option<(String, String)>, String> {
@@ -53,6 +61,11 @@ impl ContentMap {
         }
         if urls::INHERITED.contains(&path.as_str()) {
             return Err("a name JavaScript objects have, which the input-path-to-URL plugin can't read the way 11ty does".to_string());
+        }
+        if self.unplaced.contains(&path) {
+            return Err(format!(
+                "a link to {path} is a link to the first page it makes from the names in `collections`, and 11ty decides which that is by file-read timing on this site, so it changes from build to build: link to the page's URL instead"
+            ));
         }
         Ok(Some((suffix, path)))
     }

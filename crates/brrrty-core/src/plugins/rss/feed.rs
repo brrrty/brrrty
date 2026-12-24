@@ -613,6 +613,13 @@ fn render_inner(
             page_url.as_deref(),
         )
     };
+    // Every entry's content is read before the site's transforms run on the
+    // first: on a draft (see `traps::is_draft`) none of them runs.
+    if transforms.is_some() {
+        for post in &posts {
+            member(post, "content");
+        }
+    }
     let content = |post: &Value| -> Result<String, FeedError> {
         let html = match member(post, "content") {
             Value::String(s) => s.to_string(),

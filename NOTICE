@@ -37,6 +37,10 @@ These projects are released under the MIT License. Their notices:
 - @11ty/eleventy-plugin-rss 3.1.0: the feed plugin and its virtual templates
   Copyright (c) 2018 Zach Leatherman @zachleat
 
+- @11ty/eleventy-navigation 1.0.5: `eleventy-navigation.js`, as test data in
+  crates/brrrty/tests/data
+  Copyright (c) 2019–2025 Zach Leatherman @zachleat
+
 - @11ty/eleventy-plugin-syntaxhighlight 5.0.2: fenced code and the
   `{% highlight %}` tag, its language aliases, line highlights and
   attributes
@@ -104,10 +108,10 @@ These projects are released under the MIT License. Their notices:
   the `slugify` filter and its tables
   Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-- Prism 1.30.0, https://prismjs.com/: the language grammars and their
-  regular expressions (brrrty-prism's grammars/prism.json is dumped from
+- Prism 1.30.0 and 1.23.0, https://prismjs.com/: the language grammars and their
+  regular expressions (brrrty-prism's grammars/prism*.json are dumped from
   them), the tokenizer, hooks and highlighting behavior, and the code of
-  its test fixtures (in brrrty-prism's tests/probes/highlight)
+  its test fixtures (in brrrty-prism's tests/probes/highlight*)
   Copyright (c) 2012 Lea Verou
 
 - @11ty/eleventy-dev-server 2.1.2: `brrrty serve`'s live-reload client, the

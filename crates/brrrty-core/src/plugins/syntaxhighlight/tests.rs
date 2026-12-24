@@ -123,6 +123,32 @@ fn markdown_front_matter_needs_yaml_loaded() {
     assert!(preloaded.page().markdown(code, "md").is_ok());
 }
 
+/// Every YAML load is recorded: in the page whose content loads it, else with the stage.
+#[test]
+fn yaml_loaded_outside_a_page_s_content_is_kept_with_its_stage() {
+    let load = |p: &SyntaxHighlight| p.liquid_tag("yaml", "a: 1").map(drop).unwrap();
+    for (stage, before) in [(Stage::Data, Some(YamlBefore::Yes)), (Stage::Layouts, None)] {
+        let p = plugin().with_mutations(&[]);
+        p.yaml_loads().enter(stage);
+        assert_eq!(p.yaml_loads().before_content(), None);
+        // A clone, as the engines hold one.
+        load(&p.clone());
+        assert_eq!(p.yaml_loads().before_content(), before, "{stage:?}");
+    }
+    let p = plugin().with_mutations(&[]);
+    p.yaml_loads().enter(Stage::Content);
+    let recording = Recording::start(YamlBefore::Yes);
+    load(&p);
+    assert!(recording.finish().loaded_yaml);
+    assert_eq!(p.yaml_loads().before_content(), None);
+    // No page's record is open: when 11ty loads it isn't known.
+    load(&p);
+    assert!(matches!(
+        p.yaml_loads().before_content(),
+        Some(YamlBefore::Unknown(_))
+    ));
+}
+
 #[test]
 fn the_liquid_tag_splits_on_single_spaces() {
     let p = plugin();
@@ -249,11 +275,10 @@ fn java_and_properties_match_prism() {
 fn the_diff_plugin_loads_as_each_version_does() {
     let ordered = |version: &str, language: &str, other: &str| {
         let p = SyntaxHighlight::new(Options::for_version(version).unwrap()).unwrap();
-        let found: Vec<_> = scan::changes(other, p.options.diff_plugin)
+        let found: Vec<_> = scan::changes(other, p.options.diff_plugin, grammars())
             .into_iter()
             .map(|keys| scan::Found {
-                path: "b.md".into(),
-                line: 1,
+                at: scan::Place::Line("b.md".into(), 1),
                 language: other.into(),
                 keys,
             })
@@ -279,6 +304,8 @@ fn the_diff_plugin_loads_as_each_version_does() {
         ("4.2.0", "diff", "{{ lang }}", true),
         ("4.2.0", "diff-js", "{{ lang }}", true),
         ("4.2.0", "js", "diff-js", false),
+        ("2.0.3", "diff", "diff-js", false),
+        ("2.0.3", "diff", "{{ lang }}", false),
         ("5.0.0", "diff", "diff-js/1", true),
         ("5.0.0", "diff", "diff-diff", true),
         ("5.0.0", "diff", "{{ lang }}", true),
@@ -301,6 +328,7 @@ fn the_diff_plugin_loads_as_each_version_does() {
         "5.0.3",
         "5.1.0",
         "3.2.1",
+        "2.0.2",
     ] {
         assert!(Options::for_version(version).is_none(), "{version}");
     }

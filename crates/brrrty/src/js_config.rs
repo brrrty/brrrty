@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
-use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, codes};
+use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
 
@@ -150,30 +150,52 @@ pub fn apply(
     let val = |k: &str| values.and_then(|x| get(x, k));
 
     // Passthrough copy, then ignores: the Rhai config's come after, as its lines run after.
-    let mut passthrough = Vec::new();
+    let mut passthrough: Vec<PassthroughEntry> = Vec::new();
     if let Some(Value::Array(a)) = val("passthroughCopy") {
         for c in a.iter() {
             let Some(from) = text(get(c, "input")) else {
                 continue;
             };
-            if matches!(get(c, "options"), Some(Value::Object(o)) if !o.is_empty()) {
-                config.problems.push(
-                    Problem::warning(
-                        codes::CONFIG_UNSUPPORTED,
-                        format!(
-                            "addPassthroughCopy(\"{from}\") options (like `filter` or `expand`) are not supported by Brrrty yet, so they were ignored"
-                        ),
-                    )
-                    .with_path(shown.clone()),
-                );
+            let mut filter = None;
+            if let Some(Value::Object(o)) = get(c, "options") {
+                if o.keys().any(|k| k != "filter") {
+                    config.problems.push(
+                        Problem::warning(
+                            codes::CONFIG_UNSUPPORTED,
+                            format!(
+                                "addPassthroughCopy(\"{from}\") options other than `filter` (like `expand`) are not supported by Brrrty yet, so they were ignored"
+                            ),
+                        )
+                        .with_path(shown.clone()),
+                    );
+                }
+                match passthrough_filter(o.get("filter")) {
+                    Ok(f) => filter = f,
+                    Err(()) => {
+                        config.problems.push(
+                            Problem::error(
+                                codes::PASSTHROUGH_UNSUPPORTED,
+                                format!(
+                                    "addPassthroughCopy(\"{from}\") has a `filter` that isn't a glob or a list of globs, so Brrrty can't tell which files 11ty copies"
+                                ),
+                            )
+                            .with_path(shown.clone())
+                            .with_help("write the filter as globs, like `[\"**/*.jpg\"]`"),
+                        );
+                        continue;
+                    }
+                }
             }
-            match get(c, "output") {
-                Some(Value::String(to)) => passthrough.push(PassthroughEntry {
-                    from,
-                    to: Some(to.to_string()),
-                }),
-                Some(Value::Bool(false)) => {}
-                _ => passthrough.push(PassthroughEntry { from, to: None }),
+            let to = match get(c, "output") {
+                Some(Value::String(to)) => Some(to.to_string()),
+                Some(Value::Bool(false)) => continue,
+                _ => None,
+            };
+            // 11ty keeps one entry per source path: a later call replaces it.
+            let entry = PassthroughEntry { from, to, filter };
+            match passthrough.iter_mut().find(|e| e.from == entry.from) {
+                Some(same) => *same = entry,
+                None => passthrough.push(entry),
             }
         }
     }
@@ -349,8 +371,17 @@ pub fn apply(
                     }
                     js_highlight = true;
                     let version = text(get(p, "version")).unwrap_or_default();
-                    config.syntax_highlight =
-                        Some(brrrty_config::syntax_highlight_js(&opts, &version).map_err(bad)?);
+                    let prism = text(get(p, "prism"));
+                    let eleventy = text(get(p, "eleventy"));
+                    config.syntax_highlight = Some(
+                        brrrty_config::syntax_highlight_js(
+                            &opts,
+                            &version,
+                            prism.as_deref(),
+                            eleventy.as_deref(),
+                        )
+                        .map_err(bad)?,
+                    );
                 }
                 _ => {}
             }
@@ -372,7 +403,7 @@ pub fn apply(
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
             let message = if let Some(prism) = text(get(p, "prism")) {
                 format!(
-                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do (and 1.23.0 for plugin 2.0.3), so the plugin runs as JavaScript instead"
                 )
             } else if let Some(o) = &option {
                 format!(
@@ -435,6 +466,7 @@ pub fn apply(
                     output: text(get(e, "output"))?,
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
+                    plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
                 })
             })
             .collect(),
@@ -675,11 +707,14 @@ pub fn apply(
             let at = text(get(u, "at")).unwrap_or_default();
             // What changes the output refuses every page, as `init`'s TODOs do.
             if crate::init::js_blocks(&method) {
-                blocking.push(format!("{at}: eleventyConfig.{method}"));
+                blocking.push(format!("{at}: {}", config_member(&method)));
             }
             let mut p = Problem::warning(
                 codes::CONFIG_UNSUPPORTED,
-                format!("{at}: eleventyConfig.{method} is not supported by Brrrty yet, so it was skipped"),
+                format!(
+                    "{at}: {} is not supported by Brrrty yet, so it was skipped",
+                    config_member(&method)
+                ),
             )
             .with_help("pages that need it may differ from 11ty's, or refuse");
             let (file, line) = match at.rsplit_once(':') {
@@ -778,7 +813,7 @@ fn add_filters(
     run_mode: brrrty_node::RunMode,
     config: &mut ConfigOptions,
 ) {
-    use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode};
+    use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode, JsThis};
     use brrrty_js::functions::{Settle, This};
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
@@ -815,6 +850,13 @@ fn add_filters(
             Some("dateParsingRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     date_runner = Some(*h);
+                }
+                continue;
+            }
+            // The highlighter Brrrty runs itself adds its function where the plugin ran.
+            Some("nativeHighlight") => {
+                if let Some(name) = text(get(f, "name")) {
+                    config.js_this.push((name, JsThis::Highlight));
                 }
                 continue;
             }
@@ -931,13 +973,13 @@ fn add_filters(
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
             Some("javascript") => {
-                config.js_this.push((name, h.0));
+                config.js_this.push((name, JsThis::Node(h.0)));
                 continue;
             }
             _ => continue,
         };
         if engine == FilterEngine::All {
-            config.js_this.push((name.clone(), h.0));
+            config.js_this.push((name.clone(), JsThis::Node(h.0)));
         }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
@@ -1405,7 +1447,8 @@ fn transform(
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.display().to_string());
     let n = name.clone();
-    let run = std::sync::Arc::new(move |content: &str, page: &Value, buffer: bool| {
+    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
+        let page = on.page;
         let fail = |why: String| {
             format!(
                 "{}the transform `{n}` (from {shown}) failed: {why}",
@@ -1416,7 +1459,7 @@ fn transform(
             return Err(fail("Node isn't running".to_string()));
         };
         let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
-        let (input, output, url) = (field("inputPath"), field("outputPath"), field("url"));
+        let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
         let mut o = indexmap::IndexMap::new();
         o.insert("inputPath".to_string(), input);
         o.insert("outputPath".to_string(), output.clone());
@@ -1457,7 +1500,8 @@ fn posthtml_run(
 ) -> brrrty_core::PosthtmlFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |html: &str, page: &Value, picked: &[usize]| {
+    std::sync::Arc::new(move |html: &str, on: &TransformPage, picked: &[usize]| {
+        let page = on.page;
         let fail = |why: String| {
             format!(
                 "{}a posthtml plugin (from {shown}) failed: {why}",
@@ -1470,7 +1514,7 @@ fn posthtml_run(
         let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
         let mut o = indexmap::IndexMap::new();
         o.insert("inputPath".to_string(), field("inputPath"));
-        o.insert("outputPath".to_string(), field("outputPath"));
+        o.insert("outputPath".to_string(), on.output_path.clone());
         o.insert("url".to_string(), field("url"));
         o.insert("page".to_string(), page.clone());
         o.insert("baseHref".to_string(), Value::Undefined);
@@ -1654,6 +1698,16 @@ fn njk_run(
     )
 }
 
+/// How a message names what the config uses: a member of `eleventyConfig`, or what a plugin does
+/// (`a plugin that ...`).
+pub(crate) fn config_member(method: &str) -> String {
+    if method.starts_with("a plugin that ") {
+        method.to_string()
+    } else {
+        format!("eleventyConfig.{method}")
+    }
+}
+
 /// Emit the build events to the handlers the config registered (see `runEvents` in the worker).
 fn events_run(
     runner: brrrty_js::FnHandle,
@@ -1757,7 +1811,7 @@ fn date_parsing_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             match get(&out, "changed") {
                 Some(Value::Bool(true)) => Ok(get(&out, "value").cloned()),
                 _ => Ok(None),
@@ -1811,7 +1865,7 @@ fn preprocess_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             let (Some(Value::Bool(skipped)), Some(Value::String(content)), Some(Value::Object(d))) = (
                 get(&out, "skipped"),
                 get(&out, "content"),
@@ -1835,6 +1889,27 @@ fn preprocess_run(
             })
         },
     )
+}
+
+/// The `filter` of `addPassthroughCopy` as globs; `None` when it filters nothing, as
+/// recursive-copy reads a missing or empty one. `Err` for a function or anything else.
+fn passthrough_filter(filter: Option<&Value>) -> Result<Option<Vec<String>>, ()> {
+    match filter {
+        None | Some(Value::Undefined | Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(vec![s.to_string()])),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => Ok(s.to_string()),
+                // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
+                _ => Err(()),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
+        Some(_) => Err(()),
+    }
 }
 
 /// For each function a config load made: its handle, its path, and the text properties of the

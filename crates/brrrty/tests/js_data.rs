@@ -1344,6 +1344,40 @@ fn the_time_a_data_file_read_as_it_loaded_is_fine() {
     assert!(o.status.success(), "{}", text(&o));
 }
 
+/// The corpus harness seeds 11ty's `Math.random` with a preload; with the same
+/// seed, Brrrty's Node worker draws the same numbers.
+#[test]
+fn a_seeded_math_random_matches_the_harness_preload() {
+    if !has_node() {
+        return;
+    }
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/draws.js",
+            "module.exports = [Math.random(), Math.random(), Math.random()].join();",
+        ),
+        ("src/a.njk", "{{ draws }}"),
+    ]);
+    let eleventy = Command::new("node")
+        .args(["--require", shim, "-p", "require('./src/_data/draws.js')"])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RANDOM_SEED", "1")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(
+        page.trim(),
+        String::from_utf8_lossy(&eleventy.stdout).trim()
+    );
+}
+
 #[test]
 fn a_computed_key_inside_shared_global_data_stays_the_pages_own() {
     if !has_node() {
@@ -3569,6 +3603,8 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
     // A graph of class instances that all point at each other: the record
     // Brrrty keeps to see whether a function changes the data has an entry
     // for every link. The limit is lowered so the test stays quick.
+    // A template may read the plain parts of such a root; a refused part
+    // or a function from it is refused.
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
@@ -3576,10 +3612,12 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
             "class N { constructor() { this.all = null; } }\n\
              const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
              for (const x of n) x.all = n.slice();\n\
-             module.exports = { nodes: n };",
+             module.exports = { title: 'Hi', nodes: n, f: () => 'x' };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
-        ("src/reads.njk", "{{ big.nodes.length }}"),
+        ("src/reads.njk", "{{ big.nodes[0].all }}"),
+        ("src/calls.njk", "{{ big.f() }}"),
+        ("src/plain.njk", "{{ big.title }}"),
         ("src/other.njk", "{{ fine.ok }}"),
     ]);
     let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
@@ -3587,11 +3625,237 @@ fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
     assert!(!out.contains("js-worker-failed"), "{out}");
     assert!(out.contains("js-data-value"), "{out}");
     assert!(out.contains("too large to check"), "{out}");
-    assert!(!t.path().join("_site/reads/index.html").exists());
+    assert!(!t.path().join("_site/reads/index.html").exists(), "{out}");
+    assert!(!t.path().join("_site/calls/index.html").exists(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "Hi",
+        "{out}"
+    );
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
         "1"
     );
+}
+
+const BIG_ROOT: &str = "class N { constructor() { this.all = null; } }\n\
+    const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+    for (const x of n) x.all = n.slice();\n\
+    module.exports = { title: 'Hi', nodes: n };";
+
+#[test]
+fn a_data_file_changing_the_plain_part_of_a_too_large_root_at_load_is_seen() {
+    if !has_node() {
+        return;
+    }
+    // Another file changes `title` of the too-large root when it loads: 11ty's
+    // pages see `Changed`, so Brrrty's must not show the value as first loaded.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/big.js", BIG_ROOT),
+        (
+            "src/_data/z.js",
+            "require('./big').title = 'Changed'; module.exports = { z: 1 };",
+        ),
+        ("src/plain.njk", "{{ big.title }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap_or_default(),
+        "Changed",
+        "{out}"
+    );
+}
+
+#[test]
+fn a_function_changing_the_plain_part_of_a_too_large_root_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // A page calls a function that changes `title` of the too-large root,
+    // another page reads it: the pages would differ from 11ty's.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/big.js", BIG_ROOT),
+        (
+            "src/_data/z.js",
+            "module.exports = { set() { require('./big').title = 'Changed'; return ''; } };",
+        ),
+        ("src/a.njk", "{{ z.set() }}"),
+        ("src/b.njk", "{{ big.title }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(out.contains("js-data-impure"), "{out}");
+    assert!(!t.path().join("_site/b/index.html").exists(), "{out}");
+}
+
+/// A module outside the data folder whose root is too large to record, with
+/// functions that read and change what is inside its instances.
+const BIG_LIB: &str = "class N { constructor() { this.v = 'orig'; this.all = null; } }\n\
+    const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+    for (const x of n) x.all = n.slice();\n\
+    const get = () => n[0].v; const bump = () => { n[0].v = 'bumped'; return ''; };\n\
+    module.exports = { title: 'Hi', nodes: n, api: { get, bump }, get, bump };";
+
+/// Build a site whose data files `files` share `BIG_LIB`: every page in
+/// `refused` must be refused as too large, and every page in `written` hold its text.
+fn shared_too_large_root(
+    files: &[(&str, &str)],
+    refused: &[(&str, &str)],
+    written: &[(&str, &str, &str)],
+) {
+    let mut all = vec![("brrrty.config.rhai", ON), ("lib/big.js", BIG_LIB)];
+    all.extend_from_slice(files);
+    let pages: Vec<(String, &str)> = refused
+        .iter()
+        .map(|(n, b)| (format!("src/{n}.njk"), *b))
+        .chain(written.iter().map(|(n, b, _)| (format!("src/{n}.njk"), *b)))
+        .collect();
+    all.extend(pages.iter().map(|(p, b)| (p.as_str(), *b)));
+    let t = site(&all);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(out.contains("too large to check"), "{out}");
+    for (name, _) in refused {
+        let page = t.path().join(format!("_site/{name}/index.html"));
+        assert!(!page.exists(), "{name} is written: {out}");
+    }
+    for (name, _, want) in written {
+        let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+        assert_eq!(got.unwrap_or_default(), *want, "{name}: {out}");
+    }
+}
+
+#[test]
+fn a_too_large_root_two_data_files_share_is_refused_the_same_through_both() {
+    if !has_node() {
+        return;
+    }
+    // Two files `require` one module, a data function returns it, and
+    // another wraps it: the root's functions are refused through each.
+    let lib = "module.exports = require('../../lib/big');";
+    shared_too_large_root(
+        &[
+            ("src/_data/a.js", lib),
+            ("src/_data/b.js", lib),
+            (
+                "src/_data/c.js",
+                "module.exports = async () => require('../../lib/big');",
+            ),
+            (
+                "src/_data/d.js",
+                "module.exports = { in: require('../../lib/big') };",
+            ),
+        ],
+        &[
+            ("a1", "{{ b.bump() }}"),
+            ("a2", "{{ a.get() }}"),
+            ("b2", "{{ b.get() }}"),
+            ("c2", "{{ c.get() }}"),
+            ("d2", "{{ d.in.get() }}"),
+        ],
+        &[
+            ("at", "{{ a.title }}", "Hi"),
+            ("bt", "{{ b.title }}", "Hi"),
+            ("ct", "{{ c.title }}", "Hi"),
+            ("dt", "{{ d.in.title }}", "Hi"),
+        ],
+    );
+}
+
+#[test]
+fn a_function_of_a_too_large_root_is_refused_through_a_small_root_too() {
+    if !has_node() {
+        return;
+    }
+    // `m.js` is the too-large root; `a.js` and `z.js` give only its functions,
+    // one loading before it and one after.
+    let api = "module.exports = require('../../lib/big').api;";
+    shared_too_large_root(
+        &[
+            ("src/_data/a.js", api),
+            (
+                "src/_data/m.js",
+                "module.exports = require('../../lib/big');",
+            ),
+            ("src/_data/z.js", api),
+        ],
+        &[
+            ("a1", "{{ a.bump() }}"),
+            ("a2", "{{ a.get() }}"),
+            ("z2", "{{ z.get() }}"),
+        ],
+        &[("mt", "{{ m.title }}", "Hi")],
+    );
+}
+
+#[test]
+fn a_function_of_a_too_large_root_a_page_loads_later_is_refused_through_a_global_one() {
+    if !has_node() {
+        return;
+    }
+    // The too-large root is a directory data file's, which loads after the
+    // global data has crossed.
+    shared_too_large_root(
+        &[
+            (
+                "src/_data/a.js",
+                "module.exports = require('../../lib/big').api;",
+            ),
+            (
+                "src/sub/sub.11tydata.js",
+                "module.exports = { big: require('../../lib/big') };",
+            ),
+        ],
+        &[("a1", "{{ a.bump() }}"), ("sub/get", "{{ big.get() }}")],
+        &[],
+    );
+}
+
+#[test]
+fn a_change_to_a_map_a_data_file_gives_is_seen() {
+    if !has_node() {
+        return;
+    }
+    // A Map's entries aren't properties. `a.js` is recorded whole, then only
+    // by its surface; a change at load shows, one from a page is refused.
+    let list = "{% for k, v in a.m %}{{ k }}={{ v }}{% endfor %}";
+    let small = "module.exports = { m: new Map([['k', 'orig']]) };";
+    let big = BIG_ROOT.replace("title: 'Hi'", "m: new Map([['k', 'orig']])");
+    for a in [small, big.as_str()] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/a.js", a),
+            (
+                "src/_data/z.js",
+                "require('./a').m.set('k', 'changed'); module.exports = {};",
+            ),
+            ("src/b.njk", list),
+        ]);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/b/index.html")).unwrap_or_default(),
+            "k=changed",
+            "{}",
+            text(&o)
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/a.js", a),
+            (
+                "src/_data/z.js",
+                "module.exports = { set() { require('./a').m.set('k', 'changed'); return ''; } };",
+            ),
+            ("src/a.njk", "{{ z.set() }}"),
+            ("src/b.njk", list),
+        ]);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        let out = text(&o);
+        assert!(out.contains("js-data-impure"), "{out}");
+        assert!(!t.path().join("_site/b/index.html").exists(), "{out}");
+    }
 }
 
 #[test]
@@ -3617,7 +3881,8 @@ fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
     assert!(!out.contains("js-data-error"), "{out}");
     assert!(!out.contains("js-worker-failed"), "{out}");
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("too large to check"), "{out}");
+    // The refused part is named, as a smaller one would be.
+    assert!(out.contains("can't cross"), "{out}");
 }
 
 const NODE_CLASS: &str = "class Node { constructor(n){this.name=n;this.links=[];} }\nmodule.exports = async () => {\n  const nodes = [];\n  for (let i = 0; i < 300; i++) nodes.push(new Node(\"n\" + i));\n  for (const a of nodes) for (const b of nodes) a.links.push(b);\n  return { title: \"Hello\", nodes };\n};\n";
@@ -3687,6 +3952,170 @@ fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
     }
 }
 
+/// A list of class instances, `count` of them, all linked to each other when `linked`, so
+/// that the root is too large to record with a low limit.
+fn instance_list(count: usize, linked: bool) -> String {
+    let link = if linked {
+        "for (const x of n) x.all = n.slice();\n"
+    } else {
+        ""
+    };
+    format!(
+        "class N {{ constructor() {{ this.v = 'orig'; this.all = null; }} }}\n\
+         const n = []; for (let i = 0; i < {count}; i++) n.push(new N());\n{link}\
+         module.exports = {{ title: 'Hi', nodes: n, one: n[0] }};"
+    )
+}
+
+/// JavaScript that reads an instance in a list, or is handed one, is refused by every path; what
+/// reads only the list's length or a plain key beside it builds. All pages are in one build:
+/// a refusal must not leave the list half read for the next page.
+#[test]
+fn javascript_reading_a_refused_list_item_is_refused_not_given_undefined() {
+    if !has_node() {
+        return;
+    }
+    let refused = [
+        ("src/arg.njk", "{{ h.f(big) }}", "arg"),
+        ("src/list.njk", "{{ h.first(big.nodes) }}", "list"),
+        ("src/walk.njk", "{{ h.walk(big.nodes) }}", "walk"),
+        ("src/item.njk", "{{ h.item(big.nodes[0]) }}", "item"),
+        ("src/key.njk", "{{ h.item(big.one) }}", "key"),
+        (
+            "src/loop.njk",
+            "{% for n in big.nodes %}{{ h.item(n) }}{% endfor %}",
+            "loop",
+        ),
+        (
+            "src/paged.njk",
+            "---\npagination:\n  data: big.nodes\n  size: 1\npermalink: \"paged{{ pagination.pageNumber }}/\"\n---\n{{ h.paged(pagination) }}",
+            "paged0",
+        ),
+        (
+            "src/render.11ty.js",
+            "exports.render = (d) => 'v=' + d.big.nodes[0].v;",
+            "render",
+        ),
+        (
+            "src/type.11ty.js",
+            "exports.render = (d) => 't=' + typeof d.big.nodes[0];",
+            "type",
+        ),
+        ("src/c/c.njk", "{{ c }}", "c"),
+    ];
+    let written = [
+        ("src/len.njk", "{{ h.len(big) }}", "len"),
+        (
+            "src/rlen.11ty.js",
+            "exports.render = (d) => d.big.title + d.big.nodes.length;",
+            "rlen",
+        ),
+    ];
+    for (count, linked) in [(300, true), (3, false)] {
+        let big = instance_list(count, linked);
+        let mut files = vec![
+            ("brrrty.config.rhai", ON),
+            ("src/_data/big.js", big.as_str()),
+            (
+                "src/_data/h.js",
+                "module.exports = {\n\
+                 f: (b) => 'f=' + b.nodes[0].v,\n\
+                 first: (l) => 'l=' + l[0].v,\n\
+                 walk: (l) => 'w=' + l.map((x) => x.v).join(),\n\
+                 item: (x) => 'i=' + x.v,\n\
+                 paged: (p) => 'p=' + p.items[0].v,\n\
+                 len: (b) => b.title + b.nodes.length };",
+            ),
+            (
+                "src/c/c.11tydata.js",
+                "module.exports = { eleventyComputed: { c: (d) => 'c=' + d.big.nodes[0].v } };",
+            ),
+        ];
+        files.extend(refused.iter().map(|(p, b, _)| (*p, *b)));
+        files.extend(written.iter().map(|(p, b, _)| (*p, *b)));
+        let t = site(&files);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        for (page, _, name) in refused {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+            assert!(got.is_err(), "{count}: {page} is written as {got:?}: {out}");
+            let part = if name == "key" {
+                "data.one"
+            } else {
+                "data.nodes[0]"
+            };
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(page) && l.contains(part) && l.contains("can't cross")),
+                "{count}: {page} doesn't name {part}: {out}"
+            );
+        }
+        for (page, _, name) in written {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+            assert_eq!(
+                got.unwrap_or_default(),
+                format!("Hi{count}"),
+                "{page}: {out}"
+            );
+        }
+    }
+}
+
+/// A write to a refused item in a list is a change to the data like any other, whoever makes it
+/// and however large the root: `peek` would otherwise print the old item's type.
+#[test]
+fn writing_to_a_refused_list_item_is_refused_as_a_change_to_the_data() {
+    if !has_node() {
+        return;
+    }
+    let writers = [
+        ("src/a.njk", "{{ h.wr(big.mix) }}"),
+        ("src/a.njk", "{{ h.caught(big.mix) }}"),
+        ("src/a.njk", "{{ h.define(big.mix) }}"),
+        ("src/a.njk", "{{ h.key(big) }}"),
+        (
+            "src/a.11ty.js",
+            "exports.render = (d) => { d.big.mix[1] = 5; return 'ok'; };",
+        ),
+    ];
+    for (count, linked) in [(300, true), (3, false)] {
+        let big = format!(
+            "{}\nmodule.exports.mix = [1, n[0], 3];",
+            instance_list(count, linked)
+        );
+        for (page, body) in writers {
+            let t = site(&[
+                ("brrrty.config.rhai", ON),
+                ("src/_data/big.js", big.as_str()),
+                (
+                    "src/_data/h.js",
+                    "const b = require('./big');\n\
+                     module.exports = {\n\
+                     wr: (l) => { l[1] = 5; return 'ok'; },\n\
+                     caught: (l) => { try { l[1] = 5; } catch {} return 'ok'; },\n\
+                     define: (l) => { Object.defineProperty(l, 1, { value: 5 }); return 'ok'; },\n\
+                     key: (o) => { o.one = 5; return 'ok'; },\n\
+                     peek: () => typeof b.mix[1] };",
+                ),
+                (page, body),
+                ("src/b.njk", "{{ h.peek() }}"),
+            ]);
+            let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+            let out = text(&o);
+            assert_eq!(o.status.code(), Some(1), "{count}: {body}: {out}");
+            assert!(
+                !t.path().join("_site/a/index.html").exists(),
+                "{count}: {body} is written: {out}"
+            );
+            assert!(
+                out.contains("changes the data it is given"),
+                "{count}: {body}: {out}"
+            );
+        }
+    }
+}
+
 /// A sloppy 11ty config that changes nothing loads as strict like a data
 /// file does, even though it is the first file to load: the build stays
 /// frozen instead of walking the values after every call.
@@ -3710,4 +4139,173 @@ fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}
+
+/// A plugin written the way `@11ty/eleventy-navigation` and what it loads are, with no "use strict"
+/// (`this` handed on as a value, and `arguments.length`), keeps the build frozen: walking instead
+/// made a filter given `collections.all` on every page many times slower than in 11ty.
+#[test]
+fn a_sloppy_plugin_that_hands_on_this_keeps_the_build_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "const nav = require('./nav.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('nav', nav.find);\n  eleventyConfig.addFilter('navHtml', nav.html);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        (
+            "nav.js",
+            "function Graph() { this.nodes = new Map(); }\nGraph.prototype = { add: function (k, v) { if (arguments.length === 2) { this.nodes.set(k, v); } else { this.nodes.set(k, k); } } };\nfunction urlOf(ctx) { return ctx.page.url; }\nfunction find(nodes) { const g = new Graph(); for (const n of nodes) { if (n.data.nav) g.add(n.data.nav, n.url); } return [...g.nodes].map(([key, url]) => ({ key, url })); }\nfunction html(entries) { const at = urlOf(this); return entries.map((e) => e.key + (e.url === at ? '*' : '')).join(' '); }\nmodule.exports = { find, html };\n",
+        ),
+        (
+            "src/a.njk",
+            "---\nnav: A\n---\n{{ collections.all | nav | navHtml }}",
+        ),
+        (
+            "src/b.njk",
+            "---\nnav: B\n---\n{{ collections.all | nav | navHtml }}",
+        ),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("A* B"));
+    assert_eq!(written(&t, "b/index.html").as_deref(), Some("A B*"));
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}
+
+/// The worker loads the installed 11ty to tell its own plugins apart only when the site's code
+/// loaded it: 11ty loads `node:vm`, which sent every build with a plugin function back to the walk.
+#[test]
+fn a_plugin_function_doesnt_make_the_worker_load_11ty() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "require('node:vm');\nrequire('fs').writeFileSync(require('path').join(__dirname, 'loaded'), '');\nmodule.exports = {};\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = function (eleventyConfig) {\n  eleventyConfig.addPlugin(function mine(c) { c.addFilter('up', (s) => s.toUpperCase()); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | up }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("A"));
+    assert!(
+        !t.path().join("node_modules/@11ty/eleventy/loaded").exists(),
+        "{out}"
+    );
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
+}
+
+/// A config that requires a sloppy file (which the worker loads as strict) and then `code`.
+fn config_after_sloppy_file(code: &str) -> tempfile::TempDir {
+    let config = format!(
+        "const tag = require('./helper.js');\n{code}\nmodule.exports = function (eleventyConfig) {{\n  eleventyConfig.addFilter('tag', tag);\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"
+    );
+    site(&[
+        (
+            "helper.js",
+            "module.exports = function (s) { return '<' + s + '>'; };\n",
+        ),
+        (".eleventy.js", &config),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ])
+}
+
+/// Loading `node:vm` runs nothing, so it doesn't make the config load a second time.
+#[test]
+fn loading_vm_without_using_it_doesnt_load_the_config_again() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "require('vm');",
+        "require('node:vm');",
+        "process.getBuiltinModule('node:vm');",
+    ] {
+        let t = config_after_sloppy_file(code);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(!out.contains("sent back"), "{code}: {out}");
+        assert!(!out.contains(FROZEN), "{code}: {out}");
+    }
+}
+
+/// Using it does: code the worker never saw may tell that a file runs as strict.
+#[test]
+fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "require('node:vm').runInThisContext('1');",
+        "new (require('node:vm').Script)('1');",
+        "new (require('node:vm').Script.prototype.constructor)('1');",
+        "process.getBuiltinModule('node:vm').runInNewContext('1');",
+        "require('node:v8');",
+    ] {
+        let t = config_after_sloppy_file(code);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(out.contains("sent back"), "{code}: {out}");
+    }
+}
+
+/// The replay check's workers load files as strict only to watch frozen values: where the build
+/// walks, rewriting every file again only makes them slow to load.
+#[test]
+fn a_walking_builds_replay_check_loads_files_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "helper.js",
+            "const made = {};\nmodule.exports = function (s) { return made[s] || (made[s] = '<' + s + '>'); };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const tag = require('./helper.js');\nrequire('node:vm');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/a.njk", "{{ 'a' | tag | safe }}"),
+        ("src/b.njk", "{{ 'b' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("2 files run as strict (worker)"), "{out}");
+    assert!(out.contains("0 files run as strict (replay)"), "{out}");
+    assert!(!out.contains("2 files run as strict (replay)"), "{out}");
 }

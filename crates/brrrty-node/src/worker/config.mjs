@@ -107,7 +107,7 @@ const CONFIG_PROPS = new Set(["dir", "pathPrefix", "logger", "plugins", "events"
 // Where the config (or a module it calls) called from: the first stack
 // frame in a file, as `path:line` from the site's root.
 function configPlace() {
-  const lines = asWritten(String(new Error().stack)).split("\n").slice(1);
+  const lines = String(new Error().stack).split("\n").slice(1);
   for (const line of lines) {
     const m = /(?:\(|at )((?:file:\/\/)?\/[^()]*?):(\d+):\d+\)?$/.exec(line);
     if (!m || m[1].endsWith("[eval1]") || m[1].endsWith("brrrty-worker-source.mjs")) continue;
@@ -117,10 +117,27 @@ function configPlace() {
   return "the config";
 }
 
-// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
+// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
+// the worker can't tell, so it says yes.
+function eleventyLoaded() {
+  if (!loadHooks) return true;
+  try {
+    // The package's folder: its main file may be in a folder below it.
+    let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+    while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    for (const file of reads) if (file.startsWith(dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
+  } catch {}
+  return false;
+}
+
+// The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
+// site can only hold one of them once it has loaded the package itself, so until then there are
+// none, and the worker doesn't load it: 11ty loads `node:vm`, which would have the values walked.
+const NO_EXPORTS = { render: new Set(), i18n: new Set() };
 let eleventyExports;
 function eleventyPackageExports() {
   if (!eleventyExports) {
+    if (!eleventyLoaded()) return NO_EXPORTS;
     eleventyExports = { render: new Set(), i18n: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
@@ -171,7 +188,11 @@ const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttribu
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
 // diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
 const HIGHLIGHT_VERSIONS = {
-  // 3.2 allows Prism from 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
+  // 2.0 reads only `templateFormats`. Its Liquid tag writes its code empty with liquidjs 9 and
+  // later (11ty 1.0 and later), which is what Brrrty's version does; with 11ty 0.x Brrrty
+  // refuses the tag. Brrrty also has Prism 1.23.0's grammars, which 2.0 sites are locked to.
+  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, prism: /^1\.(?:23\.0$|29\.|30\.)/ },
+  // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
   "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
   "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
   "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
@@ -191,7 +212,7 @@ function optionsRead(pkg, options) {
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "2.0.3, 3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -370,6 +391,17 @@ function installedPrism(packageJson) {
   }
 }
 
+// The version of the `@11ty/eleventy` installed above `dir`, or null.
+function installedEleventy(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    try {
+      return String(JSON.parse(fs.readFileSync(path.join(d, "node_modules", "@11ty/eleventy", "package.json"), "utf8")).version);
+    } catch {
+      if (path.dirname(d) === d) return null;
+    }
+  }
+}
+
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
@@ -388,7 +420,10 @@ async function loadPackages(dir) {
             if (typeof pick(dot) === "string") main = pick(dot);
             const entry = path.resolve(path.dirname(pj), main);
             found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
-            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") found.prism = installedPrism(pj);
+            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") {
+              found.prism = installedPrism(pj);
+              found.eleventy = installedEleventy(dir);
+            }
             break;
           }
           if (path.dirname(d) === d) break;
@@ -416,7 +451,7 @@ function packageOf(fn) {
       // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
-    if (kind) return { name, version: f.version, prism: f.prism, kind, ...info };
+    if (kind) return { name, version: f.version, prism: f.prism, eleventy: f.eleventy, kind, ...info };
   }
   // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
   // 1.x) is not the package found above the config; it tags itself with its package name. Its
@@ -729,6 +764,141 @@ let frontMatterYaml = null;
 let frontMatterOptions = {};
 let customConfig;
 
+// Finds a wrapper around `write` on the site's installed `@11ty/eleventy`, and whether 11ty calls it.
+//
+// 11ty's command line loads the config, awaits `init()` and calls `write()`. A wrapper installed by
+// then runs. One installed from a `setImmediate` is there in time only if something 11ty awaits
+// waits on I/O, so that the event loop turns. Brrrty's own loop turns at other places. So each
+// piece of the site's code that 11ty runs before `write()` runs as a step here, and a wrapper
+// counts as installed in time only when it appears during a step 11ty waits for.
+//
+// Measured on 11ty 1.0.0, 1.0.2, 2.0.1 and 3.1.8, 40 builds a case (`probes/write-wrapper-timing`
+// in brrrty/corpus):
+// - 3.x awaits the config function, the plugins and the `eleventy.config` handlers.
+// - 2.x awaits only the handlers.
+// - 1.x awaits the handlers and the global data, and reads JSON with `dataTemplateEngine`, and any
+//   `addDataExtension` file, asynchronously. It also always checks the input folder that way: on
+//   1.0.0 that alone lets a late wrapper in on about half the builds, on 1.0.2 on none.
+function eleventyWriteWrapper() {
+  let pkg;
+  const eleventy = () => {
+    if (pkg !== undefined) return pkg;
+    pkg = null;
+    try {
+      let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+      while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+      const file = path.join(dir, "src", "Eleventy.js");
+      const { version } = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8"));
+      pkg = { file, source: readFileRaw(file, "utf8"), version: String(version) };
+    } catch {}
+    return pkg;
+  };
+  const major = () => parseInt(eleventy()?.version, 10);
+  const wrapperOn = (Eleventy) => {
+    const write = Eleventy?.prototype?.write;
+    // 11ty's own `write` is in its file, word for word; a wrapper isn't, however it is spelled.
+    return typeof write === "function" && !eleventy().source.includes(Function.prototype.toString.call(write)) ? write : undefined;
+  };
+  // The wrapper there is now. Only a copy of 11ty the site's code has loaded can have one, and
+  // asking doesn't load it.
+  const current = () => {
+    const found = eleventy();
+    if (!found || !(requireHere.cache[found.file] || (loadHooks && reads.has(found.file)))) return;
+    try {
+      const m = requireHere(found.file);
+      return wrapperOn(m?.default ?? m);
+    } catch {}
+  };
+  const turns = () => performance.nodeTiming.uvMetricsInfo?.loopCount;
+  // The wrapper 11ty calls for certain, if any.
+  let inTime;
+  // Whether some step waited, so that a wrapper that came later may have been in time.
+  let waited = false;
+  const step = async (awaited, f, from) => {
+    let before;
+    let start;
+    let atReturn;
+    let pending = false;
+    const call = () => {
+      before = current();
+      start = turns();
+      const r = f();
+      atReturn = current();
+      pending = typeof r?.then === "function";
+      return r;
+    };
+    const result = await (from ? from(call) : call());
+    const after = awaited ? current() : atReturn;
+    // How often the loop turned while the site's code ran: twice or more holds one whole turn, with
+    // the `setImmediate` callbacks in it, wherever the first began. An older Node doesn't count
+    // them, so any promise may have waited.
+    const turned = !pending ? 0 : start === undefined ? 1 : turns() - start;
+    // With a whole turn, a wrapper that Brrrty's own loop let in just before is in time for 11ty too.
+    if (after !== before || (awaited && turned > 1)) inTime = after;
+    // 1.x doesn't wait for a plugin, but one that reads files slows its own check of the input
+    // folder, which may let the wrapper in.
+    if (turned > 0 && (awaited || major() === 1)) waited = true;
+    return result;
+  };
+  // The global data files 11ty 1.x reads before `write()`, by what decides whether it waits.
+  const dataFiles = (dir, out = new Set()) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {}
+    for (const name of entries) {
+      const file = path.join(dir, name);
+      let folder = false;
+      try {
+        folder = fs.statSync(file).isDirectory();
+      } catch {}
+      if (folder) dataFiles(file, out);
+      else out.add(path.extname(name).slice(1));
+    }
+    return out;
+  };
+  return {
+    major,
+    // The config file's import, which turns the loop by itself, before the config can defer anything.
+    async loading(f) {
+      const result = await f();
+      inTime = current();
+      return result;
+    },
+    // Code 11ty awaits in every version.
+    awaited: (f) => step(true, f),
+    unawaited: (f) => step(false, f),
+    // The config function and the plugins, which 11ty awaits since 3.0.
+    config: (f, from) => step(major() >= 3, f, from),
+    // The functions given to `addGlobalData`, which only 1.x calls before `write()`.
+    globalData: (f) => (major() === 1 ? step(true, f) : f()),
+    // `{ write }`, or `{ refused }`: what to say when 11ty may or may not call it.
+    async find(returned, dataDir) {
+      const found = eleventy();
+      if (!found) return;
+      // Plugins wrap it in a `setImmediate`: let those queued while the config loaded run.
+      await new Promise((resolve) => setImmediate(resolve));
+      let last = current();
+      if (!loadHooks && major() >= 3 && !requireHere.cache[found.file]) {
+        // Without load hooks the worker can't see that an ES module config imported 11ty.
+        try {
+          last = wrapperOn((await import(pathToFileURL(found.file).href)).default);
+        } catch {}
+        if (last) return { refused: "a plugin that wraps Eleventy's `write` from an ES module (Node 22.15 or later is needed to run it)" };
+      }
+      if (last === inTime) return inTime && { write: inTime };
+      const { version } = found;
+      const late = { refused: `a plugin that wraps Eleventy's \`write\` late, which 11ty ${version} may call or not` };
+      if (major() === 1) {
+        const files = dataFiles(dataDir);
+        if ((returned?.dataTemplateEngine && files.has("json")) || [...dataExtensions.keys()].some((e) => files.has(e))) return { write: last };
+        if (version !== "1.0.2" || waited || files.has("js") || files.has("cjs")) return late;
+      } else if (![2, 3].includes(major()) || waited) return late;
+      return inTime && { write: inTime };
+    },
+  };
+}
+
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
@@ -891,15 +1061,17 @@ function configRecorder() {
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: given ?? {} });
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
+          // Its `addJavaScriptFunction("highlight", ...)`, in order with the config's functions.
+          functions.push({ kind: "nativeHighlight", name: namespaced("highlight") });
         }
         return;
       }
     }
-    return top ? fromMacrotask(() => runPlugin(fn, options)) : runPlugin(fn, options);
+    return top ? writeWrapper.config(() => runPlugin(fn, options), fromMacrotask) : runPlugin(fn, options);
   };
   // 11ty 3.1.8 `UserConfig.resolvePlugin(name)`: one of 11ty's bundled plugins by import path
   // (the I18n plugin as a promise), else an error. The functions are 11ty's own, so
@@ -972,6 +1144,11 @@ function configRecorder() {
     return builtInSlugify === null ? getFilterOf(name) : builtInSlugify;
   };
   methods.addPassthroughCopy = function (input, options = {}) {
+    // A `filter` that isn't globs (a function, a regular expression) may not survive the trip to
+    // Brrrty, which must still see that there is one: it gets a number, which it refuses.
+    const filter = options?.filter;
+    const globs = (v) => typeof v === "string" || (Array.isArray(v) && v.every((g) => typeof g === "string"));
+    if (filter && !globs(filter)) options = { ...options, filter: 0 };
     if (typeof input === "string") {
       values.passthroughCopy.push({ input, output: true, options });
     } else {
@@ -1361,7 +1538,7 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true) });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         const permalink = entry.compileOptions?.permalink;
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
@@ -1635,7 +1812,9 @@ function configRecorder() {
     });
     const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
     for (const event of INIT_EVENTS) {
-      for (const fn of handlers.get(event) || []) await fn.call(proxy, args[event]);
+      // 11ty emits the last one without awaiting it.
+      const step = event === "eleventy.directories" ? writeWrapper.unawaited : writeWrapper.awaited;
+      for (const fn of handlers.get(event) || []) await step(() => fn.call(proxy, args[event]));
       handlers.delete(event);
     }
   };
@@ -1659,6 +1838,53 @@ function configRecorder() {
   };
   methods.on = onEvent;
   methods.once = onEvent;
+  // --- A plugin that wraps `Eleventy.prototype.write` (`eleventy-plugin-tailwindcss` 0.3). ---
+  //
+  // Brrrty never calls 11ty's `write`, so `runEvents` calls the wrapper itself.
+  const writeWrapper = eleventyWriteWrapper();
+  let wrappedWrite;
+  const findWrappedWrite = async (returned) => {
+    const found = await writeWrapper.find(returned, directories.data);
+    if (!found) return;
+    if (found.refused) return notedAt(found.refused);
+    if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt("a plugin that wraps Eleventy's `write`, in serve");
+    wrappedWrite = found.write;
+  };
+  // The wrapper's call to 11ty's own `write` lands in the stand-in's `executeBuild`, whose promise
+  // is held until the pages are written: `startWrappedWrite` returns once the build may start, and
+  // `finishWrappedWrite` once the wrapper has done what it does after it.
+  let buildDone;
+  let wrapperDone;
+  const startWrappedWrite = async () => {
+    // 11ty 3 has the normalized `./x/` folders; 1.x and 2.x keep them as written.
+    const normalized = writeWrapper.major() >= 3;
+    const started = new Promise((resolve, reject) => {
+      const self = modelled("the Eleventy instance a plugin's `write` wrapper reads", {
+        inputDir: normalized ? directories.input : (dirValue("input") ?? "."),
+        outputDir: normalized ? directories.output : (dirValue("output") ?? "_site"),
+        isDryRun: false,
+        executeBuild: async () => {
+          if (buildDone) throw new Error("a plugin's `write` wrapper builds more than once, which is not supported by Brrrty yet");
+          const done = new Promise((built) => (buildDone = built));
+          resolve();
+          return done;
+        },
+      });
+      wrapperDone = (async () => wrappedWrite.call(self))();
+      wrapperDone.then(() => reject(new Error("a plugin's `write` wrapper returned without calling 11ty's own `write`, which is not supported by Brrrty yet")), reject);
+    });
+    await started;
+  };
+  const finishWrappedWrite = async () => {
+    // Brrrty doesn't have 11ty's result (its copy results and templates), so reading it is refused.
+    // `then` is `await` asking whether it is a promise.
+    const refused = (_t, key) => {
+      if (key === "then") return;
+      throw new Error(`the result of Eleventy's \`write\`: \`${String(key)}\` is not supported by Brrrty yet`);
+    };
+    buildDone(new Proxy([], { get: refused, has: refused, getOwnPropertyDescriptor: refused, ownKeys: (t) => refused(t, "its keys") }));
+    await wrapperDone;
+  };
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
@@ -1666,9 +1892,14 @@ function configRecorder() {
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
-    for (const name of names) {
+    // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
+    // running it again would only redo the plugin's work (Tailwind, for seconds).
+    const wrapped = wrappedWrite && !REPLAY_ROLE;
+    const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
+    for (const name of steps) {
       try {
-        await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+        if (name === "Eleventy.write") await (steps[0] === name ? startWrappedWrite() : finishWrappedWrite());
+        else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
       } catch (e) {
         // A throwing handler stops the build: report which event, what and where.
         const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
@@ -1804,6 +2035,7 @@ function configRecorder() {
       dirSources.exported = exported || {};
       dirSources.returned = returned || {};
     },
+    writeWrapper,
     runInitEvents,
     async runPlugins(configDir) {
       await loadPackages(configDir);
@@ -1820,10 +2052,11 @@ function configRecorder() {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns
       // (a function stays a function: computed data is one).
       for (const [name, data] of Object.entries(values.globalData || {})) {
-        if (typeof data === "function") values.globalData[name] = await data();
+        if (typeof data === "function") values.globalData[name] = await writeWrapper.globalData(() => data());
       }
       values.ignores = [...ignores];
-      if (handlers.size > 0) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
+      await findWrappedWrite(returned);
+      if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
@@ -1901,8 +2134,9 @@ function fromMacrotask(f) {
 async function loadConfig(file, cli) {
   let fn;
   let exported;
+  const rec = configRecorder();
   try {
-    fn = await dynamicImportAbsolutePath(file, dataType(file));
+    fn = await rec.writeWrapper.loading(() => dynamicImportAbsolutePath(file, dataType(file)));
   } catch (e) {
     throw placeSyntaxError(e, file);
   }
@@ -1914,11 +2148,10 @@ async function loadConfig(file, cli) {
   if (typeof fn !== "function") {
     throw new Error(`The config ${relFile(file)} must export a function, as 11ty's does`);
   }
-  const rec = configRecorder();
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);
-  let returned = await fromMacrotask(() => fn(rec.proxy));
+  let returned = await rec.writeWrapper.config(() => fn(rec.proxy), fromMacrotask);
   if (isPlain(exported)) {
     returned = deepMerge(returned || {}, exported);
   }

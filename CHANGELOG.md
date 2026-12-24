@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.188 - 2026-12-24
+
+- Pages of an extension the config adds with `addExtension` (`.js` or `.scss` assets, say) now take their place in the collections in 11ty's order. Before, a site with such pages could be refused for `.11ty.js` file-read timing although it had no `.11ty.js` template. A page whose layout uses an extension whose order isn't known is still refused, and the error names the extension (#919, #920).
+- WebC pages now come before Markdown pages in that order, as in 11ty. Before, they came after (#919, #920).
+- A page of an extension with a dot in it now reads its own data file (`a.json` for `a.mod.css`). Before, it was built without it and no warning (#919, #920).
+- Pages that list the names in `collections`, or make one page per name, now build when two `.11tydata.js` files cover different templates and their output doesn't depend on the order of the names. 11ty's order there changes between builds, so Brrrty tries several orders. A page whose output changes with the order is still refused (#975, #992).
+- `@11ty/eleventy-plugin-syntaxhighlight` 2.0.3 (what `^2.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30, or 11ty 0.x, it still runs as JavaScript, with a warning that says why (#573, #1007).
+- Sites with a JavaScript config that do slow work such as image encoding build faster: one page's calls no longer wait for another's, and a feed rendered before its posts are ready no longer runs the site's transforms twice. Pages are unchanged (#604, #1009).
+- `config.add_plugin("syntaxhighlight")` in `brrrty.config.rhai` now writes what the installed plugin version writes (5.x, 4.2.0 or 3.2.2). Before, it always wrote 5.0.2's HTML, so a site on 4.2.0 or 3.2.2 got different pages with no error. Another version is now a config error that names it (#961, #1014).
+
+## 0.2.187 - 2026-12-24
+
+- `pagination.before` can now use `this`, which 11ty sets to the site's filters and shortcodes (`this.myFilter(list)`). Before, Brrrty refused the page. A write to `this` or to anything in it is refused, because 11ty keeps it for the rest of the build. On 11ty before 2.0.0-canary.17, where `this` is the page's `pagination` object, using it is still refused (#973, #991).
+- When a layout fails because it reads a collection that couldn't be built, the error now names that collection. Before, it showed the error the missing value caused in a filter (#973, #991).
+
+## 0.2.186 - 2026-12-24
+
+- JavaScript configs that use plugins written without "use strict" (`@11ty/eleventy-navigation`, `debug` and the like) or that require an ES module now build much faster: their values are handed over frozen instead of watched read by read. A plugin function no longer makes Brrrty load 11ty itself, which had the same slowing effect. An error thrown on the first line of such a file is reported at the right column. Pages are unchanged (#735, #995).
+
+## 0.2.185 - 2026-12-24
+
+- `brrrty init` now reads the 11ty command given to `netlify dev -c "…"`, and a variable set to a command's output that the config reads (`BUILD_DATE=$(date) eleventy`) is a note to give `brrrty build` the same variable. Both were blocking TODOs (#971, #986).
+
 ## 0.2.184 - 2026-12-24
 
 - `@11ty/eleventy-plugin-syntaxhighlight` 3.2.2 (what `^3.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it: the language's class always comes first, a tag's CRLF lines keep their `\r`, and `njk` is not a language it knows. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30 installed it still runs as JavaScript, with a warning that says why, and so do other 3.x versions, 4.0 and 4.1 (#573, #990).

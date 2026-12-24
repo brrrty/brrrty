@@ -1,0 +1,6 @@
+# Built by 11ty 3.1.8 (fixtures-refresh run 51623564522): `addPassthroughCopy` with a
+# `filter` option.
+node = true
+input = "src"
+tz = "America/Chicago"
+lang = "en_US.UTF-8"

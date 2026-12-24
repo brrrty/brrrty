@@ -24,7 +24,7 @@
 //! Some hooks look a language up in `Prism.languages`, which in 11ty holds
 //! whatever the build has loaded so far. [`Languages`] answers that.
 
-use crate::grammar::{GrammarId, grammars};
+use crate::grammar::{GrammarId, Grammars, grammars};
 use crate::regex::{BacktrackBudget, JsRegex, JsText, Match, translate, translate_spans};
 use crate::stringify::encode;
 use crate::tokenize::{Content, Item, MAX_DEPTH, Refusal, Token, Tokenizer, Units};
@@ -42,6 +42,8 @@ pub trait Languages {
     fn without_inside(&self) -> Option<GrammarId> {
         None
     }
+    /// The Prism release highlighting: its grammars are what names and ids mean.
+    fn grammars(&self) -> &'static Grammars;
     /// Whether Prism has its diff-highlight plugin loaded, with the hooks that name
     /// `diff-` languages and rewrite diff blocks line by line.
     fn diff_highlight(&self) -> bool {
@@ -72,14 +74,34 @@ const OBJECT_KEYS: &[&str] = &[
 
 /// `Prism.languages` once every language in grammars/prism.json is loaded
 /// (and any name a hook adds).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AllLoaded {
+    g: &'static Grammars,
     added: Vec<(String, GrammarId)>,
 }
 
+impl AllLoaded {
+    pub fn of(g: &'static Grammars) -> Self {
+        Self {
+            g,
+            added: Vec::new(),
+        }
+    }
+}
+
+impl Default for AllLoaded {
+    fn default() -> Self {
+        Self::of(grammars())
+    }
+}
+
 impl Languages for AllLoaded {
+    fn grammars(&self) -> &'static Grammars {
+        self.g
+    }
+
     fn get(&self, name: &str) -> Result<Option<GrammarId>, Refusal> {
-        let g = grammars();
+        let g = self.g;
         if let Some((_, id)) = self.added.iter().find(|(k, _)| k == name) {
             return Ok(Some(*id));
         }
@@ -87,7 +109,7 @@ impl Languages for AllLoaded {
             return Ok(Some(id));
         }
         if OBJECT_KEYS.contains(&name) {
-            return Ok(Some(plain()));
+            return Ok(Some(g.plain));
         }
         Ok(None)
     }
@@ -96,17 +118,6 @@ impl Languages for AllLoaded {
         self.added.retain(|(k, _)| k != name);
         self.added.push((name.to_string(), grammar));
     }
-}
-
-fn language(name: &str) -> GrammarId {
-    grammars()
-        .language(name)
-        .unwrap_or_else(|| panic!("grammars/prism.json has {name}"))
-}
-
-/// A grammar with no tokens.
-fn plain() -> GrammarId {
-    language("plain")
 }
 
 /// diff's line prefixes, by token type: `PREFIXES` in prism-diff.js, and
@@ -230,7 +241,7 @@ pub const IMPLEMENTED_HOOKS: &[(&str, &[&str])] = &[
 pub fn markup_tag_source() -> &'static str {
     let g = grammars();
     let tag = g
-        .grammar(language("markup"))
+        .grammar(g.language("markup").expect("markup"))
         .tokens
         .iter()
         .find(|t| t.name == "tag")
@@ -395,7 +406,7 @@ impl Highlighter<'_> {
 
     fn tokenize(&mut self, code: &[u16], grammar: GrammarId) -> Result<Vec<Item>, Refusal> {
         Tokenizer {
-            g: grammars(),
+            g: self.languages.grammars(),
             budget: &mut self.budget,
             without: self.languages.without_inside(),
         }
@@ -435,7 +446,8 @@ impl Highlighter<'_> {
                 .is_some()
             && self.languages.get(language)?.is_none()
         {
-            self.languages.set(language, language_id("diff"));
+            self.languages
+                .set(language, language_id(self.languages.grammars(), "diff"));
         }
         // before-tokenize: php.
         let mut stack = None;
@@ -443,14 +455,14 @@ impl Highlighter<'_> {
             let (c, s) = self.build_placeholders(&code, "php", hook_regex::PHP, false)?;
             code = c;
             stack = Some(s);
-            grammar = language_id("markup");
+            grammar = language_id(self.languages.grammars(), "markup");
         }
         // before-tokenize: liquid.
         if language == "liquid" {
             let (c, s) = self.build_placeholders(&code, "liquid", hook_regex::LIQUID, true)?;
             code = c;
             stack = Some(s);
-            grammar = language_id("markup");
+            grammar = language_id(self.languages.grammars(), "markup");
         }
 
         // before-tokenize: django and jinja2 (one hook for each name).
@@ -458,7 +470,7 @@ impl Highlighter<'_> {
             let (c, s) = self.build_placeholders(&code, language, hook_regex::DJANGO, false)?;
             code = c;
             stack = Some(s);
-            grammar = language_id("markup");
+            grammar = language_id(self.languages.grammars(), "markup");
         }
 
         let mut tokens = self.tokenize(&code, grammar)?;
@@ -561,7 +573,7 @@ impl Highlighter<'_> {
         language: &str,
         stack: &[(usize, Units)],
     ) -> Result<(), Refusal> {
-        let grammar = language_id(language);
+        let grammar = language_id(self.languages.grammars(), language);
         let mut j = 0;
         self.walk_placeholders(tokens, language, grammar, stack, &mut j, 0)
     }
@@ -770,8 +782,9 @@ fn js_number(s: &str) -> Option<u64> {
     Some(v)
 }
 
-fn language_id(name: &str) -> GrammarId {
-    language(name)
+fn language_id(g: &Grammars, name: &str) -> GrammarId {
+    g.language(name)
+        .unwrap_or_else(|| panic!("the grammars have {name}"))
 }
 
 // prism-jsx.js `after-tokenize`. JavaScript reads properties of whatever
