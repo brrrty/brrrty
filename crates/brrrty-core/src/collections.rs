@@ -9,7 +9,7 @@
 //! and what a paginated template sees), so this follows the graph.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -136,8 +136,9 @@ impl Membership {
         }
     }
 
-    /// `TemplateData.getIncludedCollectionNames`, without empty names.
-    fn publishes(&self) -> Vec<String> {
+    /// `TemplateData.getIncludedCollectionNames`, without empty names: none
+    /// for a template that is in no collection.
+    pub fn publishes(&self) -> Vec<String> {
         if self.exclude == Some(Exclude::All) {
             return Vec::new();
         }
@@ -394,7 +395,11 @@ impl Graph {
 /// `collections` or `collections.all` is in neither (the caller runs those
 /// last). Since `all` is a root that lists every template in turn, the
 /// templates come in their own order, not tag by tag as in 11ty 3.1.
-fn classic_order(entries: &[Entry], config: &[String]) -> Vec<String> {
+/// `entries` are gone through once for each graph.
+fn classic_order<'a>(
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
+    config: &[String],
+) -> Vec<String> {
     let config: Vec<String> = js_key_order(config);
     let is_config = |name: &str| config.iter().any(|c| c == name);
     let tag = |name: &str| format!("{PREFIX}{name}");
@@ -407,7 +412,7 @@ fn classic_order(entries: &[Entry], config: &[String]) -> Vec<String> {
                 g.node(&tag(name));
             }
         }
-        for e in entries {
+        for e in entries.clone() {
             let m = &e.membership;
             if matches!(m.pagination.as_deref(), Some("[keys]" | "all")) {
                 continue;
@@ -797,10 +802,115 @@ fn set(
     }
 }
 
+/// The order 11ty visits the templates and the collections in.
+fn visits<'a>(
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
+    config: &[String],
+    classic: bool,
+) -> Vec<String> {
+    let late = |target: &str| -> Vec<String> {
+        entries
+            .clone()
+            .into_iter()
+            .filter(|e| classic && e.membership.pagination.as_deref() == Some(target))
+            .map(|e| e.input_path.clone())
+            .collect()
+    };
+    // 2.x passes 3 and 4: paginators of `collections`, then of
+    // `collections.all`. Their tags are ignored, so they stay out of the graph.
+    let passes = [late("[keys]"), late("all")];
+    let mut nodes = if classic {
+        classic_order(entries, config)
+    } else {
+        let mut graph = Graph::new(config);
+        for e in entries {
+            graph.template(&e.input_path, &e.membership);
+        }
+        graph.order()
+    };
+    // `collections.all` is set again after each late pass.
+    for pass in passes {
+        if !pass.is_empty() {
+            nodes.extend(pass);
+            nodes.push(format!("{PREFIX}all"));
+        }
+    }
+    nodes
+}
+
+/// For each template that paginates `collections`: whether the names it
+/// finds there are the same whatever order 11ty adds the templates in, and
+/// if so, the ones whose collection may not hold the same pages by then.
+fn names_in_any_order(
+    entries: &[Entry],
+    config: &[String],
+    classic: bool,
+) -> HashMap<usize, BTreeSet<String>> {
+    /// What one order gives a template: each collection made before it, with
+    /// the templates it is made from.
+    type Found = BTreeMap<String, Vec<usize>>;
+    let input: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.input_path.as_str(), i))
+        .collect();
+    let mut publishers: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        for tag in e.membership.publishes() {
+            publishers.entry(tag).or_default().push(i);
+        }
+    }
+    let refs: Vec<&Entry> = entries.iter().collect();
+    let mut out: HashMap<usize, (Found, BTreeSet<String>)> = HashMap::new();
+    for (n, order) in crate::any_order::orders(&refs).into_iter().enumerate() {
+        let mut seen = vec![false; entries.len()];
+        let mut found = Found::new();
+        for node in visits(order.iter().copied(), config, classic) {
+            if let Some(name) = node.strip_prefix(PREFIX) {
+                let name = if name == "[keys]" { "all" } else { name };
+                // A function in the config sees every page so far.
+                let from: Vec<usize> = match publishers.get(name) {
+                    Some(p) if !config.iter().any(|c| c == name) => {
+                        p.iter().copied().filter(|&i| seen[i]).collect()
+                    }
+                    _ => (0..entries.len()).filter(|&i| seen[i]).collect(),
+                };
+                found.insert(name.to_string(), from);
+                continue;
+            }
+            let Some(&i) = input.get(node.as_str()) else {
+                continue;
+            };
+            seen[i] = true;
+            if entries[i].membership.pagination.as_deref() != Some("[keys]") {
+                continue;
+            }
+            if n == 0 {
+                out.insert(i, (found.clone(), BTreeSet::new()));
+            } else if let Some((base, unsure)) = out.get_mut(&i) {
+                if !base.keys().eq(found.keys()) {
+                    out.remove(&i);
+                    continue;
+                }
+                for (name, from) in &found {
+                    if base.get(name) != Some(from) {
+                        unsure.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(i, (_, unsure))| (i, unsure))
+        .collect()
+}
+
 /// Build the collections. `entries` are in 11ty's template order. `generate`
 /// makes the pages of an entry that paginates a collection, given the
 /// collections so far (as an object); it runs in 11ty's order, so a
-/// template sees what 11ty shows it.
+/// template sees what 11ty shows it. For one that paginates `collections`
+/// itself with the order `unordered`, it also gets what
+/// [`names_in_any_order`] says of it.
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
@@ -809,26 +919,20 @@ pub(crate) fn build(
     // templates that paginate `collections` and `collections.all` in two
     // passes after all the others (`TemplateMap.cache`).
     classic: bool,
-    mut generate: impl FnMut(usize, &Arc<IndexMap<String, Value>>) -> Result<Vec<Page>, Problem>,
+    mut generate: impl FnMut(
+        usize,
+        &Arc<IndexMap<String, Value>>,
+        Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Page>, Problem>,
 ) -> Built {
     let config_names: Vec<String> = config.iter().map(|c| c.name.clone()).collect();
     let config_set: HashSet<String> = config_names.iter().cloned().collect();
-    let mut graph = Graph::new(&config_names);
-    // 2.x passes 3 and 4: paginators of `collections`, then of
-    // `collections.all`. Their tags are ignored, so they stay out of the graph.
-    let mut late: [Vec<String>; 2] = [Vec::new(), Vec::new()];
-    for e in &entries {
-        let pass = match e.membership.pagination.as_deref() {
-            Some("[keys]") => Some(0),
-            Some("all") => Some(1),
-            _ => None,
-        };
-        match pass {
-            Some(n) if classic => late[n].push(e.input_path.clone()),
-            _ if classic => {}
-            _ => graph.template(&e.input_path, &e.membership),
-        }
-    }
+    let lists_names = |e: &Entry| e.membership.pagination.as_deref() == Some("[keys]");
+    let names = if unordered.is_some() && entries.iter().any(lists_names) {
+        names_in_any_order(&entries, &config_names, classic)
+    } else {
+        HashMap::new()
+    };
     let by_path: HashMap<String, usize> = entries
         .iter()
         .enumerate()
@@ -903,19 +1007,7 @@ pub(crate) fn build(
     }
 
     let keys = format!("{PREFIX}[keys]");
-    let mut nodes = if classic {
-        classic_order(&entries, &config_names)
-    } else {
-        graph.order()
-    };
-    // `collections.all` is set again after each late pass.
-    for pass in late {
-        if !pass.is_empty() {
-            nodes.extend(pass);
-            nodes.push(format!("{PREFIX}all"));
-        }
-    }
-    for node in nodes {
+    for node in visits(&entries, &config_names, classic) {
         if node == keys {
             // `setCollectionByTagName("all")`: the config's `all` when it
             // has one, the same path as every named collection.
@@ -976,7 +1068,7 @@ pub(crate) fn build(
                 }
                 None => {
                     let so_far = Arc::new(js_top(&data));
-                    match generate(i, &so_far) {
+                    match generate(i, &so_far, names.get(&i)) {
                         Ok(p) => p,
                         Err(problem) => {
                             failed.push((i, problem));
@@ -1118,6 +1210,39 @@ mod tests {
             g.template(path, membership);
         }
         g.order()
+    }
+
+    #[test]
+    fn the_names_a_paginator_finds_are_known_unless_the_order_decides_them() {
+        let names = |templates: Vec<Entry>, config: &[&str]| {
+            let config: Vec<String> = config.iter().map(|c| c.to_string()).collect();
+            names_in_any_order(&templates, &config, false)
+        };
+        let paginator = || entry("./tags.md", m(&[], Some("[keys]")));
+        // Every tag is complete before it, in any order.
+        let found = names(
+            vec![
+                entry("./a.md", m(&["x"], None)),
+                paginator(),
+                entry("./b.md", m(&["x", "y"], None)),
+            ],
+            &[],
+        );
+        assert!(!found[&1].contains("x") && !found[&1].contains("y"));
+        // Two paginators that tag their own pages: which one comes first
+        // decides what the other finds.
+        let found = names(
+            vec![
+                entry("./a.md", m(&["x"], None)),
+                entry("./p.md", m(&["p"], Some("[keys]"))),
+                entry("./q.md", m(&["q"], Some("[keys]"))),
+            ],
+            &[],
+        );
+        assert!(
+            found.is_empty() || found.values().any(|unsure| !unsure.is_empty()),
+            "{found:?}"
+        );
     }
 
     #[test]

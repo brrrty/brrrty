@@ -103,6 +103,10 @@ same on both.
 - `sim.py` is the simulation, with the same model and constants as
   `src/order.rs`.
 - `calibrate.py` runs all of the above and compares.
+- `js_data_repeat.py` builds one small site with two JavaScript data files
+  many times and counts the orders its `collections` came out in. On 11ty
+  3.1.8 the order changed in 6 of 840 builds, idle and under load, so
+  Brrrty doesn't follow one (`src/any_order.rs`).
 
 ## Upgrading the 11ty reference version
 

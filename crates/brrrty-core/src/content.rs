@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use brrrty_js::Value;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 
+use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::syntaxhighlight::{Record, Recording};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
@@ -36,6 +37,9 @@ pub(crate) struct ContentPage<'a> {
     pub page_number: Option<usize>,
     /// The page's collection item ([`traps::object_id`]), if it has one.
     pub item: Option<usize>,
+    /// Its place in each order of the names it is made from, when that
+    /// order isn't known.
+    pub places: Option<&'a Places>,
     /// 11ty renders it: false for a `permalink` map without `build`.
     pub renderable: bool,
 }
@@ -164,6 +168,8 @@ struct Waits {
 
 struct Run<'a, 'p> {
     pipeline: &'a Pipeline<'a>,
+    /// The orders to try a page in that depends on the names' order.
+    names: Option<&'a Names>,
     pages: &'a [ContentPage<'p>],
     check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     live: Arc<Live>,
@@ -177,23 +183,31 @@ struct Run<'a, 'p> {
 
 impl Run<'_, '_> {
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
-        let unit = brrrty_js::functions::UnitGuard::enter_page(
-            format!("5 content {}", self.pages[i].label()),
-            i,
-        );
-        let draws = crate::random::PageGuard::enter(
-            self.pages[i].job.shown,
-            format!("content {}", self.pages[i].label()),
-        );
-        let guard = traps::install(self.live.clone());
-        let recording = Recording::start(self.no_yaml[i]);
-        let own = brrrty_js::functions::OwnPageGuard::enter(self.pages[i].job.data);
-        let result = self.pipeline.content(&self.pages[i].job);
-        drop(own);
-        let highlight = recording.finish();
-        let reads = traps::take_item_reads();
-        drop(guard);
-        let mut drawn = draws.finish();
+        let page = &self.pages[i];
+        let Attempt {
+            result,
+            reads,
+            more: (highlight, mut drawn),
+        } = any_order::render(self.names, &page.job, page.places, |job| {
+            // Each try is a render of its own to the replay check.
+            let _unit = brrrty_js::functions::UnitGuard::enter_page(
+                format!("5 content {}", page.label()),
+                i,
+            );
+            let draws =
+                crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
+            let _guard = traps::install(self.live.clone());
+            let recording = Recording::start(self.no_yaml[i]);
+            let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+            let result = self.pipeline.content(job);
+            drop(own);
+            let highlight = recording.finish();
+            Attempt {
+                result,
+                reads: traps::take_item_reads(),
+                more: (highlight, draws.finish()),
+            }
+        });
         // A feed reads the collections; so may a JavaScript template, in Node.
         let job = &self.pages[i].job;
         let may_read = job.feed.is_some()
@@ -203,7 +217,6 @@ impl Run<'_, '_> {
             );
         drawn.touched |= may_read;
         drawn.reads.all |= may_read;
-        drop(unit);
 
         let mut ready = Vec::new();
         let mut pending = Vec::new();
@@ -350,6 +363,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// turns what a page read that nothing defined into its problem, if any.
 pub(crate) fn render_all(
     pipeline: &Pipeline<'_>,
+    names: Option<&Names>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
@@ -363,7 +377,7 @@ pub(crate) fn render_all(
     // differently. The rest keep their first render.
     let mut before: Option<(Contents, Vec<usize>)> = None;
     loop {
-        let mut contents = render_pass(pipeline, pages, check, &no_yaml, before.take());
+        let mut contents = render_pass(pipeline, names, pages, check, &no_yaml, before.take());
         let order = contents.replay(pages);
         let unmet = contents.yaml_unmet(&order);
         let flipped: Vec<usize> = unmet
@@ -379,6 +393,7 @@ pub(crate) fn render_all(
 
 fn render_pass(
     pipeline: &Pipeline<'_>,
+    names: Option<&Names>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     no_yaml: &[bool],
@@ -419,6 +434,7 @@ fn render_pass(
     }
     let run = Run {
         pipeline,
+        names,
         pages,
         check,
         live,

@@ -14,6 +14,9 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde_json::Value as Json;
 
+use brrrty_js::clock::StopGuard;
+
+use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
@@ -169,6 +172,9 @@ struct Prepared {
     layouts: Option<Vec<Arc<LayoutFile>>>,
     /// Computed functions that read the collections, run once they exist.
     deferred: Vec<AfterCollections>,
+    /// Its place in each order of the names in `collections` its template
+    /// paginates, when that order isn't known.
+    places: Option<Places>,
 }
 
 impl Prepared {
@@ -1999,6 +2005,7 @@ fn load_page_inner(
             drawn,
             layouts,
             deferred,
+            places: None,
         }]));
     };
     let pagination_line = key_line(&text, "pagination");
@@ -2244,11 +2251,13 @@ impl Place<'_, '_> {
         type First = (Located, BTreeSet<String>, Drawn);
         // A page (none for `permalink: false`) and what it read undefined.
         type Generated = (Option<Prepared>, BTreeSet<String>);
+        let stopped = brrrty_js::clock::stopped();
         let first: Vec<Result<First, Problem>> = (0..paging.len())
             .into_par_iter()
             .map(|n| {
                 let _unit =
                     UnitGuard::enter(format!("2 place {} {n}", self.source.shown.display()));
+                let _clock = StopGuard::at(stopped);
                 let draws = PageGuard::enter(
                     &self.source.shown,
                     format!("place {} {n}", self.source.shown.display()),
@@ -2283,6 +2292,7 @@ impl Place<'_, '_> {
             .enumerate()
             .map(|(n, (found, _, placed))| {
                 let _unit = UnitGuard::enter(format!("3 page {} {n}", self.source.shown.display()));
+                let _clock = StopGuard::at(stopped);
                 let draws = PageGuard::enter(
                     &self.source.shown,
                     format!("page {} {n}", self.source.shown.display()),
@@ -2323,6 +2333,7 @@ impl Place<'_, '_> {
                     drawn,
                     layouts,
                     deferred,
+                    places: None,
                 });
                 Ok((page, undefined))
             })
@@ -2375,6 +2386,67 @@ impl Place<'_, '_> {
 }
 
 impl Deferred {
+    /// Expand a template that paginates the names in `collections` in
+    /// several orders of them: its pages, when every order makes the same
+    /// ones. `unsure` names the collections whose pages aren't known yet
+    /// where 11ty makes them.
+    fn run_in_any_order(
+        &self,
+        shared: &Shared<'_>,
+        so_far: &IndexMap<String, Value>,
+        unsure: &BTreeSet<String>,
+    ) -> Result<Option<Vec<Prepared>>, Problem> {
+        let mut known = so_far.clone();
+        for name in unsure {
+            if let Some(v) = known.get_mut(name) {
+                *v = Value::Refused(
+                    "contents depend on the order 11ty adds its templates in".into(),
+                );
+            }
+        }
+        fn made(run: &[Prepared]) -> Vec<any_order::Made<'_>> {
+            run.iter()
+                .map(|p| any_order::Made {
+                    output: p.output_rel.as_deref(),
+                    data: &p.data,
+                })
+                .collect()
+        }
+        let place = |names: &Arc<IndexMap<String, Value>>| match self.run(shared, names) {
+            Ok(pages) => Ok(Some(pages)),
+            // It may have read one of those.
+            Err(_) if !unsure.is_empty() => Ok(None),
+            Err(p) => Err(p),
+        };
+        // The pages' data may hold the time, which isn't what is compared.
+        let _clock = StopGuard::now();
+        let mut runs: Vec<Vec<Prepared>> = Vec::new();
+        // Every run warns of the same things: the first one's stay.
+        let mut warned = None;
+        for names in any_order::reordered(&known) {
+            let Some(pages) = place(&names)? else {
+                return Ok(None);
+            };
+            runs.push(pages);
+            let mut warnings = lock(&shared.warnings);
+            let len = *warned.get_or_insert(warnings.len());
+            warnings.truncate(len);
+        }
+        // Computed functions that read the collections run later, once.
+        if runs.iter().flatten().any(|p| !p.deferred.is_empty()) {
+            return Ok(None);
+        }
+        let compared: Vec<_> = runs.iter().map(|run| made(run)).collect();
+        let Some(places) = any_order::match_pages(&compared) else {
+            return Ok(None);
+        };
+        let mut pages = runs.swap_remove(0);
+        for (page, places) in pages.iter_mut().zip(places) {
+            page.places = Some(places);
+        }
+        Ok(Some(pages))
+    }
+
     /// Expand the template with the collections made so far.
     fn run(
         &self,
@@ -4299,6 +4371,15 @@ fn build_once(
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
     let mut template_order: Vec<usize> = (0..slots.len()).collect();
+    // A page is tried in several orders (see `any_order`) only while no
+    // function is known to keep state between calls: the extra calls would
+    // change what the later pages get.
+    let tries_orders = !brrrty_js::serial::requested(&root);
+    // The templates whose pages are in some collection.
+    let in_collections: Vec<bool> = entries
+        .iter()
+        .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
+        .collect();
     // The collection each deferred template paginates.
     let targets: Vec<Option<String>> = entries
         .iter()
@@ -4310,33 +4391,53 @@ fn build_once(
             &opts.config.collections,
             order_unknown.as_deref(),
             brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
-            |i, so_far| {
+            |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
                 };
                 // Paginating the whole object lists every key: refused where
                 // listing them is.
                 if targets[i].as_deref() == Some("[keys]") {
-                    let refusal = if let Some(why) = &order_unknown {
-                        Some((
-                            format!("this page paginates the names in `collections`, {why}"),
-                            "11ty's key order here changes with the order its files load; Brrrty refuses the page rather than guess it. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
-                        ))
-                    } else if has_config && opts.config.file.is_none() {
-                        Some((
-                            "this page paginates every collection, and this site has an 11ty config file that may add collections".to_string(),
-                            "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
-                        ))
-                    } else {
-                        None
-                    };
-                    if let Some((why, help)) = refusal {
-                        return Err(pagination_problem(
+                    let refused = |why: String, help: &str| {
+                        pagination_problem(
                             Problem::error(codes::DATA_UNSUPPORTED, why).with_help(help),
                             d.pagination_from.clone(),
                             d.pagination_line,
                             &d.shown,
+                        )
+                    };
+                    if has_config && opts.config.file.is_none() {
+                        return Err(refused(
+                            "this page paginates every collection, and this site has an 11ty config file that may add collections".to_string(),
+                            "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
                         ));
+                    }
+                    if let Some(why) = &order_unknown {
+                        let refused = |help| {
+                            refused(
+                                format!("this page paginates the names in `collections`, {why}"),
+                                help,
+                            )
+                        };
+                        if in_collections[i] {
+                            return Err(refused(
+                                "The template's own pages are in `collections` too, in an order that changes with the order its files load. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                            ));
+                        }
+                        let known = names
+                            // A function that keeps state, or the I18n plugin's map of
+                            // pages, may follow the order the pages come in.
+                            .filter(|_| tries_orders && opts.config.i18n.is_none())
+                            .map(|unsure| d.run_in_any_order(&shared, so_far, unsure))
+                            .transpose()?
+                            .flatten();
+                        let Some(pages) = known else {
+                            return Err(refused(
+                                "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                            ));
+                        };
+                        made[i] = Some(pages);
+                        return Ok(Vec::new());
                     }
                 }
                 // With the order unknown, the template gets the one collection
@@ -4520,9 +4621,11 @@ fn build_once(
     // A render that reads the collections may show a random page's data.
     let watched_for =
         |c: &Arc<IndexMap<String, Value>>| WatchGuard::new(brrrty_js::traps::object_id(c));
-    let mut _open = collections_value.as_ref().and_then(&open_for);
-    let mut _unordered = collections_value.as_ref().and_then(&unordered_for);
-    let mut _watched = collections_value.as_ref().map(&watched_for);
+    // The `collections` the pages hold.
+    let mut page_collections = collections_value.clone();
+    let mut _open = collections_value.as_ref().and_then(open_for);
+    let mut _unordered = collections_value.as_ref().and_then(unordered_for);
+    let mut _watched = collections_value.as_ref().map(watched_for);
     for p in &mut prepared {
         match &collections_value {
             Some(c) => {
@@ -4659,6 +4762,7 @@ fn build_once(
             _open = open_for(&rebuilt);
             _unordered = unordered_for(&rebuilt);
             _watched = Some(watched_for(&rebuilt));
+            page_collections = Some(rebuilt);
         }
         // A refused page isn't written.
         let mut keep = refused.iter().map(|r| !r);
@@ -4829,6 +4933,20 @@ fn build_once(
             first_pages.entry(Arc::as_ptr(&p.source)).or_insert(page);
         }
     }
+    // The orders to try a page in that depends on the order of the names in
+    // `collections`, when 11ty's isn't known.
+    let names = order_unknown
+        .as_ref()
+        .filter(|_| tries_orders)
+        .map(|why| Names {
+            why: why.clone(),
+            collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+        });
+    let _names_open: Vec<_> = names
+        .iter()
+        .flat_map(|n| n.collections.iter().flatten())
+        .map(|c| (open_for(c), watched_for(c)))
+        .collect();
     let jobs: Vec<ContentPage<'_>> = prepared
         .iter()
         .enumerate()
@@ -4849,6 +4967,7 @@ fn build_once(
             template: page_template[i],
             page_number: p.page_number,
             item: page_item[i],
+            places: p.places.as_ref(),
             renderable: content::renderable(&p.data),
         })
         .collect();
@@ -4884,6 +5003,9 @@ fn build_once(
                 _ => "false".to_string(),
             };
             map.push(&input_path, url);
+            if p.places.as_ref().is_some_and(any_order::first_varies) {
+                map.unplaced(&input_path);
+            }
         }
         map
     };
@@ -4916,7 +5038,7 @@ fn build_once(
             &custom,
         ));
     }
-    let contents = content::render_all(&pipeline, &jobs, &check);
+    let contents = content::render_all(&pipeline, names.as_ref(), &jobs, &check);
     let settled = contents.settled_source();
 
     // Each result names the page whose problem explains it, if another; a
@@ -4988,21 +5110,37 @@ fn build_once(
                     note(log, shown, p, *other);
                 }
             })?;
-            let mut tries = 0;
-            let guard = traps::install(settled.clone());
-            // A function that reads an item's content the worker wasn't sent
-            // yet reads it as pending; every page has rendered by now, so the
-            // layouts run again, with the content sent this time.
-            let (rendered, reads) = loop {
-                let rendered = pipeline.layouts(&jobs[i].job, content, contents.reversed(i));
-                let reads = traps::take_item_reads();
-                if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
-                    tries += 1;
-                    continue;
+            let render = |job: &Job<'_>| {
+                let mut tries = 0;
+                // Each try is a render of its own to the replay check.
+                let _unit = names
+                    .is_some()
+                    .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+                let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+                let _guard = traps::install(settled.clone());
+                // A function that reads an item's content the worker wasn't sent
+                // yet reads it as pending; every page has rendered by now, so the
+                // layouts run again, with the content sent this time.
+                loop {
+                    let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let reads = traps::take_item_reads();
+                    if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
+                        tries += 1;
+                        continue;
+                    }
+                    break Attempt {
+                        result: rendered,
+                        reads,
+                        more: (),
+                    };
                 }
-                break (rendered, reads);
             };
-            drop(guard);
+            let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
+            let Attempt {
+                result: rendered,
+                reads,
+                ..
+            } = any_order::render(names.as_ref(), &jobs[i].job, places, render);
             let mut drawn = draws.finish();
             // A JavaScript layout may read the collections, in Node.
             let may_read = p
@@ -6012,210 +6150,6 @@ impl Drop for WatchGuard {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn js(plugins: &[(&str, f64, u64)], id_attribute_seq: Option<u64>) -> JsPosthtml {
-        JsPosthtml {
-            plugins: plugins
-                .iter()
-                .map(|(e, priority, seq)| crate::JsPosthtmlPlugin {
-                    extensions: e.split(',').map(str::to_string).collect(),
-                    priority: *priority,
-                    seq: *seq,
-                })
-                .collect(),
-            id_attribute_seq,
-            run: std::sync::Arc::new(|h, _, _| Ok(h.to_string())),
-        }
-    }
-
-    /// 11ty's one posthtml pass, split into Brrrty's groups and the config's.
-    #[test]
-    fn posthtml_groups_follow_priority_and_order_added() {
-        use PosthtmlStep::{Native, Node};
-        let all = NativeParts::ALL;
-        let urls = NativeParts::URLS;
-        let parts = |prune, ids, urls| Native(NativeParts { prune, ids, urls });
-        // Only Node plugins: priority, then order added; the URL callbacks (if any) last.
-        let j = js(
-            &[
-                ("html", -1.0, 0),
-                ("html,css", 5.0, 1),
-                ("css", 9.0, 2),
-                ("html", 0.0, 3),
-            ],
-            None,
-        );
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (false, false), false),
-            vec![Node(vec![1, 3, 0]), Native(urls)]
-        );
-        assert_eq!(
-            posthtml_steps(Some(&j), "css", (false, false), false),
-            vec![Node(vec![2, 1]), Native(urls)]
-        );
-        // Nothing for this extension: Brrrty's pass alone, as before.
-        assert_eq!(
-            posthtml_steps(Some(&j), "xml", (true, false), true),
-            vec![Native(all)]
-        );
-        assert_eq!(
-            posthtml_steps(None, "html", (true, false), true),
-            vec![Native(all)]
-        );
-        // Heading ids at seq 2: seq 1 and priority 5 before, seq 3 and priority -1 after.
-        let j = js(
-            &[
-                ("html", 0.0, 1),
-                ("html", 5.0, 4),
-                ("html", 0.0, 3),
-                ("html", -1.0, 0),
-            ],
-            Some(2),
-        );
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, false), false),
-            vec![
-                Node(vec![1, 0]),
-                parts(false, true, false),
-                Node(vec![2, 3])
-            ]
-        );
-        // Never two Node steps in a row: each is a round trip into Node.
-        for ext in ["html", "css", "xml"] {
-            for flags in [(true, true), (true, false), (false, true), (false, false)] {
-                for urls in [true, false] {
-                    let steps = posthtml_steps(Some(&j), ext, flags, urls);
-                    assert!(
-                        !steps.windows(2).any(|w| matches!(w, [Node(_), Node(_)])),
-                        "{ext} {flags:?} {urls}: {steps:?}"
-                    );
-                }
-            }
-        }
-        // The link rewriting runs after every plugin: a pass of its own after the last Node.
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, false), true).last(),
-            Some(&Native(urls))
-        );
-        // With the bundles: the pruning runs first at priority 0, then the config's priority-0
-        // plugins added before the ids (11ty 3.1.8 probes `posthtml-prune-order-ids`), then the
-        // ids, then the rest.
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, true), false),
-            vec![
-                Node(vec![1]),
-                parts(true, false, false),
-                Node(vec![0]),
-                parts(false, true, false),
-                Node(vec![2, 3])
-            ]
-        );
-        let j = js(&[("html", 3.0, 0)], None);
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, true), true),
-            vec![Node(vec![0]), parts(true, true, true)]
-        );
-        // 11ty 3.1.8 probes: the pruning (priority 0) runs before a config's priority-0 plugin.
-        let j = js(&[("html", 0.0, 0)], None);
-        assert_eq!(
-            posthtml_steps(Some(&j), "html", (true, true), false),
-            vec![parts(true, true, false), Node(vec![0])]
-        );
-    }
-
-    /// From `Template.getMappedDate`: which pages read their date from disk.
-    #[test]
-    fn the_locale_must_be_en_us_in_every_variable_node_may_take() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        let m = |p| locale_mismatch(env(p)).map(|(n, v)| format!("{n}={v}"));
-        assert_eq!(m(&[]), None);
-        assert_eq!(m(&[("LANG", "en_US.UTF-8")]), None);
-        assert_eq!(m(&[("LANG", "C.UTF-8")]), None);
-        assert_eq!(m(&[("LC_ALL", "POSIX"), ("LANG", "C")]), None);
-        assert_eq!(
-            m(&[("LANG", "en_GB.UTF-8")]).as_deref(),
-            Some("LANG=en_GB.UTF-8")
-        );
-        assert_eq!(
-            m(&[("LANG", "en_CA.UTF-8")]).as_deref(),
-            Some("LANG=en_CA.UTF-8")
-        );
-        assert_eq!(m(&[("LANG", "")]).as_deref(), Some("LANG="));
-        assert_eq!(
-            m(&[("LC_ALL", ""), ("LANG", "en_US.UTF-8")]).as_deref(),
-            Some("LC_ALL=")
-        );
-        assert_eq!(
-            m(&[("LC_ALL", "C"), ("LANG", "fr_FR.UTF-8")]).as_deref(),
-            Some("LANG=fr_FR.UTF-8")
-        );
-        assert_eq!(
-            m(&[("LC_MESSAGES", "de_DE.UTF-8"), ("LANG", "en_US.UTF-8")]).as_deref(),
-            Some("LC_MESSAGES=de_DE.UTF-8")
-        );
-        // LC_TIME and LANGUAGE don't set Node's default locale.
-        assert_eq!(m(&[("LC_TIME", "fr_FR.UTF-8"), ("LANGUAGE", "fr")]), None);
-        assert_eq!(
-            locale_message("LANG", "en_GB.UTF-8"),
-            "LANG=en_GB.UTF-8, so 11ty formats dates like %x in en-GB (15/03/2024); Brrrty uses en-US (3/15/2024)"
-        );
-        assert!(locale_message("LANG", "").contains("`und` (M03"));
-    }
-
-    #[test]
-    fn which_pages_read_their_date_from_disk() {
-        let s = |t: &str| Value::String(t.into());
-        let plain = "./src/a.md";
-        let dated_path = "./src/posts/2020-03-04-a.md";
-        assert!(reads_no_file_date(Some(&s("2020-01-01")), plain));
-        assert!(reads_no_file_date(None, dated_path));
-        assert!(reads_no_file_date(None, "./2021-05-06/c.html"));
-        assert!(reads_no_file_date(Some(&s("")), dated_path));
-        assert!(reads_no_file_date(Some(&Value::Bool(false)), dated_path));
-        assert!(!reads_no_file_date(None, plain));
-        assert!(!reads_no_file_date(None, "./src/2020-3-04-a.md"));
-        assert!(!reads_no_file_date(Some(&s("")), plain));
-        for special in [
-            "Last Modified",
-            "created",
-            "git Last Modified",
-            "GIT CREATED",
-        ] {
-            assert!(
-                !reads_no_file_date(Some(&s(special)), dated_path),
-                "{special}"
-            );
-        }
-    }
-
-    #[test]
-    fn contained_output_path_accepts_plain_relative_paths() {
-        let out = Path::new("/site/_site");
-        assert_eq!(
-            contained_output_path(out, Path::new("a/b/index.html")),
-            Some(PathBuf::from("/site/_site/a/b/index.html"))
-        );
-    }
-
-    #[test]
-    fn contained_output_path_refuses_escapes() {
-        let out = Path::new("/site/_site");
-        for bad in ["../x.html", "a/../../x.html", "/etc/passwd", "", "."] {
-            assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
-        }
-    }
-}
-
 /// Why the transform pass of a page (or of a feed's entry) stopped.
 pub(crate) struct TransformFail {
     code: &'static str,
@@ -6601,4 +6535,208 @@ fn read_if_script_front_matter(
         return None;
     }
     fs::read_to_string(file).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn js(plugins: &[(&str, f64, u64)], id_attribute_seq: Option<u64>) -> JsPosthtml {
+        JsPosthtml {
+            plugins: plugins
+                .iter()
+                .map(|(e, priority, seq)| crate::JsPosthtmlPlugin {
+                    extensions: e.split(',').map(str::to_string).collect(),
+                    priority: *priority,
+                    seq: *seq,
+                })
+                .collect(),
+            id_attribute_seq,
+            run: std::sync::Arc::new(|h, _, _| Ok(h.to_string())),
+        }
+    }
+
+    /// 11ty's one posthtml pass, split into Brrrty's groups and the config's.
+    #[test]
+    fn posthtml_groups_follow_priority_and_order_added() {
+        use PosthtmlStep::{Native, Node};
+        let all = NativeParts::ALL;
+        let urls = NativeParts::URLS;
+        let parts = |prune, ids, urls| Native(NativeParts { prune, ids, urls });
+        // Only Node plugins: priority, then order added; the URL callbacks (if any) last.
+        let j = js(
+            &[
+                ("html", -1.0, 0),
+                ("html,css", 5.0, 1),
+                ("css", 9.0, 2),
+                ("html", 0.0, 3),
+            ],
+            None,
+        );
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (false, false), false),
+            vec![Node(vec![1, 3, 0]), Native(urls)]
+        );
+        assert_eq!(
+            posthtml_steps(Some(&j), "css", (false, false), false),
+            vec![Node(vec![2, 1]), Native(urls)]
+        );
+        // Nothing for this extension: Brrrty's pass alone, as before.
+        assert_eq!(
+            posthtml_steps(Some(&j), "xml", (true, false), true),
+            vec![Native(all)]
+        );
+        assert_eq!(
+            posthtml_steps(None, "html", (true, false), true),
+            vec![Native(all)]
+        );
+        // Heading ids at seq 2: seq 1 and priority 5 before, seq 3 and priority -1 after.
+        let j = js(
+            &[
+                ("html", 0.0, 1),
+                ("html", 5.0, 4),
+                ("html", 0.0, 3),
+                ("html", -1.0, 0),
+            ],
+            Some(2),
+        );
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, false), false),
+            vec![
+                Node(vec![1, 0]),
+                parts(false, true, false),
+                Node(vec![2, 3])
+            ]
+        );
+        // Never two Node steps in a row: each is a round trip into Node.
+        for ext in ["html", "css", "xml"] {
+            for flags in [(true, true), (true, false), (false, true), (false, false)] {
+                for urls in [true, false] {
+                    let steps = posthtml_steps(Some(&j), ext, flags, urls);
+                    assert!(
+                        !steps.windows(2).any(|w| matches!(w, [Node(_), Node(_)])),
+                        "{ext} {flags:?} {urls}: {steps:?}"
+                    );
+                }
+            }
+        }
+        // The link rewriting runs after every plugin: a pass of its own after the last Node.
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, false), true).last(),
+            Some(&Native(urls))
+        );
+        // With the bundles: the pruning runs first at priority 0, then the config's priority-0
+        // plugins added before the ids (11ty 3.1.8 probes `posthtml-prune-order-ids`), then the
+        // ids, then the rest.
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), false),
+            vec![
+                Node(vec![1]),
+                parts(true, false, false),
+                Node(vec![0]),
+                parts(false, true, false),
+                Node(vec![2, 3])
+            ]
+        );
+        let j = js(&[("html", 3.0, 0)], None);
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), true),
+            vec![Node(vec![0]), parts(true, true, true)]
+        );
+        // 11ty 3.1.8 probes: the pruning (priority 0) runs before a config's priority-0 plugin.
+        let j = js(&[("html", 0.0, 0)], None);
+        assert_eq!(
+            posthtml_steps(Some(&j), "html", (true, true), false),
+            vec![parts(true, true, false), Node(vec![0])]
+        );
+    }
+
+    /// From `Template.getMappedDate`: which pages read their date from disk.
+    #[test]
+    fn the_locale_must_be_en_us_in_every_variable_node_may_take() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let m = |p| locale_mismatch(env(p)).map(|(n, v)| format!("{n}={v}"));
+        assert_eq!(m(&[]), None);
+        assert_eq!(m(&[("LANG", "en_US.UTF-8")]), None);
+        assert_eq!(m(&[("LANG", "C.UTF-8")]), None);
+        assert_eq!(m(&[("LC_ALL", "POSIX"), ("LANG", "C")]), None);
+        assert_eq!(
+            m(&[("LANG", "en_GB.UTF-8")]).as_deref(),
+            Some("LANG=en_GB.UTF-8")
+        );
+        assert_eq!(
+            m(&[("LANG", "en_CA.UTF-8")]).as_deref(),
+            Some("LANG=en_CA.UTF-8")
+        );
+        assert_eq!(m(&[("LANG", "")]).as_deref(), Some("LANG="));
+        assert_eq!(
+            m(&[("LC_ALL", ""), ("LANG", "en_US.UTF-8")]).as_deref(),
+            Some("LC_ALL=")
+        );
+        assert_eq!(
+            m(&[("LC_ALL", "C"), ("LANG", "fr_FR.UTF-8")]).as_deref(),
+            Some("LANG=fr_FR.UTF-8")
+        );
+        assert_eq!(
+            m(&[("LC_MESSAGES", "de_DE.UTF-8"), ("LANG", "en_US.UTF-8")]).as_deref(),
+            Some("LC_MESSAGES=de_DE.UTF-8")
+        );
+        // LC_TIME and LANGUAGE don't set Node's default locale.
+        assert_eq!(m(&[("LC_TIME", "fr_FR.UTF-8"), ("LANGUAGE", "fr")]), None);
+        assert_eq!(
+            locale_message("LANG", "en_GB.UTF-8"),
+            "LANG=en_GB.UTF-8, so 11ty formats dates like %x in en-GB (15/03/2024); Brrrty uses en-US (3/15/2024)"
+        );
+        assert!(locale_message("LANG", "").contains("`und` (M03"));
+    }
+
+    #[test]
+    fn which_pages_read_their_date_from_disk() {
+        let s = |t: &str| Value::String(t.into());
+        let plain = "./src/a.md";
+        let dated_path = "./src/posts/2020-03-04-a.md";
+        assert!(reads_no_file_date(Some(&s("2020-01-01")), plain));
+        assert!(reads_no_file_date(None, dated_path));
+        assert!(reads_no_file_date(None, "./2021-05-06/c.html"));
+        assert!(reads_no_file_date(Some(&s("")), dated_path));
+        assert!(reads_no_file_date(Some(&Value::Bool(false)), dated_path));
+        assert!(!reads_no_file_date(None, plain));
+        assert!(!reads_no_file_date(None, "./src/2020-3-04-a.md"));
+        assert!(!reads_no_file_date(Some(&s("")), plain));
+        for special in [
+            "Last Modified",
+            "created",
+            "git Last Modified",
+            "GIT CREATED",
+        ] {
+            assert!(
+                !reads_no_file_date(Some(&s(special)), dated_path),
+                "{special}"
+            );
+        }
+    }
+
+    #[test]
+    fn contained_output_path_accepts_plain_relative_paths() {
+        let out = Path::new("/site/_site");
+        assert_eq!(
+            contained_output_path(out, Path::new("a/b/index.html")),
+            Some(PathBuf::from("/site/_site/a/b/index.html"))
+        );
+    }
+
+    #[test]
+    fn contained_output_path_refuses_escapes() {
+        let out = Path::new("/site/_site");
+        for bad in ["../x.html", "a/../../x.html", "/etc/passwd", "", "."] {
+            assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
+        }
+    }
 }
