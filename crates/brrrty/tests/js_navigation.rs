@@ -208,7 +208,7 @@ fn what_a_filter_prints_of_a_collection_is_its_values() {
     let config = r#"const { Console } = require("node:console");
 const own = new Console(process.stderr);
 const say = [
-  (l) => console.log("A", l[0]), (l) => console.info("%o", l[0].data), (l) => console.error([l[0]]), (l) => console.warn({ a: l[0].data }),
+  (l) => console.log("A", l[0]), (l) => console.info("%O", l[0].data), (l) => console.error([l[0]]), (l) => console.warn({ a: l[0].data }),
   (l) => console.debug(l), (l) => console.dir(l[0], { depth: 1 }), (l) => console.table([l[0].page]), (l) => console.group(l[0].data),
   () => console.groupEnd(), (l) => console.assert(false, l[0]), (l) => own.log(l[0]), (l) => console.dirxml(l[0]),
 ];

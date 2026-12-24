@@ -38,6 +38,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/pure.mjs"),
     "\n",
+    include_str!("worker/navigation.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 

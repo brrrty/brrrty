@@ -2335,6 +2335,31 @@ for (const name of ["inspect", "format", "formatWithOptions"]) {
   });
   if (!walkOnly) setFn(util, name, disguise(standIn, original));
 }
+// `console` formats with Node's own copy of these, not with the ones above. (`console.trace` is left
+// as it is: it leaves itself out of the stack it prints, but not a function in front of it.)
+function printValues(target) {
+  for (const name of ["log", "info", "debug", "warn", "error", "dir", "dirxml", "table", "group", "groupCollapsed", "assert"]) {
+    const original = target[name];
+    if (typeof original !== "function") continue;
+    const standIn = new Proxy(original, {
+      apply(t, self, args) {
+        if (plainReads) args = args.map((x) => forPrinting(x));
+        return Reflect.apply(t, self, args);
+      },
+    });
+    setFn(target, name, disguise(standIn, original));
+  }
+  return target;
+}
+if (!walkOnly) {
+  const { Console } = console;
+  const standIn = new Proxy(Console, {
+    apply: (t, self, args) => printValues(Reflect.apply(t, self, args)),
+    construct: (t, args, newTarget) => printValues(Reflect.construct(t, args, newTarget === standIn ? t : newTarget)),
+  });
+  printValues(console);
+  setFn(console, "Console", disguise(standIn, Console));
+}
 nodeModule.syncBuiltinESMExports();
 
 const BUILTIN_PROTOS = [
@@ -4305,6 +4330,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
+  // A menu made before from the same collection (see `navigationReply`).
+  const menu = page === null && link === null ? navigationReply(fn, args) : null;
+  const made = menu?.replies.get(menu.key);
+  if (made !== undefined) {
+    navigationHits++;
+    return { okText: made };
+  }
   let value;
   const before = S().liveRoot;
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
@@ -4377,6 +4409,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
     keptResults.set(link.keep, result);
   }
+  if (menu !== null) menu.replies.set(menu.key, text);
   return { okText: text, value: result };
 }
 
@@ -4981,6 +5014,7 @@ async function handle(req) {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
+        if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
