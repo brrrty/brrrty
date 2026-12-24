@@ -1223,6 +1223,20 @@ fn native_reference(
     Some(ok)
 }
 
+/// The native runner's two copies of the clone: `build`, where npm installs
+/// and 11ty builds, and `host`, where Brrrty builds.
+fn native_trees(clone: &Path, build: &Path, host: &Path) -> bool {
+    let cp = |flag: &str, from: &Path, to: &Path| {
+        Command::new("cp")
+            .arg(flag)
+            .arg(from)
+            .arg(to)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    cp("-a", &clone.join("."), build) && cp("-R", clone, host)
+}
+
 fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, deadline: Instant) {
     // 1. Clone.
     if !clone_site(entry, r, d, deadline) {
@@ -1779,6 +1793,26 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_native_builds_see_the_same_file_times() {
+        let dir = std::env::temp_dir().join(format!("xtask-same-times-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [clone, build, host] = ["clone", "build", "host"].map(|n| dir.join(n));
+        fs::create_dir_all(clone.join("posts")).unwrap();
+        fs::write(clone.join("posts/undated.md"), "Hi\n").unwrap();
+        // File times are coarse: make a fresh file's differ from the clone's.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::create_dir_all(&build).unwrap();
+        assert!(native_trees(&clone, &build, &host));
+        let times = |root: &Path| {
+            let m = fs::metadata(root.join("posts/undated.md")).unwrap();
+            // A page with no date is dated by its file's creation time.
+            (m.created().unwrap(), m.modified().unwrap())
+        };
+        assert_eq!(times(&build), times(&host));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keep_reference_copies_only_matching_pages() {
