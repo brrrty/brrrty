@@ -243,3 +243,94 @@ export default function (eleventyConfig) {
     let o = build(t.path());
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+/// The trace's count of calls the order check left out, over a build with `config`'s functions.
+fn skipped_calls(config: &str, pages: &[(&str, &str)]) -> (Option<String>, String) {
+    let t = site(config, pages);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let all = text(&o);
+    let note = all
+        .lines()
+        .find(|l| l.contains("calls neither read nor changed shared state"))
+        .map(str::to_string);
+    (note, all)
+}
+
+const THREE: &[(&str, &str)] = &[
+    ("src/a.njk", "Ax"),
+    ("src/b.njk", "Bx"),
+    ("src/c.njk", "Cx"),
+];
+
+/// A transform whose own text proves it keeps no state gives the same result in any order, so
+/// the order check doesn't run it again (#751).
+#[test]
+fn a_transform_that_touches_no_shared_state_is_not_replayed() {
+    if !has_node() {
+        return;
+    }
+    let (note, all) = skipped_calls(
+        r#"export default function (eleventyConfig) {
+  eleventyConfig.addTransform("y", (content, outputPath) => outputPath.endsWith(".html") ? content.replace(/x/g, "y") : content);
+  return { dir: { input: "src" } };
+}
+"#,
+        THREE,
+    );
+    let note = note.unwrap_or_else(|| panic!("{all}"));
+    assert!(note.contains("3 of 3 calls"), "{note}\n{all}");
+}
+
+/// Changing no state isn't enough: this transform only reads what a filter changes, so its
+/// result follows the order of the calls, and the check must still run it.
+#[test]
+fn a_transform_that_only_reads_shared_state_is_still_replayed() {
+    if !has_node() {
+        return;
+    }
+    let (note, all) = skipped_calls(
+        r#"const seen = [];
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("see", (v) => { seen.push(v); return ""; });
+  eleventyConfig.addTransform("count", (content) => content + seen.length);
+  return { dir: { input: "src" } };
+}
+"#,
+        &[
+            ("src/a.njk", "A{{ 'a' | see }}"),
+            ("src/b.njk", "B{{ 'b' | see }}"),
+            ("src/c.njk", "C{{ 'c' | see }}"),
+        ],
+    );
+    assert_eq!(note, None, "{all}");
+    assert!(
+        all.contains("rendered one at a time in 11ty's order") || all.contains("js-data-impure"),
+        "{all}"
+    );
+}
+
+/// A transform after one that returned a Buffer takes that Buffer from the worker, which is
+/// state between the calls: it is replayed with the transform before it.
+#[test]
+fn a_transform_handed_a_buffer_is_still_replayed() {
+    if !has_node() {
+        return;
+    }
+    let (note, all) = skipped_calls(
+        r#"export default function (eleventyConfig) {
+  eleventyConfig.addTransform("buf", (content) => Buffer.from(content + "!"));
+  eleventyConfig.addTransform("type", (content) => typeof content + content);
+  return { dir: { input: "src" } };
+}
+"#,
+        THREE,
+    );
+    assert_eq!(note, None, "{all}");
+    assert!(!all.contains("js-data-impure"), "{all}");
+}
