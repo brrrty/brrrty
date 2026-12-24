@@ -4062,6 +4062,60 @@ fn javascript_reading_a_refused_list_item_is_refused_not_given_undefined() {
     }
 }
 
+/// A write to a refused item in a list is a change to the data like any other, whoever makes it
+/// and however large the root: `peek` would otherwise print the old item's type.
+#[test]
+fn writing_to_a_refused_list_item_is_refused_as_a_change_to_the_data() {
+    if !has_node() {
+        return;
+    }
+    let writers = [
+        ("src/a.njk", "{{ h.wr(big.mix) }}"),
+        ("src/a.njk", "{{ h.caught(big.mix) }}"),
+        ("src/a.njk", "{{ h.define(big.mix) }}"),
+        ("src/a.njk", "{{ h.key(big) }}"),
+        (
+            "src/a.11ty.js",
+            "exports.render = (d) => { d.big.mix[1] = 5; return 'ok'; };",
+        ),
+    ];
+    for (count, linked) in [(300, true), (3, false)] {
+        let big = format!(
+            "{}\nmodule.exports.mix = [1, n[0], 3];",
+            instance_list(count, linked)
+        );
+        for (page, body) in writers {
+            let t = site(&[
+                ("brrrty.config.rhai", ON),
+                ("src/_data/big.js", big.as_str()),
+                (
+                    "src/_data/h.js",
+                    "const b = require('./big');\n\
+                     module.exports = {\n\
+                     wr: (l) => { l[1] = 5; return 'ok'; },\n\
+                     caught: (l) => { try { l[1] = 5; } catch {} return 'ok'; },\n\
+                     define: (l) => { Object.defineProperty(l, 1, { value: 5 }); return 'ok'; },\n\
+                     key: (o) => { o.one = 5; return 'ok'; },\n\
+                     peek: () => typeof b.mix[1] };",
+                ),
+                (page, body),
+                ("src/b.njk", "{{ h.peek() }}"),
+            ]);
+            let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+            let out = text(&o);
+            assert_eq!(o.status.code(), Some(1), "{count}: {body}: {out}");
+            assert!(
+                !t.path().join("_site/a/index.html").exists(),
+                "{count}: {body} is written: {out}"
+            );
+            assert!(
+                out.contains("changes the data it is given"),
+                "{count}: {body}: {out}"
+            );
+        }
+    }
+}
+
 /// A sloppy 11ty config that changes nothing loads as strict like a data
 /// file does, even though it is the first file to load: the build stays
 /// frozen instead of walking the values after every call.
