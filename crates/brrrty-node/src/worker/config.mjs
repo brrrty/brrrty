@@ -1009,6 +1009,11 @@ function configRecorder() {
     return builtInSlugify === null ? getFilterOf(name) : builtInSlugify;
   };
   methods.addPassthroughCopy = function (input, options = {}) {
+    // A `filter` that isn't globs (a function, a regular expression) may not survive the trip to
+    // Brrrty, which must still see that there is one: it gets a number, which it refuses.
+    const filter = options?.filter;
+    const globs = (v) => typeof v === "string" || (Array.isArray(v) && v.every((g) => typeof g === "string"));
+    if (filter && !globs(filter)) options = { ...options, filter: 0 };
     if (typeof input === "string") {
       values.passthroughCopy.push({ input, output: true, options });
     } else {

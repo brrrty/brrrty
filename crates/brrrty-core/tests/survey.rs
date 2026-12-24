@@ -112,6 +112,7 @@ fn a_dry_run_counts_pages_a_passthrough_file_would_not_replace() {
     o.config.passthrough = vec![brrrty_core::PassthroughEntry {
         from: "static/plain".into(),
         to: Some("plain".into()),
+        filter: None,
     }];
     let dry = survey(&o, &MarkdownIt::new(), true);
     let real = build(&o, &MarkdownIt::new());

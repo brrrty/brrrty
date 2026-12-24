@@ -150,30 +150,52 @@ pub fn apply(
     let val = |k: &str| values.and_then(|x| get(x, k));
 
     // Passthrough copy, then ignores: the Rhai config's come after, as its lines run after.
-    let mut passthrough = Vec::new();
+    let mut passthrough: Vec<PassthroughEntry> = Vec::new();
     if let Some(Value::Array(a)) = val("passthroughCopy") {
         for c in a.iter() {
             let Some(from) = text(get(c, "input")) else {
                 continue;
             };
-            if matches!(get(c, "options"), Some(Value::Object(o)) if !o.is_empty()) {
-                config.problems.push(
-                    Problem::warning(
-                        codes::CONFIG_UNSUPPORTED,
-                        format!(
-                            "addPassthroughCopy(\"{from}\") options (like `filter` or `expand`) are not supported by Brrrty yet, so they were ignored"
-                        ),
-                    )
-                    .with_path(shown.clone()),
-                );
+            let mut filter = None;
+            if let Some(Value::Object(o)) = get(c, "options") {
+                if o.keys().any(|k| k != "filter") {
+                    config.problems.push(
+                        Problem::warning(
+                            codes::CONFIG_UNSUPPORTED,
+                            format!(
+                                "addPassthroughCopy(\"{from}\") options other than `filter` (like `expand`) are not supported by Brrrty yet, so they were ignored"
+                            ),
+                        )
+                        .with_path(shown.clone()),
+                    );
+                }
+                match passthrough_filter(o.get("filter")) {
+                    Ok(f) => filter = f,
+                    Err(()) => {
+                        config.problems.push(
+                            Problem::error(
+                                codes::PASSTHROUGH_UNSUPPORTED,
+                                format!(
+                                    "addPassthroughCopy(\"{from}\") has a `filter` that isn't a glob or a list of globs, so Brrrty can't tell which files 11ty copies"
+                                ),
+                            )
+                            .with_path(shown.clone())
+                            .with_help("write the filter as globs, like `[\"**/*.jpg\"]`"),
+                        );
+                        continue;
+                    }
+                }
             }
-            match get(c, "output") {
-                Some(Value::String(to)) => passthrough.push(PassthroughEntry {
-                    from,
-                    to: Some(to.to_string()),
-                }),
-                Some(Value::Bool(false)) => {}
-                _ => passthrough.push(PassthroughEntry { from, to: None }),
+            let to = match get(c, "output") {
+                Some(Value::String(to)) => Some(to.to_string()),
+                Some(Value::Bool(false)) => continue,
+                _ => None,
+            };
+            // 11ty keeps one entry per source path: a later call replaces it.
+            let entry = PassthroughEntry { from, to, filter };
+            match passthrough.iter_mut().find(|e| e.from == entry.from) {
+                Some(same) => *same = entry,
+                None => passthrough.push(entry),
             }
         }
     }
@@ -1836,6 +1858,27 @@ fn preprocess_run(
             })
         },
     )
+}
+
+/// The `filter` of `addPassthroughCopy` as globs; `None` when it filters nothing, as
+/// recursive-copy reads a missing or empty one. `Err` for a function or anything else.
+fn passthrough_filter(filter: Option<&Value>) -> Result<Option<Vec<String>>, ()> {
+    match filter {
+        None | Some(Value::Undefined | Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(vec![s.to_string()])),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => Ok(s.to_string()),
+                // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
+                _ => Err(()),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
+        Some(_) => Err(()),
+    }
 }
 
 /// For each function a config load made: its handle, its path, and the text properties of the

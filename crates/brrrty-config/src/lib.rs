@@ -546,7 +546,11 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         passthrough: state
             .passthrough
             .into_iter()
-            .map(|(from, to)| PassthroughEntry { from, to })
+            .map(|(from, to)| PassthroughEntry {
+                from,
+                to,
+                filter: None,
+            })
             .collect(),
         ignores: state.ignores.into_iter().collect(),
         global_data,
