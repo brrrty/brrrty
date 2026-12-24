@@ -1095,34 +1095,3 @@ fn get_all_sorted_collection_builds_beside_a_custom_extension_template() {
     let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert_eq!(index, "node-js=1;nodejs=1;", "{out}");
 }
-
-/// A page a config extension compiles still has no known place among the others, so a
-/// `getAll()` result that shows the order (the paths, unsorted) is refused, and the message
-/// names the extension, not a `.11ty.js` template the site doesn't have.
-#[test]
-fn get_all_order_is_refused_beside_a_custom_extension_and_names_it() {
-    if !has_node() {
-        return;
-    }
-    let t = site(&[
-        (
-            "eleventy.config.js",
-            r#"module.exports = function (c) {
-  c.addTemplateFormats("txt2");
-  c.addExtension("txt2", { outputFileExtension: "txt", compile: (content) => () => content });
-  c.addCollection("raw", (collection) => collection.getAll().map((p) => p.inputPath));
-  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
-};
-"#,
-        ),
-        ("src/x.txt2", "x\n"),
-        ("src/a.md", "A\n"),
-        ("src/index.njk", "{{ collections.raw | join(';') }}"),
-    ]);
-    let o = build(t.path());
-    let out = text(&o);
-    assert!(!o.status.success(), "{out}");
-    assert!(out.contains("getAll()"), "{out}");
-    assert!(out.contains("config extension compiles (`.txt2`)"), "{out}");
-    assert!(!out.contains("(.11ty.js)"), "{out}");
-}

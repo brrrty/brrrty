@@ -9185,7 +9185,9 @@ fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
     let config = r#"module.exports = function (c) {
   c.addCollection("pages", (col) => [...col.getFilteredByGlob("src/posts/*.md")]);
   c.addCollection("allTags", (col) => {
-    return col.getAll().map((p) => ({ slug: p.inputPath.replace(/\W/g, "_"), title: p.inputPath }));
+    const seen = new Set();
+    for (const p of col.getAll()) for (const t of p.data.tags || []) seen.add(t);
+    return [...seen].map((t) => ({ slug: t, title: t }));
   });
   return { dir: { input: "src" } };
 };

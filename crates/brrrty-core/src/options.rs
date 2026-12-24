@@ -1072,9 +1072,6 @@ pub struct CollectionPage {
     pub input_path: String,
     /// The tags the page is in (`getIncludedTagNames`).
     pub tags: Vec<String>,
-    /// 11ty adds its template when the file has loaded, so where it goes
-    /// among the other templates is unknown.
-    pub unplaced: bool,
 }
 
 /// A page in a [`CollectionInput`] that Brrrty can't date.
