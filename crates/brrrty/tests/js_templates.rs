@@ -1625,6 +1625,64 @@ fn collection_item_filters_work_from_a_javascript_template() {
     assert_eq!(read(t.path(), "b/index.html"), "[/a/|/c/|1]");
 }
 
+/// Two JavaScript data files that cover different templates leave the order
+/// between their pages unknown, not the order among one file's pages (the
+/// order Brrrty uses on a site with one). So a `getAll()` list of pages under
+/// one set of files is the same on every build.
+fn one_group_site(pick: &str) -> tempfile::TempDir {
+    let page = |title: &str, nav: &str| format!("---\ntitle: {title}\nnav: {nav}\n---\n{title}\n");
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            &format!(
+                "module.exports = function (c) {{\n  c.addCollection(\"menu\", (api) => api.getAll().filter((i) => i.data.nav === \"{pick}\"));\n}};\n"
+            ),
+        ),
+        ("src/a/a.11tydata.js", "module.exports = { a: 1 };\n"),
+        ("src/b/b.11tydata.js", "module.exports = { b: 1 };\n"),
+        ("src/a/one.md", &page("A1", "main")),
+        ("src/a/two.md", &page("A2", "main")),
+        ("src/a/three.md", &page("A3", "docs")),
+        ("src/b/four.md", &page("B1", "docs")),
+        (
+            "src/index.njk",
+            "{% for p in collections.menu %}{{ p.data.title }}\n{% endfor %}",
+        ),
+    ])
+}
+
+#[test]
+fn get_all_is_allowed_when_every_page_it_keeps_shares_its_data_files() {
+    if !has_node() {
+        return;
+    }
+    let t = one_group_site("main");
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "A1\nA2\n", "{out}");
+}
+
+#[test]
+fn get_all_is_still_refused_when_it_mixes_pages_of_two_data_files() {
+    if !has_node() {
+        return;
+    }
+    let t = one_group_site("docs");
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
