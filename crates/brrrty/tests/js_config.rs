@@ -10371,15 +10371,23 @@ const HIGHLIGHT_4_STUB: &str = r#"module.exports = {
 "#;
 
 fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    build_highlight("4.2.0", config, files)
+}
+
+fn build_highlight(
+    version: &str,
+    config: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
     let pkg = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
     let package_json = format!("{pkg}/package.json");
     let main = format!("{pkg}/.eleventy.js");
+    let manifest = format!(
+        r#"{{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "{version}", "main": ".eleventy.js" }}"#
+    );
     let mut all = vec![
         ("eleventy.config.js", config),
-        (
-            package_json.as_str(),
-            r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "4.2.0", "main": ".eleventy.js" }"#,
-        ),
+        (package_json.as_str(), manifest.as_str()),
         (main.as_str(), HIGHLIGHT_4_STUB),
     ];
     all.extend_from_slice(files);
@@ -10424,23 +10432,135 @@ fn syntaxhighlight_4_is_highlighted_as_plugin_4_does() {
     }
 }
 
-/// Plugin 4 throws on a language Prism doesn't have, and loads the diff plugin only when
-/// nothing loaded `diff` first, so a `diff-` language depends on render order.
+/// Plugin 4 throws on a language Prism doesn't have.
 #[test]
-fn syntaxhighlight_4_refuses_what_it_cannot_match() {
+fn syntaxhighlight_4_throws_on_an_unknown_language() {
     if !has_node() {
         return;
     }
-    for (body, needle) in [
-        (
-            "```nolang-xyz\nx\n```\n",
-            "is not a valid Prism.js language",
-        ),
-        ("```diff-js\n+a\n```\n", "diff-js"),
+    let (_t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```nolang-xyz\nx\n```\n")],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// When Prism's diff plugin loads differs in every version. The expected files are real 11ty
+/// 3.1.8 with that plugin version on these sources.
+#[test]
+fn syntaxhighlight_diff_blocks_match_the_installed_version() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! case {
+        ($version:literal, $dir:literal) => {
+            (
+                $version,
+                include_str!(concat!("data/", $dir, "/md.md")),
+                include_str!(concat!("data/", $dir, "/md.html")),
+                include_str!(concat!("data/", $dir, "/njk.njk")),
+                include_str!(concat!("data/", $dir, "/njk.html")),
+            )
+        };
+    }
+    let mut wrong = Vec::new();
+    for (version, md, md_html, njk, njk_html) in [
+        case!("4.2.0", "syntaxhighlight-4-diff-lang"),
+        case!("5.0.0", "syntaxhighlight-5-0-0"),
+        case!("5.0.0", "syntaxhighlight-5-0-0-diff-lang"),
+        case!("5.0.1", "syntaxhighlight-5-0-1"),
     ] {
-        let (_t, o) = build_highlight_4(HIGHLIGHT_4_CONFIG, &[("src/md.md", body)]);
-        assert!(!o.status.success(), "{body}: {}", text(&o));
-        assert!(text(&o).contains(needle), "{body}: {}", text(&o));
+        let (t, o) = build_highlight(
+            version,
+            HIGHLIGHT_4_CONFIG,
+            &[("src/md.md", md), ("src/njk.njk", njk)],
+        );
+        for (page, expected) in [("md", md_html), ("njk", njk_html)] {
+            let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{version} {page}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
+const HIGHLIGHT_LIBRARY_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) {
+      const call = /^call (\S+)/m.exec(source);
+      if (call) return options.highlight("x", call[1]);
+      return source.replace(/```(\S+)\n([^]*?)```/g, (_, lang, code) => options.highlight(code, lang));
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// With plain `diff` and a `diff-` language in one site, what 4.2.0 and 5.0.0 write depends on
+/// which page renders first. That is refused whether Brrrty or the site's own markdown-it
+/// highlights, wherever the languages are named; 5.0.1 and later don't depend on it.
+#[test]
+fn syntaxhighlight_refuses_diff_blocks_that_depend_on_page_order() {
+    if !has_node() {
+        return;
+    }
+    let plain = "```diff\n-a\n```\n";
+    let lang = "```diff-js\n-a\n```\n";
+    let from_data = "---\nlang: diff-js\n---\n```{{ lang }}\n-a\n```\n";
+    let mut wrong = Vec::new();
+    for config in [HIGHLIGHT_4_CONFIG, HIGHLIGHT_LIBRARY_CONFIG] {
+        let library = config == HIGHLIGHT_LIBRARY_CONFIG;
+        for (version, other, refused) in [
+            ("4.2.0", lang, true),
+            ("5.0.0", lang, true),
+            ("4.2.0", from_data, true),
+            ("5.0.0", from_data, true),
+            ("5.0.2", lang, false),
+            ("4.2.0", plain, false),
+            ("5.0.0", plain, false),
+        ] {
+            let (_t, o) =
+                build_highlight(version, config, &[("src/a.md", plain), ("src/b.md", other)]);
+            let out = text(&o);
+            if o.status.success() == refused
+                || (refused && !out.contains("depends on the order it renders pages in"))
+            {
+                wrong.push(format!("{version}, library {library}, {other:?}:\n{out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A library that highlights `diff` code no fence names (a container plugin, say) is refused
+/// too: the check on page order can't see it.
+#[test]
+fn syntaxhighlight_refuses_diff_code_a_library_highlights_outside_a_fence() {
+    if !has_node() {
+        return;
+    }
+    for (version, refused) in [("4.2.0", true), ("5.0.0", true), ("5.0.2", false)] {
+        let (_t, o) = build_highlight(
+            version,
+            HIGHLIGHT_LIBRARY_CONFIG,
+            &[("src/a.md", "call diff\n")],
+        );
+        assert_eq!(o.status.success(), !refused, "{version}: {}", text(&o));
+        if refused {
+            assert!(text(&o).contains("no fence names"), "{}", text(&o));
+        }
     }
 }
 
