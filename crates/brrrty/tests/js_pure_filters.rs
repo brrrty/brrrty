@@ -153,3 +153,27 @@ fn a_filter_that_keeps_state_given_an_array_runs_once_per_call() {
     assert_eq!(page.trim(), "a6", "{}", text(&o));
     assert_eq!(calls_of(&text(&o), 1), 6, "{}", text(&o));
 }
+
+/// A filter that counts on its own name keeps state: each use is a call (#988).
+#[test]
+fn a_filter_that_keeps_state_on_itself_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("n", function count(v) { count.n = (count.n || 0) + 1; return v + count.n; });
+  return { dir: { input: "src" } };
+}
+"#;
+    let pages: Vec<(String, String)> = ["a", "b", "c"]
+        .iter()
+        .map(|p| (format!("src/{p}.njk"), format!("{p}{{{{ \"k\" | n }}}}")))
+        .collect();
+    let t = site(config, &pages);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [("a", "ak1"), ("b", "bk2"), ("c", "ck3")] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got.trim(), want, "{}", text(&o));
+    }
+}

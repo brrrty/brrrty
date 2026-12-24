@@ -1,4 +1,5 @@
-//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 5.0.1, 5.0.0 and 4.2.0, [`Options::for_version`]): Markdown fences and the
+//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 5.0.1, 5.0.0, 4.2.0 and 3.2.2,
+//! [`Options::for_version`]): Markdown fences and the
 //! Liquid `{% highlight %}` tag, highlighted with Prism 1.30.0
 //! ([`brrrty_prism`]).
 //!
@@ -78,7 +79,7 @@ pub enum DiffPlugin {
     Always,
     /// 5.0.0: at the first `diff-` language.
     OnDiffLanguage,
-    /// 4.2: at the first `diff-` language, unless `diff` itself was loaded before.
+    /// 4.2 and 3.2: at the first `diff-` language, unless `diff` itself was loaded before.
     UnlessDiffLoaded,
 }
 
@@ -130,8 +131,15 @@ pub struct Options {
     pub diff_plugin: DiffPlugin,
     /// 5.0.1 gives a `diff-` language an empty grammar: the code is only escaped.
     pub empty_diff_grammar: bool,
-    /// 4.2 drops a Markdown fence's last line even when it isn't empty.
+    /// 4.2 and earlier drop a Markdown fence's last line even when it isn't empty.
     pub drops_last_line: bool,
+    /// 4.0 and later: a `class` in the attributes replaces the language's. 3.2 always writes
+    /// the language's class first, then every attribute.
+    pub merges_class: bool,
+    /// 4.0 and later: `njk` and `nunjucks` are `jinja2`.
+    pub nunjucks_aliases: bool,
+    /// 3.2 splits a tag's code on `\n` alone, so a `\r` stays on its line.
+    pub keeps_carriage_returns: bool,
     /// `lineSeparator`: what joins the lines; empty means `<br>`.
     pub line_separator: String,
     pub error_on_invalid_language: bool,
@@ -154,6 +162,9 @@ impl Default for Options {
             diff_plugin: DiffPlugin::Always,
             empty_diff_grammar: false,
             drops_last_line: false,
+            merges_class: true,
+            nunjucks_aliases: true,
+            keeps_carriage_returns: false,
             line_separator: "\n".into(),
             error_on_invalid_language: false,
             always_wrap_line_highlights: false,
@@ -168,11 +179,17 @@ impl Default for Options {
 
 impl Options {
     /// The defaults and behavior of the installed plugin's exact `version`; `None` for one
-    /// Brrrty doesn't have. 4.2 joins lines with `<br>` and always throws on a language Prism
-    /// doesn't have.
+    /// Brrrty doesn't have. 4.2 and 3.2 join lines with `<br>` and always throw on a language
+    /// Prism doesn't have.
     pub fn for_version(version: &str) -> Option<Self> {
         let latest = Self::default();
         Some(match version {
+            "3.2.2" => Self {
+                merges_class: false,
+                nunjucks_aliases: false,
+                keeps_carriage_returns: true,
+                ..Self::for_version("4.2.0")?
+            },
             "4.2.0" => Self {
                 diff_plugin: DiffPlugin::UnlessDiffLoaded,
                 drops_last_line: true,
@@ -539,7 +556,12 @@ impl Page<'_> {
         self.state.diff_plugin = self.options.diff_plugin.loaded_for(language);
         let diff = language.strip_prefix("diff-");
         // Aliasing ignores `diff-`.
-        let aliased = normalize(diff.unwrap_or(language));
+        let written = diff.unwrap_or(language);
+        let aliased = if !self.options.nunjucks_aliases && matches!(written, "njk" | "nunjucks") {
+            written.to_string()
+        } else {
+            normalize(written)
+        };
         if OBJECT_KEYS.contains(&aliased.as_str()) {
             return Err(Error::Unsupported(format!(
                 "`{aliased}` names a property of Prism's objects, not a language"
@@ -673,8 +695,9 @@ impl Page<'_> {
 
     /// `<pre ...><code ...>` around `lines`.
     fn wrap(&self, lines: &[String], language: &str) -> Result<String, Error> {
-        let pre = attributes(&self.options.pre_attributes, language)?;
-        let code = attributes(&self.options.code_attributes, language)?;
+        let merge = self.options.merges_class;
+        let pre = attributes(&self.options.pre_attributes, language, merge)?;
+        let code = attributes(&self.options.code_attributes, language, merge)?;
         let separator = match self.options.line_separator.as_str() {
             "" => "<br>",
             s => s,
@@ -733,14 +756,14 @@ impl Page<'_> {
         let html = html?;
         let group = HighlightLinesGroup::new(numbers, " ")?;
         let wrap = self.options.always_wrap_line_highlights || !numbers.is_empty();
-        // `split(/\r?\n/)`.
+        // `split(/\r?\n/)`, or 3.2's `split("\n")`.
         let pieces: Vec<&str> = html.split('\n').collect();
         let last = pieces.len() - 1;
         let lines: Vec<String> = pieces
             .iter()
             .enumerate()
             .map(|(j, piece)| {
-                let line = if j < last {
+                let line = if j < last && !self.options.keeps_carriage_returns {
                     piece.strip_suffix('\r').unwrap_or(piece)
                 } else {
                     piece
@@ -859,21 +882,24 @@ fn type_of(v: &Value) -> &'static str {
 }
 
 /// `getAttributes(attributes, { language })`: ` key="value"` for each,
-/// the language's class first unless there is a `class`.
-pub fn attributes(attrs: &Attributes, language: &str) -> Result<String, Error> {
+/// the language's class first unless there is a `class`. Without `merge_class` (3.2), the
+/// language's class is written first and the attributes follow as given.
+pub fn attributes(attrs: &Attributes, language: &str, merge_class: bool) -> Result<String, Error> {
     let lang_class = (!language.is_empty()).then(|| format!("language-{language}"));
     let Some(list) = attrs else {
         return Ok(lang_class.map_or_else(String::new, |c| format!(" class=\"{c}\"")));
     };
     let mut list = list.clone();
-    if let Some(c) = lang_class
-        && !list.iter().any(|(k, _)| k == "class")
-    {
-        // "class attribute should be first in order".
-        list.insert(0, ("class".to_string(), Value::String(c.into())));
+    let mut out = String::new();
+    if let Some(c) = lang_class {
+        if !merge_class {
+            out = format!(" class=\"{c}\"");
+        } else if !list.iter().any(|(k, _)| k == "class") {
+            // "class attribute should be first in order".
+            list.insert(0, ("class".to_string(), Value::String(c.into())));
+        }
     }
     let list = js_order(list);
-    let mut out = String::new();
     for (key, value) in &list {
         let text = match value {
             Value::String(s) => s.to_string(),

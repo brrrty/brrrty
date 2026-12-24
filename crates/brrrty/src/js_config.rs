@@ -370,7 +370,11 @@ pub fn apply(
             let tested = text(get(p, "tested")).unwrap_or_default();
             let option = text(get(p, "option"));
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
-            let message = if let Some(o) = &option {
+            let message = if let Some(prism) = text(get(p, "prism")) {
+                format!(
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
+                )
+            } else if let Some(o) = &option {
                 format!(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
