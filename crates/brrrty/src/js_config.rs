@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
+use brrrty_core::plugins::syntaxhighlight::JsFunction;
 use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
@@ -379,6 +380,12 @@ pub fn apply(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
             } else if matches!(get(p, "twice"), Some(Value::Bool(true))) {
+                // The later call's `highlight` function is the one 11ty keeps.
+                if name == "@11ty/eleventy-plugin-syntaxhighlight"
+                    && let Some(plugin) = &mut config.syntax_highlight
+                {
+                    plugin.options.js_function = JsFunction::Never;
+                }
                 format!(
                     "{name} is added more than once, so the later call runs the plugin as JavaScript instead"
                 )
