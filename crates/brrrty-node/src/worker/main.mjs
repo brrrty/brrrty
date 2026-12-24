@@ -4476,8 +4476,8 @@ function describeFn(fn) {
 }
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
-// be used exactly.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString) {
+// be used exactly. With `stays`, plain text comes back as `value` alone, not encoded.
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false) {
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
@@ -4528,6 +4528,8 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   const failed = callRefusal(fn);
   if (failed) return failed;
   const result = unwrapProxy(value);
+  // Text that isn't well formed goes on to the encoder, which refuses it.
+  if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
   // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
   // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
   // the reply's own encoding covers it.
@@ -5114,20 +5116,22 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
-      // Decoded before the first runs: a value that has to be sent again stops them all.
-      const thisArgs = fns.map(() => fromWire(req.this));
+      // Decoded once, as that changes what it is given, and before the first runs: a value that
+      // has to be sent again stops them all. Each gets a `this` of its own around the one page.
+      const self = fromWire(req.this);
       const given = (req.args || []).map((a) => fromWire(a));
       for (let at = 0; ; at++) {
         const fn = fns[at];
         const last = at === fns.length - 1;
         let r;
         try {
-          r = await runOnce(fn, thisArgs[at], given, "await", null, null, null, "refuse");
+          r = await runOnce(fn, { ...self }, given, "await", null, null, null, "refuse", !last);
         } catch (e) {
           return { ...failedReply(e), at };
         }
         if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
-        if (last || typeof r.value !== "string") return { okText: r.okText, at };
+        // The last one's result, or one before it that isn't text the next can be handed.
+        if (r.okText !== undefined) return { okText: r.okText, at };
         checkAfterCall(() => describeFn(fn));
         given[0] = r.value;
         given.length = Math.min(given.length, 2);

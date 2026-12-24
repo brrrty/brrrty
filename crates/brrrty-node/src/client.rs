@@ -608,8 +608,8 @@ struct Stats {
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
-    /// how many requests, and the wait.
-    by_kind: std::collections::BTreeMap<String, (u64, Duration)>,
+    /// how many requests, the wait, and the bytes of the replies.
+    by_kind: std::collections::BTreeMap<String, (u64, Duration, u64)>,
     /// The wait of the calls, by the function called (its handle): how many calls, and the
     /// wait, shared evenly over a ticket's requests.
     by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
@@ -906,10 +906,11 @@ impl Worker {
         );
         let mut kinds: Vec<_> = s.by_kind.iter().collect();
         kinds.sort_by_key(|a| std::cmp::Reverse(a.1.1));
-        for (kind, (n, wait)) in kinds {
+        for (kind, (n, wait, bytes)) in kinds {
             eprintln!(
-                "note:   {kind}: {n} requests, {:.3} s waiting on Node",
-                wait.as_secs_f64()
+                "note:   {kind}: {n} requests, {:.3} s waiting on Node, {:.1} MB of replies",
+                wait.as_secs_f64(),
+                *bytes as f64 / 1e6
             );
         }
         let mut fns: Vec<_> = s.by_function.iter().collect();
@@ -1141,6 +1142,7 @@ impl Worker {
             let e = self.stats.by_kind.entry(ops.join("+")).or_default();
             e.0 += sent.len() as u64;
             e.1 += waited;
+            e.2 += frames.iter().map(|f| f.body.len() as u64).sum::<u64>();
             if !sent.is_empty() {
                 let share = waited / sent.len() as u32;
                 for h in sent
