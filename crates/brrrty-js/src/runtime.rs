@@ -450,14 +450,16 @@ pub trait JsRuntime: Send {
                 for f in fns {
                     let r = self.call(*f, this, &args, Settle::Await);
                     let text = match &r {
-                        JsResult::Ok(d) => match &d.value {
-                            v @ Value::String(_) if d.is_exact() => Some(v.clone()),
-                            _ => None,
-                        },
-                        _ => None,
+                        JsResult::Ok(d) if matches!(d.value, Value::String(_)) => d.value.clone(),
+                        JsResult::Ok(_)
+                        | JsResult::Thrown(_)
+                        | JsResult::Refused(_)
+                        | JsResult::Failed(_) => {
+                            results.push(r);
+                            break;
+                        }
                     };
                     results.push(r);
-                    let Some(text) = text else { break };
                     args[0] = text;
                     args.truncate(2);
                 }
