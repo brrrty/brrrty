@@ -377,22 +377,73 @@ fn quotes_close(step: &str) -> bool {
     quote.is_none()
 }
 
-/// The command `netlify dev` is given to run (`-c "eleventy --serve"`), when it
-/// is given exactly one.
-fn netlify_dev_command(args: &[String]) -> Option<&str> {
-    let mut found = Vec::new();
+/// What `netlify dev`'s arguments say it runs.
+#[derive(Debug, PartialEq, Eq)]
+enum NetlifyDev {
+    /// This command, in the folder `netlify dev` is run in.
+    Command(String),
+    /// Not known: no one command, or an argument that isn't on the short list of
+    /// options that leave the command and its folder alone.
+    Unknown,
+}
+
+/// Reads all of `netlify dev`'s arguments. Only the options listed here are known not
+/// to change what the command does; any other (`--cwd` and `--filter` move it, `--dir`
+/// serves files instead of running it), a positional or a `--` makes it unknown.
+fn netlify_dev(args: &[String]) -> NetlifyDev {
+    let mut found = None;
     let mut args = args.iter();
-    while let Some(a) = args.next() {
-        if a == "-c" || a == "--command" {
-            found.push(args.next()?.as_str());
-        } else if let Some(c) = a.strip_prefix("--command=") {
-            found.push(c);
+    while let Some(arg) = args.next() {
+        let (name, attached) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        match name {
+            "--offline" | "-o" | "--offline-env" | "--no-open" | "--skip-wait-port"
+            | "--skip-gitignore" | "--debug" | "--silent"
+                if attached.is_none() => {}
+            "-c" | "--command" | "-p" | "--port" | "--target-port" | "--functions-port"
+            | "--staticServerPort" | "-f" | "--functions" | "--auth" => {
+                let Some(value) = attached.or_else(|| args.next().map(String::as_str)) else {
+                    return NetlifyDev::Unknown;
+                };
+                if matches!(name, "-c" | "--command") && found.replace(value).is_some() {
+                    return NetlifyDev::Unknown;
+                }
+            }
+            _ => return NetlifyDev::Unknown,
         }
     }
-    match found.as_slice() {
-        [one] => Some(one),
-        _ => None,
+    found.map_or(NetlifyDev::Unknown, |c| NetlifyDev::Command(c.to_string()))
+}
+
+/// Whether a step runs `netlify dev` (`npx netlify dev`, `netlify --debug dev`).
+fn runs_netlify_dev(step: &str) -> bool {
+    let w = words(without_comment(step));
+    w.iter()
+        .position(|x| matches!(x.as_str(), "netlify" | "ntl"))
+        .is_some_and(|at| w[at + 1..].iter().any(|x| x == "dev"))
+}
+
+/// Whether a command is one the shell runs on its own: nothing [`steps`] splits, and no
+/// `&` that puts it in the background (the `&` of `2>&1` and `&>log` is a redirection).
+fn single_command(cmd: &str) -> bool {
+    let mut quote = None;
+    let mut prev = ' ';
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '&' && !matches!(prev, '>' | '<') && chars.peek() != Some(&'>') => {
+                return false;
+            }
+            None => {}
+        }
+        prev = c;
     }
+    steps(cmd) == [cmd.trim()]
 }
 
 /// Whether a script defines a shell function (`f() { … }`, `function f`).
@@ -897,8 +948,10 @@ fn is_program(w: &str) -> bool {
 /// `@11ty/eleventy-img` and the like).
 fn mentions(w: &str) -> bool {
     // A quoted word may hold a whole command (`concurrently "eleventy --serve"`).
-    w.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | '(' | ')'))
-        .any(mentions_word)
+    w.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | '(' | ')' | ';' | '&' | '|')
+    })
+    .any(mentions_word)
 }
 
 fn mentions_word(w: &str) -> bool {
@@ -986,8 +1039,47 @@ fn without_heredocs(script: &str) -> String {
     out.join("\n")
 }
 
+/// `script` split at every `&&`, `||`, `;`, `|` and line break outside quotes and comments.
+fn split_unquoted(script: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut comment = false;
+    let mut prev = ' ';
+    let mut chars = script.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            _ if comment && c != '\n' => {}
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && (prev.is_whitespace() || prev == ';') => comment = true,
+            None if matches!(c, ';' | '|' | '\n')
+                || (c == '&' && chars.peek().is_some_and(|(_, n)| *n == '&')) =>
+            {
+                out.push(&script[start..at]);
+                start = at + 1;
+                if c == '&' {
+                    chars.next();
+                    start += 1;
+                }
+                comment = false;
+            }
+            None => {}
+        }
+        prev = c;
+    }
+    out.push(&script[start..]);
+    out
+}
+
 /// The steps of a script: `&&`, `||`, `;`, `|` and line breaks split it, and
-/// a subshell's or group's brackets are dropped.
+/// a subshell's or group's brackets are dropped. It splits inside quotes too
+/// (`concurrently "a && b"`), except in a `netlify dev` step, which stays whole for
+/// [`classify`] to read the quoted command.
 fn steps(script: &str) -> Vec<String> {
     // cmd.exe's `set NAME=value &` sets a variable for the commands after it: the
     // same as a `NAME=value` prefix.
@@ -998,12 +1090,18 @@ fn steps(script: &str) -> Vec<String> {
     let script = SET
         .replace_all(&without_heredocs(script), "$1$2 $3")
         .into_owned();
-    script
-        .split("&&")
-        .flat_map(|p| p.split("||"))
-        .flat_map(|p| p.split(';'))
-        .flat_map(|p| p.split('|'))
-        .flat_map(|p| p.split('\n'))
+    split_unquoted(&script)
+        .into_iter()
+        .flat_map(|p| {
+            if runs_netlify_dev(p) {
+                vec![p]
+            } else {
+                p.split("&&")
+                    .flat_map(|p| p.split("||"))
+                    .flat_map(|p| p.split([';', '|', '\n']))
+                    .collect()
+            }
+        })
         .map(|p| {
             p.trim()
                 .trim_start_matches(['(', '{', ' '])
@@ -1193,17 +1291,19 @@ fn classify(step: &str, scripts: &serde_json::Map<String, serde_json::Value>) ->
     if matches!(get(i), "netlify" | "ntl")
         && get(i + 1) == "dev"
         && quotes_close(step)
-        && let Some(command) = netlify_dev_command(&w[i + 2..])
-        && steps(command) == [command.trim()]
+        // `words` doesn't read an escaped quote (`-c "eleventy --input=\"src\""`).
+        && !step.contains("\\\"")
+        && let NetlifyDev::Command(command) = netlify_dev(&w[i + 2..])
+        && single_command(&command)
     {
-        return match classify(command, scripts) {
+        match classify(&command, scripts) {
             // A dev server's run: it serves, whatever the command's flags say.
             Step::Eleventy(args) => {
-                Step::Eleventy([&args[..], &["--serve".into()], &extra[..]].concat())
+                return Step::Eleventy([&args[..], &["--serve".into()], &extra[..]].concat());
             }
-            Step::Other => Step::Other,
-            _ => Step::Unreadable,
-        };
+            read @ (Step::Other | Step::Runs(_)) => return read,
+            Step::Cd | Step::Unreadable => {}
+        }
     }
     unreadable(&w)
 }
@@ -3304,6 +3404,8 @@ mod tests {
             "netlify dev -c \"cd site && eleventy\"",
             "netlify --cwd site dev -c \"cd site && eleventy\"",
             "npx netlify dev -c 'cd site; eleventy'",
+            "netlify dev -c \"cd site;eleventy\"",
+            "netlify dev -c \"eleventy --input=\\\"src\\\"\"",
             "netlify dev -c \"export TZ=Asia/Tokyo; eleventy\"",
             "sass a b && netlify dev -c \"cd site && eleventy\"",
             "netlify dev -c \"eleventy & sass -w\"",
