@@ -313,7 +313,7 @@ fn passthrough_options_are_a_warning() {
         &[
             (
                 "eleventy.config.js",
-                r#"module.exports = (c) => { c.addPassthroughCopy("a", { filter: "*.txt" }); };"#,
+                r#"module.exports = (c) => { c.addPassthroughCopy("a", { expand: true }); };"#,
             ),
             ("a/x.txt", "x"),
             ("index.html", "hi"),
@@ -321,7 +321,36 @@ fn passthrough_options_are_a_warning() {
         &[],
     );
     let s = text(&o);
-    assert!(s.contains("filter") || s.contains("options"), "{s}");
+    assert!(s.contains("options other than `filter`"), "{s}");
+}
+
+#[test]
+fn a_passthrough_filter_that_is_not_globs_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    for filter in [
+        "(p) => true",
+        "/txt$/",
+        "[\"*.txt\", () => true]",
+        "\"@(a|b).txt\"",
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{ c.addPassthroughCopy("a", {{ filter: {filter} }}); }};"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config.as_str()),
+                ("a/x.txt", "x"),
+                ("index.html", "hi"),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(!o.status.success(), "{filter}: {s}");
+        assert!(s.contains("filter"), "{filter}: {s}");
+        assert!(!t.path().join("_site/a/x.txt").exists(), "{filter}: {s}");
+    }
 }
 
 #[test]
@@ -11159,6 +11188,584 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
     assert!(text(&o).contains("5.0.3"), "{}", text(&o));
 }
 
+/// Posts whose permalink has no extension, moved by a collection callback that writes onto the
+/// live items (brrrty#291). Corpus probe `item-outputpath`, 11ty 3.0.0 and 3.1.8.
+const MOVING_CONFIG: &str = r#"module.exports = function (c) {
+  let kept;
+  c.addCollection("cats", (col) => {
+    kept = col.getFilteredByGlob("src/posts/*.md");
+    return [...new Set(kept.flatMap((p) => p.data.categories))].sort();
+  });
+  c.addCollection("moved", (col) => {
+    const posts = col.getFilteredByGlob("src/posts/*.md");
+    for (let i = 0; i < posts.length; i++) {
+      posts[i].data.permalink += ".html";
+      posts[i].outputPath += "/index.html";
+      posts[i].data.categories = posts[i].data.categories.map((x) => x.toLowerCase());
+    }
+    return posts;
+  });
+  c.addCollection("seen", (col) =>
+    col.getAllSorted().filter((p) => p.data.categories).map((p) => `${p.outputPath},${p.data.permalink},${p.data.categories},${p.page.outputPath},${kept.includes(p)}`),
+  );
+  c.addTransform("t", function (content, outputPath) {
+    return `${content}[t:${outputPath},${this.outputPath},${this.page.outputPath}]`;
+  });
+  c.on("eleventy.after", ({ results }) => {
+    const list = results.map((r) => `${r.inputPath} ${r.outputPath} ${r.url}`).sort();
+    require("node:fs").writeFileSync("_site/results.txt", list.join("\n") + "\n");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+const MOVED_A: &str = "---\npermalink: /2020/a\ndate: 2020-01-01\ncategories: [Red, Blue]\nlayout: post.njk\n---\nBody a\n";
+const MOVED_B: &str = "---\npermalink: /2020/b\ndate: 2020-01-02\ncategories: [Green]\nlayout: post.njk\n---\nBody b\n";
+
+#[test]
+fn js_collection_writes_to_output_path_and_data_reach_the_pages() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", MOVING_CONFIG),
+            ("src/posts/a.md", MOVED_A),
+            ("src/posts/b.md", MOVED_B),
+            (
+                "src/_includes/post.njk",
+                r#"{{ content | safe }}<{{ permalink }}|{{ categories | join(",") }}|{{ page.outputPath }}|{{ page.url }}>"#,
+            ),
+            (
+                "src/index.njk",
+                r#"---
+permalink: /index.html
+---
+{% for p in collections.moved %}{{ p.outputPath }} {{ p.url }} {{ p.data.permalink }} {{ p.data.categories | join(",") }} {{ p.page.outputPath }}
+{% endfor %}{% for p in collections.all %}{{ p.inputPath }}={{ p.outputPath }};{% endfor %}
+{{ collections.seen | join("\n") | safe }}
+{{ collections.cats | join(",") }}
+"#,
+            ),
+            (
+                "src/paged.njk",
+                r#"---
+pagination:
+  data: collections.moved
+  size: 1
+  alias: post
+permalink: /p/{{ post.fileSlug }}.txt
+---
+{{ post.outputPath }} {{ post.data.categories | join(",") }}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("2020/a/index.html"),
+        "<p>Body a</p>\n</2020/a.html|red,blue|./_site/2020/a|/2020/a>[t:./_site/2020/a,./_site/2020/a,./_site/2020/a]"
+    );
+    assert_eq!(
+        read("2020/b/index.html"),
+        "<p>Body b</p>\n</2020/b.html|green|./_site/2020/b|/2020/b>[t:./_site/2020/b,./_site/2020/b,./_site/2020/b]"
+    );
+    assert_eq!(
+        read("index.html"),
+        "./_site/2020/a/index.html /2020/a /2020/a.html red,blue ./_site/2020/a
+./_site/2020/b/index.html /2020/b /2020/b.html green ./_site/2020/b
+./src/posts/a.md=./_site/2020/a/index.html;./src/posts/b.md=./_site/2020/b/index.html;./src/index.njk=./_site/index.html;./src/paged.njk=./_site/p/a.txt;
+./_site/2020/a/index.html,/2020/a.html,red,blue,./_site/2020/a,true
+./_site/2020/b/index.html,/2020/b.html,green,./_site/2020/b,true
+blue,green,red
+[t:./_site/index.html,./_site/index.html,./_site/index.html]"
+    );
+    assert_eq!(
+        read("p/a.txt"),
+        "./_site/2020/a/index.html red,blue[t:./_site/p/a.txt,./_site/p/a.txt,./_site/p/a.txt]"
+    );
+    assert_eq!(
+        read("results.txt"),
+        "./src/index.njk ./_site/index.html /
+./src/paged.njk ./_site/p/a.txt /p/a.txt
+./src/paged.njk ./_site/p/b.txt /p/b.txt
+./src/posts/a.md ./_site/2020/a/index.html /2020/a
+./src/posts/b.md ./_site/2020/b/index.html /2020/b
+"
+    );
+}
+
+/// 11ty's HTML pass goes by `page.outputPath`, which a write to the item's `outputPath` leaves as
+/// it was: a page moved to an `index.html` gets no heading ids. Up to 3.0.0-alpha.10 the pass goes
+/// by the moved path, and it does (probe `item-outputpath-html`).
+#[test]
+fn js_collection_moved_page_gets_the_html_pass_only_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    let config = "const POSTHTML_PLUGIN_NAME = \"11ty/eleventy/id-attribute\";\nfunction IdAttributePlugin(c, options = {}) {\n  const sel = \"[id],h1,h2,h3,h4,h5,h6\", checkDuplicates = 1;\n  c.htmlTransformer.addPosthtmlPlugin(\"html\", () => {}, { name: POSTHTML_PLUGIN_NAME });\n}
+module.exports = (c) => {
+  c.addPlugin(IdAttributePlugin);
+  c.addCollection(\"moved\", (col) => {
+    const posts = col.getFilteredByGlob(\"src/posts/*.md\");
+    for (const p of posts) p.outputPath += \"/index.html\";
+    return posts;
+  });
+  return { dir: { input: \"src\" } };
+};
+";
+    for (version, moved) in [
+        ("3.0.0-alpha.10", "<h1 id=\"moved\">Moved</h1>\n"),
+        ("3.1.8", "<h1>Moved</h1>\n"),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                ("eleventy.config.js", config),
+                ("src/posts/a.md", "---\npermalink: /2020/a\n---\n# Moved\n"),
+                ("src/plain.md", "# Plain\n"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(read("2020/a/index.html"), moved, "{version}");
+        assert_eq!(
+            read("plain/index.html"),
+            "<h1 id=\"plain\">Plain</h1>\n",
+            "{version}"
+        );
+    }
+}
+
+/// The extension check runs on the paths the callbacks leave, as in 11ty: a page none of them
+/// moves is refused as before, and so is one moved to a path without an extension.
+#[test]
+fn js_collection_leaving_a_path_without_an_extension_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = |write: &str| {
+        format!(
+            r#"module.exports = (c) => {{
+  c.addCollection("moved", (col) => {{
+    const posts = col.getFilteredByGlob("src/posts/*.md");
+    for (const p of posts) {{ {write} }}
+    return posts;
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        )
+    };
+    let index = "---\npermalink: /index.html\n---\n{{ collections.moved.length }}";
+    let one = r#"if (p.fileSlug === "a") p.outputPath += "/index.html";"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", &config(one)),
+            ("src/posts/a.md", "---\npermalink: /2020/a\n---\na\n"),
+            ("src/posts/b.md", "---\npermalink: /2020/b\n---\nb\n"),
+            ("src/index.njk", index),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("Permalink `/2020/b` has no file extension"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Permalink `/2020/a` has no file extension"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/2020/b").exists(), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    // Out of a good path into one without an extension, and out of the output folder.
+    for (write, why) in [
+        (r#"p.outputPath = "./_site/x";"#, "has no file extension"),
+        (
+            r#"p.outputPath = "./_site/../../x.html";"#,
+            "outside the output folder",
+        ),
+        (
+            r#"p.outputPath = "elsewhere/x.html";"#,
+            "outside the output folder",
+        ),
+    ] {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config(write)),
+                ("src/posts/a.md", "a\n"),
+                ("src/index.njk", index),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{write}: {out}");
+        assert!(out.contains(why), "{write}: {out}");
+        assert!(!t.path().join("_site/posts/a/index.html").exists(), "{out}");
+    }
+}
+
+/// `eleventyAllowMissingExtension` holds for the path a callback moves the page to, as for its
+/// permalink (probe `item-outputpath-edges`, 11ty 3.0.0 and 3.1.8).
+#[test]
+fn js_collection_moves_a_flagged_page_to_a_path_without_an_extension() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("w", (col) => {
+    for (const p of col.getAllSorted()) p.outputPath = "./_site/moved-flag";
+    return [];
+  });
+  c.addTransform("t", (content, o) => `${content}[${o}]`);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/flag.njk",
+                "---\npermalink: /flag\neleventyAllowMissingExtension: true\n---\nflag {{ page.url }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/moved-flag")).unwrap(),
+        "flag /flag\n[./_site/flag]"
+    );
+    assert!(!t.path().join("_site/flag").exists());
+}
+
+/// Up to 3.0.0-alpha.10, 11ty hands transforms the path a callback set, as their argument and as
+/// `this.outputPath`; `this.page.outputPath` stays what the permalink gave. From alpha.11 on all
+/// three are the permalink's (probes `item-outputpath` and `item-outputpath-transform`).
+#[test]
+fn transforms_get_the_moved_path_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("moved", (col) => {
+    const posts = col.getFilteredByGlob("src/posts/*.md");
+    for (const p of posts) p.outputPath += "/index.html";
+    return posts;
+  });
+  c.addTransform("min", function (content, outputPath) {
+    const out = outputPath.endsWith(".html") ? content.replace(/\s+/g, " ") + "<!--min-->" : content;
+    return `${out}[${outputPath},${this.outputPath},${this.page.outputPath}]`;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let moved = "<p>Body</p> <p>a</p> <!--min-->[./_site/2020/a/index.html,./_site/2020/a/index.html,./_site/2020/a]";
+    let kept = "<p>Body</p>\n<p>a</p>\n[./_site/2020/a,./_site/2020/a,./_site/2020/a]";
+    for (version, expected) in [
+        ("1.0.2", moved),
+        ("2.0.1", moved),
+        ("3.0.0-alpha.10", moved),
+        ("3.0.0-alpha.11", kept),
+        ("3.0.0", kept),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                (".eleventy.js", config),
+                (
+                    "src/posts/a.md",
+                    "---\npermalink: /2020/a\n---\nBody\n\na\n",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/2020/a/index.html")).unwrap(),
+            expected,
+            "{version}"
+        );
+    }
+}
+
+/// Two pages moved to one path collide, as in 11ty, which checks after the callbacks.
+#[test]
+fn js_collection_moving_two_pages_to_one_path_collides() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("moved", (col) => col.getFilteredByGlob("src/posts/*.md").map((p) => { p.outputPath = "./_site/same.html"; return p; }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (_t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/posts/a.md", "a\n"),
+            ("src/posts/b.md", "b\n"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("2 pages write to same.html"), "{out}");
+}
+
+/// The writes Brrrty can't follow are refused, never dropped: another item (brrrty#571), a key
+/// 11ty reads again to build or place the page, a removed key, a change further in, and any
+/// write by a callback that asks for an add order Brrrty doesn't know.
+#[test]
+fn js_collection_writes_brrrty_cannot_follow_are_refused() {
+    if !has_node() {
+        return;
+    }
+    let glob = r#"col.getFilteredByGlob("src/posts/*.md")"#;
+    let all = r#"col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date)"#;
+    let build = |list: &str, write: &str, js_page: bool| {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addCollection("moved", (col) => {{
+    const posts = {list};
+    posts.forEach((p, i) => {{ {write} }});
+    return posts;
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (a, b) = (dated("A", "2024-01-01"), dated("B", "2024-01-02"));
+        let mut files = vec![
+            ("eleventy.config.js", config.as_str()),
+            ("src/posts/a.md", a.as_str()),
+            ("src/posts/b.md", b.as_str()),
+            (
+                "src/index.njk",
+                "---\npermalink: /out.txt\n---\n{{ collections.moved.length }}",
+            ),
+        ];
+        if js_page {
+            files.push((
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ));
+        }
+        let (t, o) = build_with(&files, &[]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{write}: {out}");
+        assert!(!t.path().join("_site/out.txt").exists(), "{write}: {out}");
+        out
+    };
+    for write in [
+        "p.data.prevPost = posts[i - 1] ?? null;",
+        "p.data.near = { list: [posts[0]] };",
+        "p.data.near = posts[0].data;",
+        r#"p.data.tags = ["x"];"#,
+        r#"p.data.layout = "x.njk";"#,
+        "delete p.data.title;",
+        "p.data.page.fileSlug = 'x';",
+        "p.url = '/x/';",
+        "p.outputPath = 1;",
+        "Object.defineProperty(p.data, 'late', { get: () => 1 });",
+    ] {
+        let out = build(glob, write, false);
+        assert!(
+            out.contains("changes the data it is given"),
+            "{write}: {out}"
+        );
+    }
+    let out = build(all, r#"p.data.title += "!";"#, true);
+    assert!(out.contains("in the order 11ty added them"), "{out}");
+}
+
+/// A value a callback wrote stays the callback's own object: what a later callback does to it is
+/// on the page too.
+#[test]
+fn js_collection_changing_a_value_it_wrote_reaches_the_page() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  const list = [];
+  c.addCollection("a", (col) => col.getFilteredByGlob("src/posts/*.md").map((p) => { p.data.names = list; return p; }));
+  c.addCollection("b", (col) => { list.push("later"); return []; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/posts/a.md",
+                "---\npermalink: /a.txt\n---\n{{ names | join: ',' }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a.txt")).unwrap(),
+        "<p>later</p>\n"
+    );
+}
+
+/// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as
+/// `brrrty init` ports it, plus `files`.
+fn build_ported_highlight(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![(
+        "brrrty.config.rhai",
+        "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+    )];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// The installed or locked plugin version picks what the Rhai highlighter writes.
+#[test]
+fn a_ported_syntaxhighlight_plugin_highlights_as_the_installed_version_does() {
+    for (path, json) in [
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "version": "4.2.0" }"#,
+        ),
+        (
+            "package-lock.json",
+            r#"{ "packages": { "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "4.2.0" } } }"#,
+        ),
+        (
+            "package.json",
+            r#"{ "devDependencies": { "@11ty/eleventy-plugin-syntaxhighlight": "^4.2.0" } }"#,
+        ),
+    ] {
+        let (t, o) = build_ported_highlight(&[
+            (path, json),
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+        ]);
+        assert!(o.status.success(), "{path}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-4/md.html"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_ported_syntaxhighlight_plugin_of_a_version_brrrty_lacks_is_an_error() {
+    for version in ["3.0.0", "4.0.0"] {
+        let manifest = format!(r#"{{ "version": "{version}" }}"#);
+        let (_t, o) = build_ported_highlight(&[
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                manifest.as_str(),
+            ),
+            ("src/md.md", "```js\nvar a;\n```\n"),
+        ]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{version}: {s}");
+        assert!(
+            s.contains("eleventy-plugin-syntaxhighlight") && s.contains(version),
+            "{version}: {s}"
+        );
+    }
+}
+
+/// A layout that fails because a collection it reads couldn't be built names
+/// that collection, not the error the missing value caused in a filter.
+#[test]
+fn a_layout_reading_a_failed_collection_names_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addFilter("urls", function (list) { return list.filter((e) => e.url).join(); });
+  c.addCollection("broken", () => { throw new Error("boom in broken"); });
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/l.njk",
+            "{% set name = \"broken\" %}{{ collections[name] | urls }}{{ content | safe }}",
+        ),
+        ("src/a.md", "---\nlayout: l.njk\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("reads `collections.broken`, which failed"),
+        "{said}"
+    );
+    assert!(!said.contains("TypeError"), "{said}");
+}
+
+/// brrrty#308: `htmlTemplateEngine: "webc"` with `.webc`, `.html` and `.md` pages in a `.webc`
+/// layout named by a layout alias. The expected bytes are what 11ty 3.1.8 with
+/// `@11ty/eleventy-plugin-webc` 0.11.2 writes for these files (brrrty/corpus
+/// `probes/webc-alias-layout`).
+#[test]
+fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.mjs",
+            "export default function (config) {\n  config.addLayoutAlias(\"default\", \"layouts/default.webc\");\n  return { dir: { input: \"src\" }, htmlTemplateEngine: \"webc\" };\n}\n",
+        ),
+        (
+            "src/_includes/layouts/default.webc",
+            "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main @html=\"content\"></main></body></html>\n",
+        ),
+        (
+            "src/page.webc",
+            "---\nlayout: default\n---\n<p>Hello <b>webc</b></p>\n",
+        ),
+        (
+            "src/index.html",
+            "---\nlayout: default\nname: there\n---\n<p @text=\"name\"></p>\n<p>{{ not liquid }}</p>\n",
+        ),
+        (
+            "src/post.md",
+            "---\nlayout: default\n---\n# Markdown\n\nA paragraph.\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, body) in [
+        ("index.html", "<p>there</p>\n<p>{{ not liquid }}</p>\n"),
+        ("page/index.html", "<p>Hello <b>webc</b></p>\n"),
+        (
+            "post/index.html",
+            "<h1>Markdown</h1>\n<p>A paragraph.</p>\n",
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>{body}</main>\n</body>\n</html>"
+            ),
+            "{out}"
+        );
+    }
+}
+
 /// 11ty's class as the installed package has it, with `write` as 1.x to 3.x spell it.
 const ELEVENTY_CJS: &str = "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n";
 
@@ -11467,154 +12074,4 @@ export default () => ({ dir: { input: "src" } });
     assert!(o.status.success(), "{}", text(&o));
     let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
     assert_eq!(note, "./src/ ./_site/", "{}", text(&o));
-}
-
-/// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as
-/// `brrrty init` ports it, plus `files`.
-fn build_ported_highlight(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
-    let mut all = vec![(
-        "brrrty.config.rhai",
-        "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
-    )];
-    all.extend_from_slice(files);
-    let t = site(&all);
-    let o = run(t.path(), "build", &[]);
-    (t, o)
-}
-
-/// The installed or locked plugin version picks what the Rhai highlighter writes.
-#[test]
-fn a_ported_syntaxhighlight_plugin_highlights_as_the_installed_version_does() {
-    for (path, json) in [
-        (
-            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
-            r#"{ "version": "4.2.0" }"#,
-        ),
-        (
-            "package-lock.json",
-            r#"{ "packages": { "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "4.2.0" } } }"#,
-        ),
-        (
-            "package.json",
-            r#"{ "devDependencies": { "@11ty/eleventy-plugin-syntaxhighlight": "^4.2.0" } }"#,
-        ),
-    ] {
-        let (t, o) = build_ported_highlight(&[
-            (path, json),
-            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
-        ]);
-        assert!(o.status.success(), "{path}: {}", text(&o));
-        let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
-        assert_eq!(
-            got,
-            include_str!("data/syntaxhighlight-4/md.html"),
-            "{path}"
-        );
-    }
-}
-
-#[test]
-fn a_ported_syntaxhighlight_plugin_of_a_version_brrrty_lacks_is_an_error() {
-    for version in ["3.0.0", "4.0.0"] {
-        let manifest = format!(r#"{{ "version": "{version}" }}"#);
-        let (_t, o) = build_ported_highlight(&[
-            (
-                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
-                manifest.as_str(),
-            ),
-            ("src/md.md", "```js\nvar a;\n```\n"),
-        ]);
-        let s = text(&o);
-        assert!(!o.status.success(), "{version}: {s}");
-        assert!(
-            s.contains("eleventy-plugin-syntaxhighlight") && s.contains(version),
-            "{version}: {s}"
-        );
-    }
-}
-
-/// A layout that fails because a collection it reads couldn't be built names
-/// that collection, not the error the missing value caused in a filter.
-#[test]
-fn a_layout_reading_a_failed_collection_names_it() {
-    if !has_node() {
-        return;
-    }
-    let t = site(&[
-        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        (
-            "eleventy.config.js",
-            r#"module.exports = function (c) {
-  c.addFilter("urls", function (list) { return list.filter((e) => e.url).join(); });
-  c.addCollection("broken", () => { throw new Error("boom in broken"); });
-  return { dir: { input: "src" } };
-};
-"#,
-        ),
-        (
-            "src/_includes/l.njk",
-            "{% set name = \"broken\" %}{{ collections[name] | urls }}{{ content | safe }}",
-        ),
-        ("src/a.md", "---\nlayout: l.njk\n---\nhi\n"),
-    ]);
-    let o = run(t.path(), "build", &[]);
-    let said = text(&o);
-    assert!(!o.status.success(), "{said}");
-    assert!(
-        said.contains("reads `collections.broken`, which failed"),
-        "{said}"
-    );
-    assert!(!said.contains("TypeError"), "{said}");
-}
-
-/// brrrty#308: `htmlTemplateEngine: "webc"` with `.webc`, `.html` and `.md` pages in a `.webc`
-/// layout named by a layout alias. The expected bytes are what 11ty 3.1.8 with
-/// `@11ty/eleventy-plugin-webc` 0.11.2 writes for these files (brrrty/corpus
-/// `probes/webc-alias-layout`).
-#[test]
-fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
-    if !has_node() {
-        return;
-    }
-    let t = site(&[
-        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        (
-            "eleventy.config.mjs",
-            "export default function (config) {\n  config.addLayoutAlias(\"default\", \"layouts/default.webc\");\n  return { dir: { input: \"src\" }, htmlTemplateEngine: \"webc\" };\n}\n",
-        ),
-        (
-            "src/_includes/layouts/default.webc",
-            "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main @html=\"content\"></main></body></html>\n",
-        ),
-        (
-            "src/page.webc",
-            "---\nlayout: default\n---\n<p>Hello <b>webc</b></p>\n",
-        ),
-        (
-            "src/index.html",
-            "---\nlayout: default\nname: there\n---\n<p @text=\"name\"></p>\n<p>{{ not liquid }}</p>\n",
-        ),
-        (
-            "src/post.md",
-            "---\nlayout: default\n---\n# Markdown\n\nA paragraph.\n",
-        ),
-    ]);
-    let o = run(t.path(), "build", &[]);
-    assert!(o.status.success(), "{}", text(&o));
-    for (out, body) in [
-        ("index.html", "<p>there</p>\n<p>{{ not liquid }}</p>\n"),
-        ("page/index.html", "<p>Hello <b>webc</b></p>\n"),
-        (
-            "post/index.html",
-            "<h1>Markdown</h1>\n<p>A paragraph.</p>\n",
-        ),
-    ] {
-        assert_eq!(
-            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
-            format!(
-                "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>{body}</main>\n</body>\n</html>"
-            ),
-            "{out}"
-        );
-    }
 }

@@ -55,8 +55,8 @@ pub struct Glob {
 const MAX_EXPANSIONS: usize = 256;
 
 /// Expand `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives are fine) into
-/// the plain globs picomatch's brace expansion would stand for.
-fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
+/// the plain globs picomatch's brace expansion would stand for. Passthrough filters use it too.
+pub(crate) fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
     let refuse = |why: &str| {
         Err(format!(
             "the glob `{glob}` {why}; Brrrty supports `*`, `?`, `**`, literal ASCII text and `{{a,b}}` alternatives in globs, read from the project root"
