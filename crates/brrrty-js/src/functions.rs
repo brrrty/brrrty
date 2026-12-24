@@ -393,19 +393,21 @@ impl MapAnswers {
 /// Whether `v` is a Map or holds one anywhere inside it: a filter reads
 /// the items of an array, so a nested Map reaches it as well.
 fn holds_map(v: &Value) -> bool {
-    // Data can share parts (an array holding the same array ten times, nine
-    // levels deep), so each allocation is looked at once.
-    fn walk(
-        v: &Value,
-        seen: &mut std::collections::HashSet<usize>,
-        answers: &mut MapAnswers,
-    ) -> bool {
+    type Seen = std::collections::HashSet<usize>;
+
+    fn walk(v: &Value, seen: &mut Seen, answers: &mut MapAnswers) -> bool {
         #[cfg(test)]
         VISITS.with(|n| n.set(n.get() + 1));
-        let at = match v {
-            Value::Map(_) => return true,
-            Value::Array(a) => Arc::as_ptr(a) as usize,
-            Value::Object(o) => Arc::as_ptr(o) as usize,
+        match v {
+            Value::Map(_) => true,
+            Value::Array(a) => {
+                let looked = || Looked::Array(Arc::downgrade(a));
+                inside(Arc::as_ptr(a) as usize, a.iter(), looked, seen, answers)
+            }
+            Value::Object(o) => {
+                let looked = || Looked::Object(Arc::downgrade(o));
+                inside(Arc::as_ptr(o) as usize, o.values(), looked, seen, answers)
+            }
             Value::Undefined
             | Value::Null
             | Value::Bool(_)
@@ -415,31 +417,33 @@ fn holds_map(v: &Value) -> bool {
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_)
-            | Value::Refused(_) => return false,
-        };
+            | Value::Refused(_) => false,
+        }
+    }
+
+    fn inside<'a>(
+        at: usize,
+        mut values: impl Iterator<Item = &'a Value>,
+        looked: impl FnOnce() -> Looked,
+        seen: &mut Seen,
+        answers: &mut MapAnswers,
+    ) -> bool {
         if let Some((_, holds)) = answers.known.get(&at) {
             return *holds;
         }
+        // Data can share parts (an array holding the same array ten times, nine
+        // levels deep), so each allocation is looked at once.
         if !seen.insert(at) {
             return false;
         }
         let before = seen.len();
-        let (holds, looked) = match v {
-            Value::Array(a) => (
-                a.iter().any(|x| walk(x, seen, answers)),
-                Looked::Array(Arc::downgrade(a)),
-            ),
-            Value::Object(o) => (
-                o.values().any(|x| walk(x, seen, answers)),
-                Looked::Object(Arc::downgrade(o)),
-            ),
-            _ => return false,
-        };
+        let holds = values.any(|x| walk(x, seen, answers));
         if seen.len() - before >= LARGE {
-            answers.keep(at, looked, holds);
+            answers.keep(at, looked(), holds);
         }
         holds
     }
+
     MAP_ANSWERS.with(|m| walk(v, &mut Default::default(), &mut m.borrow_mut()))
 }
 
