@@ -3429,6 +3429,7 @@ fn build_once(
             &input_rel,
             &out,
             crate::plugins::syntaxhighlight::scan::Context {
+                diff_plugin: p.options.diff_plugin,
                 engines: opts.config.template_engines,
                 liquid_tag: p.options.has_format("liquid"),
                 nunjucks_tag: p.options.has_format("njk"),

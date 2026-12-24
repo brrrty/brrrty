@@ -26,6 +26,12 @@ fn encode_token(t: &mut Token) {
     }
 }
 
+/// `Prism.util.encode` on text: what code in an empty grammar is written as.
+pub fn encode_text(code: &str) -> String {
+    let units: Units = code.encode_utf16().collect();
+    String::from_utf16_lossy(&encode_units(&units))
+}
+
 /// `encode` of one string.
 pub fn encode_units(s: &[u16]) -> Units {
     let mut out = Vec::with_capacity(s.len());

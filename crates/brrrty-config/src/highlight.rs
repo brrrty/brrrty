@@ -154,10 +154,8 @@ pub fn syntax_highlight_js(options: &Value, version: &str) -> Result<SyntaxHighl
             .map_or(k.as_str(), |(rhai, _)| rhai);
         map.insert(key.into(), crate::convert::to_dynamic(v));
     }
-    let defaults = if version.starts_with("4.") {
-        Options::v4()
-    } else {
-        Options::default()
-    };
+    let defaults = Options::for_version(version).ok_or_else(|| {
+        format!("addPlugin(syntaxhighlight, ...): Brrrty has no native version of plugin {version}")
+    })?;
     read(Some(&map), defaults)
 }

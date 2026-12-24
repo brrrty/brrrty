@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use brrrty_js::Value;
 use brrrty_prism::grammar::grammars;
 
-use super::normalize;
+use super::{DiffPlugin, normalize};
 use crate::frontmatter::{Data, split_front_matter_body as split_front_matter};
 use crate::options::{TemplateEngines, TemplateLanguage as Lang};
 use crate::render::{DataEngine, Engines, engines_for};
@@ -43,13 +43,20 @@ pub struct Found {
     pub line: usize,
     /// The language as written.
     pub language: String,
-    /// The `Prism.languages` keys it changes.
+    /// The `Prism.languages` keys it changes, and [`DIFF_PLUGIN`] or [`DIFF_LOADED`].
     pub keys: Vec<String>,
 }
+
+/// The key of a language that loads Prism's diff-highlight plugin for the pages after it.
+pub(super) const DIFF_PLUGIN: &str = "(the diff-highlight plugin)";
+/// The key of a language that keeps later pages from loading that plugin.
+pub(super) const DIFF_LOADED: &str = "(diff is loaded)";
 
 /// What the scan needs from the config.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
+    /// When the installed plugin loads Prism's diff plugin.
+    pub diff_plugin: DiffPlugin,
     /// What renders Markdown and HTML.
     pub engines: TemplateEngines,
     /// Whether Liquid has `{% highlight %}` (the plugin's `templateFormats`
@@ -159,7 +166,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     let mut out = Vec::new();
     for f in &files {
         let mut add = |line: usize, language: String| {
-            if let Some(keys) = changes(&language) {
+            if let Some(keys) = changes(&language, cx.diff_plugin) {
                 out.push(Found {
                     path: f.shown.clone(),
                     line,
@@ -820,8 +827,8 @@ fn is_same(a: &Path, b: &Path) -> bool {
 
 /// The keys loading `language` (as a fence or a tag names it) changes.
 /// A name a template writes could be any language: it changes every key
-/// any language changes.
-pub(crate) fn changes(language: &str) -> Option<Vec<String>> {
+/// any language changes. `diff_plugin` says what `diff` blocks leave behind.
+pub(crate) fn changes(language: &str, diff_plugin: DiffPlugin) -> Option<Vec<String>> {
     let g = grammars();
     if language.contains("{{") || language.contains("{%") || language.contains('&') {
         let mut all: Vec<String> = Vec::new();
@@ -832,12 +839,22 @@ pub(crate) fn changes(language: &str) -> Option<Vec<String>> {
                 }
             }
         }
+        // Any language: `diff` or one with `diff-` too.
+        for l in ["diff", "diff-js"] {
+            all.extend(diff_plugin.leaves(l).map(str::to_string));
+        }
         return Some(all);
     }
     // `js/1-2`: the language is before the first `/`; `diff-x` loads `x`.
     let name = language.split('/').next().unwrap_or("");
+    let left = diff_plugin.leaves(name);
     let name = name.strip_prefix("diff-").unwrap_or(name);
-    g.mutated_by(&normalize(name)).map(<[String]>::to_vec)
+    let mut keys = g
+        .mutated_by(&normalize(name))
+        .map(<[String]>::to_vec)
+        .unwrap_or_default();
+    keys.extend(left.map(str::to_string));
+    (!keys.is_empty()).then_some(keys)
 }
 
 /// The languages `text`'s fences could load, with their lines: the first
@@ -845,7 +862,8 @@ pub(crate) fn changes(language: &str) -> Option<Vec<String>> {
 /// its backslash escapes removed). Looser than Markdown is: a fence
 /// anywhere in a line counts. A word with a backslash left in it counts
 /// both whole and cut there, as a string in a data file would be read.
-fn fences(text: &str) -> Vec<(usize, String)> {
+/// Also reads the Markdown a site's own markdown-it is about to render.
+pub(super) fn fences(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         for fence in ["```", "~~~"] {
@@ -1028,7 +1046,10 @@ mod tests {
         );
         for (_, l) in &got[2..] {
             if l.starts_with("{{") {
-                assert!(changes(l).is_some_and(|k| k.iter().any(|k| k == "javascript")));
+                assert!(
+                    changes(l, DiffPlugin::Always)
+                        .is_some_and(|k| k.iter().any(|k| k == "javascript"))
+                );
             }
         }
         // Liquid reads the first word as written; only a tag whose
@@ -1095,6 +1116,7 @@ mod tests {
             fs::write(path, text).expect("write");
         }
         let cx = Context {
+            diff_plugin: DiffPlugin::Always,
             engines: TemplateEngines {
                 markdown: markdown.map_or(
                     crate::options::FormatEngine::Off,
@@ -1375,16 +1397,19 @@ mod tests {
 
     #[test]
     fn languages_that_change_grammars_brrrty_has() {
-        let keys = changes("regex").unwrap();
+        let keys = changes("regex", DiffPlugin::Always).unwrap();
         assert!(keys.iter().any(|k| k == "javascript"));
         assert!(!keys.iter().any(|k| k == "bash"));
-        assert!(changes("diff-regex/1").is_some());
-        assert_eq!(changes("css-extras"), changes("css-extras/2"));
-        assert!(changes("js").is_none());
-        assert!(changes("graphql").is_some());
-        assert!(changes("kotlin").is_none());
-        assert!(changes("REGEX").is_none());
-        let any = changes("{{ lang }}").unwrap();
+        assert!(changes("diff-regex/1", DiffPlugin::Always).is_some());
+        assert_eq!(
+            changes("css-extras", DiffPlugin::Always),
+            changes("css-extras/2", DiffPlugin::Always)
+        );
+        assert!(changes("js", DiffPlugin::Always).is_none());
+        assert!(changes("graphql", DiffPlugin::Always).is_some());
+        assert!(changes("kotlin", DiffPlugin::Always).is_none());
+        assert!(changes("REGEX", DiffPlugin::Always).is_none());
+        let any = changes("{{ lang }}", DiffPlugin::Always).unwrap();
         assert!(any.iter().any(|k| k == "bash"));
     }
 }
