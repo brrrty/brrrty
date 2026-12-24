@@ -1,0 +1,274 @@
+//! 11ty's order of the names in `collections` changes from build to build when two JavaScript data
+//! files cover different templates. A page that comes out the same in any order builds; one that
+//! shows the order is refused.
+
+use std::fs;
+use std::process::{Command, Output};
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+const CONFIG: &str = r#"module.exports = function (config) {
+  config.addFilter("getKeys", (o) => Object.keys(o));
+  config.addFilter("sorted", (list) => [...list].sort());
+  config.addFilter("middle", (list) => list[Math.floor(list.length / 2)]);
+  const seen = new Set();
+  config.addFilter("once", (list, key) => (seen.has(key) ? "again" : (seen.add(key), "first")));
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// A site whose order isn't known (posts/ and notes/), with `files` added.
+fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let base = [
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", CONFIG),
+        (
+            "src/posts/posts.11tydata.js",
+            "module.exports = { tags: ['post'] };",
+        ),
+        (
+            "src/notes/notes.11tydata.js",
+            "module.exports = { tags: ['note'] };",
+        ),
+        (
+            "src/posts/a.md",
+            "---\ndate: 2024-01-01\ntags: [red]\n---\na",
+        ),
+        (
+            "src/posts/b.md",
+            "---\ndate: 2024-01-02\ntags: [blue]\n---\nb",
+        ),
+        (
+            "src/notes/n.md",
+            "---\ndate: 2024-01-03\ntags: [green]\n---\nn",
+        ),
+    ];
+    for (rel, body) in base.iter().chain(files) {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+fn build(t: &tempfile::TempDir) -> (Output, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    (o, text)
+}
+
+fn written(t: &tempfile::TempDir, rel: &str) -> Option<String> {
+    fs::read_to_string(t.path().join("_site").join(rel)).ok()
+}
+
+/// Front matter of a template with one page per name, `more` added to its keys.
+fn tag_pages(more: &str, body: &str) -> String {
+    format!(
+        "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\n  filter: [all]\npermalink: /tags/{{{{ tag }}}}/\n{more}---\n{body}"
+    )
+}
+
+const EXCLUDED: &str = "eleventyExcludeFromCollections: true\n";
+
+#[test]
+fn a_page_that_sorts_the_names_builds() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "src/js.njk",
+            "{{ collections | getKeys | sorted | join(' ') }}",
+        ),
+        (
+            "src/_includes/nav.njk",
+            "{{ collections | getKeys | sorted | join(' ') }}|{{ content | safe }}",
+        ),
+        ("src/wrapped.njk", "---\nlayout: nav.njk\n---\nx"),
+        ("src/count.njk", "{{ collections | getKeys | length }}"),
+    ]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    let names = "all blue green note post red";
+    assert_eq!(written(&t, "js/index.html").as_deref(), Some(names));
+    assert_eq!(
+        written(&t, "wrapped/index.html"),
+        Some(format!("{names}|x"))
+    );
+    assert_eq!(written(&t, "count/index.html").as_deref(), Some("6"));
+}
+
+#[test]
+fn a_page_that_shows_the_order_is_refused_and_the_rest_builds() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("src/js.njk", "{{ collections | getKeys | join(' ') }}"),
+        (
+            "src/loop.njk",
+            "{% for k, v in collections %}{{ k }} {% endfor %}",
+        ),
+        // The one in the middle is the same in an order and its reverse.
+        (
+            "src/middle.njk",
+            "---\ntags: [odd]\n---\n{{ collections | getKeys | middle }}",
+        ),
+        (
+            "src/sorted.njk",
+            "{{ collections | getKeys | sorted | length }}",
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for page in ["js", "loop", "middle"] {
+        assert_eq!(written(&t, &format!("{page}/index.html")), None, "{page}");
+        assert!(out.contains(&format!("src/{page}.njk")), "{out}");
+    }
+    assert!(out.contains("by file-read timing"), "{out}");
+    assert_eq!(written(&t, "sorted/index.html").as_deref(), Some("7"));
+}
+
+#[test]
+fn a_filter_that_keeps_state_never_passes_for_the_same_in_any_order() {
+    if !has_node() {
+        return;
+    }
+    // Every render after the first says "again", so the tries agree with each other, not with 11ty.
+    let t = site(&[(
+        "src/state.njk",
+        "{{ [] | once('k') }}{{ collections | getKeys | sorted | length }}",
+    )]);
+    let (_, out) = build(&t);
+    let page = written(&t, "state/index.html");
+    assert!(
+        page.is_none() || page.as_deref() == Some("first6"),
+        "{page:?} {out}"
+    );
+}
+
+#[test]
+fn one_page_per_name_builds_when_no_page_shows_its_neighbours() {
+    if !has_node() {
+        return;
+    }
+    let body = "{{ tag }}: {% for p in collections[tag] %}{{ p.url }} {% endfor %}of {{ pagination.pages.length }}";
+    let t = site(&[("src/tag-pages.njk", &tag_pages(EXCLUDED, body))]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        written(&t, "tags/post/index.html").as_deref(),
+        Some("post: /posts/a/ /posts/b/ of 5")
+    );
+    assert_eq!(
+        written(&t, "tags/green/index.html").as_deref(),
+        Some("green: /notes/n/ of 5")
+    );
+}
+
+#[test]
+fn one_page_per_name_is_refused_when_a_page_shows_its_place() {
+    if !has_node() {
+        return;
+    }
+    for body in [
+        "{{ pagination.pageNumber }}",
+        "{{ pagination.href.next }}",
+        "{% for h in pagination.hrefs %}{{ h }}{% endfor %}",
+    ] {
+        let t = site(&[
+            ("src/tag-pages.njk", &tag_pages(EXCLUDED, body)),
+            ("src/fine.njk", "{{ collections.post.length }}"),
+        ]);
+        let (o, out) = build(&t);
+        assert_eq!(o.status.code(), Some(1), "{body}: {out}");
+        assert_eq!(written(&t, "tags/post/index.html"), None, "{body}: {out}");
+        assert!(out.contains("by file-read timing"), "{body}: {out}");
+        assert_eq!(
+            written(&t, "fine/index.html").as_deref(),
+            Some("2"),
+            "{out}"
+        );
+    }
+    // In a layout, in computed data, and in the path.
+    let layout = site(&[
+        (
+            "src/_includes/l.njk",
+            "{{ pagination.pageNumber }}{{ content | safe }}",
+        ),
+        (
+            "src/tag-pages.njk",
+            &tag_pages(&format!("{EXCLUDED}layout: l.njk\n"), "x"),
+        ),
+    ]);
+    let computed = site(&[(
+        "src/tag-pages.njk",
+        &tag_pages(
+            &format!("{EXCLUDED}eleventyComputed:\n  title: \"{{{{ pagination.pageNumber }}}}\"\n"),
+            "{{ title }}",
+        ),
+    )]);
+    let path = site(&[(
+        "src/tag-pages.njk",
+        &tag_pages(EXCLUDED, "x")
+            .replace("/tags/{{ tag }}/", "/tags/post{{ pagination.pageNumber }}/"),
+    )]);
+    for t in [&layout, &computed, &path] {
+        let (o, out) = build(t);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        assert!(out.contains("by file-read timing"), "{out}");
+        assert!(!t.path().join("_site/tags").exists(), "{out}");
+    }
+}
+
+#[test]
+fn one_page_per_name_in_the_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // Only its first page is in `collections.all`, and which that is follows the order.
+    let t = site(&[("src/tag-pages.njk", &tag_pages("", "{{ tag }}"))]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("eleventyExcludeFromCollections: true"),
+        "{out}"
+    );
+    assert_eq!(written(&t, "tags/post/index.html"), None);
+}
+
+#[test]
+fn a_link_to_the_template_of_the_name_pages_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // `inputPathToUrl` gives a template's first page, and which that is follows the order.
+    let t = site(&[
+        ("src/tag-pages.njk", &tag_pages(EXCLUDED, "{{ tag }}")),
+        ("src/link.njk", "{{ '/tag-pages.njk' | inputPathToUrl }}"),
+    ]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert_eq!(written(&t, "link/index.html"), None, "{out}");
+    assert_eq!(written(&t, "tags/post/index.html").as_deref(), Some("post"));
+}

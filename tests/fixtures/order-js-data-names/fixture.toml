@@ -1,0 +1,5 @@
+# Two `.11tydata.js` files in sibling folders: 11ty's order of the names in `collections` changes
+# from build to build, but none of these pages shows it. A page and a layout list the names sorted,
+# and a template makes one page per name (with `before`, `filter` and a computed permalink).
+node = true
+input = "src"
