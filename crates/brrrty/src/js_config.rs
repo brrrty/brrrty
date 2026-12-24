@@ -702,11 +702,14 @@ pub fn apply(
             let at = text(get(u, "at")).unwrap_or_default();
             // What changes the output refuses every page, as `init`'s TODOs do.
             if crate::init::js_blocks(&method) {
-                blocking.push(format!("{at}: eleventyConfig.{method}"));
+                blocking.push(format!("{at}: {}", config_member(&method)));
             }
             let mut p = Problem::warning(
                 codes::CONFIG_UNSUPPORTED,
-                format!("{at}: eleventyConfig.{method} is not supported by Brrrty yet, so it was skipped"),
+                format!(
+                    "{at}: {} is not supported by Brrrty yet, so it was skipped",
+                    config_member(&method)
+                ),
             )
             .with_help("pages that need it may differ from 11ty's, or refuse");
             let (file, line) = match at.rsplit_once(':') {
@@ -1682,6 +1685,16 @@ fn njk_run(
             called
         },
     )
+}
+
+/// How a message names what the config uses: a member of `eleventyConfig`, or what a plugin does
+/// (`a plugin that ...`).
+pub(crate) fn config_member(method: &str) -> String {
+    if method.starts_with("a plugin that ") {
+        method.to_string()
+    } else {
+        format!("eleventyConfig.{method}")
+    }
 }
 
 /// Emit the build events to the handlers the config registered (see `runEvents` in the worker).

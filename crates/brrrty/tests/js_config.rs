@@ -11766,6 +11766,316 @@ fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
     }
 }
 
+/// 11ty's class as the installed package has it, with `write` as 1.x to 3.x spell it.
+const ELEVENTY_CJS: &str = "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n";
+
+/// A site with `version` of `@11ty/eleventy` installed and a config that can `wrap(body)` its
+/// `Eleventy.prototype.write`, as `eleventy-plugin-tailwindcss` 0.3 does. `body` runs with 11ty's
+/// instance as `this`, and `original` is 11ty's own `write`. `setup` is the config function.
+fn write_wrapping_site(
+    version: &str,
+    body: &str,
+    setup: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let package = format!(
+        "{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"src/Eleventy.js\"}}"
+    );
+    let config = format!(
+        r#"const fs = require("fs");
+const path = require("path");
+const read = () => fs.promises.readFile(__filename, "utf8");
+const wrap = () => {{
+  const Eleventy = require("@11ty/eleventy");
+  const original = Eleventy.prototype.write;
+  Eleventy.prototype.write = async function () {{
+    {body}
+  }};
+}};
+module.exports = {setup};
+"#
+    );
+    let mut all = vec![
+        ("node_modules/@11ty/eleventy/package.json", package.as_str()),
+        ("node_modules/@11ty/eleventy/src/Eleventy.js", ELEVENTY_CJS),
+        ("eleventy.config.js", config.as_str()),
+        ("src/index.md", "hi\n"),
+    ];
+    all.extend_from_slice(files);
+    build_with(&all, &[])
+}
+
+/// Writes `note.txt` into the output folder, then builds.
+const WRITE_NOTE: &str = "fs.mkdirSync(this.outputDir, { recursive: true });
+    fs.writeFileSync(path.join(this.outputDir, \"note.txt\"), `${this.inputDir} ${this.outputDir} ${this.isDryRun}`);
+    fs.appendFileSync(\"order.txt\", \"write\\n\");
+    return original.apply(this, arguments);";
+
+/// What 11ty does with a `write` wrapper installed from a `setImmediate`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Late {
+    Runs,
+    /// 11ty has called its own `write` by then, so it writes nothing of the wrapper's.
+    LeftOut,
+    /// 11ty itself does one or the other from build to build, or Brrrty can't tell.
+    Refused,
+}
+
+/// A wrapper installed from a `setImmediate` runs only when something 11ty awaits before `write()`
+/// waits on I/O. Each row but the refused ones is what 40 builds of real 11ty all did
+/// (`probes/write-wrapper-timing` in brrrty/corpus).
+fn check_late_wrappers(version: &str, rows: &[(&str, Late)]) {
+    if !has_node() {
+        return;
+    }
+    let json = ("src/_data/x.json", "{\"a\":1}");
+    let js = (
+        "src/_data/x.js",
+        "module.exports = async () => { await require(\"fs\").promises.readFile(__filename); return {}; };",
+    );
+    for &(case, expected) in rows {
+        let (then, files): (&str, &[(&str, &str)]) = match case {
+            "plain" => ("", &[]),
+            "json" => ("", &[json]),
+            "engine" => ("ret.dataTemplateEngine = \"njk\";", &[json]),
+            "engine, no data" => ("ret.dataTemplateEngine = \"njk\";", &[]),
+            "extension" => (
+                "c.addDataExtension(\"foo\", (s) => ({ s }));",
+                &[("src/_data/x.foo", "a")],
+            ),
+            "js data" => ("", &[js]),
+            "global data reads" => (
+                "c.addGlobalData(\"g\", async () => (await read()).length);",
+                &[],
+            ),
+            "global data" => ("c.addGlobalData(\"g\", async () => 1);", &[]),
+            "event reads" => (
+                "c.on(\"eleventy.config\", async () => { await read(); });",
+                &[],
+            ),
+            "plugin reads" => ("c.addPlugin(async () => { await read(); });", &[]),
+            "plugin" => ("c.addPlugin(async () => {});", &[]),
+            "config reads" => ("return read().then(() => ret);", &[]),
+            "config" => ("return Promise.resolve(ret);", &[]),
+            other => panic!("{other}"),
+        };
+        let setup = format!(
+            "(c) => {{\n  const ret = {{ dir: {{ input: \"src\" }} }};\n  setImmediate(wrap);\n  {then}\n  return ret;\n}}"
+        );
+        let (t, o) = write_wrapping_site(version, WRITE_NOTE, &setup, files);
+        let s = text(&o);
+        let note = t.path().join("_site/note.txt").exists();
+        let page = t.path().join("_site/index.html").exists();
+        let got = match (o.status.success(), note, page) {
+            (true, true, true) => Late::Runs,
+            (true, false, true) => Late::LeftOut,
+            (false, false, false) if s.contains("wraps Eleventy's `write`") => Late::Refused,
+            _ => panic!("{version}, {case}: note {note}, page {page}: {s}"),
+        };
+        assert_eq!(got, expected, "{version}, {case}: {s}");
+    }
+}
+
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_3() {
+    check_late_wrappers(
+        "3.1.8",
+        &[
+            ("plain", Late::LeftOut),
+            ("json", Late::LeftOut),
+            ("engine", Late::LeftOut),
+            ("extension", Late::LeftOut),
+            ("js data", Late::LeftOut),
+            ("global data reads", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::Runs),
+            ("plugin", Late::LeftOut),
+            ("config reads", Late::Runs),
+            ("config", Late::LeftOut),
+        ],
+    );
+}
+
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_2() {
+    check_late_wrappers(
+        "2.0.1",
+        &[
+            ("plain", Late::LeftOut),
+            ("engine", Late::LeftOut),
+            ("extension", Late::LeftOut),
+            ("js data", Late::LeftOut),
+            ("global data reads", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::LeftOut),
+        ],
+    );
+}
+
+/// 1.x loads the global data before `write()`.
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_1() {
+    check_late_wrappers(
+        "1.0.2",
+        &[
+            ("plain", Late::LeftOut),
+            ("json", Late::LeftOut),
+            ("engine", Late::Runs),
+            ("engine, no data", Late::LeftOut),
+            ("extension", Late::Runs),
+            ("js data", Late::Refused),
+            ("global data reads", Late::Runs),
+            ("global data", Late::LeftOut),
+            ("event reads", Late::Runs),
+            ("plugin reads", Late::Refused),
+        ],
+    );
+}
+
+/// 1.0.0 with nothing to wait for ran it in 16 to 21 of 40 builds.
+#[test]
+fn a_late_eleventy_write_wrapper_on_11ty_1_0_0() {
+    check_late_wrappers(
+        "1.0.0",
+        &[
+            ("plain", Late::Refused),
+            ("json", Late::Refused),
+            ("engine", Late::Runs),
+            ("extension", Late::Runs),
+            ("global data reads", Late::Runs),
+            ("event reads", Late::Runs),
+        ],
+    );
+}
+
+const WRAP_NOW: &str = "(c) => {\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  wrap();\n  return { dir: { input: \"src\" } };\n}";
+
+/// 11ty always runs a wrapper installed while the config loads. The folders are what real 11ty
+/// 3.1.8, 2.0.1 and 1.0.0 give it, and it runs before `beforeBuild`.
+#[test]
+fn a_plugin_that_wraps_eleventy_write_runs() {
+    if !has_node() {
+        return;
+    }
+    for (version, dirs) in [
+        ("3.1.8", "./src/ ./_site/"),
+        ("2.0.1", "src _site"),
+        ("1.0.0", "src _site"),
+    ] {
+        let (t, o) = write_wrapping_site(version, WRITE_NOTE, WRAP_NOW, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
+        assert_eq!(note, format!("{dirs} false"), "{version}: {}", text(&o));
+        // Once: the replay check's workers don't run it.
+        let order = fs::read_to_string(t.path().join("order.txt")).unwrap();
+        assert!(order.starts_with("write\nbeforeBuild\n"), "{order}");
+        assert_eq!(order.matches("write").count(), 1, "{version}: {order}");
+    }
+}
+
+/// What a wrapper does after 11ty's own `write` runs once the pages are written, and after the
+/// `eleventy.after` handlers.
+#[test]
+fn an_eleventy_write_wrapper_goes_on_after_the_build() {
+    if !has_node() {
+        return;
+    }
+    let body = "const r = await original.apply(this, arguments);
+    const page = fs.existsSync(path.join(this.outputDir, \"index.html\"));
+    fs.writeFileSync(path.join(this.outputDir, \"after.txt\"), `${page} ${fs.existsSync(\"after-event\")}`);
+    return r;";
+    let setup = "(c) => {\n  c.on(\"eleventy.after\", () => fs.writeFileSync(\"after-event\", \"\"));\n  wrap();\n  return { dir: { input: \"src\" } };\n}";
+    let (t, o) = write_wrapping_site("3.1.8", body, setup, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let after = fs::read_to_string(t.path().join("_site/after.txt")).unwrap();
+    assert_eq!(after, "true true", "{}", text(&o));
+}
+
+/// Brrrty has no 11ty instance or result to give the wrapper, so what it can't answer is named.
+#[test]
+fn an_eleventy_write_wrapper_that_needs_more_of_eleventy_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (body, named) in [
+        ("await this.initWatch();", "`initWatch` is not supported"),
+        (
+            "const r = await original.apply(this, arguments);\n    console.log(r.length);",
+            "`length` is not supported",
+        ),
+        (
+            "const [copied] = await original.apply(this, arguments);",
+            "`Symbol(Symbol.iterator)` is not supported",
+        ),
+        (
+            "await original.apply(this, arguments);\n    return original.apply(this, arguments);",
+            "builds more than once",
+        ),
+        ("return [];", "without calling 11ty's own `write`"),
+    ] {
+        let (_t, o) = write_wrapping_site("3.1.8", body, WRAP_NOW, &[]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{body}: {s}");
+        assert!(s.contains(named), "{body}: {s}");
+    }
+}
+
+/// A wrapper spelled like 11ty's own method is still a wrapper.
+#[test]
+fn an_eleventy_write_wrapper_written_as_a_method_runs() {
+    if !has_node() {
+        return;
+    }
+    let setup = "() => {\n  const Eleventy = require(\"@11ty/eleventy\");\n  const original = Eleventy.prototype.write;\n  Object.assign(Eleventy.prototype, {\n    async write() {\n      fs.mkdirSync(this.outputDir, { recursive: true });\n      fs.writeFileSync(path.join(this.outputDir, \"note.txt\"), \"x\");\n      return original.apply(this, arguments);\n    },\n  });\n  return { dir: { input: \"src\" } };\n}";
+    let (t, o) = write_wrapping_site("3.1.8", "", setup, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/note.txt").exists(), "{}", text(&o));
+}
+
+/// 11ty 3 is an ES module: a config that imports it wraps the same class.
+#[test]
+fn an_es_module_config_that_wraps_eleventy_write_runs() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.8","type":"module","main":"./src/Eleventy.js","exports":{".":{"import":"./src/Eleventy.js","require":"./src/EleventyCommonJs.cjs"}}}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "export class Eleventy {\n\tasync write() {\n\t\treturn this.executeBuild(\"fs\");\n\t}\n}\nexport default Eleventy;\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/EleventyCommonJs.cjs",
+                "module.exports = require(\"./Eleventy.js\");\n",
+            ),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "eleventy.config.js",
+                r#"import fs from "node:fs";
+import path from "node:path";
+import Eleventy from "@11ty/eleventy";
+const original = Eleventy.prototype.write;
+Eleventy.prototype.write = async function () {
+  fs.mkdirSync(this.outputDir, { recursive: true });
+  fs.writeFileSync(path.join(this.outputDir, "note.txt"), `${this.inputDir} ${this.outputDir}`);
+  return original.apply(this, arguments);
+};
+export default () => ({ dir: { input: "src" } });
+"#,
+            ),
+            ("src/index.md", "hi\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
+    assert_eq!(note, "./src/ ./_site/", "{}", text(&o));
+}
+
 /// The expected files under `data/syntaxhighlight-jsfn` are real 11ty 3.1.6 with plugin 4.2.0
 /// and 5.0.2 on these sources.
 fn highlight_js_function(
