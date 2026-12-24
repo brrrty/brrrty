@@ -52,12 +52,15 @@ pub(crate) struct Spec {
     chunk: Option<usize>,
     /// `size === 1`: items are unwrapped.
     single: bool,
+    /// Whether `before`'s `this` is 11ty's `javascriptFunctions`, from the site's 11ty.
+    before_gets_functions: bool,
 }
 
 impl Spec {
     /// The template's pagination, if `data` has the key: refused where 11ty
-    /// stops or where Brrrty can't follow it.
-    pub fn new(data: &Data) -> Result<Option<Spec>, Problem> {
+    /// stops or where Brrrty can't follow it. `before_gets_functions` is
+    /// `EleventyVersion::pagination_before_gets_functions` for the site.
+    pub fn new(data: &Data, before_gets_functions: bool) -> Result<Option<Spec>, Problem> {
         let Some(value) = data.get("pagination") else {
             return Ok(None);
         };
@@ -108,6 +111,7 @@ impl Spec {
             path,
             chunk,
             single,
+            before_gets_functions,
         }))
     }
 
@@ -134,7 +138,11 @@ impl Spec {
             Value::Array(Arc::new(items)),
             Value::Object(Arc::new(data.clone())),
         ];
-        let this = This::Opaque("`this` in `pagination.before` (11ty's javascriptFunctions)");
+        let this = if self.before_gets_functions {
+            This::JavascriptFunctions
+        } else {
+            This::Opaque("the page's `pagination` object before 2.0")
+        };
         match calls.call(f, this, &args, Settle::AsIs) {
             Ok(Value::Array(list)) => Ok(list.as_ref().clone()),
             Ok(other) => Err(invalid(format!(
