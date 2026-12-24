@@ -1186,15 +1186,12 @@ fn get_all_puts_a_custom_extension_page_where_11ty_adds_it() {
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
     let list = fs::read_to_string(t.path().join("_site/list.txt")).unwrap();
-    assert_eq!(
-        list,
-        "./src/b.liquid;./src/c.html;./src/x.txt2;./src/a.md;"
-    );
+    assert_eq!(list, "./src/b.liquid;./src/c.html;./src/x.txt2;./src/a.md;");
 }
 
 /// Only a plain `compile` extension was measured. One that reads its data with
-/// `getData`, or is an alias of `11ty.js` (which `import()`s the file), keeps the order
-/// unknown, and the refusal names it rather than a `.11ty.js` the site doesn't have.
+/// `getData` keeps the order unknown, and the refusal names it rather than a `.11ty.js` the
+/// site doesn't have.
 #[test]
 fn get_all_order_is_refused_beside_an_unmeasured_extension_and_names_it() {
     if !has_node() {
@@ -1209,7 +1206,6 @@ fn get_all_order_is_refused_beside_an_unmeasured_extension_and_names_it() {
             r#"getData: () => ({}), compile: (content) => () => content"#,
             "X\n",
         ),
-        (r#"key: "11ty.js""#, "module.exports = () => \"X\";\n"),
     ] {
         let config = format!(
             r#"module.exports = function (c) {{

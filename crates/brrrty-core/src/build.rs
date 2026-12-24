@@ -1912,9 +1912,19 @@ fn load_page_inner(
         ));
         name = parent;
     }
-    // Only a `.11ty.js` template waits on `import()`; a page a config
-    // extension compiles is read like any other file.
-    let waits_on_import = js.is_some() && is_js_template(rel);
+    // A page a plain config extension compiles is read like any other file, so
+    // 11ty adds it at a known step. A `.11ty.js` template waits on `import()`,
+    // and other extensions' data reads weren't measured: their place is unknown.
+    let mut extensions = shared
+        .custom_extensions
+        .iter()
+        .filter(|c| rel_has_extension(rel, &c.name))
+        .peekable();
+    let plain_extension = !is_js_template(rel)
+        && virt.is_none()
+        && extensions.peek().is_some()
+        && extensions.all(|c| c.plain_data);
+    let waits_on_import = js.is_some() && !plain_extension;
     let order_template = OrderTemplate {
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
@@ -1929,6 +1939,7 @@ fn load_page_inner(
                 ),
         added_last: virt.is_some(),
         js: waits_on_import,
+        extension: plain_extension,
     };
     let templ = |pages: Pages| {
         let raw = membership.exclude == Some(collections::Exclude::All);
@@ -4179,7 +4190,22 @@ fn build_once(
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
     let order_unknown: Option<String> = if js_pages > 0 {
-        Some("whose order 11ty decides by file-read timing on this site: it adds a JavaScript template (.11ty.js) to its template map when the file has loaded".to_string())
+        // Name what the site has: a `.11ty.js` template, or else the extension
+        // whose pages Brrrty can't place.
+        let waiting = || templates.iter().filter(|t| t.order.js);
+        let what = match waiting().next() {
+            Some(t) if !waiting().any(|t| is_js_template(&t.order.rel)) => {
+                let ext = t.order.rel.extension().unwrap_or_default();
+                format!(
+                    "a page a config extension compiles (`.{}`)",
+                    ext.to_string_lossy()
+                )
+            }
+            _ => "a JavaScript template (.11ty.js)".to_string(),
+        };
+        Some(format!(
+            "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
+        ))
     } else if let Some((a, b)) = &js_data_clash {
         Some(format!(
             "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"

@@ -54,6 +54,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+/// How a plain config extension's page asks for its engine in [`engine_cost`]: each
+/// extension has its own engine promise, apart from a built-in language's.
+const CUSTOM: char = '*';
+
 /// Microtasks the engine for a language takes to load: from the first
 /// `TemplateEngineManager.getEngine(name)` call to its cached promise
 /// settling (`import()` of the already-loaded engine module, then the
@@ -67,6 +71,9 @@ fn engine_cost(language: &str) -> usize {
         "html" => 17,
         // `Nunjucks.js` engine.
         "njk" => 17,
+        // `Custom.js`, for a config extension with a plain `compile`
+        // (`tools/order-calibration ext`, Node 24).
+        l if l.starts_with(CUSTOM) => 18,
         // `Markdown.js` engine (and anything else: JavaScript templates
         // refuse collections, so their place never counts).
         _ => 25,
@@ -110,6 +117,8 @@ pub(crate) struct OrderTemplate {
     /// add it, so it goes with the pages that read the disk, and its place
     /// among them isn't known (see `build.rs`, `order_unknown`).
     pub js: bool,
+    /// A page a plain config extension compiles.
+    pub extension: bool,
 }
 
 /// A layout file, by a name as written.
@@ -360,7 +369,10 @@ impl<'a> Sim<'a> {
                 let layout = self.templates[t].layout.clone();
                 match (step, layout) {
                     (0, _) => {
-                        let lang = language(&self.templates[t].rel);
+                        let mut lang = language(&self.templates[t].rel);
+                        if self.templates[t].extension {
+                            lang.insert(0, CUSTOM);
+                        }
                         let l = self.language_id(&lang);
                         Next::Use(Shared::Engine(l))
                     }
@@ -464,6 +476,7 @@ mod tests {
             dated: true,
             added_last: false,
             js: false,
+            extension: false,
         }
     }
 
