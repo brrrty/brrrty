@@ -1,5 +1,5 @@
 """Random sites weighted toward data files, layout chains and directory-data
-layouts. usage: python3 gen_site.py OUTDIR SEED [undated] [src] [reads] [njk] [dates] [imports] [config]
+layouts. usage: python3 gen_site.py OUTDIR SEED [undated] [src] [reads] [njk] [dates] [imports] [config] [ext]
 (writes OUTDIR/site and meta.json)
 
 meta.json lists each template with: path, ext, data-file count, the spelled
@@ -25,12 +25,17 @@ imports = "imports" in flags
 # paginate, import, or paginate a path into one. These reorder 11ty's
 # collections graph: a config collection is computed under `[keys]`.
 config = "config" in flags
-# Pages a config `addExtension` compiles (plain `compile`, no `getData`), as
-# `.txt2` (`read: true`, wrapped in layouts) and `.scss` (`useLayouts: false`).
+# Pages and layouts a config `addExtension` compiles (plain `compile`, no
+# `getData`): `.txt2` (`read: true`), `.scss` (`useLayouts: false`), and
+# `.mod.css` beside `.css`, where the one added first takes `x.mod.css`. A site
+# uses some of them for pages and any for layouts, so a layout may be the first
+# to ask for an extension's engine.
 ext_flag = "ext" in flags and not config
-EXT = ["txt2", "scss"] if ext_flag else []
 TAGS = ["t0", "t1", "t2", "t3", "t4"]
 rng = random.Random(seed)
+EXT = rng.sample(["txt2", "scss", "mod.css", "css"], rng.randint(0, 4)) if ext_flag else []
+LAYOUT_EXT = ["txt2", "css", "mod.css"] if ext_flag else []
+CSS_ORDER = rng.choice([["mod.css", "css"], ["css", "mod.css"]]) if ext_flag else []
 CONFIG = []
 # The config collections that return an object, `{ x: items, n: count }`.
 NESTED = set()
@@ -57,16 +62,17 @@ layouts = {}
 names = ["base", "main", "post", "page", "wide", "note"]
 rng.shuffle(names)
 for i, name in enumerate(names[: rng.randint(1, 5)]):
-    ext = rng.choice(["liquid", "liquid", "liquid", "md", "html"] + (["njk", "njk"] if njk else []))
+    ext = rng.choice(["liquid", "liquid", "liquid", "md", "html"] + (["njk", "njk"] if njk else []) + LAYOUT_EXT)
     parent = rng.choice([None, None] + list(layouts)) if layouts else None
     layouts[name] = (ext, parent)
     front = f"---\nlayout: {parent}.{layouts[parent][0]}\n---\n" if parent else ""
-    w(f"_includes/{name}.{ext}", front + ("<x>{{ content | safe }}</x>" if ext == "njk" else "<x>{{ content }}</x>"))
+    body = "<x>CONTENT</x>" if ext in LAYOUT_EXT else "<x>{{ content | safe }}</x>" if ext == "njk" else "<x>{{ content }}</x>"
+    w(f"_includes/{name}.{ext}", front + body)
 
 dirs = ["", "", "posts/", "docs/", "posts/2020/", "a/b/"] + (["2019-12-31/", "posts/", "posts/"] if dates else [])
 dir_layout = {}
 dir_files = {}
-for d in set(dirs):
+for d in dict.fromkeys(dirs):
     if not d:
         continue
     leaf = d.rstrip("/").split("/")[-1]
@@ -194,12 +200,18 @@ if config:
         f.write("".join(r for _, r in made))
 if ext_flag:
     root = os.path.join(out, "site")
+    entries = {
+        "txt2": '{ outputFileExtension: "txt", read: true, compile }',
+        "scss": '{ outputFileExtension: "css", useLayouts: false, compile }',
+        "css": '{ outputFileExtension: "css2", compile }',
+        "mod.css": '{ outputFileExtension: "mod", compile }',
+    }
     with open(os.path.join(root, "eleventy.config.js"), "w") as f:
-        f.write("""module.exports = function (c) {
-  c.addTemplateFormats("txt2,scss");
-  c.addExtension("txt2", { outputFileExtension: "txt", read: true, compile: async (s) => async () => s });
-  c.addExtension("scss", { outputFileExtension: "css", useLayouts: false, compile: async function (s) { return async () => s; } });
-  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
+        f.write("""const compile = async (s) => async (data) => s.replace("CONTENT", () => data.content);
+module.exports = function (c) {
+  c.addTemplateFormats("txt2,scss,css,mod.css");
+""" + "".join(f'  c.addExtension("{e}", {entries[e]});\n' for e in ["txt2", "scss"] + CSS_ORDER)
+            + """  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
 };
 """)
     with open(os.path.join(root, "brrrty.config.rhai"), "w") as f:

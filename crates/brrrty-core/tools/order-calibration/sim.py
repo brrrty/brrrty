@@ -18,7 +18,7 @@ import os
 # FRONT_MATTER in src/order.rs.
 E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
 # A config extension's engine (`gen_site.py ext`); EXT_COST tries others.
-E["txt2"] = E["scss"] = int(os.environ.get("EXT_COST", "18"))
+EXT_COST = int(os.environ.get("EXT_COST", "18"))
 T_LAYOUT, T_PLAIN, T_AFTER, FM_AFTER = 13, 19, 6, 10
 
 
@@ -111,7 +111,7 @@ def simulate(templates, layouts, input_dir="."):
         return cache[key]
 
     def eng_proc(name):
-        yield ("hop", E[name])
+        yield ("hop", E.get(name, EXT_COST))
 
     def fm_proc(i):
         yield ("use", shared(eng, insts[i][0], eng_proc))
