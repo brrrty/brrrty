@@ -1355,16 +1355,6 @@ fn a_seeded_math_random_matches_the_harness_preload() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../xtask/src/seed-random.cjs"
     );
-    let eleventy = Command::new("node")
-        .args([
-            "--require",
-            shim,
-            "-p",
-            "[Math.random(), Math.random(), Math.random()].join()",
-        ])
-        .env("BRRRTY_JS_RANDOM_SEED", "1")
-        .output()
-        .unwrap();
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
@@ -1373,6 +1363,12 @@ fn a_seeded_math_random_matches_the_harness_preload() {
         ),
         ("src/a.njk", "{{ draws }}"),
     ]);
+    let eleventy = Command::new("node")
+        .args(["--require", shim, "-p", "require('./src/_data/draws.js')"])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
     let o = build(t.path(), &[], &[("BRRRTY_JS_RANDOM_SEED", "1")]);
     assert!(o.status.success(), "{}", text(&o));
     let page = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
