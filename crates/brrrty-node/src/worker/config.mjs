@@ -171,6 +171,8 @@ const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttribu
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
 // diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
 const HIGHLIGHT_VERSIONS = {
+  // 3.2 allows Prism from 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
+  "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
   "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
   "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
   "5.0.1": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
@@ -189,7 +191,7 @@ function optionsRead(pkg, options) {
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -358,6 +360,16 @@ function compileGlob1(glob, expanded) {
   return (inputPath) => walk(0, String(inputPath).replace(/^\.\//, "").split("/"), 0);
 }
 
+// The version of the `prismjs` the package at `packageJson` loads.
+function installedPrism(packageJson) {
+  try {
+    const found = createRequire(fs.realpathSync(packageJson)).resolve("prismjs/package.json");
+    return String(JSON.parse(fs.readFileSync(found, "utf8")).version);
+  } catch {
+    return "unknown";
+  }
+}
+
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
@@ -376,6 +388,7 @@ async function loadPackages(dir) {
             if (typeof pick(dot) === "string") main = pick(dot);
             const entry = path.resolve(path.dirname(pj), main);
             found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
+            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") found.prism = installedPrism(pj);
             break;
           }
           if (path.dirname(d) === d) break;
@@ -403,7 +416,7 @@ function packageOf(fn) {
       // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
-    if (kind) return { name, version: f.version, kind, ...info };
+    if (kind) return { name, version: f.version, prism: f.prism, kind, ...info };
   }
   // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
   // 1.x) is not the package found above the config; it tags itself with its package name. Its
@@ -862,8 +875,11 @@ function configRecorder() {
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
       const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
+      const prism = pkg.versions?.[pkg.version]?.prism;
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+      } else if (prism && !prism.test(pkg.prism)) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, prism: pkg.prism, kind: pkg.kind });
       } else if (unknown !== undefined || twice) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
       } else if (pkg.native === "bundle" && plain) {
