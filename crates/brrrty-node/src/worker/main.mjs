@@ -1291,6 +1291,12 @@ function plainSetter() {
 // The functions a look at a stand-in's properties would find, where the value has none.
 const plainAccessors = new WeakSet([itemData, plainSetter]);
 
+// The only way a stand-in gets a getter. Freezing doesn't stop a setter, so it must always be the
+// one that notes the write: another (a trap's own, say) would let a change through unseen.
+function standInAccessor(p, k, get) {
+  defineProperty(p, k, { get, set: plainSetter, enumerable: true });
+}
+
 // Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
 // elements.
 function plainKeys(v, extra) {
@@ -1318,7 +1324,15 @@ function plainOf(v) {
   // Before its elements: a list may hold itself.
   membraneOf.set(v, p);
   targetOf.set(p, v);
-  for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
+  const trapped = trappedLists.has(v);
+  for (let i = 0; i < v.length; i++) {
+    if (!hasOwn.call(v, i)) continue;
+    // A trap stays one: read here, it would refuse a call that never reads the element, and leave
+    // this list half filled for the next.
+    const d = trapped ? reflectOwnDescriptor(v, i) : undefined;
+    if (d !== undefined && d.get) standInAccessor(p, i, d.get);
+    else p[i] = plainDate(watch(v[i]));
+  }
   return sealStandIn(p);
 }
 
@@ -1333,7 +1347,8 @@ function plainObject(v, handler) {
     const d = reflectOwnDescriptor(v, k);
     const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || isDateValue(d.value));
     const get = k === "data" && handler === membrane ? itemData : plainGetter(k);
-    defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get, set: plainSetter, enumerable: true });
+    if (fixed) defineProperty(p, k, { value: plainDate(d.value), enumerable: true });
+    else standInAccessor(p, k, get);
   }
   return sealStandIn(p);
 }
@@ -2495,22 +2510,47 @@ function recordRoot(root, file) {
   }
 }
 
+// Roots recorded by their surface only.
+const surfaceRoots = new WeakSet();
+let anySurface = false;
+
+// A root too large to record whole: its surface (the plain objects, lists and
+// Maps, down to the functions and class instances) is recorded like any other
+// root, so every guard that watches loaded roots covers all a page can read.
+// The functions and instances it stops at are marked `uncheckable`, which
+// makes every encoding refuse them. False where even the surface is too large.
+function recordSurface(root, file) {
+  surfaceRoots.add(root);
+  if (recordRoot(root, file)) return (anySurface = true);
+  surfaceRoots.delete(root);
+  return false;
+}
+
+// Record `root`, then encode it. Where even its surface is too large to
+// record, every read of it is refused.
+function encodeRoot(root, file) {
+  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register);
+  return { $x: TOO_LARGE_TEXT };
+}
+
 // A root's record again, for comparing with the one taken at load. A root
 // that has grown past the limit since is never the same: a fresh list that
 // matches nothing, so it is reported as changed.
-function recheckRecord(v, mark = false, byShape = false) {
+function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.has(v)) {
   try {
-    return completeRecord(v, mark, byShape);
+    return completeRecord(v, mark, byShape, surface);
   } catch (e) {
     if (!(e instanceof RecordTooLarge)) throw e;
     return [{}];
   }
 }
 
-function completeRecord(v, mark, byShape = false) {
+// With `surface`, it stops at each function and class instance, and marks it.
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v)) {
   const out = [];
   const seen = new Map();
   const stack = [[v, byShape]];
+  const stopped = [];
   while (stack.length) {
     const [x, viaGetter] = stack.pop();
     if (x === null || (typeof x !== "object" && typeof x !== "function")) {
@@ -2519,6 +2559,7 @@ function completeRecord(v, mark, byShape = false) {
     }
     if (typeof x === "function") {
       out.push(x);
+      if (surface) stopped.push(x);
       continue;
     }
     if (seen.has(x)) {
@@ -2529,8 +2570,18 @@ function completeRecord(v, mark, byShape = false) {
     if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
+    if (surface && !crossesOpen(x)) {
+      stopped.push(x);
+      continue;
+    }
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
     if (utilTypes.isProxy(x)) continue;
+    // A Map's entries aren't properties, and templates read them.
+    if (utilTypes.isMap(x)) {
+      const entries = mapItems(x);
+      out.push(entries.length);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i], viaGetter]);
+    }
     const keys = Reflect.ownKeys(x);
     out.push(keys.length);
     for (let i = keys.length - 1; i >= 0; i--) {
@@ -2546,6 +2597,16 @@ function completeRecord(v, mark, byShape = false) {
       }
     }
   }
+  // Only a record that is whole marks anything.
+  for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
+  return out;
+}
+
+// A Map's keys and values, in turn.
+const mapForEach = Map.prototype.forEach;
+function mapItems(m) {
+  const out = [];
+  mapForEach.call(m, (v, k) => out.push(k, v));
   return out;
 }
 
@@ -2570,11 +2631,14 @@ function quickRecord(v, freezing = false) {
   const out = [];
   const seen = new Set();
   const stack = [v];
+  const surface = surfaceRoots.has(v);
   while (stack.length) {
     const x = stack.pop();
     if (x === null || typeof x !== "object" || seen.has(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
+    // An instance in a surface-recorded root: a page can't read inside it.
+    if (surface && !crossesOpen(x)) continue;
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
@@ -2591,6 +2655,12 @@ function quickRecord(v, freezing = false) {
       if (!freezing) out.push(x, proto, 1, OriginalDate.prototype.getTime.call(x), 0);
       continue;
     }
+    if (utilTypes.isMap(x) && !utilTypes.isProxy(x)) {
+      // Freezing doesn't hold a Map's entries.
+      const items = mapItems(x);
+      out.push(x, proto, 3, items, 0);
+      for (const item of items) stack.push(item);
+    }
     const keys = Object.keys(x);
     const vals = new Array(keys.length);
     const getters = [];
@@ -2599,7 +2669,7 @@ function quickRecord(v, freezing = false) {
       if (d && !("value" in d)) {
         // What a getter gives is compared by its shape: it may build it anew.
         getters.push(i);
-        vals[i] = completeRecord(readGetter(x, keys[i]), false, true);
+        vals[i] = recheckRecord(readGetter(x, keys[i]), false, true, surface);
       } else {
         vals[i] = d ? d.value : undefined;
         stack.push(vals[i]);
@@ -2611,6 +2681,7 @@ function quickRecord(v, freezing = false) {
   // `soft`: something in the value can still change (what is recorded
   // here, or behind a key this walk doesn't follow).
   if (out.length) out.soft = true;
+  out.surface = surface;
   return out;
 }
 
@@ -2656,6 +2727,8 @@ function quickSame(rec) {
     } else if (kind === 1) {
       const t = OriginalDate.prototype.getTime.call(x);
       if (t !== rec[j + 3] && !(t !== t && rec[j + 3] !== rec[j + 3])) return false;
+    } else if (kind === 3) {
+      if (!sameList(mapItems(x), rec[j + 3])) return false;
     } else {
       const [keys, vals, getters] = rec[j + 3];
       let gi = 0;
@@ -2663,7 +2736,7 @@ function quickSame(rec) {
         const was = vals[i];
         if (gi < getters.length && getters[gi] === i) {
           gi++;
-          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true), was)) return false;
+          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true, rec.surface), was)) return false;
           continue;
         }
         const now = x[keys[i]];
@@ -3103,6 +3176,9 @@ function untilSentBack(run) {
   });
 }
 
+// The handles below this are the config's functions.
+let configHandles = 0;
+
 function register(fn) {
   let at = handleOf.get(fn);
   if (at === undefined) {
@@ -3138,19 +3214,46 @@ let brokenTicket = null;
 const PAGE_STEPS = new Set(["pageOpen", "pageVars", "pageCall", "pageSet"]);
 const HOLE = new Trap("a hole");
 
-// A value from its wire form, in place where it can be: what `JSON.parse`
+// A value from its wire form. One that is itself a trap (an argument Brrrty can't hand over) has
+// no key whose read could refuse, so it refuses here: a stand-in would answer `typeof`, `===` or
+// a truth test wrongly.
+function fromWire(w, def = false) {
+  const v = decodeWire(w, def);
+  if (v instanceof Trap) throw refuse(v.why);
+  return v;
+}
+
+// Put what `decodeWire` gave at `k` of the list or object `o`: a trap as a key that refuses.
+// Everything `decodeWire` builds is filled through here, so no `Trap` is ever a plain value.
+function place(o, k, v) {
+  if (v === HOLE) {
+    delete o[k];
+  } else if (v instanceof Trap) {
+    (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
+    if (Array.isArray(o)) trappedLists.add(o);
+  } else if (hasOwn.call(o, k)) {
+    o[k] = v;
+  } else {
+    // A key named `__proto__` is an own property, as in parsed JSON.
+    defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+  }
+}
+// The lists with an element that is a trap.
+const trappedLists = new WeakSet();
+
+// A value from its wire form, in place where it can be, or a `Trap`: what `JSON.parse`
 // made is the value, with each marker in it replaced. With `def`, every
 // list and object takes the next id, in the order Brrrty wrote them.
-function fromWire(w, def = false) {
+// Only `fromWire` and `place` may take what it gives.
+function decodeWire(w, def) {
   if (w === null || typeof w !== "object") return w;
   if (Array.isArray(w)) {
     if (def) idOf.set(w, nextObject), (objects[nextObject++] = w);
     for (let i = 0; i < w.length; i++) {
       const x = w[i];
       if (x === null || typeof x !== "object") continue;
-      const v = fromWire(x, def);
-      if (v === HOLE) delete w[i];
-      else if (v !== x) w[i] = v;
+      const v = decodeWire(x, def);
+      if (v !== x) place(w, i, v);
     }
     return w;
   }
@@ -3165,9 +3268,8 @@ function fromWire(w, def = false) {
     const k = keys[i];
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
-    const v = fromWire(x, def);
-    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
-    else if (v !== x) w[k] = v;
+    const v = decodeWire(x, def);
+    if (v !== x) place(w, k, v);
   }
   return w;
 }
@@ -3187,8 +3289,12 @@ function fromMarker(w, tag, def) {
       return new Date(w.$d);
     case "$D":
       return new Date(NaN);
-    case "$m":
-      return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
+    case "$m": {
+      // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
+      // entry is read first: each takes its ids.
+      const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
+      return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
+    }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
@@ -3223,15 +3329,7 @@ function fromMarker(w, tag, def) {
         keptObjects.add(o);
         idOf.set(o, id);
       }
-      for (const [k, x] of w.$o) {
-        const v = fromWire(x, def);
-        if (v instanceof Trap) {
-          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
-        } else {
-          // A key named `__proto__` is an own property, as in parsed JSON.
-          defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
-        }
-      }
+      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
       const made = w.$c ? guarded(o, w.$c) : o;
       if (def) objects[id] = made;
       return made;
@@ -3492,9 +3590,9 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const ok = recordRoot(root, req.path);
+    const wire = encodeRoot(root, req.path);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-    return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+    return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
   const early = preloaded.get(req.path);
   if (early) {
@@ -3506,9 +3604,9 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  const ok = recordRoot(root, req.path);
+  const wire = encodeRoot(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
+  return { template: templates.length - 1, okText: JSON.stringify(wire) };
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -4798,14 +4896,11 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // Brrrty can't tell whether a function changes a too large root later, so no page may read it.
-      const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
+      // A root too large to record whole is recorded by its surface (see `encodeRoot`).
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(
-        tooLarge ? { $x: TOO_LARGE_TEXT } : encodeValue(root, register),
-      );
+      const text = JSON.stringify(root !== null && typeof root === "object" ? encodeRoot(root, req.path) : encodeValue(root, register));
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
@@ -4956,6 +5051,7 @@ async function handle(req) {
       rebaselineProtos();
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
+      configHandles = handles.length;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -4967,6 +5063,9 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // It crossed before a page's own too large data marked it. The config's
+      // own functions aren't data.
+      if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
@@ -5063,7 +5162,9 @@ async function handle(req) {
       const out = [];
       for (const [v, file] of loadedRoots) {
         const now = recheckRecord(v);
-        if (!sameList(now, loadRecords.get(v))) {
+        // A root that crossed before a too large one marked a function they
+        // share crosses again, without it.
+        if (!sameList(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
