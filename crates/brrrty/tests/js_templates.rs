@@ -1545,7 +1545,7 @@ fn an_excluded_refused_pagination_does_not_block_pages_that_read_collections() {
         ("src/b/q.md", "---\ntitle: Q\n---\nq"),
         (
             "src/tags.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\neleventyExcludeFromCollections: true\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
+            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\neleventyExcludeFromCollections: true\npermalink: \"tags/{{ pagination.pageNumber }}/\"\n---\n{{ tag }}",
         ),
         (
             "src/index.njk",
@@ -1554,7 +1554,7 @@ fn an_excluded_refused_pagination_does_not_block_pages_that_read_collections() {
     ]);
     let o = build(t.path(), &[]);
     let out = text(&o);
-    // The tag pages are still refused; the others are written.
+    // The tag pages, whose paths follow the order, are refused; the others are written.
     assert!(
         out.contains("this page paginates the names in `collections`"),
         "{out}"

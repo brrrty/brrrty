@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde_json::Value as Json;
 
+use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
@@ -169,6 +170,9 @@ struct Prepared {
     layouts: Option<Vec<Arc<LayoutFile>>>,
     /// Computed functions that read the collections, run once they exist.
     deferred: Vec<AfterCollections>,
+    /// Its place in each order of the names in `collections` its template
+    /// paginates, when that order isn't known.
+    places: Option<Places>,
 }
 
 impl Prepared {
@@ -1979,6 +1983,7 @@ fn load_page_inner(
             drawn,
             layouts,
             deferred,
+            places: None,
         }]));
     };
     let pagination_line = key_line(&text, "pagination");
@@ -2303,6 +2308,7 @@ impl Place<'_, '_> {
                     drawn,
                     layouts,
                     deferred,
+                    places: None,
                 });
                 Ok((page, undefined))
             })
@@ -2355,6 +2361,69 @@ impl Place<'_, '_> {
 }
 
 impl Deferred {
+    /// Expand a template that paginates the names in `collections` in
+    /// several orders of them: its pages, when every order makes the same
+    /// ones. `unsure` names the collections whose pages aren't known yet
+    /// where 11ty makes them.
+    fn run_in_any_order(
+        &self,
+        shared: &Shared<'_>,
+        so_far: &IndexMap<String, Value>,
+        unsure: &BTreeSet<String>,
+    ) -> Result<Option<Vec<Prepared>>, Problem> {
+        let mut known = so_far.clone();
+        for name in unsure {
+            if let Some(v) = known.get_mut(name) {
+                *v = Value::Refused(
+                    "contents depend on the order 11ty adds its templates in".into(),
+                );
+            }
+        }
+        fn made(run: &[Prepared]) -> Vec<any_order::Made<'_>> {
+            run.iter()
+                .map(|p| any_order::Made {
+                    output: p.output_rel.as_deref(),
+                    data: &p.data,
+                })
+                .collect()
+        }
+        let place = |names: &Arc<IndexMap<String, Value>>| match self.run(shared, names) {
+            Ok(pages) => Ok(Some(pages)),
+            // It may have read one of those.
+            Err(_) if !unsure.is_empty() => Ok(None),
+            Err(p) => Err(p),
+        };
+        // The names it makes pages from, which the orders are of.
+        let known = Arc::new(known);
+        let Some(first) = place(&known)? else {
+            return Ok(None);
+        };
+        let kept = any_order::names_of(&made(&first));
+        // Every run warns of the same things: the first one's stay.
+        let warned = lock(&shared.warnings).len();
+        let mut runs: Vec<Vec<Prepared>> = Vec::new();
+        for names in any_order::reordered_by(&known, |n| kept.contains(n)) {
+            let Some(pages) = place(&names)? else {
+                return Ok(None);
+            };
+            runs.push(pages);
+            lock(&shared.warnings).truncate(warned);
+        }
+        // Computed functions that read the collections run later, once.
+        if runs.iter().flatten().any(|p| !p.deferred.is_empty()) {
+            return Ok(None);
+        }
+        let compared: Vec<_> = runs.iter().map(|run| made(run)).collect();
+        let Some(places) = any_order::match_pages(&compared) else {
+            return Ok(None);
+        };
+        let mut pages = runs.swap_remove(0);
+        for (page, places) in pages.iter_mut().zip(places) {
+            page.places = Some(places);
+        }
+        Ok(Some(pages))
+    }
+
     /// Expand the template with the collections made so far.
     fn run(
         &self,
@@ -4263,6 +4332,15 @@ fn build_once(
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
     let mut template_order: Vec<usize> = (0..slots.len()).collect();
+    // A page is tried in several orders (see `any_order`) only while no
+    // function is known to keep state between calls: the extra calls would
+    // change what the later pages get.
+    let tries_orders = !brrrty_js::serial::requested(&root);
+    // The templates whose pages are in some collection.
+    let in_collections: Vec<bool> = entries
+        .iter()
+        .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
+        .collect();
     // The collection each deferred template paginates.
     let targets: Vec<Option<String>> = entries
         .iter()
@@ -4274,33 +4352,53 @@ fn build_once(
             &opts.config.collections,
             order_unknown.as_deref(),
             brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
-            |i, so_far| {
+            |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
                 };
                 // Paginating the whole object lists every key: refused where
                 // listing them is.
                 if targets[i].as_deref() == Some("[keys]") {
-                    let refusal = if let Some(why) = &order_unknown {
-                        Some((
-                            format!("this page paginates the names in `collections`, {why}"),
-                            "11ty's key order here changes with the order its files load; Brrrty refuses the page rather than guess it. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
-                        ))
-                    } else if has_config && opts.config.file.is_none() {
-                        Some((
-                            "this page paginates every collection, and this site has an 11ty config file that may add collections".to_string(),
-                            "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
-                        ))
-                    } else {
-                        None
-                    };
-                    if let Some((why, help)) = refusal {
-                        return Err(pagination_problem(
+                    let refused = |why: String, help: &str| {
+                        pagination_problem(
                             Problem::error(codes::DATA_UNSUPPORTED, why).with_help(help),
                             d.pagination_from.clone(),
                             d.pagination_line,
                             &d.shown,
+                        )
+                    };
+                    if has_config && opts.config.file.is_none() {
+                        return Err(refused(
+                            "this page paginates every collection, and this site has an 11ty config file that may add collections".to_string(),
+                            "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
                         ));
+                    }
+                    if let Some(why) = &order_unknown {
+                        let refused = |help| {
+                            refused(
+                                format!("this page paginates the names in `collections`, {why}"),
+                                help,
+                            )
+                        };
+                        if in_collections[i] {
+                            return Err(refused(
+                                "The template's own pages are in `collections` too, in an order that changes with the order its files load. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                            ));
+                        }
+                        let known = names
+                            // A function that keeps state, or the I18n plugin's map of
+                            // pages, may follow the order the pages come in.
+                            .filter(|_| tries_orders && opts.config.i18n.is_none())
+                            .map(|unsure| d.run_in_any_order(&shared, so_far, unsure))
+                            .transpose()?
+                            .flatten();
+                        let Some(pages) = known else {
+                            return Err(refused(
+                                "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                            ));
+                        };
+                        made[i] = Some(pages);
+                        return Ok(Vec::new());
                     }
                 }
                 // With the order unknown, the template gets the one collection
@@ -4484,6 +4582,8 @@ fn build_once(
     // A render that reads the collections may show a random page's data.
     let watched_for =
         |c: &Arc<IndexMap<String, Value>>| WatchGuard::new(brrrty_js::traps::object_id(c));
+    // The `collections` the pages hold.
+    let mut page_collections = collections_value.clone();
     let mut _open = collections_value.as_ref().and_then(&open_for);
     let mut _unordered = collections_value.as_ref().and_then(&unordered_for);
     let mut _watched = collections_value.as_ref().map(&watched_for);
@@ -4623,6 +4723,7 @@ fn build_once(
             _open = open_for(&rebuilt);
             _unordered = unordered_for(&rebuilt);
             _watched = Some(watched_for(&rebuilt));
+            page_collections = Some(rebuilt);
         }
         // A refused page isn't written.
         let mut keep = refused.iter().map(|r| !r);
@@ -4793,6 +4894,20 @@ fn build_once(
             first_pages.entry(Arc::as_ptr(&p.source)).or_insert(page);
         }
     }
+    // The orders to try a page in that depends on the order of the names in
+    // `collections`, when 11ty's isn't known.
+    let names = order_unknown
+        .as_ref()
+        .filter(|_| tries_orders)
+        .map(|why| Names {
+            why: why.clone(),
+            collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+        });
+    let _names_open: Vec<_> = names
+        .iter()
+        .flat_map(|n| n.collections.iter().flatten())
+        .map(|c| (open_for(c), watched_for(c)))
+        .collect();
     let jobs: Vec<ContentPage<'_>> = prepared
         .iter()
         .enumerate()
@@ -4813,6 +4928,7 @@ fn build_once(
             template: page_template[i],
             page_number: p.page_number,
             item: page_item[i],
+            places: p.places.as_ref(),
             renderable: content::renderable(&p.data),
         })
         .collect();
@@ -4848,6 +4964,9 @@ fn build_once(
                 _ => "false".to_string(),
             };
             map.push(&input_path, url);
+            if p.places.as_ref().is_some_and(any_order::first_varies) {
+                map.unplaced(&input_path);
+            }
         }
         map
     };
@@ -4880,7 +4999,7 @@ fn build_once(
             &custom,
         ));
     }
-    let contents = content::render_all(&pipeline, &jobs, &check);
+    let contents = content::render_all(&pipeline, names.as_ref(), &jobs, &check);
     let settled = contents.settled_source();
 
     // Each result names the page whose problem explains it, if another; a
@@ -4952,21 +5071,37 @@ fn build_once(
                     note(log, shown, p, *other);
                 }
             })?;
-            let mut tries = 0;
-            let guard = traps::install(settled.clone());
-            // A function that reads an item's content the worker wasn't sent
-            // yet reads it as pending; every page has rendered by now, so the
-            // layouts run again, with the content sent this time.
-            let (rendered, reads) = loop {
-                let rendered = pipeline.layouts(&jobs[i].job, content, contents.reversed(i));
-                let reads = traps::take_item_reads();
-                if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
-                    tries += 1;
-                    continue;
+            let render = |job: &Job<'_>| {
+                let mut tries = 0;
+                // Each try is a render of its own to the replay check.
+                let _unit = names
+                    .is_some()
+                    .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+                let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+                let _guard = traps::install(settled.clone());
+                // A function that reads an item's content the worker wasn't sent
+                // yet reads it as pending; every page has rendered by now, so the
+                // layouts run again, with the content sent this time.
+                loop {
+                    let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let reads = traps::take_item_reads();
+                    if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
+                        tries += 1;
+                        continue;
+                    }
+                    break Attempt {
+                        result: rendered.map_err(|p| (p, BTreeSet::new())),
+                        reads,
+                        more: (),
+                    };
                 }
-                break (rendered, reads);
             };
-            drop(guard);
+            let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
+            let Attempt {
+                result: rendered,
+                reads,
+                ..
+            } = any_order::render(names.as_ref(), &jobs[i].job, places, render);
             let mut drawn = draws.finish();
             // A JavaScript layout may read the collections, in Node.
             let may_read = p
@@ -4993,7 +5128,7 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let mut rendered = rendered.map_err(|p| {
+            let mut rendered = rendered.map_err(|(p, _)| {
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }

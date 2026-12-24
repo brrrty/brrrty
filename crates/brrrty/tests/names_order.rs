@@ -145,7 +145,7 @@ fn a_page_that_shows_the_order_is_refused_and_the_rest_builds() {
         assert_eq!(written(&t, &format!("{page}/index.html")), None, "{page}");
         assert!(out.contains(&format!("src/{page}.njk")), "{out}");
     }
-    assert!(out.contains("by file-read timing"), "{out}");
+    assert!(out.contains("whose order 11ty decides"), "{out}");
     assert_eq!(written(&t, "sorted/index.html").as_deref(), Some("7"));
 }
 
@@ -203,7 +203,7 @@ fn one_page_per_name_is_refused_when_a_page_shows_its_place() {
         let (o, out) = build(&t);
         assert_eq!(o.status.code(), Some(1), "{body}: {out}");
         assert_eq!(written(&t, "tags/post/index.html"), None, "{body}: {out}");
-        assert!(out.contains("by file-read timing"), "{body}: {out}");
+        assert!(out.contains("whose order 11ty decides"), "{body}: {out}");
         assert_eq!(
             written(&t, "fine/index.html").as_deref(),
             Some("2"),
@@ -236,7 +236,7 @@ fn one_page_per_name_is_refused_when_a_page_shows_its_place() {
     for t in [&layout, &computed, &path] {
         let (o, out) = build(t);
         assert_eq!(o.status.code(), Some(1), "{out}");
-        assert!(out.contains("by file-read timing"), "{out}");
+        assert!(out.contains("whose order 11ty decides"), "{out}");
         assert!(!t.path().join("_site/tags").exists(), "{out}");
     }
 }
@@ -271,4 +271,31 @@ fn a_link_to_the_template_of_the_name_pages_is_refused() {
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert_eq!(written(&t, "link/index.html"), None, "{out}");
     assert_eq!(written(&t, "tags/post/index.html").as_deref(), Some("post"));
+}
+
+#[test]
+fn a_javascript_template_with_one_page_per_name_builds_unless_it_reads_its_first_page() {
+    if !has_node() {
+        return;
+    }
+    let template = |read: &str| {
+        format!(
+            "module.exports = class {{\n  data() {{\n    return {{ pagination: {{ data: 'collections', size: 1, alias: 'tag', filter: ['all'] }}, eleventyExcludeFromCollections: true, permalink: (d) => `/tags/${{d.tag}}/` }};\n  }}\n  render(data) {{ return data.tag + {read}; }}\n}};\n"
+        )
+    };
+    let t = site(&[(
+        "src/tag-pages.11ty.js",
+        &template("data.collections[data.tag].length"),
+    )]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        written(&t, "tags/post/index.html").as_deref(),
+        Some("post2")
+    );
+    // 11ty keeps the first page's `page` as `this.page` for every page.
+    let t = site(&[("src/tag-pages.11ty.js", &template("this.page.url"))]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert_eq!(written(&t, "tags/post/index.html"), None, "{out}");
 }
