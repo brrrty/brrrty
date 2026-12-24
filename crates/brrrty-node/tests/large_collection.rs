@@ -358,3 +358,70 @@ fn a_write_to_a_kept_collection_never_passes() {
         }
     });
 }
+
+/// Every function JavaScript has for looking at an object or changing it, called on a kept
+/// collection's item: it answers as for a plain object, or the build is sent back. The list is
+/// the engine's own, so a function a later Node adds is asked too.
+#[test]
+fn no_builtin_tells_a_kept_item_from_a_plain_one() {
+    const NAMES: &str = r#"[
+  ...Object.getOwnPropertyNames(Object).filter((n) => typeof Object[n] === "function").map((n) => ["Object", n]),
+  ...Object.getOwnPropertyNames(Reflect).filter((n) => typeof Reflect[n] === "function").map((n) => ["Reflect", n]),
+  ...Object.getOwnPropertyNames(Object.prototype).filter((n) => n !== "constructor" && n !== "__proto__").map((n) => ["proto", n]),
+]"#;
+    let Some(node) = node() else { return };
+    let source = format!(
+        r#"
+const names = {NAMES};
+const show = (v) => {{
+  if (typeof v === "function") return "function";
+  if (v !== null && typeof v === "object") return "object " + Object.keys(v).join();
+  return String(v);
+}};
+const ask = (item, [where, name], key) => {{
+  try {{
+    if (where === "proto") return show(item[name](key));
+    return show((where === "Object" ? Object : Reflect)[name](item, key));
+  }} catch (e) {{
+    return "throws " + e.name;
+  }}
+}};
+export default {{
+  count: () => names.length,
+  name: (n) => names[n].join("."),
+  item: (l, n, key) => ask(l[0], names[n], key),
+  plain: (l, n, key) => ask(JSON.parse(JSON.stringify(l[0])), names[n], key),
+}};
+"#
+    );
+    let Value::Number(count) = site(&node, &source).json("count", &[]) else {
+        panic!("not a number")
+    };
+    let count = count as usize;
+    assert!(count > 30, "{count}");
+    std::thread::scope(|sc| {
+        for lane in 0..4 {
+            let (node, source) = (&node, &source);
+            sc.spawn(move || {
+                for n in (lane..count).step_by(4) {
+                    // One key held as an object, one as a text.
+                    for key in ["data", "url"] {
+                        let mut s = site(node, source);
+                        let (coll, _held) = kept(2);
+                        let at = Value::Number(n as f64);
+                        let name = s.json("name", std::slice::from_ref(&at));
+                        let args = [coll, at, Value::String(key.into())];
+                        let plain = s.json("plain", &args);
+                        let r = s.call("item", &args);
+                        let JsResult::Ok(got) = r else { continue };
+                        assert!(
+                            got.value == plain || s.w.verify() != JsResult::Ok(()),
+                            "{name:?} of `{key}`: {:?}, a plain item gives {plain:?}",
+                            got.value
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
