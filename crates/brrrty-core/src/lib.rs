@@ -53,7 +53,7 @@ pub use js::js_truthy;
 pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionOutput, CollectionPage,
     ConfigCollection, ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest,
-    DataRunner, DateParsingFn, EventFailure, EventsFn, FileReads, FilterEngine, FormatEngine,
+    DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
     FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions,

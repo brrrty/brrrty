@@ -94,22 +94,24 @@ pub fn apply(
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
     let mut attempt = 0;
     let (mut worker, loaded) = loop {
-        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
-            .map_err(|e| {
-                vec![problem(
-                    format!(
-                        "Brrrty could not start Node to load {}: {e}",
-                        shown.display()
-                    ),
-                    None,
-                    None,
-                )]
-            })?;
+        let mut worker =
+            brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
+                .map_err(|e| {
+                    vec![problem(
+                        format!(
+                            "Brrrty could not start Node to load {}: {e}",
+                            shown.display()
+                        ),
+                        None,
+                        None,
+                    )]
+                })?;
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
             // The config ran as strict code and then did something that can tell
-            // that from sloppy: the folder is now marked, and a new Node walks.
+            // that from sloppy, or registered work that must run once (see the worker's
+            // `hasBeforeWork`): the folder is now marked, and a new Node walks.
             JsResult::Failed(f) if f.again && attempt == 0 => {
                 attempt += 1;
                 continue;
@@ -1744,9 +1746,7 @@ fn events_run(
     shown: &Path,
     run_mode: brrrty_node::RunMode,
 ) -> brrrty_core::EventsFn {
-    use brrrty_core::EventFailure::{Again, Stops};
     use brrrty_js::functions::{Settle, This};
-    use brrrty_js::runtime::JsResult;
     let shown = shown.display().to_string();
     std::sync::Arc::new(
         move |events: &[&str],
@@ -1778,30 +1778,23 @@ fn events_run(
                     // The build starts a rerun's worker into the slot before the handlers
                     // run, so an empty slot here is a lost runtime, never a rerun.
                     let Some(rt) = slot.as_mut() else {
-                        return Err(Stops(fail("Node isn't running".to_string())));
+                        return Err(fail("Node isn't running".to_string()));
                     };
-                    let called =
-                        rt.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
-                    if matches!(called, JsResult::Failed(_)) {
-                        // It stopped: a rerun starts another into the empty slot.
-                        *slot = None;
-                    }
-                    match called {
-                        JsResult::Ok(d) => Ok(d.value),
-                        JsResult::Thrown(e) => Err(Stops(fail(e.message))),
-                        JsResult::Refused(r) => Err(Stops(fail(r.why))),
-                        JsResult::Failed(f) if f.again => Err(Again(fail(f.message))),
-                        JsResult::Failed(f) => Err(Stops(fail(f.message))),
+                    match rt.call(runner, This::Value(&Value::Undefined), &args, Settle::Await) {
+                        brrrty_js::runtime::JsResult::Ok(d) => Ok(d.value),
+                        brrrty_js::runtime::JsResult::Thrown(e) => Err(e.message),
+                        brrrty_js::runtime::JsResult::Refused(r) => Err(r.why),
+                        brrrty_js::runtime::JsResult::Failed(f) => Err(f.message),
                     }
                 }
                 None => match brrrty_js::functions::installed() {
-                    // The installed runtime notes a rerun it is asked for itself.
-                    Some(caller) => caller
-                        .call(runner, This::Value(&Value::Undefined), &args, Settle::Await)
-                        .map_err(|why| Stops(fail(why))),
-                    None => Err(Stops(fail("Node isn't running".to_string()))),
+                    Some(caller) => {
+                        caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await)
+                    }
+                    None => Err("Node isn't running".to_string()),
                 },
-            }?;
+            }
+            .map_err(fail)?;
             // A handler that threw is reported in the reply, with the event and place.
             if let Some(Value::Object(f)) = get(&reply, "failed") {
                 let field = |k: &str| text(f.get(k)).unwrap_or_default();
@@ -1811,11 +1804,11 @@ fn events_run(
                 } else {
                     format!(" ({at})")
                 };
-                return Err(Stops(format!(
+                return Err(format!(
                     "{} handler threw {}{at}",
                     field("event"),
                     field("error")
-                )));
+                ));
             }
             Ok(())
         },

@@ -293,46 +293,6 @@ for (const name of ["open", "openSync", "glob", "globSync"]) {
 for (const name of ["readFile", "readdir", "stat", "lstat", "opendir", "access", "open", "glob"]) {
   wrap(fs.promises, name);
 }
-
-// Whether the config's `before` handlers are running (`runEvents` says so).
-let beforeHandlers = false;
-
-// A build that is sent back runs its `before` handlers again, over what their first run left. A
-// file they write whole is the same after it, but what they add to one would be there twice: a
-// build that could still be sent back is, before the first such write.
-function beforeAppend(name) {
-  if (!beforeHandlers || walkOnly || (unprovable !== null && strictified.size === 0)) return;
-  redo(`an event handler adds to a file (\`fs.${name}\`), which must happen once`);
-  throw new Error("the build runs again before this file is added to");
-}
-{
-  const appends = (flag) => (typeof flag === "string" ? flag.startsWith("a") : typeof flag === "number" && (flag & fs.constants.O_APPEND) !== 0);
-  const guard = (obj, name, adds) => {
-    const original = obj[name];
-    if (typeof original !== "function") return;
-    const wrapped = function (...args) {
-      if (adds(args)) beforeAppend(name);
-      return original.apply(this, args);
-    };
-    Object.defineProperty(wrapped, "name", { value: original.name });
-    obj[name] = wrapped;
-  };
-  const inOptions = (key, at) => (args) => args[at] !== null && typeof args[at] === "object" && appends(args[at][key]);
-  for (const name of ["appendFile", "appendFileSync"]) guard(fs, name, () => true);
-  for (const name of ["writeFile", "writeFileSync"]) guard(fs, name, inOptions("flag", 2));
-  for (const name of ["open", "openSync"]) guard(fs, name, (args) => appends(args[1]));
-  guard(fs, "createWriteStream", (args) => appends(args[1]) || inOptions("flags", 1)(args));
-  // These give a promise, so what they throw is its rejection.
-  for (const [name, adds] of [["appendFile", () => true], ["writeFile", inOptions("flag", 2)], ["open", (args) => appends(args[1])]]) {
-    guard(fs.promises, name, adds);
-    const guarded = fs.promises[name];
-    const wrapped = async function (...args) {
-      return guarded.apply(this, args);
-    };
-    Object.defineProperty(wrapped, "name", { value: name });
-    fs.promises[name] = wrapped;
-  }
-}
 nodeModule.syncBuiltinESMExports();
 
 const requireHere = createRequire(path.join(root, "brrrty-worker.js"));
@@ -391,6 +351,17 @@ function sawBuiltin(id) {
   if (id !== "node:vm") return sawStrict(why);
   cantVouch(why);
   noStrictify = true;
+}
+
+// The config has work to run before the build (an `eleventy.before` handler, a plugin's `write`
+// wrapper). It may do anything, and must happen once: a build sent back after it started would do
+// it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
+// nothing will be frozen; where a file already ran as strict, the config loads again in a worker
+// that walks.
+let beforeWork = false;
+function hasBeforeWork(what) {
+  beforeWork = true;
+  sawStrict(`${what} must run once, so nothing it does may send the build back`);
 }
 
 // What `this` as a value is in a file loaded as strict (see `strictEdits`):
@@ -5118,6 +5089,12 @@ async function handle(req) {
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
+      // Every file runs as written, so the watcher has nothing to see, and its limit on errors
+      // must not send the build back (see `hasBeforeWork`).
+      if (beforeWork && strictified.size === 0) {
+        await watching;
+        stopWatcher();
+      }
       rebaselineProtos();
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));

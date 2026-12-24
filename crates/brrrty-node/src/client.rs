@@ -670,7 +670,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true)
+        Worker::start_checked(node, root, run_mode, replay, true, None)
     }
 
     /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
@@ -694,7 +694,26 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, None, order_check)
+        Worker::start_checked(node, root, run_mode, None, order_check, None)
+    }
+
+    /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
+    ///
+    /// A config with an `eleventy.before` handler can't have a file loaded as strict (see the
+    /// worker's `hasBeforeWork`), and loads twice where one already was when it registers the
+    /// handler. Where its text, or that of a file of the site's it loads, names the event, the
+    /// worker starts walking, so it loads once.
+    /// Only the time depends on this guess: the worker decides by what the config registers.
+    pub fn start_for_config(
+        node: &NodeInfo,
+        root: &Path,
+        run_mode: RunMode,
+        order_check: bool,
+        config: &Path,
+    ) -> Result<Worker, WorkerError> {
+        let walk = config_names_before_event(config)
+            .then(|| "the config names an event that runs before the build".to_string());
+        Worker::start_checked(node, root, run_mode, None, order_check, walk)
     }
 
     fn start_checked(
@@ -703,12 +722,13 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
         order_check: bool,
+        walk: Option<String>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let walk = match replay {
             Some(boot) => boot.walk.clone(),
-            None => walk_roots().starting(root),
+            None => walk_roots().starting(root).or(walk),
         };
         // Linux takes no single argument of 128 KiB or more, so Node reads
         // the source from a file in a folder of its own, removed with the
@@ -2955,6 +2975,78 @@ impl Drop for Worker {
     }
 }
 
+/// Whether a config's text names `eleventy.before` or its older name `beforeBuild` (and not only
+/// `eleventy.beforeWatch`, which a build never emits).
+fn names_before_event(text: &str) -> bool {
+    text.contains("beforeBuild")
+        || text
+            .match_indices("eleventy.before")
+            .any(|(at, name)| !text[at + name.len()..].starts_with("Watch"))
+}
+
+/// How many of the site's files [`config_names_before_event`] reads at most.
+const MOST_CONFIG_FILES: usize = 100;
+
+/// Whether the config, or a file it loads by a relative path, names an event that runs before the
+/// build ([`names_before_event`]). Packages aren't read: many name it and are only used in part.
+fn config_names_before_event(config: &Path) -> bool {
+    let mut seen = std::collections::HashSet::from([config.to_path_buf()]);
+    let mut left = vec![config.to_path_buf()];
+    while let Some(file) = left.pop() {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if names_before_event(&text) {
+            return true;
+        }
+        let Some(folder) = file.parent() else {
+            continue;
+        };
+        for path in relative_paths(&text) {
+            let Some(found) = script_at(&folder.join(path)) else {
+                continue;
+            };
+            // `a/../b.js` and `b.js` are one file.
+            let found = found.canonicalize().unwrap_or(found);
+            if seen.len() < MOST_CONFIG_FILES && seen.insert(found.clone()) {
+                left.push(found);
+            }
+        }
+    }
+    false
+}
+
+/// The quoted strings in a script that start with `./` or `../`: what it may load by path.
+fn relative_paths(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices(['"', '\'', '`'])
+        .filter_map(move |(at, quote)| {
+            let rest = &text[at + 1..];
+            if !rest.starts_with("./") && !rest.starts_with("../") {
+                return None;
+            }
+            let path = &rest[..rest.find(quote)?];
+            (!path.contains('\n')).then_some(path)
+        })
+}
+
+/// The script Node would load for `path`: the file itself, with an extension added, or a folder's
+/// `index.js`. `None` for anything else, a stylesheet for one.
+fn script_at(path: &Path) -> Option<PathBuf> {
+    let is_script = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts"))
+    };
+    if is_script(path) && path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    let mut with_js = path.as_os_str().to_owned();
+    with_js.push(".js");
+    [PathBuf::from(with_js), path.join("index.js")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
 /// The project folders whose builds found they must walk the data files'
 /// values after each call rather than freeze them (see the worker's
 /// "Freezing"): a build there starts that way.
@@ -3436,6 +3528,45 @@ mod source_size {
         std::fs::write(&file, "module.exports = { a() { return 'ok'; } };").unwrap();
         let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
         assert!(matches!(w.load(&file, true), JsResult::Ok(_)));
+    }
+}
+
+#[cfg(test)]
+mod before_event {
+    use super::{config_names_before_event, names_before_event};
+
+    #[test]
+    fn a_file_the_config_loads_by_path_counts() {
+        let t = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let config = t.path().join("eleventy.config.js");
+        write(
+            "eleventy.config.js",
+            "require('./lib'); require('pkg'); x('./a.css')",
+        );
+        write(
+            "lib/index.js",
+            "require(\"../events\"); require('./index.js')",
+        );
+        write("events.js", "");
+        write("a.css", "eleventy.before");
+        write("node_modules/pkg/index.js", "eleventy.before");
+        assert!(!config_names_before_event(&config));
+        write("events.js", "c.on('eleventy.before', f)");
+        assert!(config_names_before_event(&config));
+    }
+
+    #[test]
+    fn a_config_that_names_the_event_is_known_by_its_text() {
+        assert!(names_before_event("c.on('eleventy.before', f)"));
+        assert!(names_before_event("c.on(\"beforeBuild\", f)"));
+        assert!(names_before_event("eleventy.beforeWatch eleventy.before"));
+        assert!(!names_before_event("c.on('eleventy.beforeWatch', f)"));
+        assert!(!names_before_event("c.on('eleventy.after', f)"));
     }
 }
 

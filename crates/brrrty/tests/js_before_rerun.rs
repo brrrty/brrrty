@@ -275,6 +275,32 @@ fn a_config_with_its_own_before_handler_loads_once() {
     assert_eq!(loads, "x", "{out}");
 }
 
+/// So does one that takes the handler from a file of the site's. Where a package registers it,
+/// the config loads again, before the handler runs.
+#[test]
+fn a_before_handler_from_another_file_runs_once() {
+    if !node_strictifies() {
+        return;
+    }
+    for (from, file, expected) in [
+        ("./lib/events", "lib/events.js", "x"),
+        ("events-plugin", "node_modules/events-plugin/index.js", "xx"),
+    ] {
+        let t = site(
+            &format!("  fs.appendFileSync('loads.txt', 'x');\n  require('{from}')(c, self);"),
+            &[(
+                file,
+                "'use strict';\nconst fs = require('fs');\nmodule.exports = (c, self) => c.on('eleventy.before', () => { fs.mkdirSync('made'); self(); });\n",
+            )],
+        );
+        let o = brrrty(t.path(), "build");
+        let out = text(&o);
+        assert!(o.status.success(), "{from}: {out}");
+        let loads = fs::read_to_string(t.path().join("loads.txt")).unwrap();
+        assert_eq!(loads, expected, "{from}: {out}");
+    }
+}
+
 #[test]
 fn an_after_handler_that_needs_files_as_written_runs_the_build_again() {
     if !node_strictifies() {

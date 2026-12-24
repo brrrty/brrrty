@@ -901,20 +901,10 @@ pub struct JsEvents {
     pub run: EventsFn,
 }
 
-/// Why the event handlers didn't pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EventFailure {
-    /// A handler threw, or can't run: the build stops there.
-    Stops(String),
-    /// The runtime asks for the build to be run again, handlers included (see
-    /// [`brrrty_js::runtime::RuntimeFailure::again`]); the text is why, for when it can't be.
-    Again(String),
-}
-
 /// `(events, results, started) -> ()`. With `started` (before the data runtime takes the
 /// config's Node over) the handlers run in that runtime; without it, through the installed one.
 pub type EventsFn = std::sync::Arc<
-    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>, Option<&StartedJs>) -> Result<(), EventFailure>
+    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>, Option<&StartedJs>) -> Result<(), String>
         + Send
         + Sync,
 >;
