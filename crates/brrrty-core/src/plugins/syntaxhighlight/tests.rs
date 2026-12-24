@@ -24,9 +24,12 @@ fn aliases_normalize_as_the_plugin_does() {
 #[test]
 fn attributes_follow_javascript_key_order() {
     let none: Attributes = None;
-    assert_eq!(attributes(&none, "js").unwrap(), r#" class="language-js""#);
-    assert_eq!(attributes(&none, "").unwrap(), "");
-    assert_eq!(attributes(&Some(vec![]), "").unwrap(), "");
+    assert_eq!(
+        attributes(&none, "js", true).unwrap(),
+        r#" class="language-js""#
+    );
+    assert_eq!(attributes(&none, "", true).unwrap(), "");
+    assert_eq!(attributes(&Some(vec![]), "", true).unwrap(), "");
     let attrs = Some(vec![
         ("tabindex".into(), Value::Number(0.0)),
         ("data-x".into(), s("a & b")),
@@ -34,14 +37,17 @@ fn attributes_follow_javascript_key_order() {
         ("2".into(), Value::Number(1.5)),
     ]);
     assert_eq!(
-        attributes(&attrs, "js").unwrap(),
+        attributes(&attrs, "js", true).unwrap(),
         r#" 2="1.5" 10="ten" class="language-js" tabindex="0" data-x="a & b""#
     );
     let class = Some(vec![("id".into(), s("x")), ("class".into(), s("c"))]);
-    assert_eq!(attributes(&class, "js").unwrap(), r#" id="x" class="c""#);
+    assert_eq!(
+        attributes(&class, "js", true).unwrap(),
+        r#" id="x" class="c""#
+    );
     let bad = Some(vec![("x".into(), Value::Bool(true))]);
     assert_eq!(
-        attributes(&bad, "js"),
+        attributes(&bad, "js", true),
         Err(Error::Thrown(
             "Attribute \"x\" must have, or evaluate to, a value of type string or number, not \"boolean\".".into()
         ))
@@ -234,5 +240,68 @@ fn java_and_properties_match_prism() {
     for (lang, code, html) in cases {
         let mut page = p.page();
         assert_eq!(page.markdown(code, lang).as_deref(), Ok(*html), "{lang}");
+    }
+}
+
+/// Which diff blocks each plugin version highlights with Prism's diff plugin, and what in the
+/// rest of the site makes that depend on page order.
+#[test]
+fn the_diff_plugin_loads_as_each_version_does() {
+    let ordered = |version: &str, language: &str, other: &str| {
+        let p = SyntaxHighlight::new(Options::for_version(version).unwrap()).unwrap();
+        let found: Vec<_> = scan::changes(other, p.options.diff_plugin)
+            .into_iter()
+            .map(|keys| scan::Found {
+                path: "b.md".into(),
+                line: 1,
+                language: other.into(),
+                keys,
+            })
+            .collect();
+        let p = p.with_mutations(&found);
+        let refused = p.page().diff_order(language).is_err();
+        // The site's own markdown-it is checked by the same rule.
+        let source = format!("```{language}/1\n-a\n```\n");
+        let library = p.library_markdown(&source, Path::new("a.md"));
+        assert_eq!(library.is_err(), refused, "{version} {language} {other}");
+        refused
+    };
+    // (version, language, language elsewhere in the site, depends on the order)
+    for (version, language, other, refused) in [
+        ("4.2.0", "diff", "diff-js", true),
+        ("4.2.0", "diff-js", "diff", true),
+        ("4.2.0", "diff-js", "diff-css", false),
+        ("4.2.0", "diff", "diff", false),
+        // `diff-diff` loads `diff` first, so it never loads the plugin itself.
+        ("4.2.0", "diff-diff", "diff", false),
+        ("4.2.0", "diff-diff", "diff-js", true),
+        ("4.2.0", "diff-js", "diff-diff", true),
+        ("4.2.0", "diff", "{{ lang }}", true),
+        ("4.2.0", "diff-js", "{{ lang }}", true),
+        ("4.2.0", "js", "diff-js", false),
+        ("5.0.0", "diff", "diff-js/1", true),
+        ("5.0.0", "diff", "diff-diff", true),
+        ("5.0.0", "diff", "{{ lang }}", true),
+        ("5.0.0", "diff-js", "diff", false),
+        ("5.0.1", "diff", "diff-js", false),
+        ("5.0.2", "diff", "diff-js", false),
+        ("5.0.2", "diff-js", "diff", false),
+    ] {
+        assert_eq!(
+            ordered(version, language, other),
+            refused,
+            "{version} {language} {other}"
+        );
+    }
+    for version in [
+        "4.1.0",
+        "4.2.1",
+        "5.0",
+        "5.0.0-beta.1",
+        "5.0.3",
+        "5.1.0",
+        "3.2.1",
+    ] {
+        assert!(Options::for_version(version).is_none(), "{version}");
     }
 }

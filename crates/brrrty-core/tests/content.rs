@@ -539,3 +539,67 @@ fn a_late_computed_value_reading_a_poisoned_collection_is_refused() {
     assert_eq!(p.code, codes::DATA_UNSUPPORTED, "{:#?}", r.problems);
     assert!(!exists(t.path(), "i/index.html"));
 }
+
+/// A page that needs YAML no earlier page loaded is rendered again with the
+/// front matter as text. Only it and the pages reading its content can
+/// change, so any other page renders once (brrrty#927).
+#[test]
+fn a_missing_yaml_load_renders_again_only_the_pages_it_changes() {
+    use brrrty_core::plugins::syntaxhighlight::{Options, SyntaxHighlight};
+    use brrrty_core::{ConfigFilter, ConfigOptions};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    let calls: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+    let seen = calls.clone();
+    let tick: brrrty_liquid::ArgsFilterFn = Arc::new(move |input, _, _| {
+        *seen
+            .lock()
+            .unwrap()
+            .entry(input.to_js_string().to_string())
+            .or_default() += 1;
+        Ok(input.clone())
+    });
+    let t = site(&[
+        (
+            "a.md",
+            "{{ \"a\" | tick }}\n```markdown\n---\ntitle: x\n---\n```\n",
+        ),
+        (
+            "b.md",
+            "{{ \"b\" | tick }}{% for p in collections.all %}{% if p.url == \"/a/\" %}{{ p.templateContent }}{% endif %}{% endfor %}",
+        ),
+        ("c.md", "{{ \"c\" | tick }}\n"),
+    ]);
+    let config = ConfigOptions {
+        syntax_highlight: Some(SyntaxHighlight::new(Options::default()).unwrap()),
+        filters: vec![ConfigFilter {
+            name: "tick".into(),
+            run: tick,
+        }],
+        ..Default::default()
+    };
+    let r = build(
+        &BuildOptions {
+            write_to: None,
+            configured_output: None,
+            run_mode: Default::default(),
+            root: t.path().to_path_buf(),
+            input: PathBuf::from("src"),
+            output: PathBuf::from("_site"),
+            passthrough: Vec::new(),
+            strict: false,
+            config,
+            js: Default::default(),
+        },
+        &MarkdownIt::new(),
+    );
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert!(read(t.path(), "a/index.html").contains("front-matter"));
+    assert!(read(t.path(), "b/index.html").contains("front-matter"));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls["c"], 1, "{calls:?}");
+    // The page itself and its reader render again.
+    assert_eq!(calls["a"], 2, "{calls:?}");
+    assert!(calls["b"] >= 2, "{calls:?}");
+}

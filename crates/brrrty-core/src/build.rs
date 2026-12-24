@@ -32,8 +32,8 @@ use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{Located, Locator, Permalink};
+use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
-use crate::plugins::rss::{FeedOptions, FeedTemplate};
 use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
 use crate::render::{DataEngine, Engines, Job, Pipeline, body_line, engines_for};
@@ -306,6 +306,14 @@ struct Deferred {
     pagination_line: Option<usize>,
 }
 
+/// A template that has no file: an `addTemplate` call, or a feed the RSS plugin adds.
+struct Virtual {
+    content: String,
+    data: Data,
+    /// A feed's own template, which Brrrty renders itself.
+    feed: Option<Arc<FeedTemplate>>,
+}
+
 /// What every page shares while loading.
 struct Shared<'a> {
     langs: &'a Langs<'a>,
@@ -326,7 +334,7 @@ struct Shared<'a> {
     dir_data: &'a DirDataIndex,
     data_dir: PathBuf,
     /// Virtual templates (the feeds), by their path in the input folder.
-    virtuals: &'a HashMap<PathBuf, FeedOptions>,
+    virtuals: &'a HashMap<PathBuf, Virtual>,
     /// The survey being recorded, in a survey build.
     survey: Option<&'a Log>,
     /// Collection items whose `data` lacks keys Brrrty can't supply.
@@ -1328,7 +1336,7 @@ fn load_page_inner(
 ) -> Result<Loaded, Problem> {
     let shown = shared.input_rel.join(rel);
     let full = shared.input.join(rel);
-    let feed = shared.virtuals.get(rel);
+    let virt = shared.virtuals.get(rel);
     // A JavaScript template has no text: its data is its front matter.
     let mut pre = None;
     let js = match shared.js_templates.get(rel) {
@@ -1341,10 +1349,10 @@ fn load_page_inner(
         None if is_js_template(rel) => return Err(unsupported_template(&shown)),
         None => None,
     };
-    let text = match feed {
+    let text = match virt {
         _ if js.is_some() => String::new(),
         // A virtual template's text and data come from the config.
-        Some(f) => f.content(),
+        Some(f) => f.content.clone(),
         None => {
             let bytes = fs::read(&full).map_err(|e| {
                 Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -1365,12 +1373,12 @@ fn load_page_inner(
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
-    let excerpted = match (shared.excerpt, js, feed) {
+    let excerpted = match (shared.excerpt, js, virt) {
         (Some(opts), None, None) => crate::frontmatter::apply_excerpt(&mut front, body, opts),
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);
-    if let Some(f) = feed {
+    if let Some(f) = virt {
         // `Object.assign(frontMatterData, virtualTemplateData)`.
         for (k, v) in &f.data {
             front.insert(k.clone(), v.clone());
@@ -1499,7 +1507,7 @@ fn load_page_inner(
     }
 
     let source = |key: &str| source_of(key, &front, &local, &data_layouts, &shared.data_dir);
-    let meta = fs::metadata(&full).ok().filter(|_| feed.is_none());
+    let meta = fs::metadata(&full).ok().filter(|_| virt.is_none());
     // A virtual template has no file: 11ty dates it `new Date()`.
     let now = || match brrrty_js::clock::source_date_epoch() {
         Ok(Some(ms)) => SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64),
@@ -1515,7 +1523,7 @@ fn load_page_inner(
                 (t, t)
             }
         },
-        None if feed.is_some() => {
+        None if virt.is_some() => {
             let t = now();
             (t, t)
         }
@@ -1848,7 +1856,7 @@ fn load_page_inner(
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
-        real: feed.is_none().then(|| full.clone()),
+        real: virt.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
@@ -1858,7 +1866,7 @@ fn load_page_inner(
         uses_layouts,
         withheld,
         traps: traps.clone(),
-        feed: feed.map(|f| f.template.clone()),
+        feed: virt.and_then(|f| f.feed.clone()),
     });
     let values_paginated = values.contains_key("pagination");
     // Computed `tags` decide membership per page; Brrrty can't follow them
@@ -1904,22 +1912,23 @@ fn load_page_inner(
         ));
         name = parent;
     }
+    // Only a `.11ty.js` template waits on `import()`; a page a config
+    // extension compiles is read like any other file.
+    let waits_on_import = js.is_some() && is_js_template(rel);
     let order_template = OrderTemplate {
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
         layout: order_layouts.first().map(|(n, _)| n.clone()),
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
-        dated: feed.is_some()
-            || js.is_none()
+        dated: virt.is_some()
+            || !waits_on_import
                 && reads_no_file_date(
                     data.get("date"),
                     &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
                 ),
-        added_last: feed.is_some(),
-        // Only a `.11ty.js` template waits on `import()`; a page a config
-        // extension compiles is read like any other file.
-        js: js.is_some() && is_js_template(rel),
+        added_last: virt.is_some(),
+        js: waits_on_import,
     };
     let templ = |pages: Pages| {
         let raw = membership.exclude == Some(collections::Exclude::All);
@@ -2398,7 +2407,8 @@ impl Deferred {
 
 /// Whether the installed 11ty renders `renderData` values. 0.5 to 0.10 did it
 /// only in `getRenderedData()`, which the build calls for pagination pages;
-/// 0.11 and 0.12 moved it into computed data, so every page. 1.0 dropped it.
+/// 0.11 and 0.12 moved it into computed data, so every page; 1.0.x kept that.
+/// 2.0 dropped it.
 /// (In 0.11/0.12 it runs after the first computed round, so an
 /// `eleventyComputed` value reading `renderData.x` sees the raw string there;
 /// Brrrty gives it the rendered one. Rare, left as is.)
@@ -2410,8 +2420,10 @@ fn renders_render_data(global: &Data, paginated: bool) -> bool {
         return false;
     };
     let mut parts = v.split('.');
-    if parts.next() != Some("0") {
-        return false;
+    match parts.next() {
+        Some("0") => {}
+        Some("1") => return true,
+        _ => return false,
     }
     let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
     minor >= 11 || paginated
@@ -3227,6 +3239,11 @@ fn build_once(
             return finish(report, strict, start);
         }
     };
+    // 11ty before 3.0.0 keeps the blanks before a line break in a quoted YAML scalar.
+    let fm_delimiters = crate::options::FrontMatterDelimiters {
+        keep_fold_blanks: brrrty_js::eleventy_version(&root).major() < 3,
+        ..opts.config.front_matter_delimiters.clone()
+    };
     // A plain build owns the whole output folder, so a serve session's staging folder left
     // there (by a session that was killed) goes. A serve build writes elsewhere and leaves it.
     if opts.write_to.is_none()
@@ -3415,6 +3432,7 @@ fn build_once(
             &input_rel,
             &out,
             crate::plugins::syntaxhighlight::scan::Context {
+                diff_plugin: p.options.diff_plugin,
                 engines: opts.config.template_engines,
                 liquid_tag: p.options.has_format("liquid"),
                 nunjucks_tag: p.options.has_format("njk"),
@@ -3423,7 +3441,7 @@ fn build_once(
                 layouts: Path::new(opts.config.layouts_dir()),
                 data: Path::new(opts.config.data_dir()),
                 yaml_engine: opts.config.front_matter_yaml_js,
-                delimiters: &opts.config.front_matter_delimiters,
+                delimiters: &fm_delimiters,
             },
         );
         all.extend(found.iter().cloned());
@@ -3778,12 +3796,52 @@ fn build_once(
     }
     // The feeds' virtual templates come after every file, as 11ty adds
     // them. One that has a file's path is refused, as 11ty refuses it.
-    let mut virtuals: HashMap<PathBuf, FeedOptions> = HashMap::new();
+    let mut virtuals: HashMap<PathBuf, Virtual> = HashMap::new();
     let on_disk: HashSet<PathBuf> = loadable
         .iter()
         .chain(&discovery.unsupported)
         .cloned()
         .collect();
+    for t in &opts.config.virtual_templates {
+        let rel = PathBuf::from(&t.input_path);
+        if on_disk.contains(&rel) {
+            report.problems.push(
+                Problem::error(
+                    codes::TEMPLATE_UNREADABLE,
+                    format!(
+                        "a virtual template (`addTemplate`) has the same path as a file: `{}`",
+                        t.input_path
+                    ),
+                )
+                .with_path(input_rel.join(&rel))
+                .with_help("11ty stops the whole build here (\"A virtual template had the same path as a file on the file system\"). Give it another path, or rename the file."),
+            );
+            continue;
+        }
+        // A later call with the same path replaces nothing in 11ty: it stops the build.
+        if virtuals.contains_key(&rel) {
+            report.problems.push(
+                Problem::error(
+                    codes::TEMPLATE_UNREADABLE,
+                    format!(
+                        "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {}",
+                        t.input_path
+                    ),
+                )
+                .with_path(input_rel.join(&rel)),
+            );
+            continue;
+        }
+        loadable.push(rel.clone());
+        virtuals.insert(
+            rel,
+            Virtual {
+                content: t.content.clone(),
+                data: t.data.clone(),
+                feed: None,
+            },
+        );
+    }
     for feed in &opts.config.feeds {
         let rel = PathBuf::from(&feed.input_path);
         if on_disk.contains(&rel) {
@@ -3801,7 +3859,14 @@ fn build_once(
             continue;
         }
         loadable.push(rel.clone());
-        virtuals.insert(rel, feed.clone());
+        virtuals.insert(
+            rel,
+            Virtual {
+                content: feed.content(),
+                data: feed.data.clone(),
+                feed: Some(feed.template.clone()),
+            },
+        );
     }
     let dir_data = DirDataIndex::load(
         &input,
@@ -3820,10 +3885,7 @@ fn build_once(
     }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
-    let mut front_js = FrontJs::new(
-        opts.config.front_matter_yaml_js,
-        opts.config.front_matter_delimiters.clone(),
-    );
+    let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js, fm_delimiters.clone());
     if js_wanted {
         let pages = loadable
             .iter()
@@ -3832,11 +3894,7 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(
-                &full,
-                yaml_engine,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(text) = read_if_script_front_matter(&full, yaml_engine, &fm_delimiters) else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -3856,10 +3914,8 @@ fn build_once(
             };
             // The config's own YAML parser reads a plain front matter block.
             if yaml_engine
-                && let Some(block) = crate::frontmatter::front_matter_yaml_block(
-                    &text,
-                    &opts.config.front_matter_delimiters,
-                )
+                && let Some(block) =
+                    crate::frontmatter::front_matter_yaml_block(&text, &fm_delimiters)
             {
                 let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
@@ -3870,10 +3926,7 @@ fn build_once(
                     None => break,
                 }
             }
-            let Some(code) = crate::frontmatter::front_matter_script(
-                &text,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(code) = crate::frontmatter::front_matter_script(&text, &fm_delimiters) else {
                 continue;
             };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
@@ -5355,14 +5408,8 @@ fn build_once(
                 }
             }
         }
-        crate::scan::Scanner::new(
-            &langs,
-            template_engines,
-            &root,
-            &js_keys,
-            &opts.config.front_matter_delimiters,
-        )
-        .add_findings(&mut templates);
+        crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys, &fm_delimiters)
+            .add_findings(&mut templates);
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report

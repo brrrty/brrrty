@@ -865,6 +865,8 @@ pub(crate) fn build(
         ))
     };
 
+    let calls = brrrty_js::functions::Unit::new("0 collections");
+
     // `setCollectionByTagName` for a config collection: its function, given
     // the pages added so far.
     macro_rules! run_config {
@@ -873,11 +875,20 @@ pub(crate) fn build(
             let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
+            // The config's collections are computed in 11ty's order, so state their
+            // functions share is what it is in 11ty: their calls stay in this order in
+            // the replay check.
+            let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
             match (name.run)(&input) {
-                Ok(v) => {
+                Ok(out) => {
                     poisoned.remove(&key);
                     broken.remove(&key);
-                    data.insert(key, v);
+                    data.insert(key, out.value);
+                    for (earlier, v) in out.sorted {
+                        if let Some(now) = data.get_mut(&earlier) {
+                            *now = v;
+                        }
+                    }
                 }
                 Err(CollectionError::Undated(by)) => {
                     data.shift_remove(&key);

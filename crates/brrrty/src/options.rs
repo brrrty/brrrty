@@ -157,31 +157,39 @@ fn js_options(
                     RunMode::Build => brrrty_node::RunMode::Build,
                     RunMode::Serve => brrrty_node::RunMode::Serve,
                 };
-                let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
-                    .map_err(|e| e.to_string())?;
-                // The build runs again (the worker asked for it): the config's functions are
-                // named by the numbers the first worker gave them, and loading the same config
-                // in a new worker gives the same ones.
-                if started.is_some()
-                    && let Some(file) = &config_file
-                {
-                    use brrrty_js::runtime::{JsResult, JsRuntime};
-                    w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
-                    match JsRuntime::load_config(&mut w, &root.join(file)) {
-                        JsResult::Ok(d) => {
-                            if crate::js_config::function_signature(&d) != config_functions {
-                                return Err(format!(
-                                    "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
-                                ));
+                // A build may be sent back twice (the data files' walk, then the serial
+                // order). A worker that loads the config without the walk and is sent back
+                // for it says so as it fails, which makes the next worker start walking:
+                // start again, once for each time the build may be sent back.
+                let mut tries_left = 2;
+                let w = loop {
+                    let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
+                        .map_err(|e| e.to_string())?;
+                    // The build runs again (the worker asked for it): the config's functions
+                    // are named by the numbers the first worker gave them, and loading the
+                    // same config in a new worker gives the same ones.
+                    if started.is_some()
+                        && let Some(file) = &config_file
+                    {
+                        use brrrty_js::runtime::{JsResult, JsRuntime};
+                        w.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+                        match JsRuntime::load_config(&mut w, &root.join(file)) {
+                            JsResult::Ok(d) => {
+                                if crate::js_config::function_signature(&d) != config_functions {
+                                    return Err(format!(
+                                        "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
+                                    ));
+                                }
                             }
-                        }
-                        _ => {
-                            return Err(format!(
-                                "{file} did not load again for the second run of the build"
-                            ));
+                            JsResult::Failed(f) if f.again && tries_left > 0 => {
+                                tries_left -= 1;
+                                continue;
+                            }
+                            other => return Err(reload_failure(file, &other)),
                         }
                     }
-                }
+                    break w;
+                };
                 Ok(Box::new(w) as Box<dyn brrrty_js::runtime::JsRuntime>)
             }));
         }
@@ -193,4 +201,73 @@ fn js_options(
         }
     }
     js
+}
+
+/// Why the config did not load again for the second run of the build: the load's own error,
+/// so the site can see what to change.
+fn reload_failure(
+    file: &str,
+    result: &brrrty_js::runtime::JsResult<brrrty_js::runtime::Decoded>,
+) -> String {
+    use brrrty_js::runtime::JsResult;
+    let why = match result {
+        JsResult::Ok(_) => String::new(),
+        JsResult::Thrown(e) => {
+            if e.name.is_empty() {
+                e.message.clone()
+            } else {
+                format!("{}: {}", e.name, e.message)
+            }
+        }
+        JsResult::Refused(r) => r.why.clone(),
+        JsResult::Failed(f) => {
+            let mut w = f.message.clone();
+            for line in &f.stderr_tail {
+                w.push_str("\n  ");
+                w.push_str(line);
+            }
+            w
+        }
+    };
+    if why.is_empty() {
+        format!("{file} did not load again for the second run of the build")
+    } else {
+        format!("{file} did not load again for the second run of the build: {why}")
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::reload_failure;
+    use brrrty_js::runtime::{JsError, JsResult, Refusal, RuntimeFailure};
+
+    #[test]
+    fn reload_failure_names_the_thrown_error() {
+        let e = JsError {
+            name: "Error".into(),
+            message: "ENOENT: cannot open favicon.png".into(),
+            ..JsError::default()
+        };
+        let m = reload_failure(".eleventy.js", &JsResult::Thrown(e));
+        assert!(m.contains(".eleventy.js did not load again"), "{m}");
+        assert!(m.contains("ENOENT: cannot open favicon.png"), "{m}");
+    }
+
+    #[test]
+    fn reload_failure_names_a_refusal_and_a_stopped_runtime() {
+        let m = reload_failure(
+            "c.js",
+            &JsResult::Refused(Refusal::new("it reads the clock")),
+        );
+        assert!(m.contains("it reads the clock"), "{m}");
+        let f = RuntimeFailure {
+            message: "Node exited with status 3".into(),
+            stderr_tail: vec!["boom line".into()],
+            stopped: false,
+            again: false,
+        };
+        let m = reload_failure("c.js", &JsResult::Failed(f));
+        assert!(m.contains("Node exited with status 3"), "{m}");
+        assert!(m.contains("boom line"), "{m}");
+    }
 }

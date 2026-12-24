@@ -1031,3 +1031,69 @@ fn ports_the_render_plugin() {
     let html = read(dir.path(), "_site/a/index.html");
     assert_eq!(html.trim(), "<p><em>hi</em></p>");
 }
+
+/// A dev server wrapper with no `build` script: the 11ty command inside
+/// `netlify dev -c "…"` is read, so there is nothing to mark.
+#[test]
+fn init_reads_the_11ty_command_netlify_dev_runs() {
+    let dir = site(&[
+        (
+            "package.json",
+            r#"{
+  "type": "module",
+  "scripts": {
+    "dev2": "SKIP_REMOTE_DATA=1 eleventy --serve --quiet",
+    "dev": "SKIP_REMOTE_DATA=1 netlify dev -c \"eleventy --serve --quiet\"",
+    "start": "SKIP_REMOTE_DATA=1 netlify dev -c \"eleventy --serve --quiet\""
+  },
+  "dependencies": { "@11ty/eleventy": "^3.0.0" }
+}
+"#,
+        ),
+        (
+            "eleventy.config.js",
+            "export default function () { return { dir: { input: 'src' } }; }\n",
+        ),
+        ("src/index.md", "# hi"),
+    ]);
+    let out = run_in(dir.path(), &["init", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rhai = read(dir.path(), "brrrty.config.rhai");
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
+}
+
+/// A variable the config reads, set before 11ty to a command's output, in a
+/// `build:*` script `npm-run-all` runs: the flags are readable, so it is a note
+/// saying to give Brrrty's build the same, not a blocking TODO.
+#[test]
+fn init_notes_a_computed_variable_the_config_reads() {
+    let dir = site(&[
+        (
+            "package.json",
+            r#"{
+  "scripts": {
+    "watch:eleventy": "BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy --serve --watch=true",
+    "build:eleventy": "BUILD_DATE=$(TZ='America/Los_Angeles' date +'%B %Y') eleventy",
+    "build": "npm-run-all build:*",
+    "debug": "DEBUG=* npx eleventy"
+  },
+  "dependencies": { "@11ty/eleventy": "^3.1.6" }
+}
+"#,
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = function (c) { c.addNunjucksGlobal(\"BUILD_DATE\", process.env.BUILD_DATE); return { dir: { input: 'src' } }; };\n",
+        ),
+        ("src/index.njk", "{{ BUILD_DATE }}"),
+    ]);
+    let out = run_in(dir.path(), &["init", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rhai = read(dir.path(), "brrrty.config.rhai");
+    assert!(!rhai.contains("TODO(brrrty)"), "{rhai}");
+    let note = rhai
+        .lines()
+        .find(|l| l.contains("scripts.build:eleventy") && l.contains("BUILD_DATE="))
+        .unwrap_or_else(|| panic!("no note: {rhai}"));
+    assert!(note.contains("brrrty build"), "{note}");
+}

@@ -1,0 +1,8 @@
+---
+pagination:
+  data: items
+  size: 1
+items: [a, b]
+permalink: /es/list/{{ pagination.pageNumber }}/
+---
+{{ page.url }}|{% for l in page.url | locale_links %}{{ l.lang }}={{ l.url }};{% endfor %}
