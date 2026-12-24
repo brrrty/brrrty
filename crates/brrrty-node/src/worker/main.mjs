@@ -971,10 +971,11 @@ if (!walkOnly) {
     const original = process[name];
     if (typeof original !== "function") continue;
     process[name] = disguise(function (...args) {
-      // sharp's prebuilt addon (eleventy-img loads it on its first image) only computes on the
-      // buffers and options it is handed, so the worker can vouch for it; any other addon, or
-      // another path to Node's internals, still makes the build run again.
-      if (name === "dlopen" && typeof args[1] === "string" && SHARP_ADDON.test(args[1])) {
+      // The addons of sharp (eleventy-img loads it on its first image) and lightningcss (Sass
+      // and CSS plugins load it with the config) only compute on the buffers and options they
+      // are handed, so the worker can vouch for them; any other addon, or another path to
+      // Node's internals, still makes the build run again.
+      if (name === "dlopen" && typeof args[1] === "string" && VOUCHED_ADDONS.some((a) => a.test(args[1]))) {
         return original.apply(this, args);
       }
       sawStrict(name === "dlopen" ? "the site's code loads a native addon" : "the site's code reaches into Node's internals");
@@ -983,7 +984,10 @@ if (!walkOnly) {
   }
 }
 
-const SHARP_ADDON = /[\\/]node_modules[\\/](?:@img[\\/]sharp-(?!libvips)[^\\/]+|sharp)[\\/](?:.*[\\/])?[^\\/]*\.node$/;
+const VOUCHED_ADDONS = [
+  /[\\/]node_modules[\\/](?:@img[\\/]sharp-(?!libvips)[^\\/]+|sharp)[\\/](?:.*[\\/])?[^\\/]*\.node$/,
+  /[\\/]node_modules[\\/]lightningcss(?:-[^\\/]+)?[\\/](?:.*[\\/])?lightningcss\.[^\\/]*\.node$/,
+];
 
 function allReads() {
   for (const key of Object.keys(requireHere.cache)) note(key);
