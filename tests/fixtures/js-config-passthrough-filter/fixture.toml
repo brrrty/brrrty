@@ -1,0 +1,5 @@
+# `addPassthroughCopy` with a `filter` option.
+node = true
+input = "src"
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
