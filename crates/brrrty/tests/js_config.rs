@@ -10860,7 +10860,7 @@ fn write_wrapping_site(version: &str, body: &str) -> (tempfile::TempDir, Output)
         "{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\",\"main\":\"src/Eleventy.js\"}}"
     );
     let config = format!(
-        "const fs = require(\"fs\");\nconst path = require(\"path\");\nmodule.exports = (c) => {{\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  setImmediate(() => {{\n    const Eleventy = require(\"@11ty/eleventy\");\n    const original = Eleventy.prototype.write;\n    let first = true;\n    Eleventy.prototype.write = function wrapped() {{\n      return (async () => {{\n        if (first) {{\n          first = false;\n          {body}\n        }}\n        return original.apply(this, arguments);\n      }})();\n    }};\n  }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        "const fs = require(\"fs\");\nconst path = require(\"path\");\nmodule.exports = (c) => {{\n  c.addFilter(\"shout\", (s) => s.toUpperCase());\n  c.on(\"beforeBuild\", () => fs.appendFileSync(\"order.txt\", \"beforeBuild\\n\"));\n  setImmediate(() => {{\n    const Eleventy = require(\"@11ty/eleventy\");\n    const original = Eleventy.prototype.write;\n    let first = true;\n    Eleventy.prototype.write = function wrapped() {{\n      return (async () => {{\n        if (first) {{\n          first = false;\n          {body}\n        }}\n        return original.apply(this, arguments);\n      }})();\n    }};\n  }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
     );
     build_with(
         &[
@@ -10870,7 +10870,7 @@ fn write_wrapping_site(version: &str, body: &str) -> (tempfile::TempDir, Output)
                 "class Eleventy {\n  async write() {\n    return this.executeBuild(\"fs\");\n  }\n}\nmodule.exports = Eleventy;\n",
             ),
             ("eleventy.config.js", &config),
-            ("src/index.md", "page\n"),
+            ("src/index.md", "{{ 'page' | shout }}\n"),
         ],
         &[],
     )
@@ -10890,10 +10890,10 @@ fn a_plugin_that_wraps_eleventy_write_runs() {
         assert!(o.status.success(), "{}", text(&o));
         let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
         assert_eq!(note, format!("{dirs} false"), "{version}: {}", text(&o));
-        assert_eq!(
-            fs::read_to_string(t.path().join("order.txt")).unwrap(),
-            "write\nbeforeBuild\n"
-        );
+        // Once: the replay check's workers repeat the calls but write nothing.
+        let order = fs::read_to_string(t.path().join("order.txt")).unwrap();
+        assert!(order.starts_with("write\nbeforeBuild\n"), "{order}");
+        assert_eq!(order.matches("write").count(), 1, "{version}: {order}");
     }
 }
 
