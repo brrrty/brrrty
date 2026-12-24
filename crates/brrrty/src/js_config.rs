@@ -1293,12 +1293,18 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             let _own = brrrty_js::functions::UnitGuard::enter("");
             run_once(input, true)
         };
-        if let (Ok(a), Ok(b)) = (trial(input), trial(&reversed(input)))
-            && same_result(&a.value, &b.value)
-        {
-            return Ok(a);
+        match trial(input) {
+            Ok(a) => match trial(&reversed(input)) {
+                Ok(b) if same_result(&a.value, &b.value) => Ok(a),
+                _ => first,
+            },
+            // It also writes onto its items, which no order it can be tried in makes safe: that
+            // is what to change, and the text says how.
+            Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
+                Err(CollectionError::Failed(p))
+            }
+            Err(_) => first,
         }
-        first
     };
     std::sync::Arc::new(run)
 }

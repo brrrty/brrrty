@@ -848,6 +848,9 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
+    /// A config collection's function linked its items to each other with it, and this is the
+    /// item [`collections::LINK_DEPTH`] links away.
+    LinkLimit,
 }
 
 impl Withheld {
@@ -867,6 +870,12 @@ impl Withheld {
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
             ),
+            Withheld::LinkLimit => {
+                format!(
+                    "reads `{key}` of a page more than {} links deep",
+                    collections::LINK_DEPTH
+                )
+            }
         }
     }
 }
@@ -902,7 +911,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections => continue,
+                Withheld::AfterCollections | Withheld::LinkLimit => continue,
             });
         }
         Ok(())
@@ -2802,12 +2811,27 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    let mut too_deep: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::LinkLimit => too_deep.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if !too_deep.is_empty() {
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "this page follows {} from page to page more than {} links deep: a collection function of your config links its pages to each other, and Brrrty follows those links that far",
+                    names(&too_deep),
+                    collections::LINK_DEPTH
+                ),
+            )
+            .with_help("Read the pages from the collection itself instead of from one page to the next."),
+        );
     }
     if failed.is_empty() {
         return Some(
@@ -4372,17 +4396,20 @@ fn build_once(
                     (Slot::Deferred(_), None) => continue,
                 };
                 for (p, item) in pages.iter_mut().zip(items) {
+                    let id = match &*item {
+                        Value::Object(first) => Some(traps::object_id(first)),
+                        _ => None,
+                    };
+                    let written = id.and_then(|id| built.written.get(&id));
+                    if let Some(written) = written {
+                        p.data.extend(written.data.clone());
+                    }
                     for v in p.data.values_mut() {
                         if let Some(new) = collections::swap_items(v, swaps, &mut seen) {
                             *v = new;
                         }
                     }
-                    let Value::Object(first) = &*item else {
-                        continue;
-                    };
-                    let id = traps::object_id(first);
-                    if let Some(written) = built.written.get(&id) {
-                        p.data.extend(written.data.clone());
+                    if let Some(written) = written {
                         // A page that isn't written (`permalink: false`) stays so.
                         if let Some(path) = &written.output_path
                             && p.output_rel.is_some()
@@ -4393,14 +4420,19 @@ fn build_once(
                             }
                         }
                     }
-                    if let Some(new) = swaps.get(&id) {
+                    if let Some(new) = id.and_then(|id| swaps.get(&id)) {
                         *item = new.clone();
                     }
                 }
             }
-            lock(&shared.items_withheld)
-                .held
-                .extend(built.writes.withheld.iter().cloned());
+            let mut items = lock(&shared.items_withheld);
+            items.held.extend(built.writes.withheld.iter().cloned());
+            for k in &built.writes.link_keys {
+                items
+                    .reasons
+                    .entry(k.clone())
+                    .or_insert(Withheld::LinkLimit);
+            }
         }
         let clean = !built.incomplete;
         // A config collection that failed is reported once, where the
@@ -5505,7 +5537,10 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
+            Withheld::JsValue { .. }
+            | Withheld::Failed
+            | Withheld::AfterCollections
+            | Withheld::LinkLimit => None,
         })
         .collect();
     let mut report = finish(report, strict, start);

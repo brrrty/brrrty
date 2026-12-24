@@ -9,7 +9,7 @@
 //! and what a paginated template sees), so this follows the graph.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -678,17 +678,28 @@ pub(crate) struct Entry {
     pub poison: bool,
 }
 
+/// How many links deep an item an item's `data` links to (`prevPost.data.prevPost...`) is
+/// followed. 11ty's items are the live pages, so the links go on for ever; a [`Value`] is a tree,
+/// so past this depth the key is withheld, and a read of it refuses the page.
+pub(crate) const LINK_DEPTH: usize = 3;
+
 /// What the config's collections wrote onto their items. 11ty's are the live pages, shared by all
 /// that hold them. While the collections are made, each function gets the item as it was first made,
 /// which names the worker's one copy of it (where the writes are); every other reader gets the item
 /// with the writes on it, through `swaps`.
+///
+/// A write may link an item to others (`prevPost`), and those back to it. Each written item is then
+/// made [`LINK_DEPTH`] times over, each version linking to the one before it; the first lacks its
+/// links ([`traps::withhold`](brrrty_js::traps::withhold)).
 #[derive(Default)]
 pub(crate) struct ItemWrites {
     /// By index into the pages added.
     pages: BTreeMap<usize, Written>,
     /// The latest version of every written item, and of its `data`, by the
-    /// [`brrrty_js::traps::object_id`] of each version before it.
+    /// [`brrrty_js::traps::object_id`] of every version (the latest one's too).
     pub swaps: HashMap<usize, Value>,
+    /// The keys that hold links.
+    pub link_keys: BTreeSet<String>,
     /// Every version, so that no other value takes its address, and every `data` registered as
     /// lacking keys, to be released with the first ones.
     held: Vec<Value>,
@@ -701,7 +712,13 @@ pub(crate) struct Written {
     /// The id its item had when the page was added.
     id: usize,
     pub output_path: Option<String>,
+    /// As the function gave it: a link is the item as the worker was sent it.
     pub data: IndexMap<String, Value>,
+    /// The ids of the items the worker was sent for the page, which its links go by.
+    sent: Vec<usize>,
+    /// The ids of every version of its item, and of the `data` of each.
+    items: Vec<usize>,
+    datas: Vec<usize>,
 }
 
 impl ItemWrites {
@@ -713,7 +730,9 @@ impl ItemWrites {
         writes: Vec<crate::options::ItemWrite>,
     ) -> Result<(), (String, String)> {
         use brrrty_js::traps;
-        let mut touched: Vec<usize> = Vec::new();
+        if writes.is_empty() {
+            return Ok(());
+        }
         for w in &writes {
             let page = added.get(w.page);
             let Some((page, item)) = page.zip(page.and_then(|p| object(&p.item))) else {
@@ -729,12 +748,14 @@ impl ItemWrites {
                 return Err((w.key.clone(), page.input_path.clone()));
             }
         }
+        let mut touched: BTreeSet<usize> = BTreeSet::new();
         for w in writes {
             let Some(item) = added.get(w.page).and_then(|p| object(&p.item)) else {
                 continue;
             };
+            let id = traps::object_id(item);
             let written = self.pages.entry(w.page).or_insert_with(|| Written {
-                id: traps::object_id(item),
+                id,
                 ..Written::default()
             });
             if w.in_data {
@@ -742,59 +763,125 @@ impl ItemWrites {
             } else if let Value::String(s) = w.value {
                 written.output_path = Some(s.to_string());
             }
-            touched.push(w.page);
+            touched.insert(w.page);
         }
-        touched.sort_unstable();
-        touched.dedup();
-        for i in touched {
-            let Some(first) = added.get(i).and_then(|p| object(&p.item)) else {
-                continue;
-            };
-            let Some(first_data) = first.get("data").and_then(object) else {
-                continue;
-            };
-            let written = &self.pages[&i];
-            let mut data = first_data.as_ref().clone();
-            data.extend(written.data.iter().map(|(k, v)| (k.clone(), v.clone())));
-            let data = Arc::new(data);
-            if let Some(keys) = traps::withheld_keys(first_data) {
-                traps::withhold(traps::object_id(&data), keys);
-                self.withheld.push(data.clone());
-            }
-            let mut item = first.as_ref().clone();
-            item.insert("data".to_string(), Value::Object(data.clone()));
-            if let Some(path) = &written.output_path {
-                item.insert(
-                    "outputPath".to_string(),
-                    Value::String(path.as_str().into()),
-                );
-            }
-            let item = Value::Object(Arc::new(item));
-            // The version before this one is what the first item's id gives now.
-            let first_id = traps::object_id(first);
-            let before = self.swaps.get(&first_id).cloned();
-            for old in before.iter().chain([&added[i].item]) {
-                let Some(old) = object(old) else { continue };
-                self.swaps.insert(traps::object_id(old), item.clone());
-                if let Some(d) = old.get("data").and_then(object) {
-                    self.swaps
-                        .insert(traps::object_id(d), Value::Object(data.clone()));
+        for (i, written) in &mut self.pages {
+            if let Some(item) = added.get(*i).and_then(|p| object(&p.item)) {
+                let id = traps::object_id(item);
+                if !written.sent.contains(&id) {
+                    written.sent.push(id);
+                    self.held.push(added[*i].item.clone());
                 }
             }
-            self.held.push(added[i].item.clone());
-            self.held.push(item);
         }
-        // An item swapped twice before this call: its oldest versions go to the newest too.
-        let latest: HashMap<usize, Value> = self
-            .swaps
-            .iter()
-            .filter_map(|(id, v)| {
-                let next = self.swaps.get(&traps::object_id(object(v)?))?;
-                Some((*id, next.clone()))
-            })
+        // The first version of every written item: what links to no other written one.
+        let ids: HashMap<usize, Value> = self
+            .pages
+            .values()
+            .flat_map(|w| w.sent.iter().map(|id| (*id, Value::Null)))
             .collect();
-        self.swaps.extend(latest);
+        let mut seen = SwapMemo::default();
+        let mut links: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for (i, written) in &self.pages {
+            for (k, v) in &written.data {
+                if swap_items(v, &ids, &mut seen).is_some() {
+                    links.entry(*i).or_default().insert(k.clone());
+                }
+            }
+        }
+        let linked = !links.is_empty();
+        self.link_keys.extend(links.values().flatten().cloned());
+        // With a link anywhere, a page not written to now may lead to one that is.
+        let remade: Vec<usize> = if linked {
+            self.pages.keys().copied().collect()
+        } else {
+            touched.into_iter().collect()
+        };
+        let none = BTreeSet::new();
+        let mut before: HashMap<usize, Value> = HashMap::new();
+        for depth in 0..=(if linked { LINK_DEPTH } else { 0 }) {
+            let mut seen = SwapMemo::default();
+            let mut now: HashMap<usize, Value> = HashMap::new();
+            for &i in &remade {
+                let lacks = if depth == 0 {
+                    links.get(&i).unwrap_or(&none)
+                } else {
+                    &none
+                };
+                let Some(item) = self.version(&added[i], i, lacks, &before, &mut seen) else {
+                    continue;
+                };
+                now.extend(self.pages[&i].sent.iter().map(|id| (*id, item.clone())));
+            }
+            before = now;
+        }
+        for i in remade {
+            let written = &self.pages[&i];
+            let Some(latest) = before.get(written.sent.first().unwrap_or(&0)) else {
+                continue;
+            };
+            let data = object(latest).and_then(|o| o.get("data"));
+            for id in written.sent.iter().chain(&written.items) {
+                self.swaps.insert(*id, latest.clone());
+            }
+            if let Some(data) = data {
+                for id in &written.datas {
+                    self.swaps.insert(*id, data.clone());
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// A new version of the item of `page` (the `i`th added), with what was written onto it but
+    /// for the keys it `lacks`, its links leading to the items of `to`.
+    fn version(
+        &mut self,
+        page: &Page,
+        i: usize,
+        lacks: &BTreeSet<String>,
+        to: &HashMap<usize, Value>,
+        seen: &mut SwapMemo,
+    ) -> Option<Value> {
+        use brrrty_js::traps;
+        let first = object(&page.item)?;
+        let first_data = first.get("data").and_then(object)?;
+        let written = self.pages.get_mut(&i)?;
+        let mut data = first_data.as_ref().clone();
+        for (k, v) in &written.data {
+            if lacks.contains(k) {
+                data.shift_remove(k);
+            } else {
+                let v = swap_items(v, to, seen).unwrap_or_else(|| v.clone());
+                data.insert(k.clone(), v);
+            }
+        }
+        let data = Arc::new(data);
+        let mut withheld: Vec<String> = lacks.iter().cloned().collect();
+        if let Some(keys) = traps::withheld_keys(first_data) {
+            withheld.extend(keys.iter().cloned());
+        }
+        if !withheld.is_empty() {
+            traps::withhold(traps::object_id(&data), withheld.into());
+            self.withheld.push(data.clone());
+        }
+        let mut item = first.as_ref().clone();
+        item.insert("data".to_string(), Value::Object(data.clone()));
+        if let Some(path) = &written.output_path {
+            item.insert(
+                "outputPath".to_string(),
+                Value::String(path.as_str().into()),
+            );
+        }
+        let item = Arc::new(item);
+        written.items.push(traps::object_id(&item));
+        written.datas.push(traps::object_id(&data));
+        let first_data = traps::object_id(first_data);
+        if !written.datas.contains(&first_data) {
+            written.datas.push(first_data);
+        }
+        self.held.push(Value::Object(item.clone()));
+        Some(Value::Object(item))
     }
 
     /// A function failed, and the worker may have dropped its copies of the items with what was

@@ -1167,8 +1167,12 @@ function configRecorder() {
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
-  // Follows what a callback writes onto the items it was given: `outputPath`, and the plain values
-  // of keys of `data`. 11ty hands out the live pages, so those reach the page that is written; here
+  // A name for each item, for the text of a value that links to it.
+  const itemNames = new WeakMap();
+  let itemsNamed = 0;
+  // Follows what a callback writes onto the items it was given: `outputPath`, and the values of
+  // keys of `data`: plain ones, and links to other items (`p.data.prevPost = posts[i - 1]`), which
+  // cross as the items they are. 11ty hands out the live pages, so those reach the page that is written; here
   // they land on the worker's one copy of the item, which every later callback is given too, and
   // are sent with the callback's result as `[index, in data, key, value]`.
   const writeFollower = (items) => {
@@ -1185,43 +1189,57 @@ function configRecorder() {
       });
       return places;
     };
-    // Text, numbers, dates, and lists and plain objects of them. An item (or its `data`) inside
-    // would be a link to a live page, which can't cross as a value.
-    const plain = (v, inside = new Set()) => {
+    // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
+    // `page` on its own can't cross as the live object it is.
+    const followable = (v, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
-      if (inside.has(v) || utilTypes.isProxy(v) || placesOf().has(v) || isItem(v)) return false;
+      const at = placesOf().get(v);
+      if (at !== undefined) return !at.data;
+      if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
       if (!Array.isArray(v) && !isPlainObject11ty(v)) return false;
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && plain(d.value, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, inside);
       });
       inside.delete(v);
       return ok;
     };
+    // The text of a followable value, an item in it by its name.
+    const textOf = (value) => JSON.stringify(value, (k, v) => {
+      const raw = isObject(v) ? unwrapProxy(v) : v;
+      if (!isObject(raw) || !placesOf().has(raw)) return v;
+      if (!itemNames.has(raw)) itemNames.set(raw, ++itemsNamed);
+      return { "brrrty:item": itemNames.get(raw) };
+    });
     const add = (at, key, value) => {
       const id = `${at.i} ${at.data} ${key}`;
       written.delete(id);
       written.set(id, [at.i, at.data, key, value]);
-      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: JSON.stringify(value) });
+      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: textOf(value) });
       else writtenObjects.delete(id);
     };
     return {
       any: () => written.size > 0,
+      // What a write of `key` on `target` sets, when it is one onto an item.
+      names(target, key) {
+        const at = placesOf().get(target);
+        return at === undefined ? null : `${at.data ? "data." : ""}${String(key)}`;
+      },
       follows(target, key, value) {
         const at = placesOf().get(target);
         if (at === undefined || typeof key !== "string") return false;
-        if (at.data ? REREAD.has(key) || !plain(value) : key !== "outputPath" || typeof value !== "string") return false;
+        if (at.data ? REREAD.has(key) || !followable(value) : key !== "outputPath" || typeof value !== "string") return false;
         add(at, key, value);
         return true;
       },
       // Every write of the call, and the earlier values it changed where they are.
       done() {
         for (const { at, key, value, text } of [...writtenObjects.values()]) {
-          if (!plain(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-          if (JSON.stringify(value) !== text) add(at, key, value);
+          if (!followable(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          if (textOf(value) !== text) add(at, key, value);
         }
         return [...written.values()];
       },
@@ -1297,8 +1315,15 @@ function configRecorder() {
         throw orderAsked ?? e;
       };
       let result;
-      // A trial is a call 11ty doesn't make: its writes are refused.
-      itemWrites = trial ? null : follower;
+      // A trial is a call 11ty doesn't make, over items it does share with the calls it makes: a
+      // write onto one is refused before it lands.
+      itemWrites = !trial ? follower : {
+        follows(target, key) {
+          const what = follower.names(target, key);
+          if (what === null) return false;
+          return refuseOrder(`it writes \`${what}\` onto the pages it is given, and getAll() gives those in the order 11ty added them, ${unordered}. Take them from getFilteredByGlob() or getSortedByDate() instead, which give them by date`);
+        },
+      };
       try {
         result = fn(api);
       } catch (e) {
