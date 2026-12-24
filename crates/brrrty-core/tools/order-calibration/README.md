@@ -82,6 +82,12 @@ The step counts depend on Node: the ones in `order.rs` match Node 24. There
 the first config extension's engine takes 18 (Liquid 10), 15 of them the
 import of the class all of them share, so a later one takes 4.
 
+With `dates` and `BRRRTY` set, a site or two in 80 can differ in the output
+alone: 11ty's own order then changes from build to build (undated pages, or
+folders its glob answers in another order). Build such a site many times
+before looking for a wrong step: seed 12's sites 32 and 48 (`dates ext`) gave
+two orders in 20 builds, the commoner one Brrrty's.
+
 These runs were on macOS. 11ty's glob doesn't sort, so on Linux its order
 among templates that settle in the same round may differ; Brrrty's is the
 same on both.
