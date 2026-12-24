@@ -131,7 +131,7 @@ impl<'a> JsSession<'a> {
                             match rt.template_setup(names, &self.node_filters, &self.twins) {
                                 JsResult::Ok(()) => {}
                                 JsResult::Failed(f) => {
-                                    self.failed = Some(worker_failed_with(&f));
+                                    self.stopped(&f, None);
                                     return None;
                                 }
                                 JsResult::Thrown(JsError { message: why, .. })
@@ -151,7 +151,7 @@ impl<'a> JsSession<'a> {
                         return None;
                     }
                     JsResult::Failed(f) => {
-                        self.failed = Some(worker_failed_with(&f));
+                        self.stopped(&f, None);
                         return None;
                     }
                 },
@@ -164,12 +164,19 @@ impl<'a> JsSession<'a> {
         self.runtime.as_mut()
     }
 
-    /// A runtime that stopped asking for the build to be run again (see
-    /// [`RuntimeFailure::again`]) is why the build will be.
-    fn note_again(&self, failure: &RuntimeFailure) {
+    /// The runtime stopped (while it handled `shown`, if it did): nothing more is asked of it.
+    /// Where it asks for the build to be run again (see [`RuntimeFailure::again`]), the build
+    /// will be. Every request's failure comes here, so none can leave that out.
+    fn stopped(&mut self, failure: &RuntimeFailure, shown: Option<&Path>) {
         if failure.again {
             self.again.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        let problem = worker_failed_with(failure);
+        self.failed = Some(match shown {
+            Some(shown) => problem.with_path(shown),
+            None => problem,
+        });
+        self.runtime = None;
     }
 
     /// Record what happened to `shown`: a later state replaces an earlier
@@ -242,9 +249,7 @@ impl<'a> JsSession<'a> {
                 JsLoad::Thrown(Problem::error(codes::JS_DATA_VALUE, r.why).with_path(shown))
             }
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f).with_path(shown));
-                self.runtime = None;
+                self.stopped(&f, Some(shown));
                 JsLoad::Unavailable
             }
         }
@@ -274,9 +279,7 @@ impl<'a> JsSession<'a> {
                 Problem::error(codes::JS_DATA_VALUE, r.why).with_path(shown)
             )),
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f).with_path(shown));
-                self.runtime = None;
+                self.stopped(&f, Some(shown));
                 None
             }
         }
@@ -307,9 +310,7 @@ impl<'a> JsSession<'a> {
                 Problem::error(codes::JS_DATA_VALUE, r.why).with_path(shown)
             )),
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f).with_path(shown));
-                self.runtime = None;
+                self.stopped(&f, Some(shown));
                 None
             }
         }
@@ -368,9 +369,7 @@ impl<'a> JsSession<'a> {
                 Problem::error(codes::JS_DATA_VALUE, r.why).with_path(shown),
             ),
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f).with_path(shown));
-                self.runtime = None;
+                self.stopped(&f, Some(shown));
                 JsTemplateLoad::Unavailable
             }
         }
@@ -385,9 +384,7 @@ impl<'a> JsSession<'a> {
         match rt.loads_changed() {
             JsResult::Ok(list) => list,
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f));
-                self.runtime = None;
+                self.stopped(&f, None);
                 Vec::new()
             }
             JsResult::Thrown(e) => {
@@ -414,8 +411,7 @@ impl<'a> JsSession<'a> {
         match runtime.begin_calls() {
             JsResult::Ok(()) => {}
             JsResult::Failed(f) => {
-                self.note_again(&f);
-                self.failed = Some(worker_failed_with(&f));
+                self.stopped(&f, None);
                 return None;
             }
             JsResult::Refused(Refusal { why, .. }) => {

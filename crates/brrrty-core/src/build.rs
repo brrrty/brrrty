@@ -3486,8 +3486,9 @@ fn build_once(
         }
     }
     if let Some((e, started)) = events
-        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
+        && let Err(failure) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
     {
+        let why = event_failure(failure, rerun);
         report
             .problems
             .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
@@ -5758,7 +5759,8 @@ fn build_once(
     if let Some(e) = events {
         if !report.has_errors() {
             let results = event_results(&report, &out, &root);
-            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
+            if let Err(failure) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
+                let why = event_failure(failure, rerun);
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
                         .with_help("The pages were written before the handler failed."),
@@ -5791,6 +5793,25 @@ fn build_once(
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
+}
+
+/// Why the handlers failed, once `rerun` is set where the build has to run again for it.
+///
+/// The handlers then run a second time. Their first run went to its end (the worker answers
+/// after it), so the second is what a handler meets in 11ty's next build of the same folder:
+/// it runs over what the last one left. Only what adds to a file would show, and the worker
+/// asks for the rerun before it lets a `before` handler do that (see its `beforeAppend`).
+fn event_failure(
+    failure: crate::options::EventFailure,
+    rerun: &std::sync::atomic::AtomicBool,
+) -> String {
+    match failure {
+        crate::options::EventFailure::Stops(why) => why,
+        crate::options::EventFailure::Again(why) => {
+            rerun.store(true, std::sync::atomic::Ordering::SeqCst);
+            why
+        }
+    }
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its

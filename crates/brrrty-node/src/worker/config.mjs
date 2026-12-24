@@ -1871,6 +1871,7 @@ function configRecorder() {
     // running it again would only redo the plugin's work (Tailwind, for seconds).
     const wrapped = wrappedWrite && !REPLAY_ROLE;
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
+    beforeHandlers = names.includes("beforeBuild");
     for (const name of steps) {
       try {
         if (name === "Eleventy.write") await (steps[0] === name ? startWrappedWrite() : finishWrappedWrite());
@@ -1883,6 +1884,7 @@ function configRecorder() {
         return { failed: { event: name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
       }
     }
+    beforeHandlers = false;
     return {};
   };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {

@@ -293,6 +293,46 @@ for (const name of ["open", "openSync", "glob", "globSync"]) {
 for (const name of ["readFile", "readdir", "stat", "lstat", "opendir", "access", "open", "glob"]) {
   wrap(fs.promises, name);
 }
+
+// Whether the config's `before` handlers are running (`runEvents` says so).
+let beforeHandlers = false;
+
+// A build that is sent back runs its `before` handlers again, over what their first run left. A
+// file they write whole is the same after it, but what they add to one would be there twice: a
+// build that could still be sent back is, before the first such write.
+function beforeAppend(name) {
+  if (!beforeHandlers || walkOnly || (unprovable !== null && strictified.size === 0)) return;
+  redo(`an event handler adds to a file (\`fs.${name}\`), which must happen once`);
+  throw new Error("the build runs again before this file is added to");
+}
+{
+  const appends = (flag) => (typeof flag === "string" ? flag.startsWith("a") : typeof flag === "number" && (flag & fs.constants.O_APPEND) !== 0);
+  const guard = (obj, name, adds) => {
+    const original = obj[name];
+    if (typeof original !== "function") return;
+    const wrapped = function (...args) {
+      if (adds(args)) beforeAppend(name);
+      return original.apply(this, args);
+    };
+    Object.defineProperty(wrapped, "name", { value: original.name });
+    obj[name] = wrapped;
+  };
+  const inOptions = (key, at) => (args) => args[at] !== null && typeof args[at] === "object" && appends(args[at][key]);
+  for (const name of ["appendFile", "appendFileSync"]) guard(fs, name, () => true);
+  for (const name of ["writeFile", "writeFileSync"]) guard(fs, name, inOptions("flag", 2));
+  for (const name of ["open", "openSync"]) guard(fs, name, (args) => appends(args[1]));
+  guard(fs, "createWriteStream", (args) => appends(args[1]) || inOptions("flags", 1)(args));
+  // These give a promise, so what they throw is its rejection.
+  for (const [name, adds] of [["appendFile", () => true], ["writeFile", inOptions("flag", 2)], ["open", (args) => appends(args[1])]]) {
+    guard(fs.promises, name, adds);
+    const guarded = fs.promises[name];
+    const wrapped = async function (...args) {
+      return guarded.apply(this, args);
+    };
+    Object.defineProperty(wrapped, "name", { value: name });
+    fs.promises[name] = wrapped;
+  }
+}
 nodeModule.syncBuiltinESMExports();
 
 const requireHere = createRequire(path.join(root, "brrrty-worker.js"));
