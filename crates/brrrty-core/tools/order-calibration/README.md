@@ -72,6 +72,14 @@ such sites among 30 (seed 42). Many `imports` sites are skipped because 11ty ref
 ("Could not find pagination data"); Brrrty refuses the same template
 (checked by hand on 13 of them).
 
+- `ext` adds `.txt2` and `.scss` pages that config `addExtension` entries
+  compile (plain `compile`, no `getData`), and a collection that lists
+  `getAll()`. Needs `BRRRTY` to check the output. `EXT_COST` overrides the
+  engine step count.
+
+The step counts depend on Node: the ones in `order.rs` match Node 24. A
+custom extension's engine takes 18 (Liquid 10) there.
+
 These runs were on macOS. 11ty's glob doesn't sort, so on Linux its order
 among templates that settle in the same round may differ; Brrrty's is the
 same on both.

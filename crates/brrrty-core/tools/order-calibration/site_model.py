@@ -44,6 +44,8 @@ def parse(site, ticks_rows, share=True):
                         v = json.load(open(p)).get("layout")
                         if v and lay is None:
                             lay = v
+        if ext == "scss":
+            lay = None  # gen_site's `useLayouts: false`
         templates.append({"path": path, "ext": ext, "A": a, "start": start,
                           "layout": lay, "dated": dated(front(os.path.join(site, rel)), path)})
     return templates, layouts

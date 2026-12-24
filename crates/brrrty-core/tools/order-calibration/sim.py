@@ -10,12 +10,15 @@ at once up to its first yield. It yields
 and its own promise settles when it returns.
 """
 from collections import deque
+import os
 
 # Microtasks: engine load per language; engine -> layout.getData() call;
 # engine -> end with no layout; layout data -> end; layout file's engine ->
 # its front matter. Same as engine_cost, TO_LAYOUT, PLAIN, AFTER_LAYOUT and
 # FRONT_MATTER in src/order.rs.
 E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
+# A config extension's engine (`gen_site.py ext`); EXT_COST tries others.
+E["txt2"] = E["scss"] = int(os.environ.get("EXT_COST", "18"))
 T_LAYOUT, T_PLAIN, T_AFTER, FM_AFTER = 13, 19, 6, 10
 
 

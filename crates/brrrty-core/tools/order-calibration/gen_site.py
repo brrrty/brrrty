@@ -25,6 +25,10 @@ imports = "imports" in flags
 # paginate, import, or paginate a path into one. These reorder 11ty's
 # collections graph: a config collection is computed under `[keys]`.
 config = "config" in flags
+# Pages a config `addExtension` compiles (plain `compile`, no `getData`), as
+# `.txt2` (`read: true`, wrapped in layouts) and `.scss` (`useLayouts: false`).
+ext_flag = "ext" in flags and not config
+EXT = ["txt2", "scss"] if ext_flag else []
 TAGS = ["t0", "t1", "t2", "t3", "t4"]
 rng = random.Random(seed)
 CONFIG = []
@@ -84,7 +88,7 @@ meta = []
 used = set()
 for i in range(rng.randint(4, 14)):
     d = rng.choice(dirs)
-    ext = rng.choice(["md", "liquid", "html"] + (["njk"] if njk else []))
+    ext = rng.choice(["md", "liquid", "html"] + (["njk"] if njk else []) + EXT + EXT)
     stem = rng.choice(["a", "b", "c", "x", "Post", "z1", "q"]) + str(rng.randint(0, 9))
     mode = rng.choice(["fm", "name", "name", "name", "lastmod", "created", "none"]) if dates else None
     if mode == "name":
@@ -188,5 +192,20 @@ if config:
         f.write("module.exports = function (c) {\n" + "".join(j for j, _ in made) + "};\n")
     with open(os.path.join(root, "brrrty.config.rhai"), "w") as f:
         f.write("".join(r for _, r in made))
+if ext_flag:
+    root = os.path.join(out, "site")
+    with open(os.path.join(root, "eleventy.config.js"), "w") as f:
+        f.write("""module.exports = function (c) {
+  c.addTemplateFormats("txt2,scss");
+  c.addExtension("txt2", { outputFileExtension: "txt", read: true, compile: async (s) => async () => s });
+  c.addExtension("scss", { outputFileExtension: "css", useLayouts: false, compile: async function (s) { return async () => s; } });
+  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
+};
+""")
+    with open(os.path.join(root, "brrrty.config.rhai"), "w") as f:
+        f.write('config.set_js_config("node");\n')
+    w("inputs.liquid", "---\neleventyExcludeFromCollections: true\npermalink: inputs.txt\ndate: 2020-01-01\n---\n{% for p in collections.inputs %}{{ p }},{% endfor %}")
+    meta.append({"path": "./inputs.liquid", "files": 0, "layout": None, "dated": True})
+
 with open(os.path.join(out, "meta.json"), "w") as f:
     json.dump({"templates": meta, "layouts": {k: list(v) for k, v in layouts.items()}}, f)
