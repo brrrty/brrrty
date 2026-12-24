@@ -11195,7 +11195,7 @@ fn js_collection_moving_two_pages_to_one_path_collides() {
     assert!(out.contains("2 pages write to same.html"), "{out}");
 }
 
-/// The writes Brrrty can't follow are refused, never dropped: another item (brrrty#571), a key
+/// The writes Brrrty can't follow are refused, never dropped: another item's `data`, a key
 /// 11ty reads again to build or place the page, a removed key, a change further in, and any
 /// write by a callback that asks for an add order Brrrty doesn't know.
 #[test]
@@ -11240,8 +11240,6 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         out
     };
     for write in [
-        "p.data.prevPost = posts[i - 1] ?? null;",
-        "p.data.near = { list: [posts[0]] };",
         "p.data.near = posts[0].data;",
         r#"p.data.tags = ["x"];"#,
         r#"p.data.layout = "x.njk";"#,
@@ -11259,6 +11257,14 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
     }
     let out = build(all, r#"p.data.title += "!";"#, true);
     assert!(out.contains("in the order 11ty added them"), "{out}");
+    assert!(
+        out.contains("it writes `data.title` onto the pages it is given"),
+        "{out}"
+    );
+    assert!(
+        out.contains("getFilteredByGlob()") && out.contains("getSortedByDate()"),
+        "{out}"
+    );
 }
 
 /// A value a callback wrote stays the callback's own object: what a later callback does to it is
@@ -11290,4 +11296,331 @@ fn js_collection_changing_a_value_it_wrote_reaches_the_page() {
         fs::read_to_string(t.path().join("_site/a.txt")).unwrap(),
         "<p>later</p>\n"
     );
+}
+
+/// Collections whose callback links its items to each other (the prev and next idiom), on a site
+/// whose add order isn't known. Corpus probe `item-links`, the same output from 11ty 3.1.8 and 2.0.1.
+const LINKED: &[(&str, &str)] = &[
+    (
+        "eleventy.config.js",
+        r#"module.exports = function (c) {
+  let memo;
+  const title = (p) => (p ? p.data.title : "-");
+  c.addCollection("zero", (col) => (memo = col.getFilteredByGlob("src/snippets/*")));
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  c.addCollection("later", () => memo.map((p) => `${title(p.data.prevPost)}<${title(p)}>${title(p.data.nextPost)}`));
+  c.addCollection("near", () => {
+    memo.forEach((p) => { p.data.near = { list: [memo[0], p], n: memo.length }; });
+    return memo;
+  });
+  return { dir: { input: "src" } };
+};
+"#,
+    ),
+    (
+        "src/_includes/post.njk",
+        r#"{{ content | safe }}[{{ prevPost.data.title }}|{{ prevPost.url }}|{{ nextPost.data.title }}|{{ nextPost.url }}|{{ near.list[0].data.title }}{{ near.list[1].data.title }}{{ near.n }}]
+"#,
+    ),
+    (
+        "src/snippets/one.njk",
+        r#"---
+title: One
+date: 2024-01-01
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }} back={{ nextPost.data.prevPost.data.title }} far={{ nextPost.data.nextPost.data.title }}
+"#,
+    ),
+    (
+        "src/snippets/two.liquid",
+        r#"---
+title: Two
+date: 2024-01-02
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }}{% if prevPost %} has{% endif %}
+"#,
+    ),
+    (
+        "src/snippets/three.md",
+        r#"---
+title: Three
+date: 2024-01-03
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }}{% if nextPost %} has{% endif %}
+"#,
+    ),
+    (
+        "src/index.njk",
+        r#"---
+date: 2024-02-01
+---
+{% for s in collections.snips %}{{ s.data.title }}:{{ s.data.prevPost.data.title }}:{{ s.data.nextPost.url }}|{% endfor %}
+{% for s in collections.zero %}{{ s.data.prevPost.data.title }},{% endfor %}
+{% for s in collections.all %}{{ s.data.nextPost.data.title }},{% endfor %}
+{{ collections.later | join("/") | safe }}
+"#,
+    ),
+    (
+        "src/paged.njk",
+        r#"---
+date: 2024-02-02
+pagination:
+  data: collections.snips
+  size: 1
+  alias: post
+permalink: /p/{{ post.fileSlug }}.txt
+---
+{{ post.data.title }} {{ post.data.prevPost.data.title }} {{ post.data.nextPost.data.title }}
+"#,
+    ),
+    (
+        "src/t.11ty.js",
+        r#"module.exports = class {
+  data() { return { permalink: "/t.txt", date: "2024-02-03" }; }
+  render({ collections }) {
+    return collections.snips.map((s) => `${s.data.title} ${s.data.prevPost?.data.title} ${s.data.nextPost?.data.prevPost.data.title}`).join("\n");
+  }
+};
+"#,
+    ),
+];
+
+#[test]
+fn js_collection_linking_its_items_builds_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(LINKED, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "index.html",
+            "Three:Two:|Two:One:/snippets/three/|One::/snippets/two/|
+,One,Two,
+Two,Three,,,,,
+-<One>Two/One<Two>Three/Two<Three>-
+",
+        ),
+        ("p/one.txt", "One  Two\n"),
+        ("p/two.txt", "Two One Three\n"),
+        ("p/three.txt", "Three Two \n"),
+        (
+            "snippets/one/index.html",
+            "prev= next=Two back=One far=Three\n[||Two|/snippets/two/|OneOne3]\n",
+        ),
+        (
+            "snippets/two/index.html",
+            "prev=One next=Three has\n[One|/snippets/one/|Three|/snippets/three/|OneTwo3]\n",
+        ),
+        (
+            "snippets/three/index.html",
+            "<p>prev=Two next=</p>\n[Two|/snippets/two/|||OneThree3]\n",
+        ),
+        (
+            "t.txt",
+            "Three Two undefined\nTwo One Two\nOne undefined One",
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+const LINKING_CONFIG: &str = r#"module.exports = function (c) {
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*.njk");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  c.addFilter("linked", (list, title) => list.filter((p) => p.data.nextPost?.data.title === title));
+  return { dir: { input: "src" } };
+};
+"#;
+const SNIP_ONE: &str = "---\ntitle: One\ndate: 2024-01-01\n---\n";
+const SNIP_TWO: &str = "---\ntitle: Two\ndate: 2024-01-02\n---\nok";
+
+/// The links go on for ever in 11ty. Brrrty follows them a few pages deep, and refuses a page that
+/// reads further rather than write it wrong.
+#[test]
+fn js_collection_links_read_too_deep_are_refused() {
+    if !has_node() {
+        return;
+    }
+    let hops = "nextPost.data.prevPost.data.";
+    for (name, body) in [
+        (
+            "one.njk",
+            format!("{SNIP_ONE}{{{{ {}title }}}}", hops.repeat(4)),
+        ),
+        (
+            "one.njk",
+            format!(
+                "{SNIP_ONE}{{% if {}prevPost %}}x{{% endif %}}",
+                hops.repeat(4)
+            ),
+        ),
+    ] {
+        let one = format!("src/snippets/{name}");
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", LINKING_CONFIG),
+                (&one, &body),
+                ("src/snippets/two.njk", SNIP_TWO),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{out}");
+        assert!(out.contains("links deep"), "{out}");
+        assert!(
+            !t.path().join("_site/snippets/one/index.html").exists(),
+            "{out}"
+        );
+        assert!(t.path().join("_site/snippets/two/index.html").exists());
+    }
+}
+
+/// A filter that is given linked items and gives some of them back, on a site whose add order isn't
+/// known: the items cross to Node and back as the pages they are.
+#[test]
+fn js_filter_returns_linked_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", LINKING_CONFIG),
+            ("src/snippets/one.njk", &format!("{SNIP_ONE}first")),
+            ("src/snippets/two.njk", SNIP_TWO),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/index.njk",
+                r#"{% for p in collections.snips | linked("Two") %}{{ p.url }} {{ p.templateContent }} {{ p.data.nextPost.url }}{% endfor %}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/snippets/one/ first /snippets/two/"
+    );
+}
+
+const UNKNOWN_ORDER_PAGE: (&str, &str) = (
+    "src/t.11ty.js",
+    "module.exports = { data: { permalink: \"t/\" }, render() { return \"t\"; } };\n",
+);
+const POST_A: (&str, &str) = ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n");
+const POST_B: (&str, &str) = ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n");
+
+/// Every callback has the same item: a list kept from an earlier callback sees what a later one
+/// writes, and a write through such a list reaches the pages, also where the add order isn't known.
+#[test]
+fn js_collection_items_are_one_object_for_every_callback() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+module.exports = function (c) {
+  c.addCollection("zero", (col) => (memo = col.getFilteredByGlob("src/p/*.md")));
+  c.addCollection("first", (col) => {
+    const all = col.getFilteredByGlob("src/p/*.md");
+    all.forEach((p, i) => { p.data.prev = all[i - 1]; });
+    return all;
+  });
+  c.addCollection("flagged", () => { memo.forEach((p) => { p.data.flag = "F" + p.data.title; }); return memo; });
+  c.addCollection("later", () => memo.map((p) => p.data.prev?.data.flag ?? "-").join("/"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            UNKNOWN_ORDER_PAGE,
+            POST_A,
+            POST_B,
+            (
+                "src/index.njk",
+                "{% for s in collections.zero %}{{ s.data.title }}={{ s.data.prev.data.title }}{{ s.data.prev.data.flag }}{{ s.data.flag }},{% endfor %}[{{ collections.later | safe }}]",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "A=FA,B=AFAFB,[-/FA]"
+    );
+}
+
+/// A callback that asks for the unknown add order and writes onto its items is refused, whatever
+/// it does with the error, and nothing it wrote reaches a later collection.
+#[test]
+fn js_collection_writes_in_an_unknown_add_order_are_refused() {
+    if !has_node() {
+        return;
+    }
+    for write in [
+        "all.forEach((p) => { p.data.first = all[0].data.title; });",
+        "all.forEach((p) => { p.data.first = p.data.first ?? all[0].data.title; });",
+        "all.forEach((p, i) => { p.data.first = all[i - 1]; });",
+        "try { all[0].data.first = 'x'; } catch {}",
+        "try { all[0].outputPath = './_site/x.html'; } catch {}",
+    ] {
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addCollection("first", (col) => {{
+    const all = col.getAll().filter((p) => p.data.title);
+    {write}
+    return all.sort((a, b) => a.date - b.date);
+  }});
+  c.addCollection("later", (col) => col.getFilteredByGlob("src/p/*.md").map((p) => p.data.first ?? "-").join("/"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                UNKNOWN_ORDER_PAGE,
+                POST_A,
+                POST_B,
+                (
+                    "src/index.njk",
+                    "{% for s in collections.first %}{{ s.data.title }}{% endfor %}",
+                ),
+                ("src/later.njk", "{{ collections.later }}"),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{write}: {out}");
+        assert!(
+            out.contains("onto the pages it is given") && out.contains("getFilteredByGlob()"),
+            "{write}: {out}"
+        );
+        assert!(!t.path().join("_site/index.html").exists(), "{out}");
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/later/index.html")).unwrap(),
+            "-/-",
+            "{write}"
+        );
+    }
 }
