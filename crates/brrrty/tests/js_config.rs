@@ -10531,6 +10531,8 @@ fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir
     build_highlight("4.2.0", config, files)
 }
 
+const PRISM_PACKAGE: &str = "node_modules/prismjs/package.json";
+
 fn build_highlight(
     version: &str,
     config: &str,
@@ -10547,6 +10549,9 @@ fn build_highlight(
         (package_json.as_str(), manifest.as_str()),
         (main.as_str(), HIGHLIGHT_4_STUB),
     ];
+    if !files.iter().any(|(path, _)| *path == PRISM_PACKAGE) {
+        all.push((PRISM_PACKAGE, r#"{ "name": "prismjs", "version": "1.30.0" }"#));
+    }
     all.extend_from_slice(files);
     build_with(&all, &[])
 }
@@ -10646,6 +10651,104 @@ fn syntaxhighlight_diff_blocks_match_the_installed_version() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Plugin 3.x writes the language's class first whatever the attributes say, splits a tag's
+/// lines on `\n` only, and loads the diff plugin as 4.2 does. The expected files are real 11ty
+/// 2.0.1 with plugin 3.2.2 on these sources.
+#[test]
+fn syntaxhighlight_3_is_highlighted_as_plugin_3_does() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! page {
+        ($dir:literal, $name:literal, $ext:literal) => {
+            (
+                $name,
+                concat!("src/", $name, ".", $ext),
+                include_str!(concat!("data/", $dir, "/", $name, ".", $ext)),
+                include_str!(concat!("data/", $dir, "/", $name, ".html")),
+            )
+        };
+    }
+    macro_rules! site {
+        ($dir:literal) => {
+            vec![page!($dir, "md", "md"), page!($dir, "njk", "njk")]
+        };
+        ($dir:literal, liquid) => {
+            vec![
+                page!($dir, "md", "md"),
+                page!($dir, "njk", "njk"),
+                page!($dir, "liquid", "liquid"),
+            ]
+        };
+    }
+    let options = r#"{ alwaysWrapLineHighlights: true, lineSeparator: "\n", preAttributes: { tabindex: 0, class: "mine", "data-a": "b" }, codeAttributes: { "data-lang": "x" }, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut wrong = Vec::new();
+    for (site, config, pages) in [
+        (
+            "base",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3", liquid),
+        ),
+        (
+            "edges",
+            highlight_config(options),
+            site!("syntaxhighlight-3-edges", liquid),
+        ),
+        (
+            "diff",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3-diff"),
+        ),
+    ] {
+        let files: Vec<_> = pages.iter().map(|p| (p.1, p.2)).collect();
+        let (t, o) = build_highlight("3.2.2", &config, &files);
+        for (name, _, _, expected) in pages {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 3.x has no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_3_throws_on_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["njk", "nunjucks", "diff-njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("3.2.2", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// 3.x allows Prism from 1.26, whose grammars aren't Brrrty's: such a site's plugin isn't
+/// Brrrty's to run.
+#[test]
+fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "3.2.2",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (PRISM_PACKAGE, r#"{ "name": "prismjs", "version": "1.26.0" }"#),
+            ("src/md.md", "```js\nx\n```\n"),
+        ],
+    );
+    assert!(text(&o).contains("Prism 1.26.0"), "{}", text(&o));
 }
 
 /// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
