@@ -219,6 +219,16 @@ pub struct VirtualTemplate {
     pub data: crate::frontmatter::Data,
 }
 
+/// A function on a JavaScript template's `this` (see [`ConfigOptions::js_this`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsThis {
+    /// The config's own, by its handle in Node.
+    Node(u32),
+    /// The `highlight` function of [`ConfigOptions::syntax_highlight`], if the installed
+    /// version adds one.
+    Highlight,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -330,9 +340,10 @@ pub struct ConfigOptions {
     /// Every function the JS config put on a JavaScript template's `this` (`addFilter`,
     /// `addShortcode`, `addPairedShortcode` and their async forms, and `addJavaScriptFunction`,
     /// `addJavaScriptFilter`, `addJavaScriptShortcode`, `addPairedJavaScriptShortcode`), as
-    /// `(name, handle in Node)` in registration order. 11ty keeps these in one map: the last
-    /// registration of a name wins, whatever kind it was.
-    pub js_this: Vec<(String, u32)>,
+    /// `(name, function)` in registration order. 11ty keeps these in one map: the last
+    /// registration of a name wins, whatever kind it was. A plugin Brrrty runs itself has its
+    /// function here too, where the plugin ran.
+    pub js_this: Vec<(String, JsThis)>,
     /// Shortcodes from the JS config, in the order added.
     pub js_shortcodes: Vec<JsConfigShortcode>,
     /// Shortcodes from the JS config for Liquid, in the order added.

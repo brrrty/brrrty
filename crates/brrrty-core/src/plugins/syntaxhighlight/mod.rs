@@ -329,6 +329,7 @@ impl SyntaxHighlight {
             options: &self.options,
             asked: &self.asked,
             at: None,
+            unplaced: scan::Place::Tag,
             error_on_invalid: self.options.error_on_invalid_language,
             fence: None,
             tag: false,
@@ -395,7 +396,9 @@ impl SyntaxHighlight {
             .filter(|v| v.js_truthy())
             .map(|v| v.to_js_string().to_string())
             .collect();
-        self.page().paired(content, language, &numbers.join(" "))
+        let mut page = self.page();
+        page.unplaced = scan::Place::JsFunction;
+        page.paired(content, language, &numbers.join(" "))
     }
 
     /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
@@ -505,25 +508,20 @@ impl State {
     fn unchanged(&self, key: &str) -> Result<(), Refusal> {
         match self.mutated.get(key) {
             None => Ok(()),
-            Some((path, line, language)) => {
-                // A language the scan found has its line; one found only
-                // as pages rendered has its file, when a fence asked.
-                let at = if path.as_os_str().is_empty() {
-                    "a `{% highlight %}` tag highlights code in the language".to_string()
-                } else if *line == 0 {
-                    format!("{} highlights code in the language", path.display())
-                } else if let Some(written) = language
+            Some((at, language)) => {
+                let named = language
                     .strip_prefix("{{ ")
-                    .and_then(|l| l.strip_suffix(" }}"))
-                {
+                    .and_then(|l| l.strip_suffix(" }}"));
+                let at = match (at, named) {
                     // A tag Nunjucks could read, where what follows its name
                     // is an expression, not a language.
-                    return Err(Refusal(format!(
-                        "{}:{line} has `{{% highlight {written} %}}`, and Nunjucks reads `{written}` as a variable that could name any language (a data file, layout or include could make Nunjucks read this file). Loading one could change Prism's `{key}` grammar for every page 11ty renders after that one, and Brrrty doesn't have the changed grammar",
-                        path.display()
-                    )));
-                } else {
-                    format!("{}:{line} names the language", path.display())
+                    (scan::Place::Line(_, 1..), Some(written)) => {
+                        return Err(Refusal(format!(
+                            "{at} has `{{% highlight {written} %}}`, and Nunjucks reads `{written}` as a variable that could name any language (a data file, layout or include could make Nunjucks read this file). Loading one could change Prism's `{key}` grammar for every page 11ty renders after that one, and Brrrty doesn't have the changed grammar"
+                        )));
+                    }
+                    (scan::Place::Line(_, 1..), None) => format!("{at} names the language"),
+                    _ => format!("{at} highlights code in the language"),
                 };
                 Err(Refusal(format!(
                     "{at} `{language}`. Loading it changes Prism's `{key}` grammar for every page 11ty renders after that one, and Brrrty doesn't have the changed grammar"
@@ -574,6 +572,8 @@ pub struct Page<'a> {
     asked: &'a Mutex<Vec<scan::Found>>,
     /// The file and line being highlighted, when known.
     at: Option<(PathBuf, usize)>,
+    /// What highlights it, when they aren't.
+    unplaced: scan::Place,
     error_on_invalid: bool,
     state: State,
     /// The language of the Markdown fence being highlighted.
@@ -591,13 +591,15 @@ impl Page<'_> {
     /// Notes what highlighting in `language` changes for other pages ([`scan::changes`]).
     fn ask(&self, language: &str) {
         if let Some(keys) = scan::changes(language, self.options.diff_plugin) {
-            let (path, line) = self.at.clone().unwrap_or_default();
+            let at = match &self.at {
+                Some((path, line)) => scan::Place::Line(path.clone(), *line),
+                None => self.unplaced.clone(),
+            };
             self.asked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(scan::Found {
-                    path,
-                    line,
+                    at,
                     language: language.to_string(),
                     keys,
                 });
@@ -609,16 +611,11 @@ impl Page<'_> {
     fn diff_order(&self, language: &str) -> Result<(), Error> {
         self.ask(language);
         let rule = self.options.diff_plugin;
-        let Some((path, line, other)) = rule
+        let Some((at, other)) = rule
             .depends_on(language)
             .and_then(|key| self.state.mutated.get(key))
         else {
             return Ok(());
-        };
-        let at = match (path.as_os_str().is_empty(), line) {
-            (true, _) => "a `{% highlight %}` tag".to_string(),
-            (false, 0) => path.display().to_string(),
-            (false, line) => format!("{}:{line}", path.display()),
         };
         Err(Error::Unsupported(format!(
             "the installed plugin loads Prism's diff highlighting only once a page needs it, and {at} names the language `{other}`, so what 11ty writes for `{language}` depends on the order it renders pages in (version 5.0.2 of the plugin always loads it)"
@@ -707,7 +704,11 @@ impl Page<'_> {
         // A page 11ty renders with no YAML loaded before it (see `Record`)
         // gets Markdown's front matter as text.
         let no_yaml = !self.state.keys.contains("yaml")
-            && RECORD.with(|r| r.borrow().as_ref().is_some_and(|rec| rec.no_yaml));
+            && RECORD.with(|r| {
+                r.borrow()
+                    .as_ref()
+                    .is_some_and(|rec| matches!(rec.before, YamlBefore::No) && !rec.loaded_yaml)
+            });
         self.state.no_yaml = no_yaml;
         let named = if self.tag && self.options.tag_without_language {
             ""
@@ -733,6 +734,19 @@ impl Page<'_> {
                 .map_err(|r| Error::Unsupported(r.0))?;
             if no_yaml {
                 return Ok(html);
+            }
+            let unknown = RECORD.with(|r| match r.borrow().as_ref() {
+                Some(Record {
+                    before: YamlBefore::Unknown(loader),
+                    loaded_yaml: false,
+                    ..
+                }) => Some(loader.clone()),
+                _ => None,
+            });
+            if let Some(loader) = unknown {
+                return Err(Error::Unsupported(format!(
+                    "{YAML_ORDER}. {loader} loads YAML, and which of the two 11ty renders first depends on how fast it loads its JavaScript templates"
+                )));
             }
             // A fence or a tag: the problem, if no earlier page loaded YAML,
             // names which.
@@ -876,7 +890,7 @@ thread_local! {
 /// Markdown's front matter in a Markdown fence is highlighted as YAML only
 /// once YAML is loaded. Recorded, such a fence is written as YAML is
 /// highlighted; if no page 11ty renders before it loaded YAML, the page is
-/// rendered again with `no_yaml`, which writes the front matter as text.
+/// rendered again with [`YamlBefore::No`], which writes the front matter as text.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Record {
     /// The first fence that needs YAML loaded by an earlier page: its file
@@ -885,9 +899,22 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
-    /// No page 11ty renders before this one loads YAML: Markdown's front
-    /// matter is text, until this page loads YAML itself.
-    pub no_yaml: bool,
+    /// What the page is rendered with.
+    pub before: YamlBefore,
+}
+
+/// Whether a page 11ty renders before this one loads YAML.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) enum YamlBefore {
+    /// One does, or none was found missing yet ([`Record::needs_yaml`]).
+    #[default]
+    Yes,
+    /// None does: Markdown's front matter is text, until this page loads
+    /// YAML itself.
+    No,
+    /// This page (as problems name it) may or may not be rendered before:
+    /// front matter is refused, until this page loads YAML itself.
+    Unknown(String),
 }
 
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).
@@ -898,10 +925,10 @@ pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 pub(crate) struct Recording(Option<Record>);
 
 impl Recording {
-    pub fn start(no_yaml: bool) -> Recording {
+    pub fn start(before: YamlBefore) -> Recording {
         Recording(RECORD.with(|r| {
             r.borrow_mut().replace(Record {
-                no_yaml,
+                before,
                 ..Record::default()
             })
         }))

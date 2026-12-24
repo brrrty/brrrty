@@ -485,13 +485,13 @@ fn i18n_filters(
     ]
 }
 
-/// The syntax highlighting plugin's `highlight` JavaScript function, when it adds one.
+/// The syntax highlighting plugin's `highlight` JavaScript function.
 fn highlight_js_function(
-    plugin: Option<&crate::plugins::syntaxhighlight::SyntaxHighlight>,
-) -> Option<(String, brrrty_liquid::ArgsFilterFn)> {
+    plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
+) -> brrrty_liquid::ArgsFilterFn {
     use crate::plugins::syntaxhighlight::Error;
-    let plugin = Arc::new(plugin.filter(|p| p.has_js_function())?.clone());
-    let run: brrrty_liquid::ArgsFilterFn = Arc::new(move |input, args, _| {
+    let plugin = plugin.clone();
+    Arc::new(move |input, args, _| {
         let all: Vec<Value> = std::iter::once(input.clone())
             .chain(args.iter().cloned())
             .collect();
@@ -505,8 +505,24 @@ fn highlight_js_function(
                 ),
                 Error::Thrown(why) => why,
             })
-    });
-    Some(("highlight".to_string(), run))
+    })
+}
+
+/// The config's functions on a JavaScript template's `this`: the last registration of each
+/// name, as 11ty's one map keeps it.
+fn js_this_functions(
+    registered: &[(String, crate::options::JsThis)],
+    highlight: Option<&crate::plugins::syntaxhighlight::SyntaxHighlight>,
+) -> IndexMap<String, crate::options::JsThis> {
+    use crate::options::JsThis;
+    registered
+        .iter()
+        .filter(|(_, f)| match f {
+            JsThis::Node(_) => true,
+            JsThis::Highlight => highlight.is_some_and(|p| p.has_js_function()),
+        })
+        .cloned()
+        .collect()
 }
 
 /// Brrrty's filters by name, as a JavaScript template calls them on `this`:
@@ -3809,18 +3825,15 @@ fn build_once(
     }
     let initial = js_object(&initial);
     let i18n_own = i18n_filters(opts.config.i18n.as_ref(), &i18n_map);
-    let highlight_own = highlight_js_function(highlight.as_ref());
-    let has_highlight_function = highlight_own.is_some();
+    let js_this = js_this_functions(&opts.config.js_this, highlight.as_ref());
     let js_names: Vec<String> = {
         let mut names: Vec<String> = ELEVENTY_JS_FUNCTIONS
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let config = opts
-            .config
-            .js_this
-            .iter()
-            .map(|(n, _)| n.clone())
+        let config = js_this
+            .keys()
+            .cloned()
             .chain(opts.config.filters.iter().map(|f| f.name.clone()));
         let plugin = plugin_filters(
             rss,
@@ -3832,8 +3845,7 @@ fn build_once(
         // The names come from the same list the table is built from, so a
         // filter in the table is always on `this`.
         let i18n = i18n_own.iter().map(|(n, _)| n.clone());
-        let highlight = highlight_own.iter().map(|(n, _)| n.clone());
-        for n in i18n.chain(config).chain(plugin).chain(highlight) {
+        for n in i18n.chain(config).chain(plugin) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -3841,13 +3853,20 @@ fn build_once(
         names
     };
     let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
+    // The plugins' own functions that no later registration replaced: Brrrty runs them.
+    let native_this = js_this.iter().filter_map(|(name, f)| match f {
+        crate::options::JsThis::Node(_) => None,
+        crate::options::JsThis::Highlight => highlight
+            .as_ref()
+            .map(|p| (name.clone(), highlight_js_function(p))),
+    });
     let js_filter_fns = js_filters(
         &opts.config.filters,
         rss,
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
-        i18n_own.into_iter().chain(highlight_own).collect(),
+        i18n_own.into_iter().chain(native_this).collect(),
         bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
@@ -3862,22 +3881,17 @@ fn build_once(
     .into_iter()
     .map(|(n, _)| n)
     .collect();
-    // One map, the last registration of a name winning, whatever kind it was.
-    let mut node_filters: Vec<(String, u32)> = Vec::new();
-    for (name, handle) in &opts.config.js_this {
-        if opts.config.filters.iter().any(|c| &c.name == name)
-            || plugin_names.contains(&name.as_str())
-            // 11ty runs plugins after the config, so the highlighter's function wins.
-            || (has_highlight_function && name == "highlight")
-        {
-            continue;
-        }
-        match node_filters.iter_mut().find(|(n, _)| n == name) {
-            Some(slot) => slot.1 = *handle,
-            None => node_filters.push((name.clone(), *handle)),
-        }
-    }
-    js.node_filters = node_filters;
+    js.node_filters = js_this
+        .iter()
+        .filter(|(name, _)| {
+            !opts.config.filters.iter().any(|c| &c.name == *name)
+                && !plugin_names.contains(&name.as_str())
+        })
+        .filter_map(|(name, f)| match f {
+            crate::options::JsThis::Node(handle) => Some((name.clone(), *handle)),
+            crate::options::JsThis::Highlight => None,
+        })
+        .collect();
     // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
     // that name (a config's, a plugin's, the i18n plugin's).
     js.twins = brrrty_js::runtime::Twins {

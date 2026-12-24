@@ -25,7 +25,7 @@ use brrrty_js::Value;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 
 use crate::any_order::{self, Attempt, Names, Places};
-use crate::plugins::syntaxhighlight::{Record, Recording};
+use crate::plugins::syntaxhighlight::{Record, Recording, YamlBefore};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
 
@@ -175,8 +175,8 @@ struct Run<'a, 'p> {
     live: Arc<Live>,
     waits: Mutex<Waits>,
     states: Vec<Mutex<Option<State>>>,
-    /// The pages 11ty renders with no YAML loaded before them.
-    no_yaml: &'a [bool],
+    /// Whether 11ty renders each page with YAML loaded before it.
+    yaml: &'a [YamlBefore],
     /// The pages each waiting page waits for, for a page left blocked.
     pending: Vec<Mutex<Vec<usize>>>,
 }
@@ -197,7 +197,7 @@ impl Run<'_, '_> {
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
-            let recording = Recording::start(self.no_yaml[i]);
+            let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let result = self.pipeline.content(job);
             drop(own);
@@ -370,19 +370,25 @@ pub(crate) fn render_all(
     // Markdown's front matter is highlighted as YAML only when a page 11ty
     // renders before it loaded YAML. Which pages those are is known only
     // once the pages are rendered, so the pages with none are rendered again
-    // with it as text.
-    let mut no_yaml = vec![false; pages.len()];
+    // with it as text, and the pages where that isn't known are refused.
+    let mut yaml = vec![YamlBefore::Yes; pages.len()];
     // The previous pass and the pages it renders again: only the pages whose
     // flag flipped, and the pages that read their content, can render
     // differently. The rest keep their first render.
     let mut before: Option<(Contents, Vec<usize>)> = None;
     loop {
-        let mut contents = render_pass(pipeline, names, pages, check, &no_yaml, before.take());
+        let mut contents = render_pass(pipeline, names, pages, check, &yaml, before.take());
         let order = contents.replay(pages);
-        let unmet = contents.yaml_unmet(&order);
+        let unmet = contents.yaml_unmet(&order, pages);
         let flipped: Vec<usize> = unmet
             .into_iter()
-            .filter(|&i| !std::mem::replace(&mut no_yaml[i], true))
+            .filter_map(|(i, unmet)| {
+                // Each page flips once, so this ends.
+                (yaml[i] == YamlBefore::Yes).then(|| {
+                    yaml[i] = unmet;
+                    i
+                })
+            })
             .collect();
         if flipped.is_empty() {
             return contents;
@@ -396,7 +402,7 @@ fn render_pass(
     names: Option<&Names>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
-    no_yaml: &[bool],
+    yaml: &[YamlBefore],
     before: Option<(Contents, Vec<usize>)>,
 ) -> Contents {
     let n = pages.len();
@@ -443,7 +449,7 @@ fn render_pass(
             count: vec![0; n],
         }),
         states,
-        no_yaml,
+        yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
     rayon::scope(|s| {
@@ -528,18 +534,48 @@ impl Contents {
     }
 
     /// The pages that need YAML loaded by a page 11ty renders before them
-    /// (in `order`) when none does.
-    fn yaml_unmet(&self, order: &[usize]) -> Vec<usize> {
-        let mut loaded = false;
+    /// (in `order`), when none does or that isn't known.
+    ///
+    /// 11ty adds a JavaScript template to its template map when its
+    /// `import()` finishes, so its place among the other templates is
+    /// file-read timing: only YAML its own template loaded is surely there
+    /// for it, and what it loads may or may not be there for the others.
+    fn yaml_unmet(&self, order: &[usize], pages: &[ContentPage<'_>]) -> Vec<(usize, YamlBefore)> {
+        let js = |i: usize| matches!(pages[i].job.engines, Engines::Js(_));
+        let loads = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.loaded_yaml);
+        let loaders: Vec<(usize, usize)> = order
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, i)| loads(i))
+            .collect();
         let mut unmet = Vec::new();
-        for &i in order {
+        for (at, &i) in order.iter().enumerate() {
             let State::Done { highlight, .. } = &self.states[i] else {
                 continue;
             };
-            if highlight.needs_yaml.is_some() && !loaded {
-                unmet.push(i);
+            if highlight.needs_yaml.is_none() {
+                continue;
             }
-            loaded |= highlight.loaded_yaml;
+            let template = pages[i].template;
+            let own = |j: usize| pages[j].template == template;
+            // A page whose place before this one is known.
+            if loaders
+                .iter()
+                .take_while(|(place, _)| *place < at)
+                .any(|&(_, j)| own(j) || (!js(i) && !js(j)))
+            {
+                continue;
+            }
+            // One whose place isn't.
+            let unknown = loaders.iter().find(|&&(_, j)| !own(j) && (js(i) || js(j)));
+            unmet.push((
+                i,
+                match unknown {
+                    Some(&(_, j)) => YamlBefore::Unknown(self.labels[j].clone()),
+                    None => YamlBefore::No,
+                },
+            ));
         }
         unmet
     }

@@ -932,6 +932,8 @@ function configRecorder() {
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
+          // Its `addJavaScriptFunction("highlight", ...)`, in order with the config's functions.
+          functions.push({ kind: "nativeHighlight", name: namespaced("highlight") });
         }
         return;
       }

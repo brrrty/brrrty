@@ -252,8 +252,7 @@ fn the_diff_plugin_loads_as_each_version_does() {
         let found: Vec<_> = scan::changes(other, p.options.diff_plugin)
             .into_iter()
             .map(|keys| scan::Found {
-                path: "b.md".into(),
-                line: 1,
+                at: scan::Place::Line("b.md".into(), 1),
                 language: other.into(),
                 keys,
             })

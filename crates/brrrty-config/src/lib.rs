@@ -293,7 +293,13 @@ impl SiteConfig {
             js_data: self.js_data,
             js_config: self.js_config,
             js_filters: Vec::new(),
-            js_this: Vec::new(),
+            // `add_plugin("syntaxhighlight")` gives JavaScript templates its function. The 11ty
+            // config's functions come after, so one of the same name replaces it.
+            js_this: self
+                .syntax_highlight
+                .iter()
+                .map(|_| ("highlight".to_string(), brrrty_core::JsThis::Highlight))
+                .collect(),
             js_shortcodes: Vec::new(),
             js_liquid_shortcodes: Vec::new(),
             js_transforms: Vec::new(),

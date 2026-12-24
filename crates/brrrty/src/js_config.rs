@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
-use brrrty_core::plugins::syntaxhighlight::JsFunction;
 use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
@@ -406,12 +405,6 @@ pub fn apply(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
             } else if matches!(get(p, "twice"), Some(Value::Bool(true))) {
-                // The later call's `highlight` function is the one 11ty keeps.
-                if name == "@11ty/eleventy-plugin-syntaxhighlight"
-                    && let Some(plugin) = &mut config.syntax_highlight
-                {
-                    plugin.options.js_function = JsFunction::Never;
-                }
                 format!(
                     "{name} is added more than once, so the later call runs the plugin as JavaScript instead"
                 )
@@ -812,7 +805,7 @@ fn add_filters(
     run_mode: brrrty_node::RunMode,
     config: &mut ConfigOptions,
 ) {
-    use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode};
+    use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode, JsThis};
     use brrrty_js::functions::{Settle, This};
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
@@ -849,6 +842,13 @@ fn add_filters(
             Some("dateParsingRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     date_runner = Some(*h);
+                }
+                continue;
+            }
+            // The highlighter Brrrty runs itself adds its function where the plugin ran.
+            Some("nativeHighlight") => {
+                if let Some(name) = text(get(f, "name")) {
+                    config.js_this.push((name, JsThis::Highlight));
                 }
                 continue;
             }
@@ -965,13 +965,13 @@ fn add_filters(
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
             Some("javascript") => {
-                config.js_this.push((name, h.0));
+                config.js_this.push((name, JsThis::Node(h.0)));
                 continue;
             }
             _ => continue,
         };
         if engine == FilterEngine::All {
-            config.js_this.push((name.clone(), h.0));
+            config.js_this.push((name.clone(), JsThis::Node(h.0)));
         }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
