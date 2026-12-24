@@ -1186,6 +1186,7 @@ function plainGetter(k) {
       return StandIn.read(this, k);
     };
     plainGetters.set(k, get);
+    plainAccessors.add(get);
   }
   return get;
 }
@@ -1195,6 +1196,8 @@ function plainGetter(k) {
 function plainSetter() {
   noteWrite();
 }
+// The functions a look at a stand-in's properties would find, where the value has none.
+const plainAccessors = new WeakSet([itemData, plainSetter]);
 
 // Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
 // elements.
@@ -1905,6 +1908,10 @@ if (!walkOnly) {
         const r = original.call(this, key);
         if (typeof r === "function" && stackHooks.has(r)) {
           redo(`the site's code looks at how \`Error.prepareStackTrace\` is defined (\`${name}\`)`);
+        }
+        // Found by whatever route (an object made from a stand-in, a Proxy around one).
+        if (typeof r === "function" && plainAccessors.has(r)) {
+          redo(`the site's code looks for a getter or a setter on a value it is given (\`${name}\`)`);
         }
         return r;
       },
@@ -2918,6 +2925,37 @@ function checkWatcher() {
 
 // The watcher, turned on and tried, before the first file loads.
 const watching = startWatcher();
+
+// A failed write to a frozen value also throws where no call is running to catch it: in a timer,
+// or a promise nothing waits for. The same code throws nothing in 11ty, so Node must not end over
+// it, nor the site's own handler hear of it. Every error nothing caught passes here, whichever way
+// it came: where the watcher saw such a write, the build is sent back like after any other, and
+// what is running stops waiting (it may wait for the code that threw).
+const waiting = new Set();
+if (!walkOnly) {
+  const original = process.emit;
+  const standIn = {
+    emit(name) {
+      if (name === "uncaughtException" || name === "unhandledRejection") {
+        checkWatcher();
+        if (again !== null) {
+          for (const stop of waiting) stop({ again });
+          return true;
+        }
+      }
+      return Reflect.apply(original, this, arguments);
+    },
+  }.emit;
+  setFn(process, "emit", disguise(standIn, original));
+}
+
+// What `run` replies, or that the build is sent back, whichever is first.
+function untilSentBack(run) {
+  return new Promise((resolve, reject) => {
+    waiting.add(resolve);
+    run().then(resolve, reject).finally(() => waiting.delete(resolve));
+  });
+}
 
 function register(fn) {
   let at = handleOf.get(fn);
@@ -5231,7 +5269,7 @@ async function handleRequest(line, prior, after) {
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await requestContext.run({ id: req.id, template: req.template, s }, () => handle(req));
+        reply = await untilSentBack(() => requestContext.run({ id: req.id, template: req.template, s }, () => handle(req)));
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
