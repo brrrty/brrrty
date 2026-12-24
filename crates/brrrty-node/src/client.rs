@@ -1080,6 +1080,11 @@ impl Worker {
                 self.next_id += 1;
                 let id = self.next_id;
                 let _ = write!(lines, "{{\"id\":{id},\"t\":{ticket},");
+                // Not in the request's text: a replay is handed the times
+                // the call read.
+                if let Some(ms) = brrrty_js::clock::stopped() {
+                    let _ = write!(lines, "\"now\":{ms},");
+                }
                 lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
                 lines.push('\n');
                 if !req.one_way {
