@@ -472,7 +472,7 @@ fn escape(src: &str, j: usize, units: &mut Vec<u16>) -> (usize, bool) {
             }
             None => (j + 2, false),
         },
-        b'1'..=b'9' | b'0' => (j + 2, false),
+        b'0'..=b'9' => (j + 2, false),
         _ => {
             let ch = src[j + 1..].chars().next().unwrap_or('\u{fffd}');
             let mut buf = [0u16; 2];
