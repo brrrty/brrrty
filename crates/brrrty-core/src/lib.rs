@@ -22,6 +22,7 @@ pub mod io_threads;
 pub mod js;
 mod layout;
 mod loader;
+mod minimatch;
 pub mod options;
 mod order;
 pub mod page;

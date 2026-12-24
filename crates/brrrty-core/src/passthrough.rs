@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rayon::prelude::*;
 
+use crate::minimatch;
 use crate::options::{BuildOptions, root_relative};
 use crate::problem::{Problem, codes};
 
@@ -470,57 +471,33 @@ struct Filter(Vec<FilterRule>);
 
 struct FilterRule {
     negated: bool,
-    matcher: globset::GlobMatcher,
-    /// Only `**` folders: the one kind of glob that matches the empty path,
-    /// which is what a file named by the entry itself is filtered by.
-    any: bool,
+    glob: minimatch::Glob,
 }
 
 impl Filter {
     fn new(globs: &[String]) -> Result<Filter, String> {
         let mut rules = Vec::new();
-        for glob in globs {
-            let (negated, rest) = match glob.strip_prefix('!') {
+        for text in globs {
+            let (negated, rest) = match text.strip_prefix('!') {
                 Some(rest) => (true, rest),
-                None => (false, glob.as_str()),
+                None => (false, text.as_str()),
             };
-            let unread = || format!("has the glob `{glob}`, which Brrrty doesn't read");
-            if rest.contains(['(', ')', '\\']) || rest.contains("[[") {
-                return Err(unread());
-            }
-            let expanded = crate::glob::expand_braces(rest).map_err(|_| unread())?;
-            for one in expanded {
-                if one.starts_with(['!', '#'])
-                    || one.split('/').any(|s| s != "**" && s.contains("**"))
-                {
-                    return Err(unread());
-                }
-                let matcher = globset::GlobBuilder::new(&one)
-                    .literal_separator(true)
-                    .backslash_escape(false)
-                    .build()
-                    .map_err(|_| unread())?
-                    .compile_matcher();
-                let any = one.split('/').all(|s| s == "**");
-                rules.push(FilterRule {
-                    negated,
-                    matcher,
-                    any,
-                });
-            }
+            let glob = minimatch::Glob::new(rest).map_err(|why| {
+                format!("has the glob `{text}`, which Brrrty doesn't read: it has {why}")
+            })?;
+            rules.push(FilterRule { negated, glob });
         }
         Ok(Filter(rules))
     }
 
     fn allows(&self, inside: &Path) -> bool {
-        let text = inside.to_string_lossy().replace('\\', "/");
+        let names = minimatch::Names::new(inside);
         self.0.iter().fold(false, |matched, rule| {
-            let hit = if text.is_empty() {
-                rule.any
+            if rule.glob.matches(&names) {
+                !rule.negated
             } else {
-                rule.matcher.is_match(&text)
-            };
-            if hit { !rule.negated } else { matched }
+                matched
+            }
         })
     }
 }
@@ -843,11 +820,11 @@ mod filter_tests {
             "@(a|b)",
             "a{1..3}",
             "{a}",
-            "a**",
             "!!a",
             "#a",
             "a\\b",
-            "[[:alpha:]]",
+            "[!]",
+            "**/a/**/b/**",
             "[",
         ] {
             assert!(Filter::new(&[glob.to_string()]).is_err(), "{glob}");
