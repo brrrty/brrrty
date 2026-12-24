@@ -1683,6 +1683,111 @@ fn get_all_is_still_refused_when_it_mixes_pages_of_two_data_files() {
     );
 }
 
+/// Three sets of JavaScript data files, `a`, `b` and `c`, with one page for each
+/// `(file, topic)`, and a `result` collection that is what `body` returns from `api`.
+fn three_sets_site(pages: &[(&str, &str)], body: &str) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addCollection(\"result\", (api) => {{ {body} }});\n}};\n"
+    );
+    let pages: Vec<(String, String)> = pages
+        .iter()
+        .map(|(file, topic)| {
+            (
+                format!("src/{file}.md"),
+                format!("---\ntopic: {topic}\n---\n{topic}\n"),
+            )
+        })
+        .collect();
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config.as_str()),
+        ("src/a/a.11tydata.js", "module.exports = { a: 1 };\n"),
+        ("src/b/b.11tydata.js", "module.exports = { b: 1 };\n"),
+        ("src/c/c.11tydata.js", "module.exports = { c: 1 };\n"),
+        ("src/index.njk", "{{ collections.result | join(\" \") }}"),
+    ];
+    files.extend(pages.iter().map(|(f, b)| (f.as_str(), b.as_str())));
+    site(&files)
+}
+
+/// Asserts that the `result` collection is refused because it follows the add order.
+fn assert_order_refused(t: &tempfile::TempDir) {
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    let index = fs::read_to_string(t.path().join("_site/index.html"));
+    assert!(!o.status.success(), "wrote {index:?}: {out}");
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+}
+
+const TOPICS_SEEN: &str =
+    "return [...new Set(api.getAll().map((i) => i.data.topic).filter(Boolean))];";
+
+/// Real 11ty 3.1.8 writes `y x z` when `b`'s data file loads first. Neither the
+/// usual order nor its opposite puts `b` first.
+#[test]
+fn get_all_is_refused_for_a_tag_list_that_follows_which_of_three_sets_is_first() {
+    if !has_node() {
+        return;
+    }
+    assert_order_refused(&three_sets_site(
+        &[
+            ("a/one", "x"),
+            ("a/two", "z"),
+            ("b/one", "y"),
+            ("c/one", "x"),
+            ("c/two", "z"),
+        ],
+        TOPICS_SEEN,
+    ));
+}
+
+/// The same with one page in each set, where the usual order reads the same backwards.
+#[test]
+fn get_all_is_refused_for_a_tag_list_of_one_page_in_each_of_three_sets() {
+    if !has_node() {
+        return;
+    }
+    assert_order_refused(&three_sets_site(
+        &[("a/one", "x"), ("b/one", "y"), ("c/one", "x")],
+        TOPICS_SEEN,
+    ));
+}
+
+/// A value each page overwrites is the last page's, so it follows which set is last.
+#[test]
+fn get_all_is_refused_for_a_value_that_follows_which_of_three_sets_is_last() {
+    if !has_node() {
+        return;
+    }
+    assert_order_refused(&three_sets_site(
+        &[("a/one", "x"), ("b/one", "y"), ("c/one", "x")],
+        "let last; for (const i of api.getAll()) if (i.data.topic) last = i.data.topic; return [last];",
+    ));
+}
+
+/// The usual sorted tag list is the same in any order of the sets.
+#[test]
+fn get_all_is_allowed_for_a_sorted_tag_list_of_three_sets() {
+    if !has_node() {
+        return;
+    }
+    let t = three_sets_site(
+        &[("a/one", "x"), ("b/one", "y"), ("c/one", "x")],
+        "return [...new Set(api.getAll().map((i) => i.data.topic).filter(Boolean))].sort();",
+    );
+    let o = build(t.path(), &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(index, "x y", "{out}");
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
