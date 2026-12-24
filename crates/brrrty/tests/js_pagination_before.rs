@@ -149,10 +149,52 @@ fn a_write_to_this_in_before_is_refused() {
         "delete this.greet;",
         "Object.defineProperty(this, 'mark', { value: 1 });",
         "try { this.mark = 1; } catch {}",
+        "Object.setPrototypeOf(this, { mark: 1 });",
+        "this.__proto__ = { mark: 1 };",
+        "Object.freeze(this);",
+        "this.keepLang.mark = 1;",
+        "delete this.keepLang.name;",
+        "Object.setPrototypeOf(this.keepLang, null);",
+        "Object.values(this)[0].mark = 1;",
+        "Object.getOwnPropertyDescriptor(this, 'keepLang').value.mark = 1;",
+        "this.greet.prototype.mark = 1;",
+        "this.url.mark = 1;",
     ] {
         let (t, o) = with_config(&paginated(&format!("{write}\n      return list;")));
         assert!(!o.status.success(), "{write}: {}", text(&o));
         assert!(text(&o).contains("writes"), "{write}: {}", text(&o));
         assert!(!t.path().join("_site/call.txt").exists(), "{write}");
+    }
+}
+
+/// Before 2.0.0-canary.17 11ty calls `before` as a method, so `this` is the page's
+/// `pagination` object (probed on 0.12.1 and 1.0.2): not modelled, so refused.
+#[test]
+fn this_in_before_is_refused_before_11ty_2() {
+    if !has_node() {
+        return;
+    }
+    for (version, functions) in [
+        ("1.0.2", false),
+        ("2.0.0-canary.15", false),
+        ("2.0.0-canary.17", true),
+        ("2.0.1", true),
+    ] {
+        for used in ["typeof this.size", "typeof this.keepLang"] {
+            let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            let t = site(&[
+                ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+                ("eleventy.config.js", THIS_CONFIG),
+                ("node_modules/@11ty/eleventy/package.json", &package),
+                ("src/call.njk", &paginated(&format!("return [{used}];"))),
+            ]);
+            let o = build(t.path(), &[]);
+            let said = text(&o);
+            assert_eq!(o.status.success(), functions, "{version} {used}: {said}");
+            if !functions {
+                assert!(said.contains("the page's `pagination` object"), "{said}");
+                assert!(!t.path().join("_site/call.txt").exists(), "{version}");
+            }
+        }
     }
 }
