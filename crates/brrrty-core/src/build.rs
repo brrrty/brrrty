@@ -4396,10 +4396,10 @@ fn build_once(
                     (Slot::Deferred(_), None) => continue,
                 };
                 for (p, item) in pages.iter_mut().zip(items) {
-                    let id = match &*item {
-                        Value::Object(first) => Some(traps::object_id(first)),
-                        _ => None,
-                    };
+                    let mut id = None;
+                    if let Value::Object(first) = &*item {
+                        id = Some(traps::object_id(first));
+                    }
                     let written = id.and_then(|id| built.written.get(&id));
                     if let Some(written) = written {
                         p.data.extend(written.data.clone());
