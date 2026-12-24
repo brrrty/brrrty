@@ -481,7 +481,7 @@ fn normalize_in(g: &Grammars, language: &str) -> String {
 /// name (the plugin and the diff-highlight hook add those). The hook's
 /// pattern ignores case, but it only sees a name the plugin highlights
 /// with, which starts with a lower case `diff-`: 11ty writes `DIFF-js`
-/// plain on every page.
+/// plain on every page. `g` is the installed release.
 fn could_be_loaded(g: &Grammars, name: &str) -> bool {
     g.language(name).is_some()
         || g.components

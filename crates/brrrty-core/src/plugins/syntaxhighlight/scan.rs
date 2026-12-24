@@ -829,7 +829,8 @@ fn is_same(a: &Path, b: &Path) -> bool {
 
 /// The keys loading `language` (as a fence or a tag names it) changes.
 /// A name a template writes could be any language: it changes every key
-/// any language changes. `diff_plugin` says what `diff` blocks leave behind.
+/// any language changes. `diff_plugin` says what `diff` blocks leave behind, and
+/// `g` is the installed Prism's grammars.
 pub(crate) fn changes(
     language: &str,
     diff_plugin: DiffPlugin,
