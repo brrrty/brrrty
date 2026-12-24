@@ -190,6 +190,19 @@ const TRAP_KEYS = new Set(["templateContent", "content", "template", "collection
 // none is any call's own to change.
 const sentObjects = new WeakSet();
 
+// Whether a page can read inside `v` once it has crossed: a plain object, a list or a Map (a
+// Date holds only its time). Any other object crosses as refused, or as its text.
+function crossesOpen(v) {
+  if (utilTypes.isProxy(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null || proto === Date.prototype || proto === Map.prototype || (proto === Array.prototype && Array.isArray(v));
+}
+
+// The functions and class instances of the data roots recorded only by their surface (see
+// `recordSurface` in the main module), with why they are refused. No change behind one can be
+// seen, so none crosses, by whatever path an encoding reaches it.
+const uncheckable = new WeakMap();
+
 // Set when an encoding read a getter or met a Proxy: the value may read
 // differently next time.
 let encodedLive = false;
@@ -251,6 +264,7 @@ function encodeValue(value, register) {
         // `f == false` runs the function's own conversion (`Symbol.toPrimitive`, `valueOf`,
         // `toString`), which doesn't cross: such a function is still a callable handle, marked
         // `$c` so a conversion of it refuses. Only a plain one compares without converting.
+        if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
         if (convertsItsOwnWay(v)) return { $f: register(v), $c: 0 };
         return { $f: register(v) };
     }
@@ -374,7 +388,10 @@ function encodeValue(value, register) {
     }
     const text = classInstanceText(v);
     // 11ty passes an instance as it is, so a second path to it is the same object.
-    if (text !== undefined) return done(v, { $f: register(v), $p: text }, true);
+    if (text !== undefined) {
+      if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
+      return done(v, { $f: register(v), $p: text }, true);
+    }
     return { $x: describeObject(v) };
   }
 

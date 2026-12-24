@@ -3323,8 +3323,24 @@ pub fn encode(v: &Value) -> Json {
         Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
             json!({"$f": h.0})
         }
-        // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) | Value::Refused(_) => json!({"$u": 1}),
+        // The function that reads it is refused, as `wire::Writer` does.
+        Value::Refused(what) => json!({"$t": crate::wire::refused_reason(what)}),
+        Value::Url(_) => json!({"$u": 1}),
+    }
+}
+
+#[cfg(test)]
+mod encode_refused {
+    use super::*;
+
+    /// A reply to the worker traps where the value can't be handed over: `undefined` there would
+    /// be read as the value.
+    #[test]
+    fn a_refused_value_is_a_trap_in_a_reply() {
+        let refused = Value::Refused("data.nodes[0] is a N object".into());
+        let wire = encode(&Value::Array(vec![refused].into()));
+        let why = wire[0]["$t"].as_str().unwrap_or_default();
+        assert!(why.contains("data.nodes[0] is a N object"), "{wire}");
     }
 }
 
