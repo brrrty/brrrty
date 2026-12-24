@@ -12345,6 +12345,36 @@ fn js_filter_returns_linked_collection_items() {
     );
 }
 
+/// A write of a key whose own value Brrrty doesn't have yet is refused each time, also when an
+/// earlier callback wrote the same value.
+#[test]
+fn js_collection_repeating_a_refused_write_is_refused_again() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  for (const name of ["one", "two"]) c.addCollection(name, (col) => col.getFilteredByGlob("src/p/*.md").map((p) => { p.data.count = 7; return p; }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/p/p.11tydata.js",
+                "module.exports = { eleventyComputed: { count: (data) => data.collections.all.length } };\n",
+            ),
+            POST_A,
+            ("src/index.njk", "{{ collections.two.length }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("collection `two` failed"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
+
 const UNKNOWN_ORDER_PAGE: (&str, &str) = (
     "src/t.11ty.js",
     "module.exports = { data: { permalink: \"t/\" }, render() { return \"t\"; } };\n",

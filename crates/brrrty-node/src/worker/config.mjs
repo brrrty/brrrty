@@ -1344,6 +1344,9 @@ function configRecorder() {
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
+  // The keys written onto items that Brrrty lacks a value for, which it may refuse to take: such a
+  // write is sent every time.
+  const lacked = new Set();
   // A name for each item, for the text of a value that links to it.
   const itemNames = new WeakMap();
   let itemsNamed = 0;
@@ -1396,12 +1399,12 @@ function configRecorder() {
     });
     // What was followable when written: `done` looks at all of it again.
     const checked = new WeakSet();
-    const add = (at, key, value) => {
-      const id = `${at.i} ${at.data} ${key}`;
+    const add = (id, at, key, value) => {
       written.delete(id);
       written.set(id, [at.i, at.data, key, value]);
       // No text yet: `done` sends it, as it is by then.
-      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: null });
+      // An item is only its name.
+      if (isObject(value) && !placesOf().has(value)) writtenObjects.set(id, { at, key, value, text: null });
       else writtenObjects.delete(id);
     };
     return {
@@ -1415,7 +1418,12 @@ function configRecorder() {
         const at = placesOf().get(target);
         if (at === undefined || typeof key !== "string") return false;
         if (at.data ? REREAD.has(key) || !followable(value, checked) : key !== "outputPath" || typeof value !== "string") return false;
-        add(at, key, value);
+        const id = `${at.i} ${at.data} ${key}`;
+        const now = ownDescriptor(target, key);
+        if (now && !("value" in now)) lacked.add(id);
+        // The page has this value already. (What changed inside a list or object, `done` sees.)
+        if (now && "value" in now && Object.is(now.value, value) && !lacked.has(id)) return true;
+        add(id, at, key, value);
         return true;
       },
       // Every write of the call, and the earlier values it changed where they are.
