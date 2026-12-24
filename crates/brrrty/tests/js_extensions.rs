@@ -1430,3 +1430,36 @@ fn get_all_order_is_refused_beside_an_alias_of_11ty_js() {
         "{out}"
     );
 }
+
+/// 11ty finds a template's data file by the name without its whole extension
+/// (`removeTemplateExtension`): `a.mod.css` has `a.json`, and `a.mod.json` only when the
+/// config added `css` first.
+#[test]
+fn a_dotted_extension_page_reads_its_own_data_file() {
+    if !has_node() {
+        return;
+    }
+    let page = |first: &str, second: &str| {
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addTemplateFormats("mod.css,css");
+  const compile = () => (data) => data.from ?? "none";
+  c.addExtension("{first}", {{ outputFileExtension: "css", compile }});
+  c.addExtension("{second}", {{ outputFileExtension: "css", compile }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let t = site(&[
+            ("eleventy.config.js", &config),
+            ("src/a.mod.css", "---\npermalink: out.txt\n---\nX\n"),
+            ("src/a.json", r#"{"from": "a.json"}"#),
+            ("src/a.mod.json", r#"{"from": "a.mod.json"}"#),
+        ]);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap()
+    };
+    assert_eq!(page("mod.css", "css"), "a.json");
+    assert_eq!(page("css", "mod.css"), "a.mod.json");
+}
