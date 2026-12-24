@@ -327,23 +327,123 @@ fn stateful(step: &str, sens: &Sensitive) -> bool {
     }
 }
 
+/// Whether a word holds a variable or command substitution.
+fn dynamic(x: &str) -> bool {
+    x.contains('$') || x.contains('`')
+}
+
 /// Whether an 11ty step uses a variable or command substitution anywhere but the
-/// value of a leading `NAME=value` whose name can't change what 11ty writes (a build
-/// date, say): those words can hide flags, a folder or a sensitive variable.
-fn dynamic_beyond_env_prefix(step: &str, sens: &Sensitive) -> bool {
-    let dynamic = |x: &str| x.contains('$') || x.contains('`');
+/// value of a leading `NAME=value` outside the fixed [`Sensitive`] set (a build
+/// date, say): those words can hide flags, a folder or how Node runs.
+fn dynamic_beyond_env_prefix(step: &str) -> bool {
+    let fixed = Sensitive::fixed();
     let w = words(without_comment(step));
     let mut i = 0;
     while let Some((k, v)) = w.get(i).and_then(|x| x.split_once('=')) {
         let name = !k.is_empty()
             && !k.starts_with(|c: char| c.is_ascii_digit())
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !name || (dynamic(v) && sens.contains(k)) {
+        if !name || (dynamic(v) && fixed.contains(k)) {
             break;
         }
         i += 1;
     }
     w[i..].iter().any(|x| dynamic(x))
+}
+
+/// The variables an 11ty step sets to a command's output (`BUILD_DATE=$(date)`) that
+/// the site's config reads. The script's flags are still readable; Brrrty's build
+/// needs the same variables.
+fn computed_config_env(step: &str, sens: &Sensitive) -> Vec<String> {
+    words(without_comment(step))
+        .iter()
+        .map_while(|x| x.split_once('='))
+        .filter(|(k, v)| dynamic(v) && sens.contains(k))
+        .map(|(k, _)| k.to_string())
+        .collect()
+}
+
+/// Whether every quote in a step closes. [`steps`] splits inside quotes, so a
+/// quoted command with `&&` in it arrives in pieces.
+fn quotes_close(step: &str) -> bool {
+    let mut quote = None;
+    for c in without_comment(step).chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+    }
+    quote.is_none()
+}
+
+/// What `netlify dev`'s arguments say it runs.
+#[derive(Debug, PartialEq, Eq)]
+enum NetlifyDev {
+    /// This command, in the folder `netlify dev` is run in.
+    Command(String),
+    /// Not known: no one command, or an argument that isn't on the short list of
+    /// options that leave the command and its folder alone.
+    Unknown,
+}
+
+/// Reads all of `netlify dev`'s arguments. Only the options listed here are known not
+/// to change what the command does; any other (`--cwd` and `--filter` move it, `--dir`
+/// serves files instead of running it), a positional or a `--` makes it unknown.
+fn netlify_dev(args: &[String]) -> NetlifyDev {
+    let mut found = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, attached) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        match name {
+            "--offline" | "-o" | "--offline-env" | "--no-open" | "--skip-wait-port"
+            | "--skip-gitignore" | "--debug" | "--silent"
+                if attached.is_none() => {}
+            "-c" | "--command" | "-p" | "--port" | "--target-port" | "--functions-port"
+            | "--staticServerPort" | "-f" | "--functions" | "--auth" => {
+                let Some(value) = attached.or_else(|| args.next().map(String::as_str)) else {
+                    return NetlifyDev::Unknown;
+                };
+                if matches!(name, "-c" | "--command") && found.replace(value).is_some() {
+                    return NetlifyDev::Unknown;
+                }
+            }
+            _ => return NetlifyDev::Unknown,
+        }
+    }
+    found.map_or(NetlifyDev::Unknown, |c| NetlifyDev::Command(c.to_string()))
+}
+
+/// Whether a step runs `netlify dev` (`npx netlify dev`, `netlify --debug dev`).
+fn runs_netlify_dev(step: &str) -> bool {
+    let w = words(without_comment(step));
+    w.iter()
+        .position(|x| matches!(x.as_str(), "netlify" | "ntl"))
+        .is_some_and(|at| w[at + 1..].iter().any(|x| x == "dev"))
+}
+
+/// Whether a command is one the shell runs on its own: nothing [`steps`] splits, and no
+/// `&` that puts it in the background (the `&` of `2>&1` and `&>log` is a redirection).
+fn single_command(cmd: &str) -> bool {
+    let mut quote = None;
+    let mut prev = ' ';
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '&' && !matches!(prev, '>' | '<') && chars.peek() != Some(&'>') => {
+                return false;
+            }
+            None => {}
+        }
+        prev = c;
+    }
+    steps(cmd) == [cmd.trim()]
 }
 
 /// Whether a script defines a shell function (`f() { … }`, `function f`).
@@ -848,8 +948,10 @@ fn is_program(w: &str) -> bool {
 /// `@11ty/eleventy-img` and the like).
 fn mentions(w: &str) -> bool {
     // A quoted word may hold a whole command (`concurrently "eleventy --serve"`).
-    w.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | '(' | ')'))
-        .any(mentions_word)
+    w.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | '(' | ')' | ';' | '&' | '|')
+    })
+    .any(mentions_word)
 }
 
 fn mentions_word(w: &str) -> bool {
@@ -937,8 +1039,47 @@ fn without_heredocs(script: &str) -> String {
     out.join("\n")
 }
 
+/// `script` split at every `&&`, `||`, `;`, `|` and line break outside quotes and comments.
+fn split_unquoted(script: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut comment = false;
+    let mut prev = ' ';
+    let mut chars = script.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            _ if comment && c != '\n' => {}
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && (prev.is_whitespace() || prev == ';') => comment = true,
+            None if matches!(c, ';' | '|' | '\n')
+                || (c == '&' && chars.peek().is_some_and(|(_, n)| *n == '&')) =>
+            {
+                out.push(&script[start..at]);
+                start = at + 1;
+                if c == '&' {
+                    chars.next();
+                    start += 1;
+                }
+                comment = false;
+            }
+            None => {}
+        }
+        prev = c;
+    }
+    out.push(&script[start..]);
+    out
+}
+
 /// The steps of a script: `&&`, `||`, `;`, `|` and line breaks split it, and
-/// a subshell's or group's brackets are dropped.
+/// a subshell's or group's brackets are dropped. It splits inside quotes too
+/// (`concurrently "a && b"`), except in a `netlify dev` step, which stays whole for
+/// [`classify`] to read the quoted command.
 fn steps(script: &str) -> Vec<String> {
     // cmd.exe's `set NAME=value &` sets a variable for the commands after it: the
     // same as a `NAME=value` prefix.
@@ -949,12 +1090,18 @@ fn steps(script: &str) -> Vec<String> {
     let script = SET
         .replace_all(&without_heredocs(script), "$1$2 $3")
         .into_owned();
-    script
-        .split("&&")
-        .flat_map(|p| p.split("||"))
-        .flat_map(|p| p.split(';'))
-        .flat_map(|p| p.split('|'))
-        .flat_map(|p| p.split('\n'))
+    split_unquoted(&script)
+        .into_iter()
+        .flat_map(|p| {
+            if runs_netlify_dev(p) {
+                vec![p]
+            } else {
+                p.split("&&")
+                    .flat_map(|p| p.split("||"))
+                    .flat_map(|p| p.split([';', '|', '\n']))
+                    .collect()
+            }
+        })
         .map(|p| {
             p.trim()
                 .trim_start_matches(['(', '{', ' '])
@@ -1139,6 +1286,24 @@ fn classify(step: &str, scripts: &serde_json::Map<String, serde_json::Value>) ->
     }
     if is_program(get(i)) {
         return Step::Eleventy([&w[i + 1..], &extra[..]].concat());
+    }
+    // `netlify dev -c "…"` runs that command behind Netlify's dev server.
+    if matches!(get(i), "netlify" | "ntl")
+        && get(i + 1) == "dev"
+        && quotes_close(step)
+        // `words` doesn't read an escaped quote (`-c "eleventy --input=\"src\""`).
+        && !step.contains("\\\"")
+        && let NetlifyDev::Command(command) = netlify_dev(&w[i + 2..])
+        && single_command(&command)
+    {
+        match classify(&command, scripts) {
+            // A dev server's run: it serves, whatever the command's flags say.
+            Step::Eleventy(args) => {
+                return Step::Eleventy([&args[..], &["--serve".into()], &extra[..]].concat());
+            }
+            read @ (Step::Other | Step::Runs(_)) => return read,
+            Step::Cd | Step::Unreadable => {}
+        }
     }
     unreadable(&w)
 }
@@ -1356,6 +1521,8 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
     let mut unreadable: Vec<(String, String)> = Vec::new();
     // 11ty runs a helper makes after the script's own plain run: not a build of their own.
     let mut notes: Vec<String> = Vec::new();
+    // Variables the config reads that a script computes, with where each is set.
+    let mut computed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     // (script, chain, command, fact, why)
     let mut js: Vec<(String, String, String, String, String)> = Vec::new();
     let package = scripts
@@ -1401,15 +1568,17 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
         let mut unknown = false;
         let mut local_runs: Vec<(usize, Run, usize)> = Vec::new();
         let mut found_at = 0;
+        let mut local_computed: Vec<String> = Vec::new();
         let mut local_js: Vec<(String, String, String, String, String)> = Vec::new();
         for (at, step) in steps(cmd).into_iter().enumerate() {
             match classify(&step, scripts) {
                 // Command substitution or a variable in 11ty's own step: its flags can't
                 // be read.
-                Step::Eleventy(_) if !legacy && dynamic_beyond_env_prefix(&step, &sens) => {
-                    bad = true
-                }
+                Step::Eleventy(_) if !legacy && dynamic_beyond_env_prefix(&step) => bad = true,
                 Step::Eleventy(args) => {
+                    if !legacy {
+                        local_computed.extend(computed_config_env(&step, &sens));
+                    }
                     found_at = at;
                     found.push(args)
                 }
@@ -1491,6 +1660,9 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
             continue;
         }
         js.extend(local_js);
+        for var in local_computed {
+            computed.entry(var).or_default().push(place(name));
+        }
         // The script's own plain 11ty command defines the build; a helper it runs
         // afterwards that starts 11ty again (say with another environment) is a step
         // after the build, which can't say which flags build the site.
@@ -1535,6 +1707,13 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
         {
             r.sig.push(("\0env".into(), Some(format!("TZ={tz}"))));
         }
+    }
+    for (var, places) in computed {
+        notes.push(format!(
+            "the 11ty config reads {var}, which {} set{} to a command's output: run `brrrty build` with the same `{var}=…` in front, or what the config makes of it differs",
+            places.join(" and "),
+            if places.len() == 1 { "s" } else { "" }
+        ));
     }
     let is_build = |n: &str| n == "build" || n == "build:11ty" || is_deploy(n);
     let builds = !tiers[0].is_empty();
@@ -3151,6 +3330,7 @@ mod tests {
             "BUILD_DATE=$(date +%Y) eleventy --input=$(cat dir)",
             "BUILD_DATE=$(date +%Y) eleventy --input=$SRC",
             "TZ=$(cat tz) eleventy",
+            "NODE_OPTIONS=$(cat opts) eleventy",
         ] {
             let c = find(&json!({ "scripts": { "build": build } }), t.path())
                 .unwrap_or_else(|| panic!("{build}: silent"));
@@ -3160,6 +3340,99 @@ mod tests {
                     .any(|w| w.contains("couldn't read the flags")),
                 "{build}: {:?}",
                 c.todos
+            );
+        }
+    }
+
+    #[test]
+    fn a_computed_variable_the_config_reads_is_a_note() {
+        for config in [
+            "module.exports = () => ({ x: process.env.BUILD_DATE });\n",
+            // A computed name may read any variable.
+            "module.exports = () => ({ x: process.env[key] });\n",
+        ] {
+            let t = site();
+            write(&t, "eleventy.config.js", config);
+            let c = find(
+                &json!({ "scripts": { "build": "BUILD_DATE=$(date +%Y) eleventy --input=src" } }),
+                t.path(),
+            )
+            .unwrap();
+            assert_eq!(c.input.as_deref(), Some("src"), "{config}");
+            assert!(c.todos.is_empty(), "{config}: {:?}", c.todos);
+            assert!(
+                c.notes.len() == 1 && c.notes[0].contains("`BUILD_DATE=…`"),
+                "{config}: {:?}",
+                c.notes
+            );
+        }
+    }
+
+    #[test]
+    fn netlify_dev_runs_the_command_it_is_given() {
+        let t = site();
+        std::fs::create_dir_all(t.path().join("src")).unwrap();
+        for start in [
+            "netlify dev -c \"eleventy --input=src\"",
+            "ntl dev --command='eleventy --input=src --serve'",
+            "A=1 npx netlify dev --offline --command \"npx @11ty/eleventy --input=src\"",
+            "netlify dev -p 8888 --target-port=8080 --no-open -c \"eleventy --input=src\" # dev; it's",
+            "netlify dev -c \"eleventy --input=src > log.txt 2>&1\" && echo done",
+        ] {
+            let c = find(&json!({ "scripts": { "start": start } }), t.path())
+                .unwrap_or_else(|| panic!("{start}: silent"));
+            assert_eq!(c.input.as_deref(), Some("src"), "{start}: {:?}", c.todos);
+            assert!(c.todos.is_empty(), "{start}: {:?}", c.todos);
+        }
+        // Still unreadable: no one command, or one that isn't a plain 11ty run.
+        for start in [
+            "netlify dev --framework=eleventy",
+            "netlify dev -c \"eleventy\" -c \"eleventy --input=src\"",
+            "netlify dev -c \"eleventy --input=$SRC\"",
+            "netlify dev -c \"node -e 'require(\\\"@11ty/eleventy\\\")'\"",
+            // Options that move the run, and arguments that aren't options.
+            "netlify dev --cwd=site -c \"eleventy\"",
+            "netlify dev --cwd site -c eleventy",
+            "netlify --cwd site dev -c eleventy",
+            "netlify dev --filter x -c eleventy",
+            "netlify dev -c eleventy -- --output=out",
+            "netlify dev -c eleventy out",
+            "netlify dev --dir=out -c eleventy",
+            "netlify dev --offline=no -c eleventy",
+            "netlify dev -c eleventy --port",
+            // More than one command inside the quotes.
+            "netlify dev -c \"cd site && eleventy\"",
+            "netlify --cwd site dev -c \"cd site && eleventy\"",
+            "npx netlify dev -c 'cd site; eleventy'",
+            "netlify dev -c \"cd site;eleventy\"",
+            "netlify dev -c \"eleventy --input=\\\"src\\\"\"",
+            "netlify dev -c \"export TZ=Asia/Tokyo; eleventy\"",
+            "sass a b && netlify dev -c \"cd site && eleventy\"",
+            "netlify dev -c \"eleventy & sass -w\"",
+            "netlify dev -c \"eleventy &\"",
+            "netlify dev -c eleventy & sass -w",
+        ] {
+            let c = find(&json!({ "scripts": { "start": start } }), t.path())
+                .unwrap_or_else(|| panic!("{start}: silent"));
+            let whys = whys(&c);
+            assert!(
+                whys.len() == 1 && whys[0].contains("couldn't read the flags"),
+                "{start}: {whys:?}"
+            );
+        }
+        // Nothing to do with 11ty: nothing to mark.
+        for start in [
+            "netlify dev",
+            "netlify dev --cwd site",
+            "netlify dev -c \"cd site && vite\"",
+            "netlify dev -c \"node server.js\"",
+            "netlify dev -c \"vite & sass -w\"",
+        ] {
+            let c = find(&json!({ "scripts": { "start": start } }), t.path());
+            assert!(
+                c.as_ref().is_none_or(|c| c.todos.is_empty()),
+                "{start}: {:?}",
+                c.map(|c| c.todos)
             );
         }
     }
