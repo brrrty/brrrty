@@ -43,13 +43,23 @@ pub fn from_files(
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
+    version_of(PACKAGE, lock, installed, package)
+}
+
+/// [`from_files`] for the package `name`.
+fn version_of(
+    name: &str,
+    lock: Option<&str>,
+    installed: Option<&str>,
+    package: Option<&str>,
+) -> Option<String> {
     let json = |t: Option<&str>| -> Option<serde_json::Value> {
         serde_json::from_str(t?.trim_start_matches('\u{feff}')).ok()
     };
     if let Some(lock) = json(lock) {
-        let v = lock["packages"][format!("node_modules/{PACKAGE}")]["version"]
+        let v = lock["packages"][format!("node_modules/{name}")]["version"]
             .as_str()
-            .or_else(|| lock["dependencies"][PACKAGE]["version"].as_str());
+            .or_else(|| lock["dependencies"][name]["version"].as_str());
         if let Some(v) = v {
             return Some(v.to_string());
         }
@@ -60,7 +70,7 @@ pub fn from_files(
     let package = json(package)?;
     ["dependencies", "devDependencies"]
         .iter()
-        .find_map(|d| package[d][PACKAGE].as_str().map(str::to_string))
+        .find_map(|d| package[d][name].as_str().map(str::to_string))
 }
 
 fn read(root: &Path, name: &str) -> Option<String> {
@@ -80,9 +90,15 @@ fn read(root: &Path, name: &str) -> Option<String> {
 
 /// The version the site in `root` installs, as far as its files say.
 pub fn installed(root: &Path) -> Option<String> {
-    from_files(
+    installed_package(root, PACKAGE)
+}
+
+/// [`installed`] for the package `name`.
+pub(crate) fn installed_package(root: &Path, name: &str) -> Option<String> {
+    version_of(
+        name,
         read(root, "package-lock.json").as_deref(),
-        read(root, &format!("node_modules/{PACKAGE}/package.json")).as_deref(),
+        read(root, &format!("node_modules/{name}/package.json")).as_deref(),
         read(root, "package.json").as_deref(),
     )
 }

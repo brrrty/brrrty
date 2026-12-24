@@ -54,24 +54,87 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-/// Microtasks the engine for a language takes to load: from the first
-/// `TemplateEngineManager.getEngine(name)` call to its cached promise
-/// settling (`import()` of the already-loaded engine module, then the
-/// constructor). Measured with `tools/order-calibration` (`events.mjs -v`: "call engine" to
-/// "settle engine").
-fn engine_cost(language: &str) -> usize {
-    match language {
-        // `Liquid.js` engine.
-        "liquid" => 10,
-        // `Html.js` engine.
-        "html" => 17,
-        // `Nunjucks.js` engine.
-        "njk" => 17,
-        // `Markdown.js` engine (and anything else: JavaScript templates
-        // refuse collections, so their place never counts).
-        _ => 25,
+use crate::options::CustomExtension;
+
+/// The engine 11ty loads for a template or layout file. Pages and layouts with an equal
+/// engine share its promise (`TemplateEngineManager.engineCache`), so this is worked out in
+/// one place, [`OrderEngine::of`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OrderEngine {
+    Markdown,
+    Html,
+    Nunjucks,
+    Liquid,
+    /// `.11ty.js`, `.11ty.cjs`, `.11ty.mjs`.
+    JavaScript,
+    /// A config extension with a plain `compile` (and the WebC plugin's, which is one), by
+    /// its full name: 11ty adds its pages at a measured step.
+    Extension(String),
+    /// A config extension whose data reads weren't measured (`getData`, `read: false`, an
+    /// alias of `11ty.js`), or a file no engine is known for: its place isn't known.
+    Unmeasured(String),
+}
+
+impl OrderEngine {
+    /// The engine of the file `name`, as 11ty's `EleventyExtensionMap.getExtensionEntry`
+    /// finds it: the first extension that ends the name, the built-in ones first, then the
+    /// config's in the order it added them (so `a.mod.css` is a `css` file when `css` was
+    /// added before `mod.css`).
+    pub fn of(name: &str, custom: &[CustomExtension]) -> OrderEngine {
+        let name = name.to_lowercase();
+        let ends = |ext: &str| name.strip_suffix(ext).is_some_and(|n| n.ends_with('.'));
+        let built_in = [
+            ("md", OrderEngine::Markdown),
+            ("html", OrderEngine::Html),
+            ("njk", OrderEngine::Nunjucks),
+            ("liquid", OrderEngine::Liquid),
+            ("11ty.js", OrderEngine::JavaScript),
+            ("11ty.cjs", OrderEngine::JavaScript),
+            ("11ty.mjs", OrderEngine::JavaScript),
+        ];
+        if let Some((_, engine)) = built_in.into_iter().find(|(ext, _)| ends(ext)) {
+            return engine;
+        }
+        match custom.iter().find(|c| ends(&c.name)) {
+            Some(c) if c.plain_data => OrderEngine::Extension(c.name.clone()),
+            Some(c) => OrderEngine::Unmeasured(c.name.clone()),
+            None if ends("webc") => OrderEngine::Extension("webc".to_string()),
+            None => {
+                OrderEngine::Unmeasured(name.rsplit('.').next().unwrap_or_default().to_string())
+            }
+        }
+    }
+
+    /// What the engine waits for while it loads: from the first
+    /// `TemplateEngineManager.getEngine(name)` call to its cached promise settling (`import()`
+    /// of the already-loaded engine module, then the constructor). Measured with
+    /// `tools/order-calibration` (`events.mjs -v`: "call engine" to "settle engine").
+    fn load(&self) -> Load {
+        match self {
+            OrderEngine::Liquid => Load::Hops(10),
+            OrderEngine::Html | OrderEngine::Nunjucks => Load::Hops(17),
+            OrderEngine::Markdown => Load::Hops(25),
+            // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
+            // layout of one is given Markdown's step.
+            OrderEngine::JavaScript => Load::Hops(25),
+            // An unmeasured one is never placed, so its step doesn't count.
+            OrderEngine::Extension(_) | OrderEngine::Unmeasured(_) => Load::CustomClass,
+        }
     }
 }
+
+/// How an engine loads.
+enum Load {
+    /// This many microtasks.
+    Hops(usize),
+    /// Through the class every config extension shares (`getCustomEngineClass`): 18
+    /// microtasks for the first one, 4 once the class has loaded.
+    CustomClass,
+}
+
+/// Microtasks `import("./Custom.js")` takes (`TemplateEngineManager._CustomEngine`). Measured
+/// with `tools/order-calibration ext`, Node 24.
+const CUSTOM_CLASS: usize = 15;
 
 /// `Template.#getData`: from resuming after the template's engine (in
 /// `getTemplateRender`) to calling `layout.getData()`: the rest of reading
@@ -106,10 +169,13 @@ pub(crate) struct OrderTemplate {
     /// A virtual template (a feed): 11ty adds them to the glob's list of
     /// files, after every file.
     pub added_last: bool,
-    /// A JavaScript template: 11ty waits on its `import()` before it can
-    /// add it, so it goes with the pages that read the disk, and its place
-    /// among them isn't known (see `build.rs`, `order_unknown`).
-    pub js: bool,
+    /// What it is, when 11ty's place for it isn't known: a JavaScript template
+    /// waits on its `import()` before 11ty can add it, so it goes with the pages
+    /// that read the disk, and an unmeasured extension's page or layout may do
+    /// the same (see `build.rs`, `order_unknown`).
+    pub unplaced: Option<String>,
+    /// The engine its front matter needs.
+    pub engine: OrderEngine,
 }
 
 /// A layout file, by a name as written.
@@ -117,8 +183,8 @@ pub(crate) struct OrderTemplate {
 pub(crate) struct OrderLayout {
     /// Its path in `_includes`, which 11ty also caches it under.
     pub normalized: String,
-    /// Its file extension: the engine its front matter needs.
-    pub language: String,
+    /// The engine its front matter needs.
+    pub engine: OrderEngine,
     /// The `layout` its front matter names, as written.
     pub parent: Option<String>,
 }
@@ -126,12 +192,6 @@ pub(crate) struct OrderLayout {
 /// The glob's order: shallowest first, then by path.
 fn walk_key(rel: &Path) -> (usize, &Path) {
     (rel.components().count(), rel)
-}
-
-fn language(rel: &Path) -> String {
-    rel.extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
 }
 
 /// The indexes of `templates` in the order 11ty adds them to its map.
@@ -161,18 +221,18 @@ pub(crate) fn entry_order(
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
-/// order inputs (data files, layout, dated, language, added last), with how
+/// order inputs (data files, layout, dated, engine, added last), with how
 /// many templates have it and where the first and last of them landed in
 /// the order, then the inputs of the first ten templates added.
 pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
-    type Key = (usize, Option<String>, bool, bool, String);
+    type Key = (usize, Option<String>, bool, bool, OrderEngine);
     let key = |t: &OrderTemplate| -> Key {
         (
             t.data_files,
             t.layout.clone(),
             t.dated,
             t.added_last,
-            language(&t.rel),
+            t.engine.clone(),
         )
     };
     let mut groups: Vec<(Key, usize, usize, usize)> = Vec::new();
@@ -186,9 +246,9 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             None => groups.push((k, 1, pos, pos)),
         }
     }
-    for ((files, layout, dated, last, lang), n, first, end) in &groups {
+    for ((files, layout, dated, last, engine), n, first, end) in &groups {
         eprintln!(
-            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} language={lang}: {n} templates, first at {first}, last at {end} in the order"
+            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} engine={engine:?}: {n} templates, first at {first}, last at {end} in the order"
         );
     }
     for &i in order.iter().take(10) {
@@ -206,6 +266,7 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Shared {
     Engine(usize),
+    CustomClass,
     FrontMatter(usize),
     Map(usize),
     Data(usize),
@@ -215,6 +276,7 @@ enum Shared {
 enum Kind {
     Template(usize),
     Engine(usize),
+    CustomClass,
     FrontMatter(usize),
     /// The layout being read.
     Map(usize),
@@ -261,10 +323,10 @@ struct Sim<'a> {
     procs: Vec<Proc>,
     promises: Vec<Promise>,
     shared: HashMap<Shared, usize>,
-    languages: Vec<String>,
+    engines: Vec<OrderEngine>,
     /// `LayoutCache`: key to layout instance.
     cache: HashMap<String, usize>,
-    /// Layout instances: their language and the parent name.
+    /// Layout instances: their engine and the parent name.
     instances: Vec<(usize, Option<String>)>,
     /// Templates, as their data settles.
     done: Vec<usize>,
@@ -284,19 +346,19 @@ impl<'a> Sim<'a> {
             procs: Vec::new(),
             promises: Vec::new(),
             shared: HashMap::new(),
-            languages: Vec::new(),
+            engines: Vec::new(),
             cache: HashMap::new(),
             instances: Vec::new(),
             done: Vec::new(),
         }
     }
 
-    fn language_id(&mut self, name: &str) -> usize {
-        match self.languages.iter().position(|l| l == name) {
+    fn engine_id(&mut self, engine: &OrderEngine) -> usize {
+        match self.engines.iter().position(|e| e == engine) {
             Some(i) => i,
             None => {
-                self.languages.push(name.to_string());
-                self.languages.len() - 1
+                self.engines.push(engine.clone());
+                self.engines.len() - 1
             }
         }
     }
@@ -312,9 +374,9 @@ impl<'a> Sim<'a> {
             return Some(i);
         }
         let info = self.layouts.get(name)?.clone();
-        let lang = self.language_id(&info.language);
+        let engine = self.engine_id(&info.engine);
         let i = self.instances.len();
-        self.instances.push((lang, info.parent));
+        self.instances.push((engine, info.parent));
         self.cache.insert(full, i);
         self.cache.insert(info.normalized, i);
         Some(i)
@@ -341,7 +403,8 @@ impl<'a> Sim<'a> {
         let promise = self.promises.len() - 1;
         self.shared.insert(s, promise);
         let kind = match s {
-            Shared::Engine(l) => Kind::Engine(l),
+            Shared::Engine(e) => Kind::Engine(e),
+            Shared::CustomClass => Kind::CustomClass,
             Shared::FrontMatter(i) => Kind::FrontMatter(i),
             Shared::Map(i) => Kind::Map(i),
             Shared::Data(i) => Kind::Data(i),
@@ -360,9 +423,8 @@ impl<'a> Sim<'a> {
                 let layout = self.templates[t].layout.clone();
                 match (step, layout) {
                     (0, _) => {
-                        let lang = language(&self.templates[t].rel);
-                        let l = self.language_id(&lang);
-                        Next::Use(Shared::Engine(l))
+                        let e = self.engine_id(&self.templates[t].engine);
+                        Next::Use(Shared::Engine(e))
                     }
                     (1, None) => Next::Hop(PLAIN),
                     (1, Some(_)) => Next::Hop(TO_LAYOUT),
@@ -377,8 +439,14 @@ impl<'a> Sim<'a> {
                     }
                 }
             }
-            Kind::Engine(l) => match step {
-                0 => Next::Hop(engine_cost(&self.languages[l])),
+            Kind::Engine(e) => match (self.engines[e].load(), step) {
+                (Load::Hops(n), 0) => Next::Hop(n),
+                (Load::CustomClass, 0) => Next::Use(Shared::CustomClass),
+                (Load::CustomClass, 1) => Next::Hop(1),
+                _ => Next::Done,
+            },
+            Kind::CustomClass => match step {
+                0 => Next::Hop(CUSTOM_CLASS),
                 _ => Next::Done,
             },
             Kind::FrontMatter(i) => match step {
@@ -463,16 +531,17 @@ mod tests {
             layout: layout.map(str::to_string),
             dated: true,
             added_last: false,
-            js: false,
+            unplaced: None,
+            engine: OrderEngine::of(rel, &[]),
         }
     }
 
-    fn layouts(list: &[(&str, &str, Option<&str>)]) -> HashMap<String, OrderLayout> {
+    fn layouts(list: &[(&str, Option<&str>)]) -> HashMap<String, OrderLayout> {
         let mut m = HashMap::new();
-        for (file, lang, parent) in list {
+        for (file, parent) in list {
             let info = OrderLayout {
                 normalized: file.to_string(),
-                language: lang.to_string(),
+                engine: OrderEngine::of(file, &[]),
                 parent: parent.map(str::to_string),
             };
             m.insert(file.to_string(), info.clone());
@@ -494,10 +563,7 @@ mod tests {
     /// template back within its time; a layout 51, a chain of two 55.
     #[test]
     fn data_files_and_languages() {
-        let l = layouts(&[
-            ("l.liquid", "liquid", None),
-            ("chain.liquid", "liquid", Some("l.liquid")),
-        ]);
+        let l = layouts(&[("l.liquid", None), ("chain.liquid", Some("l.liquid"))]);
         let ts = [
             t("a.md", 0, None),
             t("a1.liquid", 0, None),
@@ -534,7 +600,7 @@ mod tests {
     /// `post.liquid` for every template that asks after it.
     #[test]
     fn layout_cache_and_chains() {
-        let l = layouts(&[("post.liquid", "liquid", None)]);
+        let l = layouts(&[("post.liquid", None)]);
         let ts = [
             t("a9.md", 0, Some("post")),
             t("b8.liquid", 0, None),
@@ -564,7 +630,7 @@ mod tests {
     /// Markdown template asked for it first.
     #[test]
     fn a_layout_shares_the_engine_of_its_language() {
-        let l = layouts(&[("l.md", "md", None)]);
+        let l = layouts(&[("l.md", None)]);
         let alone = [t("a.liquid", 0, Some("l.md")), t("z.liquid", 0, None)];
         assert_eq!(order(&alone, &l), ["z.liquid", "a.liquid"]);
         let shared = [
@@ -580,7 +646,7 @@ mod tests {
     /// template (`z.njk` at 38, with `h.html`) and for a layout (`b` at 51).
     #[test]
     fn nunjucks_takes_its_place() {
-        let l = layouts(&[("n.njk", "njk", None)]);
+        let l = layouts(&[("n.njk", None)]);
         let ts = [
             t("a.md", 0, None),
             t("b.liquid", 0, Some("n.njk")),
@@ -592,6 +658,39 @@ mod tests {
             order(&ts, &l),
             ["y.liquid", "h.html", "z.njk", "a.md", "b.liquid"]
         );
+    }
+
+    /// The first extension that ends the name wins: built-in ones, then the config's in the
+    /// order it added them. The part after the last dot alone would mix up `mod.css` and `css`.
+    #[test]
+    fn a_file_has_the_engine_of_the_first_extension_that_ends_its_name() {
+        let custom = |names: &[(&str, bool)]| -> Vec<CustomExtension> {
+            names
+                .iter()
+                .map(|(name, plain_data)| CustomExtension {
+                    name: name.to_string(),
+                    output: "html".to_string(),
+                    permalink_fn: false,
+                    use_layouts: true,
+                    plain_data: *plain_data,
+                })
+                .collect()
+        };
+        let ext = |s: &str| OrderEngine::Extension(s.to_string());
+        let long_first = custom(&[("mod.css", true), ("css", true), ("js", false)]);
+        assert_eq!(OrderEngine::of("a.mod.css", &long_first), ext("mod.css"));
+        assert_eq!(OrderEngine::of("A.CSS", &long_first), ext("css"));
+        let short_first = custom(&[("css", true), ("mod.css", true)]);
+        assert_eq!(OrderEngine::of("a.mod.css", &short_first), ext("css"));
+        assert_eq!(
+            OrderEngine::of("app.js", &long_first),
+            OrderEngine::Unmeasured("js".to_string())
+        );
+        assert_eq!(
+            OrderEngine::of("app.11ty.js", &long_first),
+            OrderEngine::JavaScript
+        );
+        assert_eq!(OrderEngine::of("p.webc", &[]), ext("webc"));
     }
 
     /// Pages that read their date from the disk come last.

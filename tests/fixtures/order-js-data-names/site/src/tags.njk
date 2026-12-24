@@ -1,0 +1,3 @@
+{% for tag in collections | getKeys | withoutStage | sortAlphabetically %}
+<a href="/tags/{{ tag | slugify }}/">{{ tag }}</a> {{ collections[tag].length }}
+{% endfor %}

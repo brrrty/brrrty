@@ -110,6 +110,29 @@ impl EleventyVersion {
         }
     }
 
+    /// Whether `this` in `pagination.before` is 11ty's `javascriptFunctions`: from
+    /// 2.0.0-canary.17 (read at the 11ty tags). Before that 11ty calls it as a method
+    /// of the page's `pagination` object (probed on 0.12.1 and 1.0.2).
+    pub fn pagination_before_gets_functions(&self) -> bool {
+        let canary = self
+            .raw
+            .strip_prefix("2.0.0-canary.")
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 2 && canary.is_none_or(|n| n >= 17)
+    }
+
+    /// Whether transforms and the HTML pass go by an item's own `outputPath`, which a collection
+    /// callback may have set, rather than by `page.outputPath`: up to 3.0.0-alpha.10 (probed on
+    /// 1.0.2, 2.0.1 and 3.0.0-alpha.1, .10, .11, .12 and .13).
+    pub fn transforms_get_the_items_output_path(&self) -> bool {
+        let alpha = self
+            .raw
+            .strip_prefix("3.0.0-alpha.")
+            .and_then(|n| n.split('.').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() < 3 || alpha.is_some_and(|n| n <= 10)
+    }
+
     /// The extra keys 11ty gives a layout holding the child's content, besides
     /// `content`. They are set after the page data, so they win over it.
     /// `layoutContent` before 3.0.0, and `_layoutContent` before 2.0.0
@@ -200,6 +223,46 @@ mod eleventy_version_tests {
             assert_eq!(
                 EleventyVersion::new(raw).orders_with_classic_graphs(),
                 classic,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn knows_which_versions_give_transforms_the_items_output_path() {
+        for (raw, items) in [
+            ("1.0.2", true),
+            ("2.0.1", true),
+            ("3.0.0-alpha.1", true),
+            ("3.0.0-alpha.10", true),
+            ("3.0.0-alpha.11", false),
+            ("3.0.0-beta.1", false),
+            ("3.0.0", false),
+            ("3.0.1-alpha.2", false),
+            ("3.1.8", false),
+        ] {
+            assert_eq!(
+                EleventyVersion::new(raw).transforms_get_the_items_output_path(),
+                items,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn knows_which_versions_give_pagination_before_the_functions() {
+        for (raw, functions) in [
+            ("0.12.1", false),
+            ("1.0.2", false),
+            ("2.0.0-canary.15", false),
+            ("2.0.0-canary.17", true),
+            ("2.0.0-beta.1", true),
+            ("2.0.1", true),
+            ("3.1.8", true),
+        ] {
+            assert_eq!(
+                EleventyVersion::new(raw).pagination_before_gets_functions(),
+                functions,
                 "{raw}"
             );
         }

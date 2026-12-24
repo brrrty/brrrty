@@ -41,6 +41,8 @@ function freshState() {
     liveOwn: null,
     callClock: [],
     clockFeed: null,
+    // The time this call's clock is stopped at (`req.now`), or null.
+    stoppedNow: null,
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
@@ -802,7 +804,10 @@ if (loadHooks) {
             if (typeof source !== "string" || !isStrictSource(source)) {
               const file = url.startsWith("file:") ? fileURLToPath(url.split("?")[0]) : null;
               const strict = typeof source === "string" && file !== null ? asStrict(source, file) : null;
-              if (strict !== null) return { ...r, source: strict };
+              if (strict !== null) {
+                navigationText(file, source, strict);
+                return { ...r, source: strict };
+              }
               cantVouch(`${file !== null ? relFile(file) : url} is not in strict mode, and has code that strict mode changes`);
             }
           }
@@ -828,6 +833,7 @@ if (loadHooks) {
   const compile = nodeModule.prototype._compile;
   if (typeof compile === "function" && !walkOnly) {
     compileStandIn = function (content, ...rest) {
+      const written = content;
       // Node compiles an ES module that is required here too, and says so: it is strict.
       if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
@@ -837,7 +843,10 @@ if (loadHooks) {
           cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
         }
       }
-      return compile.call(this, content, ...rest);
+      navigationText(rest[0], written, content);
+      const result = compile.call(this, content, ...rest);
+      navigationCompiled(this, rest[0], content);
+      return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
     Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
@@ -1077,6 +1086,10 @@ function noteWrite() {
   W().wrote = true;
 }
 
+// What takes the writes of the config collection callback that is running (see `addCollection`):
+// `follows` says whether Brrrty can follow one. Any other write is noted.
+let itemWrites = null;
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1153,7 +1166,7 @@ const membrane = {
     return d;
   },
   set(t, k, v) {
-    noteWrite();
+    if (itemWrites === null || !itemWrites.follows(t, k, unwrapProxy(v))) noteWrite();
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -1701,7 +1714,7 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
 // live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
 // it, instead of preloading a shim that would send the worker to the walk.
 const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
-const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : S().stoppedNow !== null ? S().stoppedNow : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
@@ -2334,6 +2347,31 @@ for (const name of ["inspect", "format", "formatWithOptions"]) {
     },
   });
   if (!walkOnly) setFn(util, name, disguise(standIn, original));
+}
+// `console` formats with Node's own copy of these, not with the ones above. (`console.trace` is left
+// as it is: it leaves itself out of the stack it prints, but not a function in front of it.)
+function printValues(target) {
+  for (const name of ["log", "info", "debug", "warn", "error", "dir", "dirxml", "table", "group", "groupCollapsed", "assert"]) {
+    const original = target[name];
+    if (typeof original !== "function") continue;
+    const standIn = new Proxy(original, {
+      apply(t, self, args) {
+        if (plainReads) args = args.map((x) => forPrinting(x));
+        return Reflect.apply(t, self, args);
+      },
+    });
+    setFn(target, name, disguise(standIn, original));
+  }
+  return target;
+}
+if (!walkOnly) {
+  const { Console } = console;
+  const standIn = new Proxy(Console, {
+    apply: (t, self, args) => printValues(Reflect.apply(t, self, args)),
+    construct: (t, args, newTarget) => printValues(Reflect.construct(t, args, newTarget === standIn ? t : newTarget)),
+  });
+  printValues(console);
+  setFn(console, "Console", disguise(standIn, Console));
 }
 nodeModule.syncBuiltinESMExports();
 
@@ -4106,6 +4144,51 @@ function opaqueThis(what) {
   });
 }
 
+// `config.javascriptFunctions` as `this` of `pagination.before`. 11ty's is one object for the
+// whole build, functions included, so a later call sees what this one wrote anywhere in it:
+// Brrrty's is new each time, and refuses the write. Every object read out of it is wrapped the
+// same way, so there is no unguarded one to write to.
+function sharedThis(functions) {
+  const wrapped = new WeakMap();
+  const wrap = (value, path) => {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+    let proxy = wrapped.get(value);
+    if (proxy === undefined) {
+      proxy = guard(value, path);
+      wrapped.set(value, proxy);
+    }
+    return proxy;
+  };
+  const guard = (target, path) => {
+    const fail = (at) => {
+      throw refuse(`writes \`${at}\`, which 11ty keeps for every later \`pagination.before\``);
+    };
+    const failKey = (_t, k) => fail(`${path}.${String(k)}`);
+    // What the target itself holds; an inherited value (`call`, `Object.prototype`) isn't 11ty's.
+    // A proxy must give a fixed property's own value.
+    const own = (k, d) => {
+      const fixed = !d.configurable && !d.writable;
+      return "value" in d && !fixed ? { ...d, value: wrap(d.value, `${path}.${String(k)}`) } : d;
+    };
+    return new Proxy(target, {
+      get(t, k, receiver) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d !== undefined && "value" in d ? own(k, d).value : Reflect.get(t, k, receiver);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        const d = Reflect.getOwnPropertyDescriptor(t, k);
+        return d === undefined ? d : own(k, d);
+      },
+      set: failKey,
+      defineProperty: failKey,
+      deleteProperty: failKey,
+      setPrototypeOf: () => fail(path),
+      preventExtensions: () => fail(path),
+    });
+  };
+  return wrap(functions, "this");
+}
+
 // The guard lists calls name: one value each, so its Map and proxy handler are built once.
 const guardSets = new WeakMap();
 function guardFor(list) {
@@ -4305,6 +4388,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
+  // A menu made before from the same collection (see `navigationReply`).
+  const menu = page === null && link === null ? navigationReply(fn, args) : null;
+  const made = menu?.replies.get(menu.key);
+  if (made !== undefined) {
+    navigationHits++;
+    return { okText: made };
+  }
   let value;
   const before = S().liveRoot;
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
@@ -4377,6 +4467,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
     keptResults.set(link.keep, result);
   }
+  if (menu !== null) menu.replies.set(menu.key, text);
   return { okText: text, value: result };
 }
 
@@ -4880,7 +4971,9 @@ async function handle(req) {
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
-        req.opaque !== undefined
+        req.javascriptFunctions !== undefined
+          ? sharedThis(withBundleShortcodes(filterFunctions()))
+          : req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
             ? nunjucksThis(fromWire(req.this), set, req.njk)
@@ -4981,6 +5074,7 @@ async function handle(req) {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
+        if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
       // The watcher must still be there: one more write it has to see.
@@ -5205,11 +5299,13 @@ let queued = 0;
 // ran them one after another would be slower than 11ty. Such a request keeps its own state
 // (`freshState`), and the next starts when it first waits. The requests that change what
 // they read (a load, a definition of shared values, the end of the calls) wait for those
-// running to finish first.
+// running to finish first. `isPure` changes nothing and reads only a function's source, and
+// Brrrty holds every page's calls until it is answered, so it doesn't wait either.
 //
-// Replies still go out in the order the requests came: Brrrty's threads each read their own
-// replies in the order they sent the requests.
-const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose"]);
+// A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
+// it is by its id, and a page waiting for a quick call must not wait for the images of another.
+// The requests of one ticket run one after another, so their replies are in order.
+const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -5218,8 +5314,6 @@ const SERIAL = REPLAY_ROLE;
 const flying = new Set();
 // The last overlapped request of each ticket.
 const tickets = new Map();
-// Done once every request so far has sent its reply.
-let lastDone = Promise.resolve();
 
 function flush() {
   // Whatever the requests so far left unsent (they had no reply, or threw).
@@ -5237,14 +5331,13 @@ function handleLine(line) {
       // handleRequest says so.
     }
     const op = req !== null && typeof req === "object" ? req.op : undefined;
-    const prior = lastDone;
     if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
       // The requests Brrrty sent together (one ticket) run one after another, as a later one
       // may read what an earlier one set; so do the ones that name no ticket.
       // A page's steps do too, whichever ticket they came in.
       const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
       const after = Promise.all(keys.map((k) => tickets.get(k)));
-      const p = handleRequest(line, prior, after)
+      const p = handleRequest(line, after)
         .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
         .finally(() => {
           flying.delete(p);
@@ -5253,15 +5346,12 @@ function handleLine(line) {
         });
       for (const k of keys) tickets.set(k, p);
       flying.add(p);
-      lastDone = p;
       flush();
       return;
     }
     try {
       if (!LIGHT.has(op)) await Promise.all([...flying]);
-      const p = handleRequest(line, null);
-      if (!LIGHT.has(op)) lastDone = p.catch(() => {});
-      await p;
+      await handleRequest(line);
     } finally {
       flush();
     }
@@ -5287,20 +5377,16 @@ async function settled() {
   }
 }
 
-async function handleRequest(line, prior, after) {
-  if (after !== undefined) await after;
-  const overlapped = prior !== null;
-  // Where a reply waits for its turn: the replies of the requests before it are out.
-  const turn = async () => {
-    if (overlapped) await prior;
-  };
+// `after`: what a request that runs beside others waits for; left out for one that runs alone.
+async function handleRequest(line, after) {
+  const overlapped = after !== undefined;
+  if (overlapped) await after;
   if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
     let req;
     try {
       req = JSON.parse(line);
     } catch {
-      await turn();
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
@@ -5323,19 +5409,16 @@ async function handleRequest(line, prior, after) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
-      await turn();
       frame("r", req.id, { again }, null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
-      await turn();
       frame("r", req.id, { stale: true }, null);
       return;
     }
     if (req.t !== undefined && req.t === brokenTicket && PAGE_STEPS.has(req.op)) {
       // A step of this page before it failed: 11ty stops the page there,
       // so the functions after it don't run.
-      await turn();
       frame("r", req.id, { after: true }, null);
       return;
     }
@@ -5349,6 +5432,7 @@ async function handleRequest(line, prior, after) {
     if (calling) {
       s.callClock = [];
       s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+      s.stoppedNow = typeof req.now === "number" ? req.now : null;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
@@ -5383,6 +5467,7 @@ async function handleRequest(line, prior, after) {
     let clock = null;
     if (calling) {
       s.clockFeed = null;
+      s.stoppedNow = null;
       clock = s.callClock;
       s.callClock = [];
     } else {
@@ -5399,7 +5484,6 @@ async function handleRequest(line, prior, after) {
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
-    await turn();
     frame(s.mentionedMade ? "f" : stateFree ? "s" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {

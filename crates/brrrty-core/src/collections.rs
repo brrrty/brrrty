@@ -9,7 +9,7 @@
 //! and what a paginated template sees), so this follows the graph.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -20,7 +20,7 @@ use crate::frontmatter::Data;
 use crate::options::{
     CollectionError, CollectionInput, CollectionPage, ConfigCollection, UndatedPage,
 };
-use crate::problem::Problem;
+use crate::problem::{Problem, codes};
 
 const PREFIX: &str = "__collection:";
 const STAGES: [&str; 4] = ["[basic]", "[userconfig]", "[keys]", "all"];
@@ -136,8 +136,9 @@ impl Membership {
         }
     }
 
-    /// `TemplateData.getIncludedCollectionNames`, without empty names.
-    fn publishes(&self) -> Vec<String> {
+    /// `TemplateData.getIncludedCollectionNames`, without empty names: none
+    /// for a template that is in no collection.
+    pub fn publishes(&self) -> Vec<String> {
         if self.exclude == Some(Exclude::All) {
             return Vec::new();
         }
@@ -394,7 +395,11 @@ impl Graph {
 /// `collections` or `collections.all` is in neither (the caller runs those
 /// last). Since `all` is a root that lists every template in turn, the
 /// templates come in their own order, not tag by tag as in 11ty 3.1.
-fn classic_order(entries: &[Entry], config: &[String]) -> Vec<String> {
+/// `entries` are gone through once for each graph.
+fn classic_order<'a>(
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
+    config: &[String],
+) -> Vec<String> {
     let config: Vec<String> = js_key_order(config);
     let is_config = |name: &str| config.iter().any(|c| c == name);
     let tag = |name: &str| format!("{PREFIX}{name}");
@@ -407,7 +412,7 @@ fn classic_order(entries: &[Entry], config: &[String]) -> Vec<String> {
                 g.node(&tag(name));
             }
         }
-        for e in entries {
+        for e in entries.clone() {
             let m = &e.membership;
             if matches!(m.pagination.as_deref(), Some("[keys]" | "all")) {
                 continue;
@@ -678,6 +683,166 @@ pub(crate) struct Entry {
     pub poison: bool,
 }
 
+/// What the config's collections wrote onto their items. 11ty's are the live pages, shared by all
+/// that hold them. While the collections are made, each function gets the item as it was first made,
+/// which names the worker's one copy of it (where the writes are); every other reader gets the item
+/// with the writes on it, through `swaps`.
+#[derive(Default)]
+pub(crate) struct ItemWrites {
+    /// By index into the pages added.
+    pages: BTreeMap<usize, Written>,
+    /// The latest version of every written item, and of its `data`, by the
+    /// [`brrrty_js::traps::object_id`] of each version before it.
+    pub swaps: HashMap<usize, Value>,
+    /// Every version, so that no other value takes its address, and every `data` registered as
+    /// lacking keys, to be released with the first ones.
+    held: Vec<Value>,
+    pub withheld: Vec<Arc<IndexMap<String, Value>>>,
+}
+
+/// What was written onto one page.
+#[derive(Default, Clone)]
+pub(crate) struct Written {
+    /// The id its item had when the page was added.
+    id: usize,
+    pub output_path: Option<String>,
+    pub data: IndexMap<String, Value>,
+}
+
+impl ItemWrites {
+    /// Take `writes`, made to the items of `added`. `Err`: the key and page of one Brrrty can't
+    /// follow, because the page's own value for it isn't known yet.
+    fn apply(
+        &mut self,
+        added: &[Page],
+        writes: Vec<crate::options::ItemWrite>,
+    ) -> Result<(), (String, String)> {
+        use brrrty_js::traps;
+        let mut touched: Vec<usize> = Vec::new();
+        for w in &writes {
+            let page = added.get(w.page);
+            let Some((page, item)) = page.zip(page.and_then(|p| object(&p.item))) else {
+                continue;
+            };
+            if let Some(keys) = item
+                .get("data")
+                .and_then(object)
+                .and_then(|d| traps::withheld_keys(d))
+                && w.in_data
+                && keys.contains(&w.key)
+            {
+                return Err((w.key.clone(), page.input_path.clone()));
+            }
+        }
+        for w in writes {
+            let Some(item) = added.get(w.page).and_then(|p| object(&p.item)) else {
+                continue;
+            };
+            let written = self.pages.entry(w.page).or_insert_with(|| Written {
+                id: traps::object_id(item),
+                ..Written::default()
+            });
+            if w.in_data {
+                written.data.insert(w.key, w.value);
+            } else if let Value::String(s) = w.value {
+                written.output_path = Some(s.to_string());
+            }
+            touched.push(w.page);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for i in touched {
+            let Some(first) = added.get(i).and_then(|p| object(&p.item)) else {
+                continue;
+            };
+            let Some(first_data) = first.get("data").and_then(object) else {
+                continue;
+            };
+            let written = &self.pages[&i];
+            let mut data = first_data.as_ref().clone();
+            data.extend(written.data.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let data = Arc::new(data);
+            if let Some(keys) = traps::withheld_keys(first_data) {
+                traps::withhold(traps::object_id(&data), keys);
+                self.withheld.push(data.clone());
+            }
+            let mut item = first.as_ref().clone();
+            item.insert("data".to_string(), Value::Object(data.clone()));
+            if let Some(path) = &written.output_path {
+                item.insert(
+                    "outputPath".to_string(),
+                    Value::String(path.as_str().into()),
+                );
+            }
+            let item = Value::Object(Arc::new(item));
+            // The version before this one is what the first item's id gives now.
+            let first_id = traps::object_id(first);
+            let before = self.swaps.get(&first_id).cloned();
+            for old in before.iter().chain([&added[i].item]) {
+                let Some(old) = object(old) else { continue };
+                self.swaps.insert(traps::object_id(old), item.clone());
+                if let Some(d) = old.get("data").and_then(object) {
+                    self.swaps
+                        .insert(traps::object_id(d), Value::Object(data.clone()));
+                }
+            }
+            self.held.push(added[i].item.clone());
+            self.held.push(item);
+        }
+        // An item swapped twice before this call: its oldest versions go to the newest too.
+        let latest: HashMap<usize, Value> = self
+            .swaps
+            .iter()
+            .filter_map(|(id, v)| {
+                let next = self.swaps.get(&traps::object_id(object(v)?))?;
+                Some((*id, next.clone()))
+            })
+            .collect();
+        self.swaps.extend(latest);
+        Ok(())
+    }
+
+    /// A function failed, and the worker may have dropped its copies of the items with what was
+    /// written onto them: give the next ones the items as they are now.
+    fn resend(&self, added: &mut [Page]) {
+        for i in self.pages.keys() {
+            let page = &mut added[*i];
+            let now =
+                object(&page.item).and_then(|o| self.swaps.get(&brrrty_js::traps::object_id(o)));
+            if let Some(now) = now {
+                page.item = now.clone();
+            }
+        }
+    }
+
+    /// What was written onto each page, by the id its item had when it was added.
+    fn by_item(&self) -> HashMap<usize, Written> {
+        self.pages.values().map(|w| (w.id, w.clone())).collect()
+    }
+}
+
+fn object(v: &Value) -> Option<&Arc<IndexMap<String, Value>>> {
+    if let Value::Object(o) = v {
+        Some(o)
+    } else {
+        None
+    }
+}
+
+/// `data` with the items the config's collections wrote to as they are now.
+fn current(data: &IndexMap<String, Value>, writes: &ItemWrites) -> IndexMap<String, Value> {
+    let mut out = js_top(data);
+    if !writes.swaps.is_empty() {
+        let mut seen = SwapMemo::default();
+        for v in out.values_mut() {
+            if let Some(new) = swap_items(v, &writes.swaps, &mut seen) {
+                *v = new;
+            }
+        }
+    }
+    out
+}
+
 /// What building the collections gave.
 pub(crate) struct Built {
     /// `collections`, in the order 11ty fills it in.
@@ -707,6 +872,9 @@ pub(crate) struct Built {
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
     pub order_blind: bool,
+    /// What the config's collections wrote onto their items, and onto which.
+    pub writes: ItemWrites,
+    pub written: HashMap<usize, Written>,
 }
 
 /// The collection a pagination target `t` reads its data from, if it is
@@ -797,10 +965,115 @@ fn set(
     }
 }
 
+/// The order 11ty visits the templates and the collections in.
+fn visits<'a>(
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
+    config: &[String],
+    classic: bool,
+) -> Vec<String> {
+    let late = |target: &str| -> Vec<String> {
+        entries
+            .clone()
+            .into_iter()
+            .filter(|e| classic && e.membership.pagination.as_deref() == Some(target))
+            .map(|e| e.input_path.clone())
+            .collect()
+    };
+    // 2.x passes 3 and 4: paginators of `collections`, then of
+    // `collections.all`. Their tags are ignored, so they stay out of the graph.
+    let passes = [late("[keys]"), late("all")];
+    let mut nodes = if classic {
+        classic_order(entries, config)
+    } else {
+        let mut graph = Graph::new(config);
+        for e in entries {
+            graph.template(&e.input_path, &e.membership);
+        }
+        graph.order()
+    };
+    // `collections.all` is set again after each late pass.
+    for pass in passes {
+        if !pass.is_empty() {
+            nodes.extend(pass);
+            nodes.push(format!("{PREFIX}all"));
+        }
+    }
+    nodes
+}
+
+/// For each template that paginates `collections`: whether the names it
+/// finds there are the same whatever order 11ty adds the templates in, and
+/// if so, the ones whose collection may not hold the same pages by then.
+fn names_in_any_order(
+    entries: &[Entry],
+    config: &[String],
+    classic: bool,
+) -> HashMap<usize, BTreeSet<String>> {
+    /// What one order gives a template: each collection made before it, with
+    /// the templates it is made from.
+    type Found = BTreeMap<String, Vec<usize>>;
+    let input: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.input_path.as_str(), i))
+        .collect();
+    let mut publishers: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        for tag in e.membership.publishes() {
+            publishers.entry(tag).or_default().push(i);
+        }
+    }
+    let refs: Vec<&Entry> = entries.iter().collect();
+    let mut out: HashMap<usize, (Found, BTreeSet<String>)> = HashMap::new();
+    for (n, order) in crate::any_order::orders(&refs).into_iter().enumerate() {
+        let mut seen = vec![false; entries.len()];
+        let mut found = Found::new();
+        for node in visits(order.iter().copied(), config, classic) {
+            if let Some(name) = node.strip_prefix(PREFIX) {
+                let name = if name == "[keys]" { "all" } else { name };
+                // A function in the config sees every page so far.
+                let from: Vec<usize> = match publishers.get(name) {
+                    Some(p) if !config.iter().any(|c| c == name) => {
+                        p.iter().copied().filter(|&i| seen[i]).collect()
+                    }
+                    _ => (0..entries.len()).filter(|&i| seen[i]).collect(),
+                };
+                found.insert(name.to_string(), from);
+                continue;
+            }
+            let Some(&i) = input.get(node.as_str()) else {
+                continue;
+            };
+            seen[i] = true;
+            if entries[i].membership.pagination.as_deref() != Some("[keys]") {
+                continue;
+            }
+            if n == 0 {
+                out.insert(i, (found.clone(), BTreeSet::new()));
+            } else if let Some((base, unsure)) = out.get_mut(&i) {
+                if !base.keys().eq(found.keys()) {
+                    out.remove(&i);
+                    continue;
+                }
+                for (name, from) in &found {
+                    if base.get(name) != Some(from) {
+                        unsure.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(i, (_, unsure))| (i, unsure))
+        .collect()
+}
+
 /// Build the collections. `entries` are in 11ty's template order. `generate`
 /// makes the pages of an entry that paginates a collection, given the
 /// collections so far (as an object); it runs in 11ty's order, so a
-/// template sees what 11ty shows it.
+/// template sees what 11ty shows it. For one that paginates `collections`
+/// itself with the order `unordered`, it also gets what
+/// [`names_in_any_order`] says of it.
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
@@ -809,26 +1082,20 @@ pub(crate) fn build(
     // templates that paginate `collections` and `collections.all` in two
     // passes after all the others (`TemplateMap.cache`).
     classic: bool,
-    mut generate: impl FnMut(usize, &Arc<IndexMap<String, Value>>) -> Result<Vec<Page>, Problem>,
+    mut generate: impl FnMut(
+        usize,
+        &Arc<IndexMap<String, Value>>,
+        Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Page>, Problem>,
 ) -> Built {
     let config_names: Vec<String> = config.iter().map(|c| c.name.clone()).collect();
     let config_set: HashSet<String> = config_names.iter().cloned().collect();
-    let mut graph = Graph::new(&config_names);
-    // 2.x passes 3 and 4: paginators of `collections`, then of
-    // `collections.all`. Their tags are ignored, so they stay out of the graph.
-    let mut late: [Vec<String>; 2] = [Vec::new(), Vec::new()];
-    for e in &entries {
-        let pass = match e.membership.pagination.as_deref() {
-            Some("[keys]") => Some(0),
-            Some("all") => Some(1),
-            _ => None,
-        };
-        match pass {
-            Some(n) if classic => late[n].push(e.input_path.clone()),
-            _ if classic => {}
-            _ => graph.template(&e.input_path, &e.membership),
-        }
-    }
+    let lists_names = |e: &Entry| e.membership.pagination.as_deref() == Some("[keys]");
+    let names = if unordered.is_some() && entries.iter().any(lists_names) {
+        names_in_any_order(&entries, &config_names, classic)
+    } else {
+        HashMap::new()
+    };
     let by_path: HashMap<String, usize> = entries
         .iter()
         .enumerate()
@@ -851,6 +1118,7 @@ pub(crate) fn build(
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
+    let mut writes = ItemWrites::default();
 
     let snapshot = |added: &Vec<Page>, sorted: &mut Vec<usize>, dirty: &mut bool, tag: &str| {
         sort_added(added, sorted, dirty);
@@ -882,6 +1150,16 @@ pub(crate) fn build(
             match (name.run)(&input) {
                 Ok(out) => {
                     poisoned.remove(&key);
+                    if let Err((k, page)) = writes.apply(&added, out.writes) {
+                        let problem = Problem::error(
+                            codes::CONFIG_ERROR,
+                            format!("collection `{key}` failed: it writes `data.{k}` onto {page}, whose own `{k}` Brrrty doesn't have when the collections are made"),
+                        )
+                        .with_help("pages that read this collection were not written");
+                        data.shift_remove(&key);
+                        broken.insert(key, problem);
+                        continue;
+                    }
                     broken.remove(&key);
                     data.insert(key, out.value);
                     for (earlier, v) in out.sorted {
@@ -891,10 +1169,12 @@ pub(crate) fn build(
                     }
                 }
                 Err(CollectionError::Undated(by)) => {
+                    writes.resend(&mut added);
                     data.shift_remove(&key);
                     poisoned.insert(key, by);
                 }
                 Err(CollectionError::Failed(problem)) => {
+                    writes.resend(&mut added);
                     data.shift_remove(&key);
                     broken.insert(key, problem);
                 }
@@ -903,19 +1183,7 @@ pub(crate) fn build(
     }
 
     let keys = format!("{PREFIX}[keys]");
-    let mut nodes = if classic {
-        classic_order(&entries, &config_names)
-    } else {
-        graph.order()
-    };
-    // `collections.all` is set again after each late pass.
-    for pass in late {
-        if !pass.is_empty() {
-            nodes.extend(pass);
-            nodes.push(format!("{PREFIX}all"));
-        }
-    }
-    for node in nodes {
+    for node in visits(&entries, &config_names, classic) {
         if node == keys {
             // `setCollectionByTagName("all")`: the config's `all` when it
             // has one, the same path as every named collection.
@@ -975,8 +1243,8 @@ pub(crate) fn build(
                     continue;
                 }
                 None => {
-                    let so_far = Arc::new(js_top(&data));
-                    match generate(i, &so_far) {
+                    let so_far = Arc::new(current(&data, &writes));
+                    match generate(i, &so_far, names.get(&i)) {
                         Ok(p) => p,
                         Err(problem) => {
                             failed.push((i, problem));
@@ -999,7 +1267,9 @@ pub(crate) fn build(
     let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
     Built {
         order_blind,
-        collections: Arc::new(js_top(&data)),
+        collections: Arc::new(current(&data, &writes)),
+        written: writes.by_item(),
+        writes,
         skipped,
         failed,
         incomplete,
@@ -1118,6 +1388,39 @@ mod tests {
             g.template(path, membership);
         }
         g.order()
+    }
+
+    #[test]
+    fn the_names_a_paginator_finds_are_known_unless_the_order_decides_them() {
+        let names = |templates: Vec<Entry>, config: &[&str]| {
+            let config: Vec<String> = config.iter().map(|c| c.to_string()).collect();
+            names_in_any_order(&templates, &config, false)
+        };
+        let paginator = || entry("./tags.md", m(&[], Some("[keys]")));
+        // Every tag is complete before it, in any order.
+        let found = names(
+            vec![
+                entry("./a.md", m(&["x"], None)),
+                paginator(),
+                entry("./b.md", m(&["x", "y"], None)),
+            ],
+            &[],
+        );
+        assert!(!found[&1].contains("x") && !found[&1].contains("y"));
+        // Two paginators that tag their own pages: which one comes first
+        // decides what the other finds.
+        let found = names(
+            vec![
+                entry("./a.md", m(&["x"], None)),
+                entry("./p.md", m(&["p"], Some("[keys]"))),
+                entry("./q.md", m(&["q"], Some("[keys]"))),
+            ],
+            &[],
+        );
+        assert!(
+            found.is_empty() || found.values().any(|unsure| !unsure.is_empty()),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -194,6 +194,7 @@ fn passthrough_keeps_11ty_order_and_replaces_by_source() {
     let e = |from: &str, to: Option<&str>| PassthroughEntry {
         from: from.into(),
         to: to.map(Into::into),
+        filter: None,
     };
     assert_eq!(
         c.passthrough,

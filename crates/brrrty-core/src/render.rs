@@ -599,14 +599,26 @@ impl Pipeline<'_> {
 
     /// The page's layout chain around `content`, its rendered content (text,
     /// or what a JavaScript template gave). `js` in the result is what the
-    /// last layout gave when that isn't text.
+    /// last layout gave when that isn't text. A failure comes with what the
+    /// layouts read that nothing defined, as [`Pipeline::content`]'s does.
     pub fn layouts(
         &self,
         job: &Job<'_>,
         content: &Value,
         reversed: bool,
-    ) -> Result<Output, Problem> {
+    ) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
+        self.layouts_into(job, content, reversed, &mut undefined)
+            .map_err(|p| (p, undefined))
+    }
+
+    fn layouts_into(
+        &self,
+        job: &Job<'_>,
+        content: &Value,
+        reversed: bool,
+        undefined: &mut BTreeSet<String>,
+    ) -> Result<Output, Problem> {
         let mut content = content.clone();
         let mode = if reversed {
             ChunkMode::Frozen
@@ -643,12 +655,10 @@ impl Pipeline<'_> {
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
             content = match &layout.kind {
-                Kind::Template(t) => {
-                    text(self.render(t, &layout_data, &mut undefined, job, mode)?.0)
-                }
+                Kind::Template(t) => text(self.render(t, &layout_data, undefined, job, mode)?.0),
                 Kind::Markdown(pre) => {
                     let out = match pre {
-                        Some(t) => self.render(t, &layout_data, &mut undefined, job, mode)?.0,
+                        Some(t) => self.render(t, &layout_data, undefined, job, mode)?.0,
                         None => layout.body.clone(),
                     };
                     text(self.render_markdown(&out, &layout.shown, None, Some(job.data))?)
@@ -664,14 +674,14 @@ impl Pipeline<'_> {
         Ok(match content {
             Value::String(s) => Output {
                 html: s.to_string(),
-                undefined,
+                undefined: std::mem::take(undefined),
                 js: None,
                 reversed: false,
                 buffer: false,
             },
             other => Output {
                 html: String::new(),
-                undefined,
+                undefined: std::mem::take(undefined),
                 js: Some(other),
                 reversed: false,
                 buffer: false,
