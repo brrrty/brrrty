@@ -952,6 +952,40 @@ mod tests {
     }
 
     #[test]
+    fn an_object_that_stands_for_one_the_worker_has_changes_it() {
+        use brrrty_js::traps;
+        let id = |v: &Value| ptr_of(v).unwrap();
+        let (old, new) = (value(json!({"n": 1})), value(json!({"n": 2})));
+        let other = value(json!({"n": 3}));
+        traps::stand_for(id(&new), [id(&old)].into());
+        let at = traps::all_stand(vec![new.clone()]);
+        let mut t = Table::default();
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(&old, false, &mut out, &mut added).unwrap();
+        t.argument(&other, false, &mut out, &mut added).unwrap();
+        assert!(added.lines.iter().all(Line::goes_ahead));
+        // Before any request refers to it, and once.
+        let mut changed = Added::default();
+        t.send_changed(&mut changed);
+        t.send_changed(&mut changed);
+        // A list that holds it waits for it too.
+        let list = Value::Array(Arc::new(vec![new.clone()]));
+        t.argument(&list.clone(), false, &mut out, &mut changed)
+            .unwrap();
+        traps::stand_down(id(&new));
+        traps::forget_standing(at);
+        let lines: Vec<&str> = changed.lines.iter().map(|l| &*l.text).collect();
+        assert_eq!(
+            lines,
+            [
+                r#"{"op":"def","id":2,"v":{"$as":0,"v":{"n":2}},"n":1}"#,
+                r#"{"op":"def","id":3,"v":[{"$R":2}],"n":1}"#,
+            ]
+        );
+        assert!(!changed.lines.iter().any(Line::goes_ahead));
+    }
+
+    #[test]
     fn a_value_nothing_else_holds_goes_in_the_request() {
         let mut t = Table::default();
         let (mut out, mut added) = (String::new(), Added::default());

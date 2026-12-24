@@ -3374,18 +3374,20 @@ function fromMarker(w, tag, def) {
 // takes the next id, and so do the values in it, as in any definition.
 function changeKept(w, def) {
   const o = objects[w.$as];
-  // A frozen stand-in of it was handed out, which can't change.
-  if (!def || !isObject(o) || (plainReads && (membraneOf.has(o) || rootOfData.has(o)))) return decodeWire(w.v, def);
+  if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
   objects[nextObject++] = o;
   keptObjects.add(o);
-  const entries = w.v.$o ?? Object.entries(w.v);
-  const links = new Set(w.l);
-  for (const [k, x] of entries) {
-    // Set by its own line (see `setLinks`); what is there until then is the callback's own.
-    if (!links.has(k) || !hasOwn.call(o, k)) placeLatest(o, k, decodeWire(x, def));
-  }
+  const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
+  for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
+    if (p !== undefined && frozenByUs.has(p) && !staysRight(p, entries)) redo("the data of a page changed after a function read it");
+  }
+  const links = new Set(w.l);
+  for (const [k, v] of entries) {
+    // Set by its own line (see `setLinks`); what is there until then is the callback's own.
+    if (!links.has(k) || !hasOwn.call(o, k)) placeLatest(o, k, v);
+  }
   const had = Reflect.ownKeys(o);
   if (had.length !== keys.length || had.some((k, i) => k !== keys[i])) {
     const all = ownDescriptors(o);
@@ -3393,6 +3395,17 @@ function changeKept(w, def) {
     for (const k of keys) defineProperty(o, k, all[k]);
   }
   return o;
+}
+
+// Whether `p`, a frozen stand-in for an object that now holds `entries`, still reads as it: its
+// objects and traps are read from the object itself, but the rest was copied.
+function staysRight(p, entries) {
+  const had = Reflect.ownKeys(p);
+  return had.length === entries.length && entries.every(([k, v], i) => {
+    if (had[i] !== k) return false;
+    const d = reflectOwnDescriptor(p, k);
+    return !("value" in d) || copies(v, d.value, new Map());
+  });
 }
 
 // The lists and objects of the site's own that a callback wrote onto items, with the copy Brrrty
