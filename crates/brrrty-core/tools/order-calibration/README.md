@@ -72,6 +72,22 @@ such sites among 30 (seed 42). Many `imports` sites are skipped because 11ty ref
 ("Could not find pagination data"); Brrrty refuses the same template
 (checked by hand on 13 of them).
 
+- `ext` adds pages and layouts that config `addExtension` entries compile
+  (plain `compile`, no `getData`): `.txt2`, `.scss`, and `.mod.css` beside
+  `.css` in either order. A collection lists `getAll()`. Needs `BRRRTY` to
+  check the output. `EXT_COST` overrides the step count of the engine class
+  they share.
+
+The step counts depend on Node: the ones in `order.rs` match Node 24. There
+the first config extension's engine takes 18 (Liquid 10), 15 of them the
+import of the class all of them share, so a later one takes 4.
+
+With `dates` and `BRRRTY` set, a site or two in 80 can differ in the output
+alone: 11ty's own order then changes from build to build (undated pages, or
+folders its glob answers in another order). Build such a site many times
+before looking for a wrong step: seed 12's sites 32 and 48 (`dates ext`) gave
+two orders in 20 builds, the commoner one Brrrty's.
+
 These runs were on macOS. 11ty's glob doesn't sort, so on Linux its order
 among templates that settle in the same round may differ; Brrrty's is the
 same on both.
@@ -87,6 +103,10 @@ same on both.
 - `sim.py` is the simulation, with the same model and constants as
   `src/order.rs`.
 - `calibrate.py` runs all of the above and compares.
+- `js_data_repeat.py` builds one small site with two JavaScript data files
+  many times and counts the orders its `collections` came out in. On 11ty
+  3.1.8 the order changed in 6 of 840 builds, idle and under load, so
+  Brrrty doesn't follow one (`src/any_order.rs`).
 
 ## Upgrading the 11ty reference version
 

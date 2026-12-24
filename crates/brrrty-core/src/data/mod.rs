@@ -7,6 +7,7 @@ use std::sync::Arc;
 use brrrty_js::Value;
 
 use crate::frontmatter::Data;
+use crate::options::CustomExtension;
 use crate::problem::{Problem, codes};
 
 mod cascade;
@@ -417,28 +418,28 @@ pub(crate) fn key_line(text: &str, key: &str) -> Option<usize> {
 /// template itself, each folder above it inside the input folder, and the
 /// input folder itself unless it is the project root.
 pub(crate) fn local_data_files(input: &Path, input_rel: &Path, rel: &Path) -> Vec<PathBuf> {
-    local_data_files_with(input, input_rel, rel, &[])
+    local_data_files_custom(input, input_rel, rel, ConfigFormats::default())
+}
+
+/// The file formats the config added.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ConfigFormats<'a> {
+    /// `addDataExtension`, in registration order.
+    pub data: &'a [String],
+    /// `addExtension`, in registration order.
+    pub templates: &'a [CustomExtension],
 }
 
 /// [`local_data_files`], plus the data files of the formats `addDataExtension` added
-/// (`<name>.11tydata.<ext>` and `<name>.<ext>`), found in the same places. `custom` is in
-/// registration order; 11ty's `_addBaseToPaths` lists the added formats latest first, the
+/// (`<name>.11tydata.<ext>` and `<name>.<ext>`), found in the same places. 11ty's `_addBaseToPaths` lists the added formats latest first, the
 /// `.11tydata.` ones after `.11tydata.json` and the bare ones after `.json`.
 pub(crate) fn local_data_files_custom(
     input: &Path,
     input_rel: &Path,
     rel: &Path,
-    custom: &[String],
+    formats: ConfigFormats<'_>,
 ) -> Vec<PathBuf> {
-    local_data_files_with(input, input_rel, rel, custom)
-}
-
-fn local_data_files_with(
-    input: &Path,
-    input_rel: &Path,
-    rel: &Path,
-    custom: &[String],
-) -> Vec<PathBuf> {
+    let custom = formats.data;
     // The suffixes of one base, highest priority first, built in one place.
     let suffixes: Vec<String> = [
         ".11tydata.rhai",
@@ -455,9 +456,15 @@ fn local_data_files_with(
     .collect();
     let mut bases: Vec<PathBuf> = Vec::new();
     let dir = rel.parent().unwrap_or(Path::new(""));
-    // `removeTemplateExtension`: `c.11ty.js` is `c`, not `c.11ty`.
+    // `removeTemplateExtension`: `c.11ty.js` is `c`, not `c.11ty`, and `c.mod.css` is `c`
+    // when the config added `mod.css`.
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned());
-    let stem = match name.as_deref().and_then(crate::page::without_js_extension) {
+    let whole = |name| {
+        let added = formats.templates.iter().find(|c| c.matches(name));
+        crate::page::without_js_extension(name)
+            .or_else(|| crate::page::without_extension(name, &added?.name))
+    };
+    let stem = match name.as_deref().and_then(whole) {
         Some(base) => Some(std::ffi::OsString::from(base)),
         None => rel.file_stem().map(|s| s.to_os_string()),
     };
@@ -607,7 +614,11 @@ mod tests {
             std::fs::write(input.join(f), "").unwrap();
         }
         let custom = vec!["yaml".to_string(), "toml".to_string()];
-        let found = local_data_files_custom(&input, Path::new("src"), Path::new("a.md"), &custom);
+        let formats = ConfigFormats {
+            data: &custom,
+            templates: &[],
+        };
+        let found = local_data_files_custom(&input, Path::new("src"), Path::new("a.md"), formats);
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
