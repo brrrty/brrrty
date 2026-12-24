@@ -61,10 +61,12 @@ fn build(before: &str, filter: &str) -> (bool, String) {
     (o.status.success(), text)
 }
 
-fn refused_cleanly(before: &str, filter: &str) {
+const LATE: &str = "changes the data it was given after it returns";
+
+fn refused_cleanly(before: &str, filter: &str, why: &str) {
     let (ok, out) = build(before, filter);
     assert!(!ok, "{filter}: built\n{out}");
-    assert!(out.contains("js-data-impure"), "{filter}:\n{out}");
+    assert!(out.contains(why), "{filter}:\n{out}");
     for bad in ["js-worker-failed", "TypeError", "bug in Brrrty"] {
         assert!(!out.contains(bad), "{filter}: `{bad}` in\n{out}");
     }
@@ -78,6 +80,7 @@ fn a_write_in_a_timer_is_refused_and_node_goes_on() {
     refused_cleanly(
         "",
         "(l) => { setTimeout(() => { l[0].url = \"changed\"; }, 0); return l[0].url; }",
+        LATE,
     );
 }
 
@@ -89,6 +92,7 @@ fn a_write_in_a_promise_nothing_waits_for_is_refused_and_node_goes_on() {
     refused_cleanly(
         "",
         "(l) => { Promise.resolve().then(() => { l[0].url = \"changed\"; }); return l[0].url; }",
+        LATE,
     );
 }
 
@@ -101,6 +105,7 @@ fn a_write_in_a_timer_the_call_waits_for_is_refused() {
     refused_cleanly(
         "",
         "async (l) => { await new Promise((done) => setTimeout(() => { l[0].url = \"changed\"; done(); }, 0)); return l[0].url; }",
+        "changes the data it is given",
     );
 }
 
@@ -113,6 +118,20 @@ fn the_sites_own_handler_never_sees_the_frozen_values_error() {
     refused_cleanly(
         "process.on(\"uncaughtException\", (e) => { console.error(String(e)); process.exit(3); });",
         "(l) => { setTimeout(() => { l[0].url = \"changed\"; }, 0); return l[0].url; }",
+        LATE,
+    );
+}
+
+/// Nor does its handler for a promise nothing waits for.
+#[test]
+fn the_sites_own_rejection_handler_never_sees_it_either() {
+    if !has_node() {
+        return;
+    }
+    refused_cleanly(
+        "process.on(\"unhandledRejection\", () => process.exit(3));",
+        "(l) => { Promise.resolve().then(() => { l[0].url = \"changed\"; }); return l[0].url; }",
+        LATE,
     );
 }
 
