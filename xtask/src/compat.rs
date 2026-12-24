@@ -8,8 +8,8 @@ use brrrty_compat::{AllowList, Counts, compare_dirs};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, RANDOM_SEED, SEED_SHIM, SHIM, brrrty_build, pin_env,
-    shim_path,
+    Build, COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, RANDOM_SEED, SEED_SHIM, SHIM, brrrty_build,
+    pin_env, shims_dir,
 };
 use crate::settings::SiteSettings;
 
@@ -201,14 +201,13 @@ fn ensure_reference(
     let _ = fs::remove_file(&stamp_path);
     fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     println!("reference: building with Eleventy {version}");
-    let out = pin_env(&mut Command::new("node"))
-        .arg("--require")
-        .arg(shim_path(root))
-        .arg("--require")
-        .arg(shim_path(root).with_file_name("seed-random.cjs"))
+    let mut node = Command::new("node");
+    for preload in Build::Compared.eleventy_preloads(&shims_dir(root)) {
+        node.arg("--require").arg(preload);
+    }
+    let out = pin_env(&mut node)
         .arg(&bin)
-        .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+        .envs(Build::Compared.eleventy_env())
         .arg("--quiet")
         .arg(format!("--output={}", reference.display()))
         .current_dir(site_dir)
@@ -266,7 +265,10 @@ fn run_site(
     }
     // A panicking brrrty may create nothing; the comparison still needs a folder.
     fs::create_dir_all(&actual).map_err(|e| format!("cannot create {}: {e}", actual.display()))?;
-    let mut cmd = brrrty_build(&root.join("target").join("release").join("brrrty"));
+    let mut cmd = brrrty_build(
+        &root.join("target").join("release").join("brrrty"),
+        Build::Compared,
+    );
     cmd.args(["build", "--output"]).arg(&actual);
     cmd.args(brrrty_folder_args(&settings, has_brrrty_config(&site_dir)));
     let status = cmd

@@ -42,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{
-    COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, RANDOM_SEED, bare_env, brrrty_build_in,
-    brrrty_doctor_in, shim_path,
+    Build, COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in,
+    shims_dir,
 };
 
 /// Label on every container and volume the harness makes, for cleanup.
@@ -473,18 +473,38 @@ const TIMED: &str = r#"timed() { s=$(date +%s%N); "$@"; rc=$?; e=$(date +%s%N); 
 const ELEVENTY: &str =
     r#"B=node_modules/@11ty/eleventy/cmd.cjs; [ -f "$B" ] || B=node_modules/@11ty/eleventy/cmd.js"#;
 
+/// Shell that exports `env`.
+fn export(env: &[(&'static str, String)]) -> String {
+    let vars: Vec<String> = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}", sh_quote(v)))
+        .collect();
+    format!("export {}", vars.join(" "))
+}
+
+/// The conditions 11ty builds under, as shell: what to export first, and the
+/// `node` command with its preloads. `shims` is the folder with the preloads,
+/// as the shell sees it.
+fn eleventy_node(build: Build, shims: &Path) -> (String, String) {
+    let mut node = String::from("node");
+    for preload in build.eleventy_preloads(shims) {
+        node += &format!(" --require {}", sh_quote(&preload.to_string_lossy()));
+    }
+    (export(&build.eleventy_env()), node)
+}
+
 /// Shell that builds with 11ty `runs` times into `$T`, printing each time.
 /// `shims` is the folder with the preloads, as the shell sees it.
 fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
-    let shim = sh_quote(&shims.join("freeze-time.cjs").to_string_lossy());
+    let (env, node) = eleventy_node(Build::Timed, shims);
     format!(
-        "{TIMED}; {ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+        "{TIMED}; {env}; {ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed {node} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
     )
 }
 
 /// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`.
 fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path) -> Command {
-    let mut c = brrrty_build_in(brrrty, offline);
+    let mut c = brrrty_build_in(brrrty, offline, Build::Timed);
     c.args(["build", "--quiet", "--output"])
         .arg(out)
         .current_dir(site);
@@ -1116,7 +1136,7 @@ fn docker_reference(
 
     // The reference: 11ty at the frozen time, with no network. It comes out
     // as one tar file, so the host side never sees colliding names.
-    let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+    let shim_dir = shims_dir(ctx.root);
     let reference = d.outs.join("_ref");
     let _ = fs::remove_dir_all(&reference);
     let tarball = d.work.join("ref.tar");
@@ -1125,9 +1145,10 @@ fn docker_reference(
     let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
     // The path Brrrty writes to on the host, here inside the container.
     let out = sh_quote(&d.outs.join(OUT).to_string_lossy());
+    let (env, node) = eleventy_node(Build::Compared, Path::new("/shim"));
     let script = format!(
-        "{TIMED}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
-         timed node --require /shim/freeze-time.cjs --require /shim/seed-random.cjs \"$B\" --quiet{flags} --output={out} || exit $?; \
+        "{TIMED}; {env}; cd {site}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > /out/eleventy-version.txt; \
+         timed {node} \"$B\" --quiet{flags} --output={out} || exit $?; \
          mv {out} /tmp/_ref; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
@@ -1136,7 +1157,6 @@ fn docker_reference(
     c.args(["--mount", &volume(&d.vol, "/work", false)])
         .args(["--mount", &mount(&shim_dir, "/shim", true)])
         .args(["--mount", &mount(&d.work, "/out", false)])
-        .args(["-e", &format!("BRRRTY_JS_RANDOM_SEED={RANDOM_SEED}")])
         .args(["-w", "/work", &image, "sh", "-c", &script]);
     let log = d.logs.join("reference.log");
     let mut step = run(&mut c, left(deadline), Some(&name), &log);
@@ -1216,9 +1236,10 @@ fn native_reference(
     // The reference: 11ty at the frozen time, with no network when the host
     // allows it.
     let flags = reference_flags(&d.clone.join(&d.sub));
+    let (env, node) = eleventy_node(Build::Compared, &shims_dir(ctx.root));
     let script = format!(
-        "{TIMED}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
-         timed node --require \"$SHIM\" --require \"$SEED_SHIM\" --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
+        "{TIMED}; {env}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
+         timed {node} --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
     // The git state the site's code sees, which Brrrty's tree gets too. This
     // also refreshes the index, so `git diff-index` sees no stale file times.
@@ -1228,16 +1249,7 @@ fn native_reference(
     }
     let mut c = ctx.native(&script, &build.join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
-        .env("SHIM", shim_path(ctx.root))
-        .env(
-            "ORDER_SHIM",
-            shim_path(ctx.root).with_file_name("dump-order.cjs"),
-        )
-        .env(
-            "SEED_SHIM",
-            shim_path(ctx.root).with_file_name("seed-random.cjs"),
-        )
-        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string());
+        .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"));
     // A traced run also lists the order 11ty adds pages to its collection.
     if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
         c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
@@ -1276,8 +1288,9 @@ fn build_into(outs: &Path, name: &str, build: impl FnOnce(&Path) -> Step) -> Ste
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    // Site code may have written to `.git/config`: run none of what it can
-    // name there, and give git no runner variables.
+    // Site code may have written to `.git/config`: run no fsmonitor or hook it
+    // names there. Its clean and process filters still run, so git gets no
+    // runner variables, as the site's own code doesn't.
     let mut c = Command::new("git");
     let out = bare_env(&mut c)
         .args([
@@ -1608,7 +1621,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let step = build_into(&d.outs, "_brrrty", |out| {
         // A build that writes nothing still leaves a folder to compare.
         let _ = fs::create_dir_all(out);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
         c.args(["build", "--quiet", "--output"])
             .arg(out)
             .current_dir(&host);
@@ -1632,7 +1645,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let runs = ctx.opts.runs;
     let flags = reference_flags(&d.clone.join(&d.sub));
     if native {
-        let shims = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let shims = shims_dir(ctx.root);
         let script = timed_eleventy(runs, &flags, &shims);
         let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
         c.env("T", d.outs.join("_time11ty"));
@@ -1644,7 +1657,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         }
     } else {
         let image = r.node_image.clone().unwrap_or_default();
-        let shim_dir = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let shim_dir = shims_dir(ctx.root);
         let site = sh_quote(&Path::new("/work").join(&d.sub).to_string_lossy());
         let name = docker_name("time11ty", &r.slug);
         let mut c = docker_run(&name, false);
@@ -1671,7 +1684,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         if let Some(linux) = ctx.opts.linux_brrrty.clone() {
             let name = docker_name("timebrrrty", &r.slug);
             let script = format!(
-                "{TIMED}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done"
+                "{TIMED}; {}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done",
+                export(&Build::Timed.brrrty_env())
             );
             let mut c = docker_run(&name, false);
             c.args(["--mount", &mount(&host, "/src", true)])
@@ -2119,7 +2133,6 @@ mod tests {
         let mut eleventy = Command::new("sh");
         let ok = bare_env(&mut eleventy)
             .args(["-c", &timed_eleventy(2, "", &shims)])
-            .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
             .env("T", dir.path().join("t"))
             .current_dir(&site)
             .status()

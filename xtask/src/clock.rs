@@ -19,6 +19,72 @@ pub const COMPAT_EPOCH: u64 = 1_767_268_800;
 /// What both builds seed JavaScript's `Math.random` with.
 pub const RANDOM_SEED: u64 = 1;
 
+/// What a pair of builds, 11ty's and Brrrty's, is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    /// The two outputs are compared.
+    Compared,
+    /// Only the time counts and the output is thrown away. `Math.random` isn't
+    /// seeded: the seeded one reads a stack trace on every call, and that time
+    /// is the harness's, not the site's.
+    Timed,
+}
+
+/// One thing held the same in 11ty's build and Brrrty's. Each entry has both
+/// sides' halves, so neither side can get a condition the other lacks.
+struct Condition {
+    /// The variable both sides read the value from.
+    env: (&'static str, String),
+    /// The script in `xtask/src` that applies it to 11ty, by `node --require`.
+    preload: &'static str,
+    /// What else tells Brrrty's Node worker to apply it.
+    brrrty_switch: Option<(&'static str, &'static str)>,
+}
+
+impl Build {
+    /// The only place that says which conditions a build runs under.
+    fn conditions(self) -> Vec<Condition> {
+        let clock = Condition {
+            env: ("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string()),
+            preload: "freeze-time.cjs",
+            brrrty_switch: Some(("BRRRTY_JS_FREEZE_CLOCK", "1")),
+        };
+        let random = Condition {
+            env: ("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string()),
+            preload: "seed-random.cjs",
+            brrrty_switch: None,
+        };
+        match self {
+            Build::Compared => vec![clock, random],
+            Build::Timed => vec![clock],
+        }
+    }
+
+    /// The environment of 11ty's build.
+    pub fn eleventy_env(self) -> Vec<(&'static str, String)> {
+        self.conditions().into_iter().map(|c| c.env).collect()
+    }
+
+    /// The preloads of 11ty's build, from the folder `shims`.
+    pub fn eleventy_preloads(self, shims: &Path) -> Vec<PathBuf> {
+        self.conditions()
+            .iter()
+            .map(|c| shims.join(c.preload))
+            .collect()
+    }
+
+    /// The environment of Brrrty's build.
+    pub fn brrrty_env(self) -> Vec<(&'static str, String)> {
+        self.conditions()
+            .into_iter()
+            .flat_map(|c| {
+                let switch = c.brrrty_switch.map(|(k, v)| (k, v.to_string()));
+                std::iter::once(c.env).chain(switch)
+            })
+            .collect()
+    }
+}
+
 /// The local zone both compat builds run in. A zone with daylight saving
 /// time exercises the local-date code, and it is the zone the first
 /// references were made in.
@@ -51,20 +117,17 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 /// would make it walk the data files' values after every call (it can't vouch
 /// they stay frozen). Only the harnesses set that switch; `SOURCE_DATE_EPOCH`
 /// alone leaves JavaScript's clock live, as 11ty's is.
-pub fn brrrty_build(brrrty: &Path) -> std::process::Command {
-    brrrty_build_in(brrrty, false)
+pub fn brrrty_build(brrrty: &Path, build: Build) -> std::process::Command {
+    brrrty_build_in(brrrty, false, build)
 }
 
 /// `brrrty_build`, and with `offline` inside a network namespace with no
 /// network (`unshare -rn`), where 11ty's reference builds run. A site's own
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
-/// then fails as it does for 11ty, rather than succeeding and differing. Both
-/// set the harness clock switch.
-pub fn brrrty_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
+/// then fails as it does for 11ty, rather than succeeding and differing.
+pub fn brrrty_build_in(brrrty: &Path, offline: bool, build: Build) -> std::process::Command {
     let mut c = brrrty_in(brrrty, offline);
-    c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("BRRRTY_JS_FREEZE_CLOCK", "1")
-        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string());
+    c.envs(build.brrrty_env());
     c
 }
 
@@ -97,7 +160,12 @@ fn brrrty_in(brrrty: &Path, offline: bool) -> std::process::Command {
 
 /// The preload script's path in the repo.
 pub fn shim_path(root: &Path) -> PathBuf {
-    root.join("xtask").join("src").join("freeze-time.cjs")
+    shims_dir(root).join("freeze-time.cjs")
+}
+
+/// The folder in the repo with the preload scripts.
+pub fn shims_dir(root: &Path) -> PathBuf {
+    root.join("xtask").join("src")
 }
 
 /// `NODE_OPTIONS` that preload the shim into every Node process.
@@ -120,7 +188,7 @@ mod tests {
 
     #[test]
     fn brrrty_builds_freeze_the_clock_without_a_node_preload() {
-        let cmd = brrrty_build(Path::new("brrrty"));
+        let cmd = brrrty_build(Path::new("brrrty"), Build::Compared);
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.iter().all(|(k, _)| *k != "NODE_OPTIONS"));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
@@ -142,7 +210,7 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(draw(), draw());
-        let cmd = brrrty_build(Path::new("brrrty"));
+        let cmd = brrrty_build(Path::new("brrrty"), Build::Compared);
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("BRRRTY_JS_RANDOM_SEED".as_ref(), Some("1".as_ref()))));
     }
@@ -178,13 +246,13 @@ mod tests {
 
     #[test]
     fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
-        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), true);
+        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), true, Build::Compared);
         assert_eq!(cmd.get_program(), "unshare");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-rn", "/bin/brrrty"]);
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
-        let online = brrrty_build_in(Path::new("/bin/brrrty"), false);
+        let online = brrrty_build_in(Path::new("/bin/brrrty"), false, Build::Compared);
         assert_eq!(online.get_program(), "/bin/brrrty");
     }
 
@@ -215,7 +283,7 @@ mod tests {
         unsafe { std::env::set_var("GITHUB_REPOSITORY", "o/corpus") };
         unsafe { std::env::set_var("ACTIONS_RUNTIME_TOKEN", "secret") };
         for mut cmd in [
-            brrrty_build_in(&stub, false),
+            brrrty_build_in(&stub, false, Build::Compared),
             brrrty_doctor_in(&stub, false),
         ] {
             let out = cmd.output().unwrap();
