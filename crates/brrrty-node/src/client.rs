@@ -1939,6 +1939,7 @@ impl Worker {
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
+            plain: self.frozen,
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),

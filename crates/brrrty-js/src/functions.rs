@@ -341,19 +341,72 @@ pub fn check_filter_args<'a>(name: &str, values: impl IntoIterator<Item = &'a Va
     check_filter_args_with(name, values, &[]);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many values [`holds_map`] looked at.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A value with at least this many lists and objects inside it has its answer kept.
+const LARGE: usize = 64;
+
+/// A list or object [`holds_map`] looked through. Weak, so a page's own values are freed as they
+/// would be, while the address can't become another value's as long as the entry is here. A value
+/// changed in place (`Arc::make_mut`) moves to a new address, as something still points here.
+enum Looked {
+    Array(std::sync::Weak<Vec<Value>>),
+    Object(std::sync::Weak<indexmap::IndexMap<String, Value>>),
+}
+
+impl Looked {
+    fn is_gone(&self) -> bool {
+        match self {
+            Looked::Array(a) => a.strong_count() == 0,
+            Looked::Object(o) => o.strong_count() == 0,
+        }
+    }
+}
+
+/// What [`holds_map`] said of the large values this thread was given, by address: a layout hands a
+/// filter the same collection on every page.
+#[derive(Default)]
+struct MapAnswers {
+    known: std::collections::HashMap<usize, (Looked, bool)>,
+    /// How many entries to have before looking for ones whose value is gone.
+    sweep_at: usize,
+}
+
+thread_local! {
+    static MAP_ANSWERS: RefCell<MapAnswers> = RefCell::default();
+}
+
+impl MapAnswers {
+    fn keep(&mut self, at: usize, value: Looked, holds: bool) {
+        if self.known.len() >= self.sweep_at {
+            self.known.retain(|_, (v, _)| !v.is_gone());
+            self.sweep_at = (self.known.len() * 2).max(256);
+        }
+        self.known.insert(at, (value, holds));
+    }
+}
+
 /// Whether `v` is a Map or holds one anywhere inside it: a filter reads
 /// the items of an array, so a nested Map reaches it as well.
 fn holds_map(v: &Value) -> bool {
-    // Data can share parts (an array holding the same array ten times, nine
-    // levels deep), so each allocation is looked at once.
-    fn walk(v: &Value, seen: &mut std::collections::HashSet<usize>) -> bool {
+    type Seen = std::collections::HashSet<usize>;
+
+    fn walk(v: &Value, seen: &mut Seen, answers: &mut MapAnswers) -> bool {
+        #[cfg(test)]
+        VISITS.with(|n| n.set(n.get() + 1));
         match v {
             Value::Map(_) => true,
             Value::Array(a) => {
-                seen.insert(std::sync::Arc::as_ptr(a) as usize) && a.iter().any(|x| walk(x, seen))
+                let looked = || Looked::Array(Arc::downgrade(a));
+                inside(Arc::as_ptr(a) as usize, a.iter(), looked, seen, answers)
             }
             Value::Object(o) => {
-                seen.insert(std::sync::Arc::as_ptr(o) as usize) && o.values().any(|x| walk(x, seen))
+                let looked = || Looked::Object(Arc::downgrade(o));
+                inside(Arc::as_ptr(o) as usize, o.values(), looked, seen, answers)
             }
             Value::Undefined
             | Value::Null
@@ -367,7 +420,31 @@ fn holds_map(v: &Value) -> bool {
             | Value::Refused(_) => false,
         }
     }
-    walk(v, &mut Default::default())
+
+    fn inside<'a>(
+        at: usize,
+        mut values: impl Iterator<Item = &'a Value>,
+        looked: impl FnOnce() -> Looked,
+        seen: &mut Seen,
+        answers: &mut MapAnswers,
+    ) -> bool {
+        if let Some((_, holds)) = answers.known.get(&at) {
+            return *holds;
+        }
+        // Data can share parts (an array holding the same array ten times, nine
+        // levels deep), so each allocation is looked at once.
+        if !seen.insert(at) {
+            return false;
+        }
+        let before = seen.len();
+        let holds = values.any(|x| walk(x, seen, answers));
+        if seen.len() - before >= LARGE {
+            answers.keep(at, looked(), holds);
+        }
+        holds
+    }
+
+    MAP_ANSWERS.with(|m| walk(v, &mut Default::default(), &mut m.borrow_mut()))
 }
 
 /// Filters that give a Map's result as 11ty does, in every engine.
@@ -456,4 +533,66 @@ pub fn used_refused(what: &str, how: &str) {
     crate::traps::record(format!(
         "{REFUSED_PREFIX}this page {how} a value from JavaScript data whose {what}, which can't cross from JavaScript to Brrrty exactly"
     ));
+}
+
+#[cfg(test)]
+mod holds_map_tests {
+    use super::*;
+
+    fn list(n: usize) -> Value {
+        Value::Array(Arc::new(
+            (0..n)
+                .map(|i| Value::Array(Arc::new(vec![Value::Number(i as f64)])))
+                .collect(),
+        ))
+    }
+
+    fn visits(f: impl FnOnce()) -> usize {
+        let before = VISITS.with(std::cell::Cell::get);
+        f();
+        VISITS.with(std::cell::Cell::get) - before
+    }
+
+    /// A layout passes the same collection to a filter on every page.
+    #[test]
+    fn a_large_value_is_looked_through_once_however_many_calls_get_it() {
+        let big = list(1000);
+        let inside = Value::Array(Arc::new(vec![big.clone()]));
+        let n = visits(|| {
+            for _ in 0..100 {
+                assert!(!holds_map(&big));
+                assert!(!holds_map(&inside));
+            }
+        });
+        assert!(n < 5000, "{n} values looked at for 200 calls");
+    }
+
+    #[test]
+    fn a_map_in_a_large_value_is_found_by_every_call() {
+        let Value::Array(mut items) = list(1000) else {
+            unreachable!()
+        };
+        // Looked through without one, then given one in place.
+        assert!(!holds_map(&Value::Array(items.clone())));
+        Arc::make_mut(&mut items).push(Value::Map(Arc::new(vec![])));
+        let big = Value::Array(items);
+        for _ in 0..3 {
+            assert!(holds_map(&big));
+            assert!(holds_map(&Value::Array(Arc::new(vec![big.clone()]))));
+        }
+    }
+
+    /// An address used again after its value is gone says nothing about the new value.
+    #[test]
+    fn a_value_that_is_gone_leaves_no_answer_behind() {
+        for i in 0..200 {
+            let Value::Array(mut items) = list(100) else {
+                unreachable!()
+            };
+            if i % 2 == 1 {
+                Arc::make_mut(&mut items).push(Value::Map(Arc::new(vec![])));
+            }
+            assert_eq!(holds_map(&Value::Array(items)), i % 2 == 1);
+        }
+    }
 }
