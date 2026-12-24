@@ -26,6 +26,11 @@
 //! sending its text again: it refers to the same values by the same ids.
 //! Requests go ahead of their replies, so a replay takes the time the
 //! site's own code takes, not a round trip per call.
+//!
+//! A definition that changes a collection item the workers had (its `$as`)
+//! waits for its moment: 11ty makes such a change between two phases (the
+//! collections, the computed data, the renders), so the calls made before it
+//! are replayed before it, in the replay's order, then those made after it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -40,7 +45,7 @@ use serde_json::{Value as Json, json};
 
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
 use crate::find::NodeInfo;
-use crate::wire::DynamicDef;
+use crate::wire::{DynamicDef, Line};
 
 /// What a replay's worker needs to start Node, known before the first run
 /// has loaded anything: its Node starts then, while the first run loads.
@@ -77,8 +82,8 @@ pub(crate) struct Calls {
     pub slowest: Duration,
     /// Definitions holding functions calls made, by root.
     pub dynamic: HashMap<u32, DynamicDef>,
-    /// Every definition, in order, and whether it is dynamic.
-    pub lines: Vec<(Arc<str>, bool)>,
+    /// Every definition, in order.
+    pub lines: Vec<Line>,
     /// A call changed a value the worker kept.
     pub dropped: bool,
     /// The first run rendered one page after another (see
@@ -443,6 +448,24 @@ fn loads_reordered(
     Ok(())
 }
 
+/// See [`Calls::phases`].
+#[derive(Default)]
+struct Phase {
+    /// By index into [`Calls::lines`].
+    lines: Vec<usize>,
+    /// By index into [`Calls::records`].
+    records: Vec<usize>,
+}
+
+/// What `ahead` sends.
+#[derive(Clone, Copy)]
+enum Step {
+    /// By index into [`Calls::lines`].
+    Line(usize),
+    /// By index into [`Calls::records`].
+    Call(usize),
+}
+
 /// One render's requests, in order.
 struct Unit {
     label: Arc<str>,
@@ -521,10 +544,36 @@ impl Calls {
         used
     }
 
-    fn units(&self, with_needs: bool) -> Vec<Unit> {
+    /// The calls between two changes of the collection items, in order: each with the lines
+    /// that make the change before them.
+    fn phases(&self) -> Vec<Phase> {
+        let mut phases = vec![Phase::default()];
+        let mut starts = vec![0];
+        for (i, line) in self.lines.iter().enumerate() {
+            let Some(at) = line.changes.filter(|_| !line.dynamic) else {
+                continue;
+            };
+            // Later lines never name an earlier change.
+            if starts.last().is_some_and(|last| *last < at) {
+                starts.push(at);
+                phases.push(Phase::default());
+            }
+            if let Some(phase) = phases.last_mut() {
+                phase.lines.push(i);
+            }
+        }
+        for (i, r) in self.records.iter().enumerate() {
+            let phase = starts.partition_point(|at| *at <= r.stood) - 1;
+            phases[phase].records.push(i);
+        }
+        phases
+    }
+
+    fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
         let mut index: HashMap<u64, usize> = HashMap::new();
         let mut units: Vec<Unit> = Vec::new();
-        for (i, r) in self.records.iter().enumerate() {
+        for &i in records {
+            let r = &self.records[i];
             let u = *index.entry(r.unit).or_insert_with(|| {
                 units.push(Unit {
                     label: r.label.clone(),
@@ -583,9 +632,43 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         &json!({"op": "feedCalls", "values": Json::Object(by_kind)}).to_string(),
         None,
     )?;
-    let plain = calls.plain();
-    let units = calls.units(!plain);
-    let order: Vec<usize> = if interleave {
+    let phases = calls.phases();
+    if calls.plain() {
+        let mut steps = Vec::with_capacity(calls.records.len());
+        for phase in &phases {
+            steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
+            let units = calls.units(&phase.records, false);
+            let order = order_of(calls, &units, interleave);
+            steps.extend(
+                sequence(&units, &order, interleave)
+                    .into_iter()
+                    .map(Step::Call),
+            );
+        }
+        return ahead(w, calls, &steps);
+    }
+    let mut st = State {
+        calls,
+        functions: HashMap::new(),
+        defined: HashSet::new(),
+        changed: 0,
+    };
+    for phase in &phases {
+        for &i in &phase.lines {
+            w.write_line(&calls.lines[i].text)
+                .map_err(Failure::Runtime)?;
+            st.changed = i + 1;
+        }
+        let units = calls.units(&phase.records, true);
+        let order = order_of(calls, &units, interleave);
+        stepped(w, &mut st, &units, &order, interleave)?;
+    }
+    Ok(())
+}
+
+/// The order a replay runs `units` in, by index.
+fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
+    if interleave {
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
@@ -595,37 +678,38 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
             named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
         }
         named
-    };
-    if plain {
-        let mut sequence = Vec::with_capacity(calls.records.len());
-        if interleave {
-            // One request from each render in turn: renders that call
-            // functions at the same time, as Brrrty's threads may, and as
-            // 11ty never does.
-            let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
-            while !active.is_empty() {
-                for slot in active.iter_mut() {
-                    sequence.push(units[slot.0].records[slot.1]);
-                    slot.1 += 1;
-                }
-                active.retain(|(u, at)| *at < units[*u].records.len());
-            }
-        } else {
-            for &u in &order {
-                sequence.extend(units[u].records.iter().copied());
-            }
-        }
-        return ahead(w, calls, &sequence);
     }
-    stepped(w, calls, &units, &order, interleave)
+}
+
+/// The records of `units`, one after another in `order`.
+fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
+    let mut sequence = Vec::new();
+    if interleave {
+        // One request from each render in turn: renders that call
+        // functions at the same time, as Brrrty's threads may, and as
+        // 11ty never does.
+        let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
+        while !active.is_empty() {
+            for slot in active.iter_mut() {
+                sequence.push(units[slot.0].records[slot.1]);
+                slot.1 += 1;
+            }
+            active.retain(|(u, at)| *at < units[*u].records.len());
+        }
+    } else {
+        for &u in order {
+            sequence.extend(units[u].records.iter().copied());
+        }
+    }
+    sequence
 }
 
 /// How many requests may be on their way before their replies are read.
 const AHEAD: usize = 512;
 
-/// Send the first run's requests again in the order of `sequence`, ahead
-/// of their replies, and compare each reply as it comes.
-fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failure> {
+/// Send the first run's requests again, and the lines between them, in the
+/// order of `steps`, ahead of their replies, and compare each reply as it comes.
+fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -653,13 +737,19 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
         let out = 'all: {
-            for (done, &i) in sequence.iter().enumerate() {
-                while sent < sequence.len() && sent - done < AHEAD {
-                    let r = &calls.records[sequence[sent]];
-                    let (id, line) = w.line_for(&r.text, r.clock.as_deref());
-                    if !r.one_way {
-                        ids.push_back(id);
-                    }
+            for (done, &step) in steps.iter().enumerate() {
+                while sent < steps.len() && sent - done < AHEAD {
+                    let line = match steps[sent] {
+                        Step::Line(i) => calls.lines[i].text.to_string(),
+                        Step::Call(i) => {
+                            let r = &calls.records[i];
+                            let (id, line) = w.line_for(&r.text, r.clock.as_deref());
+                            if !r.one_way {
+                                ids.push_back(id);
+                            }
+                            line
+                        }
+                    };
                     if tx.send(line).is_err() {
                         break 'all Err(runtime(
                             "the replay check's Node stopped reading requests",
@@ -667,6 +757,7 @@ fn ahead(w: &mut Worker, calls: &Calls, sequence: &[usize]) -> Result<(), Failur
                     }
                     sent += 1;
                 }
+                let Step::Call(i) = step else { continue };
                 let r = &calls.records[i];
                 if r.one_way {
                     continue;
@@ -740,6 +831,8 @@ struct State<'c> {
     functions: HashMap<u64, u64>,
     /// The dynamic definitions the worker has.
     defined: HashSet<u32>,
+    /// The lines that change items were sent up to here, by index into [`Calls::lines`].
+    changed: usize,
 }
 
 /// Replay one request at a time: for a build where requests name functions
@@ -747,16 +840,12 @@ struct State<'c> {
 /// call changed a kept value (the worker is then sent every value again).
 fn stepped(
     w: &mut Worker,
-    calls: &Calls,
+    st: &mut State,
     units: &[Unit],
     order: &[usize],
     interleave: bool,
 ) -> Result<(), Failure> {
-    let mut st = State {
-        calls,
-        functions: HashMap::new(),
-        defined: HashSet::new(),
-    };
+    let calls = st.calls;
     let unready = || {
         Failure::Differs(
             "a function made by one page's call is used by another in a way Brrrty can't check"
@@ -885,9 +974,9 @@ impl State<'_> {
         if got.head.get("dropShared").is_some() {
             // The worker forgot its values: every one again, made afresh.
             send(w, r#"{"op":"resetDefs"}"#, None)?;
-            for (line, dynamic) in &self.calls.lines {
-                if !dynamic {
-                    w.write_line(line).map_err(Failure::Runtime)?;
+            for (i, line) in self.calls.lines.iter().enumerate() {
+                if line.goes_ahead() || (!line.dynamic && i < self.changed) {
+                    w.write_line(&line.text).map_err(Failure::Runtime)?;
                 }
             }
             self.defined.clear();
@@ -1075,6 +1164,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             at: 0,
+            stood: 0,
         }
     }
 

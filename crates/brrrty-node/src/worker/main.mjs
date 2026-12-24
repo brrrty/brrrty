@@ -1016,7 +1016,10 @@ let nextObject = 0;
 let idOf = new WeakMap();
 refHook = (v) => {
   const id = idOf.get(v);
-  return id !== undefined && objects[id] !== undefined ? id : -1;
+  if (id === undefined || objects[id] === undefined) return -1;
+  // The site may have changed one of its own since Brrrty got its copy.
+  const copy = sitesOwn.get(v);
+  return copy === undefined || copies(copy, v, new Map()) ? id : -1;
 };
 // The plain objects among them: a computed key set inside one copies it
 // for that page first (see `ownPath`).
@@ -3347,6 +3350,8 @@ function fromMarker(w, tag, def) {
       if (front !== undefined) template.frontMatter = front;
       return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
+    case "$as":
+      return changeKept(w, def);
     case "$o": {
       const o = {};
       const id = def ? nextObject++ : -1;
@@ -3362,6 +3367,78 @@ function fromMarker(w, tag, def) {
     default:
       throw new Error(`not a wire form: ${JSON.stringify(w).slice(0, 200)}`);
   }
+}
+
+// A collection item, or its `data`, as it is from now on: 11ty changes the live page, so the object
+// this worker has of it becomes `w.v`, and all that holds it (a list a function kept) sees that. It
+// takes the next id, and so do the values in it, as in any definition.
+function changeKept(w, def) {
+  const o = objects[w.$as];
+  // A frozen stand-in of it was handed out, which can't change.
+  if (!def || !isObject(o) || (plainReads && (membraneOf.has(o) || rootOfData.has(o)))) return decodeWire(w.v, def);
+  idOf.set(o, nextObject);
+  objects[nextObject++] = o;
+  keptObjects.add(o);
+  const entries = w.v.$o ?? Object.entries(w.v);
+  const links = new Set(w.l);
+  for (const [k, x] of entries) {
+    // Set by its own line (see `setLinks`); what is there until then is the callback's own.
+    if (!links.has(k) || !hasOwn.call(o, k)) placeLatest(o, k, decodeWire(x, def));
+  }
+  const keys = entries.map(([k]) => k);
+  const had = Reflect.ownKeys(o);
+  if (had.length !== keys.length || had.some((k, i) => k !== keys[i])) {
+    const all = ownDescriptors(o);
+    for (const k of had) delete o[k];
+    for (const k of keys) defineProperty(o, k, all[k]);
+  }
+  return o;
+}
+
+// The lists and objects of the site's own that a callback wrote onto items, with the copy Brrrty
+// has of each.
+const sitesOwn = new WeakMap();
+
+// `place`, but a value the site's code put there stays when `v` is Brrrty's copy of it: it is what
+// other functions hold, and takes the copy's id.
+function placeLatest(o, k, v) {
+  const now = isObject(v) && !(v instanceof Trap) ? ownDescriptor(o, k) : undefined;
+  if (now !== undefined && "value" in now && isObject(now.value)) {
+    const pairs = new Map();
+    if (copies(v, now.value, pairs)) {
+      for (const [copy, own] of pairs) {
+        sitesOwn.set(own, copy);
+        const id = idOf.get(copy);
+        if (id === undefined) continue;
+        objects[id] = own;
+        idOf.set(own, id);
+        if (keptObjects.has(copy)) keptObjects.add(own);
+      }
+      return;
+    }
+  }
+  place(o, k, v);
+}
+
+// Whether `v`, from Brrrty, is a copy of the site's `own`: `pairs` gets each list and object in it
+// with the site's. A collection item in it is no copy but the item itself.
+function copies(v, own, pairs) {
+  if (!isObject(v) || !isObject(own)) return Object.is(v, own);
+  own = unwrapProxy(own);
+  if (v === own || pairs.get(v) === own) return true;
+  if (utilTypes.isProxy(v) || utilTypes.isProxy(own) || (idOf.has(own) && !sitesOwn.has(own))) return false;
+  if (isDateValue(v) || isDateValue(own)) {
+    const time = OriginalDate.prototype.getTime;
+    return isDateValue(v) && isDateValue(own) && Object.is(time.call(v), time.call(own));
+  }
+  if (Array.isArray(v) !== Array.isArray(own) || (!Array.isArray(v) && !(isPlainObject11ty(v) && isPlainObject11ty(own)))) return false;
+  const keys = Reflect.ownKeys(v);
+  if (keys.length !== Reflect.ownKeys(own).length) return false;
+  pairs.set(v, own);
+  return keys.every((k) => {
+    const [a, b] = [reflectOwnDescriptor(v, k), reflectOwnDescriptor(own, k)];
+    return b !== undefined && "value" in a && "value" in b && copies(a.value, b.value, pairs);
+  });
 }
 
 // One definition: the value takes `req.id`, and what is in it the ids
@@ -3394,7 +3471,7 @@ function setLinks(req) {
   const o = objects[req.id];
   if (o === undefined) return;
   try {
-    for (const [k, w] of req.v) place(o, k, decodeWire(w, false));
+    for (const [k, w] of req.v) placeLatest(o, k, decodeWire(w, false));
   } catch (e) {
     // It leads to a value this worker forgot since Brrrty wrote this: without its links the object
     // would read wrong, so it and what holds it are forgotten too, and Brrrty sends them again.

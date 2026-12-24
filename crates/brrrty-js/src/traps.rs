@@ -29,6 +29,10 @@
 //! tree, so the object holds `undefined` there and the values are kept beside
 //! it (see [`link`]): a read gives them, so an item is one object however it
 //! is reached.
+//!
+//! An object may stand for earlier ones: a collection item (or its `data`)
+//! made again because its page's data changed (see [`stand_for`]). A runtime
+//! that was given an earlier one keeps it, as it is now.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -421,6 +425,68 @@ pub fn unlink(id: usize) {
     if gone.is_some() {
         LINKS_COUNT.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// The objects that stand for earlier ones, by [`object_id`], with the ids of those.
+static STANDING: LazyLock<RwLock<HashMap<usize, Arc<[usize]>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+/// How many times objects were made to stand for others (see [`stood`]).
+static STOOD: AtomicUsize = AtomicUsize::new(0);
+
+/// Register that an object is what each of `earlier` is from now on: in 11ty they are one object
+/// that changed. All are given by [`object_id`], and must stay alive until [`stand_down`].
+pub fn stand_for(id: usize, earlier: Arc<[usize]>) {
+    if let Ok(mut m) = STANDING.write() {
+        m.insert(id, earlier);
+    }
+}
+
+pub fn stand_down(id: usize) {
+    if let Ok(mut m) = STANDING.write() {
+        m.remove(&id);
+    }
+}
+
+/// The earlier objects that `id` stands for (see [`stand_for`]).
+pub fn stands_for(id: usize) -> Option<Arc<[usize]>> {
+    if STOOD.load(Ordering::SeqCst) == 0 {
+        return None;
+    }
+    STANDING.read().ok()?.get(&id).cloned()
+}
+
+/// The objects made to stand for others together, by when (see [`stood`]).
+static NEWLY: LazyLock<RwLock<Vec<(usize, Vec<Value>)>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// Say that `items` were made to stand for others, all of them, before any more calls are made.
+/// Gives the name to take them back by, with [`forget_standing`].
+pub fn all_stand(items: Vec<Value>) -> usize {
+    let mut newly = NEWLY.write().unwrap_or_else(|e| e.into_inner());
+    let at = STOOD.fetch_add(1, Ordering::SeqCst) + 1;
+    newly.push((at, items));
+    at
+}
+
+pub fn forget_standing(at: usize) {
+    let gone: Vec<_> = {
+        let mut newly = NEWLY.write().unwrap_or_else(|e| e.into_inner());
+        newly.extract_if(.., |(n, _)| *n == at).collect()
+    };
+    drop(gone);
+}
+
+/// How many times [`all_stand`] was called: what an object is changes with it, and at no other
+/// time.
+pub fn stood() -> usize {
+    STOOD.load(Ordering::SeqCst)
+}
+
+/// The items made to stand for others after `at`, as [`stood`] gave it.
+pub fn standing_since(at: usize) -> Vec<Value> {
+    let newly = NEWLY.read().unwrap_or_else(|e| e.into_inner());
+    let since = newly.iter().filter(|(n, _)| *n > at);
+    since.flat_map(|(_, items)| items.iter().cloned()).collect()
 }
 
 /// What `o` was registered with by [`link`], if it was.

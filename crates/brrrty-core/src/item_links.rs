@@ -81,6 +81,43 @@ impl Drop for Lacking {
     }
 }
 
+/// The items and `data` objects that stand for earlier ones ([`traps::stand_for`]), until dropped.
+#[derive(Default)]
+struct Standing {
+    objects: Vec<Object>,
+    /// Each time some did ([`traps::all_stand`]).
+    times: Vec<usize>,
+}
+
+impl Standing {
+    /// `now` is what each of `before` is from now on, and what those stood for.
+    fn add(&mut self, now: &Object, before: &[&Object]) {
+        let mut earlier: Vec<usize> = Vec::new();
+        for id in before.iter().map(|o| traps::object_id(o)) {
+            earlier.push(id);
+            if let Some(more) = traps::stands_for(id) {
+                earlier.extend(more.iter().copied());
+                traps::stand_down(id);
+            }
+        }
+        earlier.sort_unstable();
+        earlier.dedup();
+        traps::stand_for(traps::object_id(now), earlier.into());
+        self.objects.push(now.clone());
+    }
+}
+
+impl Drop for Standing {
+    fn drop(&mut self) {
+        for at in &self.times {
+            traps::forget_standing(*at);
+        }
+        for o in &self.objects {
+            traps::stand_down(traps::object_id(o));
+        }
+    }
+}
+
 /// An item [`Remade::remake`] may make anew.
 pub(crate) struct OldItem {
     /// Every version of it that something may still hold; the last is the newest.
@@ -103,6 +140,7 @@ pub(crate) struct Remade {
     seen: SwapMemo,
     linked: Linked,
     lacking: Lacking,
+    standing: Standing,
     /// Every version replaced, so that no other value takes its address.
     held: Vec<Value>,
 }
@@ -141,6 +179,10 @@ impl Remade {
             self.linked.add(data, l);
         }
         self.linked.update(&self.swaps, &mut self.seen);
+        let items: Vec<Value> = out.iter().flatten().cloned().collect();
+        if !items.is_empty() {
+            self.standing.times.push(traps::all_stand(items));
+        }
         out
     }
 
@@ -194,6 +236,12 @@ impl Remade {
         }
         let item = Value::Object(Arc::new(item));
         self.replace(&old.versions, &item, &data);
+        let before: Vec<&Object> = old.versions.iter().filter_map(object).collect();
+        if let Some(item) = object(&item) {
+            self.standing.add(item, &before);
+        }
+        let before: Vec<&Object> = old.versions.iter().filter_map(data_of).collect();
+        self.standing.add(&data, &before);
         Some((item, data, links))
     }
 

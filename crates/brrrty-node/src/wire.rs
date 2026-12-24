@@ -20,6 +20,12 @@
 //! those keys, and a line after the definitions sets them
 //! (`{"op":"link","id":n,"v":[[key, value], ...]}`).
 //!
+//! An item made again, because a collection callback wrote onto it or its data
+//! was completed, is in 11ty the object it was before, changed. So is its
+//! `data`. Where the worker has the earlier one ([`brrrty_js::traps::stand_for`]),
+//! the definition says which (`{"$as":id,"v":...}`) and the worker changes
+//! that one: what a function kept of it is what the pages have.
+//!
 //! A list or object nothing else holds (one a template made for a call)
 //! goes in the request itself and is forgotten.
 //!
@@ -66,6 +72,8 @@ const GUARDED: u8 = 1;
 /// The value, or a value inside it, is a function a call made: its handle
 /// is the first run's, and a replay's worker has another.
 const DYNAMIC: u8 = 2;
+/// The value, or a value inside it, changes an object the worker had (`$as`).
+const CHANGES: u8 = 4;
 
 /// Why a JavaScript template can't read a name an open `collections`
 /// object doesn't have (`{key}` is the name).
@@ -128,12 +136,37 @@ thread_local! {
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A line sent before the requests that need it.
+#[derive(Clone)]
+pub(crate) struct Line {
+    pub text: Arc<str>,
+    /// It is, or belongs to, a [`DynamicDef`].
+    pub dynamic: bool,
+    /// It changes objects the worker had, or refers to one that a line did: what
+    /// [`brrrty_js::traps::stood`] was, so that a replay sends it when they changed.
+    pub changes: Option<usize>,
+}
+
+impl Line {
+    /// A replay gets it as it is made, before the calls.
+    pub fn goes_ahead(&self) -> bool {
+        !self.dynamic && self.changes.is_none()
+    }
+
+    fn new(text: Arc<str>, flags: u8) -> Line {
+        Line {
+            text,
+            dynamic: flags & DYNAMIC != 0,
+            changes: (flags & CHANGES != 0).then(brrrty_js::traps::stood),
+        }
+    }
+}
+
 /// What writing one request added.
 #[derive(Default)]
 pub(crate) struct Added {
-    /// The definitions to send before the request, in order, and whether
-    /// each is [`DynamicDef`].
-    pub lines: Vec<(Arc<str>, bool)>,
+    /// The definitions to send before the request, in order.
+    pub lines: Vec<Line>,
     /// The roots of the dynamic definitions the request needs, each after
     /// the ones it needs itself.
     pub dynamic: Vec<u32>,
@@ -154,16 +187,18 @@ pub(crate) struct Table {
     ids: PtrMap<u32>,
     /// The root of each definition, held.
     holds: Vec<Value>,
-    /// Per id: [`GUARDED`] and [`DYNAMIC`], of the value and what is in it.
+    /// Per id: [`GUARDED`], [`DYNAMIC`] and [`CHANGES`], of the value and what is in it.
     flags: Vec<u8>,
     /// Per id: the root of its definition.
     roots: Vec<u32>,
     /// Function handles from here on were made by calls.
     pub load_handles: Option<u32>,
     pub dynamic: HashMap<u32, DynamicDef>,
-    /// Every definition's line, in order, and whether it is dynamic: a
-    /// worker that must make its values afresh is sent them again.
-    pub lines: Vec<(Arc<str>, bool)>,
+    /// Every definition's line, in order: a worker that must make its values afresh is sent them
+    /// again.
+    pub lines: Vec<Line>,
+    /// The changed items the worker was told of: [`brrrty_js::traps::stood`] then.
+    told: usize,
     /// The items defined without their content, by [`Item::ptr`].
     items: HashMap<usize, u32>,
     /// Items defined since the last send: their content may be ready
@@ -269,6 +304,28 @@ impl Table {
         r
     }
 
+    /// Tell the worker what the objects it has are now, if some changed since the last request:
+    /// before any function runs, as one may read an object it kept.
+    pub fn send_changed(&mut self, added: &mut Added) {
+        let now = brrrty_js::traps::stood();
+        if now == self.told {
+            return;
+        }
+        for item in brrrty_js::traps::standing_since(self.told) {
+            if self.earlier(&item).is_some() {
+                // One that can't be written is refused where a request refers to it.
+                let _ = self.argument(&item, false, &mut String::new(), added);
+            }
+        }
+        self.told = now;
+    }
+
+    /// The object the worker has that `v` stands for, by id.
+    fn earlier(&self, v: &Value) -> Option<u32> {
+        let earlier = brrrty_js::traps::stands_for(ptr_of(v)?)?;
+        earlier.iter().find_map(|p| self.ids.get(p).copied())
+    }
+
     /// Add, before the request, the links of the objects it defined. `written`: the request was.
     fn send_links(&mut self, written: bool, added: &mut Added) {
         if !written {
@@ -283,6 +340,7 @@ impl Table {
         while let Some((id, links)) = self.linked.pop() {
             let mut line = String::with_capacity(64);
             let _ = write!(line, "{{\"op\":\"link\",\"id\":{id},\"v\":[");
+            let mut flags = self.flags[id as usize] & CHANGES;
             for (i, (k, v)) in links.iter().enumerate() {
                 line.push_str(if i > 0 { ",[" } else { "[" });
                 string(&mut line, k);
@@ -297,7 +355,10 @@ impl Table {
                     numbered: Vec::new(),
                 };
                 match w.value(v, Place::Request, &mut text) {
-                    Ok(flags) if flags & DYNAMIC == 0 => line.push_str(&text),
+                    Ok(of_v) if of_v & DYNAMIC == 0 => {
+                        flags |= of_v & CHANGES;
+                        line.push_str(&text);
+                    }
                     Ok(_) => trap(&mut line, LINK_DYNAMIC),
                     Err(why) => trap(&mut line, &why),
                 }
@@ -306,15 +367,13 @@ impl Table {
             line.push_str("]}");
             let line: Arc<str> = Arc::from(line);
             let root = self.roots[id as usize];
-            let dynamic = match self.dynamic.get_mut(&root) {
-                Some(d) => {
-                    d.links.push(line.clone());
-                    true
-                }
-                None => false,
-            };
-            self.lines.push((line.clone(), dynamic));
-            added.lines.push((line, dynamic));
+            if let Some(d) = self.dynamic.get_mut(&root) {
+                d.links.push(line.clone());
+                flags |= DYNAMIC;
+            }
+            let line = Line::new(line, flags);
+            self.lines.push(line.clone());
+            added.lines.push(line);
         }
     }
 
@@ -344,9 +403,9 @@ impl Table {
             let _ = write!(text, "{{\"op\":\"content\",\"id\":{id},\"v\":");
             scalar(&mut text, &v);
             text.push('}');
-            let line: Arc<str> = Arc::from(text);
-            self.lines.push((line.clone(), false));
-            added.lines.push((line, false));
+            let line = Line::new(Arc::from(text), self.flags[id as usize] & CHANGES);
+            self.lines.push(line.clone());
+            added.lines.push(line);
         }
     }
 
@@ -424,7 +483,7 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 }
 
 impl Writer<'_> {
-    /// Write `v`; what it holds, as [`GUARDED`] and [`DYNAMIC`].
+    /// Write `v`; what it holds, as [`GUARDED`], [`DYNAMIC`] and [`CHANGES`].
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
         if let Value::Url(_) = v {
             // Only its `href` is known here: a function handed it would read a different object.
@@ -544,6 +603,7 @@ impl Writer<'_> {
                 }
                 self.table.flags.truncate(start);
                 self.table.roots.truncate(start);
+                self.table.linked.retain(|(id, _)| (*id as usize) < start);
                 refs(&self.table.refs).truncate(start);
                 return Err(why);
             }
@@ -563,24 +623,40 @@ impl Writer<'_> {
             );
             self.need(id);
         }
-        self.table.lines.push((line.clone(), dynamic));
-        self.added.lines.push((line, dynamic));
+        let line = Line::new(line, flags);
+        self.table.lines.push(line.clone());
+        self.added.lines.push(line);
         Ok(id)
     }
 
     /// A list or object of a definition: it takes the next id.
     fn container(&mut self, v: &Value, p: usize, out: &mut String) -> Result<u8, String> {
+        let earlier = self.table.earlier(v);
         let id = self.table.flags.len() as u32;
         self.table.ids.insert(p, id);
         self.numbered.push(p);
         self.table.flags.push(0);
         self.table.roots.push(self.root.unwrap_or(id));
         refs(&self.table.refs).push(v.clone());
-        let flags = match v {
+        if let Some(earlier) = earlier {
+            let _ = write!(out, "{{\"$as\":{earlier}");
+            if let Value::Object(o) = v
+                && let Some(links) = brrrty_js::traps::links(o)
+            {
+                out.push_str(",\"l\":");
+                strings(out, &links.keys().collect::<Vec<_>>());
+            }
+            out.push_str(",\"v\":");
+        }
+        let mut flags = match v {
             Value::Array(a) => self.array(a, Place::Definition, out)?,
             Value::Object(o) => self.object(o, Place::Definition, out, false)?,
             _ => 0,
         };
+        if earlier.is_some() {
+            out.push('}');
+            flags |= CHANGES;
+        }
         self.table.flags[id as usize] = flags;
         Ok(flags)
     }
@@ -819,7 +895,7 @@ mod tests {
         assert_eq!(out, r#"{"big":{"$R":0},"n":1.5}"#);
         assert_eq!(added.lines.len(), 1);
         assert_eq!(
-            &*added.lines[0].0,
+            &*added.lines[0].text,
             r#"{"op":"def","id":0,"v":{"a":[1,2,{"b":"x"}],"c":null},"n":3}"#
         );
         // The list inside took id 1 and the object in it id 2.
@@ -862,12 +938,12 @@ mod tests {
         assert_eq!(t.len() as usize, n);
         assert_eq!(added.lines.len(), 2 * n);
         assert_eq!(
-            &*added.lines[0].0,
+            &*added.lines[0].text,
             r#"{"op":"def","id":0,"v":{"n":0,"next":{"$u":1},"list":null},"n":1}"#
         );
         // The last leads back to the first.
         assert_eq!(
-            &*added.lines[2 * n - 1].0,
+            &*added.lines[2 * n - 1].text,
             format!(
                 r#"{{"op":"link","id":{},"v":[["next",{{"$R":0}}]]}}"#,
                 n - 1

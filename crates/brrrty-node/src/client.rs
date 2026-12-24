@@ -237,6 +237,8 @@ pub(crate) struct Record {
     /// them in any order, so the log is put in this order before the replay
     /// check reads it.
     pub at: u64,
+    /// Which changes of the collection items it came after ([`brrrty_js::traps::stood`]).
+    pub stood: usize,
 }
 
 /// Where notes about a slow request go.
@@ -417,6 +419,8 @@ struct Sent {
     dynamic: Vec<u32>,
     /// The collections whose lists a call was handed.
     on_collection: Vec<String>,
+    /// [`Record::stood`].
+    stood: usize,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -1042,6 +1046,8 @@ impl Worker {
         if let Some(f) = &self.failed {
             return Err(f.clone());
         }
+        let mut changed = Added::default();
+        self.table.send_changed(&mut changed);
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
@@ -1051,18 +1057,17 @@ impl Worker {
         }
         // The values the requests refer to for the first time, each in a
         // line of its own, to this worker and to the replay check's.
-        for req in &reqs {
-            for (line, dynamic) in &req.added.lines {
-                self.stats.definitions += 1;
-                self.stats.defined += line.len() as u64;
-                self.write_line(line)?;
-                if !dynamic
-                    && !handed
-                    && let Some(replays) = &self.replays
-                {
-                    for r in replays {
-                        r.line(line.clone());
-                    }
+        let lines = reqs.iter().flat_map(|r| &r.added.lines);
+        for line in lines.chain(&changed.lines) {
+            self.stats.definitions += 1;
+            self.stats.defined += line.text.len() as u64;
+            self.write_line(&line.text)?;
+            if line.goes_ahead()
+                && !handed
+                && let Some(replays) = &self.replays
+            {
+                for r in replays {
+                    r.line(line.text.clone());
                 }
             }
         }
@@ -1099,6 +1104,7 @@ impl Worker {
                     dynamic: req.added.dynamic,
                     on_collection: req.on_collection,
                     text: req.text,
+                    stood: brrrty_js::traps::stood(),
                 });
             }
         }
@@ -1250,6 +1256,7 @@ impl Worker {
                 self.dropped |= dropped;
                 self.call_log.push(Record {
                     at: req.id,
+                    stood: req.stood,
                     unit,
                     label,
                     page,
@@ -1985,10 +1992,10 @@ impl Worker {
         for r in replays {
             r.loads(loads.clone());
         }
-        for (line, dynamic) in &self.table.lines {
-            if !dynamic {
+        for line in &self.table.lines {
+            if line.goes_ahead() {
                 for r in replays {
-                    r.line(line.clone());
+                    r.line(line.text.clone());
                 }
             }
         }
