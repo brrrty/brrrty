@@ -737,11 +737,10 @@ impl ItemWrites {
                 id: traps::object_id(item),
                 ..Written::default()
             });
-            match w.value {
-                Value::String(s) if !w.in_data => written.output_path = Some(s.to_string()),
-                v => {
-                    written.data.insert(w.key, v);
-                }
+            if w.in_data {
+                written.data.insert(w.key, w.value);
+            } else if let Value::String(s) = w.value {
+                written.output_path = Some(s.to_string());
             }
             touched.push(w.page);
         }
@@ -818,9 +817,10 @@ impl ItemWrites {
 }
 
 fn object(v: &Value) -> Option<&Arc<IndexMap<String, Value>>> {
-    match v {
-        Value::Object(o) => Some(o),
-        _ => None,
+    if let Value::Object(o) = v {
+        Some(o)
+    } else {
+        None
     }
 }
 
