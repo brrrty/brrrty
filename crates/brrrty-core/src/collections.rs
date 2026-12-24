@@ -136,7 +136,8 @@ impl Membership {
         }
     }
 
-    /// `TemplateData.getIncludedCollectionNames`, without empty names.
+    /// `TemplateData.getIncludedCollectionNames`, without empty names: none
+    /// for a template that is in no collection.
     pub fn publishes(&self) -> Vec<String> {
         if self.exclude == Some(Exclude::All) {
             return Vec::new();
@@ -394,6 +395,7 @@ impl Graph {
 /// `collections` or `collections.all` is in neither (the caller runs those
 /// last). Since `all` is a root that lists every template in turn, the
 /// templates come in their own order, not tag by tag as in 11ty 3.1.
+/// `entries` are gone through once for each graph.
 fn classic_order<'a>(
     entries: impl IntoIterator<Item = &'a Entry> + Clone,
     config: &[String],
