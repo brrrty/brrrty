@@ -1771,6 +1771,29 @@ fn get_all_is_refused_for_a_value_that_follows_which_of_three_sets_is_last() {
     ));
 }
 
+/// The same with JavaScript templates, each added when its file has loaded: the usual order
+/// (`a`, `b`, `c`) and its opposite both see `x` first, but `b` may load first.
+#[test]
+fn get_all_is_refused_for_a_tag_list_that_follows_which_javascript_template_is_first() {
+    if !has_node() {
+        return;
+    }
+    let t = three_sets_site(&[("a", "x")], TOPICS_SEEN);
+    for set in ["a", "b", "c"] {
+        fs::remove_dir_all(t.path().join("src").join(set)).unwrap();
+    }
+    for (file, topic) in [("b", "y"), ("c", "x")] {
+        fs::write(
+            t.path().join(format!("src/{file}.11ty.js")),
+            format!(
+                "module.exports = class {{ data() {{ return {{ topic: \"{topic}\" }}; }} render() {{ return \"\"; }} }};\n"
+            ),
+        )
+        .unwrap();
+    }
+    assert_order_refused(&t);
+}
+
 /// The usual sorted tag list is the same in any order of the sets.
 #[test]
 fn get_all_is_allowed_for_a_sorted_tag_list_of_three_sets() {
