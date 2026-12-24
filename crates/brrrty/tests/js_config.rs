@@ -10403,7 +10403,10 @@ fn syntaxhighlight_4_is_highlighted_as_plugin_4_does() {
         HIGHLIGHT_4_CONFIG,
         &[
             ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
-            ("src/njk.njk", include_str!("data/syntaxhighlight-4/njk.njk")),
+            (
+                "src/njk.njk",
+                include_str!("data/syntaxhighlight-4/njk.njk"),
+            ),
             (
                 "src/liquid.liquid",
                 include_str!("data/syntaxhighlight-4/liquid.liquid"),
@@ -10429,7 +10432,10 @@ fn syntaxhighlight_4_refuses_what_it_cannot_match() {
         return;
     }
     for (body, needle) in [
-        ("```nolang-xyz\nx\n```\n", "is not a valid Prism.js language"),
+        (
+            "```nolang-xyz\nx\n```\n",
+            "is not a valid Prism.js language",
+        ),
         ("```diff-js\n+a\n```\n", "diff-js"),
     ] {
         let (_t, o) = build_highlight_4(HIGHLIGHT_4_CONFIG, &[("src/md.md", body)]);

@@ -143,6 +143,9 @@ impl Highlighter<'_> {
     /// of changed lines is written line by line behind its prefix, the code
     /// highlighted as `<language>` when Prism has it.
     fn wrap_diff(&mut self, env: &mut WrapEnv<'_>) -> Result<(), Refusal> {
+        if !self.languages.diff_highlight() {
+            return Ok(());
+        }
         let mut diff_language = None;
         let mut diff_grammar = None;
         if env.language != "diff" {

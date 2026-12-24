@@ -348,8 +348,9 @@ pub fn apply(
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
                     }
                     js_highlight = true;
+                    let version = text(get(p, "version")).unwrap_or_default();
                     config.syntax_highlight =
-                        Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
+                        Some(brrrty_config::syntax_highlight_js(&opts, &version).map_err(bad)?);
                 }
                 _ => {}
             }

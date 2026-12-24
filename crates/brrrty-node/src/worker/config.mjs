@@ -164,7 +164,7 @@ function nativePlugin(fn) {
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "4.2 and 5.0", ok: (v) => /^(?:4\.2|5\.0)\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -177,6 +177,9 @@ function bundleMajor(version) {
   if (/^1\.0\.(?:[2-9]|\d{2,})(?!\d)/.test(version) || /^1\.(?:[1-9]\d*)\./.test(version)) return 1;
   return null;
 }
+
+// Plugin 4 ignores these, so Brrrty doesn't read them for it.
+const HIGHLIGHT_5_ONLY_KEYS = ["errorOnInvalidLanguage", "languages"];
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
 // the `pathPrefix`: `runPlugins` checks it).
@@ -374,7 +377,8 @@ function packageOf(fn) {
     if (info.native === "rss") {
       if (mod.feedPlugin === fn || (def && def.feedPlugin === fn)) kind = "feed";
       else if (def === fn || mod.rssPlugin === fn || mod.default === fn) kind = "filters";
-    } else if (def === fn || mod === fn) {
+    } else if (def === fn || mod === fn || (typeof def?.configFunction === "function" && def.configFunction === fn)) {
+      // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
     if (kind) return { name, version: f.version, kind, ...info };
@@ -824,7 +828,7 @@ function configRecorder() {
     if (pkg) {
       const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k) || (pkg.native === "syntaxhighlight" && /^4\./.test(pkg.version) && HIGHLIGHT_5_ONLY_KEYS.includes(k))) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });

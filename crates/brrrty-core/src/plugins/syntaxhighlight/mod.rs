@@ -1,4 +1,4 @@
-//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2: Markdown fences and the
+//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 4.2.0, [`Options::v4`]): Markdown fences and the
 //! Liquid `{% highlight %}` tag, highlighted with Prism 1.30.0
 //! ([`brrrty_prism`]).
 //!
@@ -73,6 +73,10 @@ pub type Attributes = Option<Vec<(String, Value)>>;
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// The plugin is 4.2, not 5.0: a Markdown fence always loses its last line, and a
+    /// `diff-` language is refused (4.x loads Prism's diff plugin only when nothing loaded
+    /// `diff` before). Its other differences are these options' defaults ([`Options::v4`]).
+    pub v4: bool,
     /// `lineSeparator`: what joins the lines; empty means `<br>`.
     pub line_separator: String,
     pub error_on_invalid_language: bool,
@@ -92,6 +96,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            v4: false,
             line_separator: "\n".into(),
             error_on_invalid_language: false,
             always_wrap_line_highlights: false,
@@ -105,6 +110,17 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Plugin 4.2's defaults: lines join with `<br>`, and a language Prism doesn't have
+    /// always throws.
+    pub fn v4() -> Self {
+        Self {
+            v4: true,
+            line_separator: "<br>".into(),
+            error_on_invalid_language: true,
+            ..Self::default()
+        }
+    }
+
     /// `hasTemplateFormat(options.templateFormats, format)`.
     pub fn has_format(&self, format: &str) -> bool {
         match &self.template_formats {
@@ -192,6 +208,7 @@ impl SyntaxHighlight {
                 added: HashMap::new(),
                 mutated: self.mutated.clone(),
                 no_yaml: false,
+                no_diff_plugin: self.options.v4,
             },
         }
     }
@@ -298,6 +315,9 @@ struct State {
     mutated: Arc<scan::Mutated>,
     /// Markdown was loaded before YAML: its front matter is not tokenized.
     no_yaml: bool,
+    /// Prism has no diff-highlight plugin: plugin 4 loads it only for a `diff-`
+    /// language, which Brrrty refuses for it.
+    no_diff_plugin: bool,
 }
 
 impl State {
@@ -334,6 +354,10 @@ impl State {
 }
 
 impl Languages for State {
+    fn diff_highlight(&self) -> bool {
+        !self.no_diff_plugin
+    }
+
     fn get(&self, name: &str) -> Result<Option<GrammarId>, Refusal> {
         if let Some(&g) = self.added.get(name) {
             self.unchanged("diff")?;
@@ -400,6 +424,11 @@ impl Page<'_> {
                 });
         }
         let diff = language.strip_prefix("diff-");
+        if diff.is_some() && self.options.v4 {
+            return Err(Error::Unsupported(format!(
+                "`{language}`: plugin 4 loads Prism's diff highlighting only when no page rendered before loaded `diff`, so what 11ty writes depends on the order it renders pages in"
+            )));
+        }
         // Aliasing ignores `diff-`.
         let aliased = normalize(diff.unwrap_or(language));
         if OBJECT_KEYS.contains(&aliased.as_str()) {
@@ -557,7 +586,7 @@ impl Page<'_> {
         let wrap = self.options.always_wrap_line_highlights || !numbers.is_empty();
         let group = HighlightLinesGroup::new(&numbers.join("/"), "/")?;
         let mut lines: Vec<&str> = html.split('\n').collect();
-        if lines.last() == Some(&"") {
+        if self.options.v4 || lines.last() == Some(&"") {
             lines.pop();
         }
         let lines: Vec<String> = lines

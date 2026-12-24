@@ -94,7 +94,10 @@ fn strings(name: &str, v: &Dynamic) -> Result<Vec<String>, String> {
 /// Read one `add_plugin("syntaxhighlight", options)` call. `Err` is the
 /// message for the config problem.
 pub fn syntax_highlight(options: Option<&Map>) -> Result<SyntaxHighlight, String> {
-    let mut o = Options::default();
+    read(options, Options::default())
+}
+
+fn read(options: Option<&Map>, mut o: Options) -> Result<SyntaxHighlight, String> {
     for (key, v) in options.into_iter().flatten() {
         match key.as_str() {
             "line_separator" => {
@@ -138,8 +141,8 @@ pub fn syntax_highlight(options: Option<&Map>) -> Result<SyntaxHighlight, String
 }
 
 /// Read the options of an `addPlugin(syntaxhighlight, options)` call in the 11ty config, under
-/// 11ty's own names (`lineSeparator`, ...).
-pub fn syntax_highlight_js(options: &Value) -> Result<SyntaxHighlight, String> {
+/// 11ty's own names (`lineSeparator`, ...). `version` is the installed plugin's.
+pub fn syntax_highlight_js(options: &Value, version: &str) -> Result<SyntaxHighlight, String> {
     let Value::Object(given) = options else {
         return Err("addPlugin(syntaxhighlight, ...): the options must be an object".into());
     };
@@ -151,5 +154,10 @@ pub fn syntax_highlight_js(options: &Value) -> Result<SyntaxHighlight, String> {
             .map_or(k.as_str(), |(rhai, _)| rhai);
         map.insert(key.into(), crate::convert::to_dynamic(v));
     }
-    syntax_highlight(Some(&map))
+    let defaults = if version.starts_with("4.") {
+        Options::v4()
+    } else {
+        Options::default()
+    };
+    read(Some(&map), defaults)
 }
