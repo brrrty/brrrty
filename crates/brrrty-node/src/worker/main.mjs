@@ -1060,9 +1060,6 @@ const membrane = {
     if (v === null || typeof v !== "object") {
       return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
     }
-    // A Date comes back as itself whatever the property's attributes, so the invariant check
-    // below has nothing to protect; this is the read a date-matching filter makes per item.
-    if (v instanceof OriginalDate) return noteDate(v);
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     // A collection item's `data` is that page's data, and its `page` the
@@ -1136,23 +1133,57 @@ function ownedView(v) {
 // strict code only, and the watcher sees each error a write to a frozen object throws, caught or
 // not), a list and a collection item Brrrty defined have a frozen stand-in instead of a Proxy:
 // - a list is a list of its elements as `watch` gives them;
-// - an item has its texts, numbers and dates as they are, and a getter for each object it holds,
-//   which gives what the membrane gives (`data` depends on the page being built).
+// - an item, and its `data`, has its texts, numbers and dates as they are, and a getter for each
+//   object it holds, which gives what the Proxy's trap would.
 // `watch` gives the same stand-in every time, and no Proxy of the same value, so what is one
 // object in 11ty is one here. A write throws, and the build runs again with every write trapped;
 // a look at a property's descriptor, which tells a stand-in from the value, sends it back too.
 let plainReads = false;
-// The getter for each key, one for all items: they keep one shape, which V8 reads quickly.
+// What a stand-in's getters need, in private fields of the stand-in itself: the value it stands
+// for, the handler that would trap its reads and, for an item, its `data` as last read.
+class StandIn extends (function (o) {
+  return o;
+}) {
+  #value;
+  #handler;
+  #data;
+  constructor(o, value, handler) {
+    super(o);
+    this.#value = value;
+    this.#handler = handler;
+  }
+  static read(self, k) {
+    const o = StandIn.#own(self);
+    return o === null ? undefined : o.#handler.get(o.#value, k, o);
+  }
+  static data(self) {
+    const o = StandIn.#own(self);
+    if (o === null) return undefined;
+    // While a page's own function runs, `data` may be that page's (see `dataOfItem`).
+    if (liveRoots !== 0) return o.#handler.get(o.#value, "data", o);
+    return (o.#data ??= o.#handler.get(o.#value, "data", o));
+  }
+  // `self` may be an object made from the stand-in (`Object.create(item)`).
+  static #own(self) {
+    let o = self;
+    while (isObject(o)) {
+      if (#value in o) return o;
+      o = Object.getPrototypeOf(o);
+    }
+    return null;
+  }
+}
+// The getter for each key, one for all stand-ins: they keep one shape, which V8 reads quickly.
 const plainGetters = new Map();
+const itemData = function () {
+  return StandIn.data(this);
+};
 
 function plainGetter(k) {
   let get = plainGetters.get(k);
   if (get === undefined) {
     get = function () {
-      // `this` may be an object made from the item (`Object.create(item)`).
-      let o = this;
-      while (isObject(o) && !(targetOf.has(o) && frozenByUs.has(o))) o = Object.getPrototypeOf(o);
-      return isObject(o) ? membrane.get(targetOf.get(o), k, o) : undefined;
+      return StandIn.read(this, k);
     };
     plainGetters.set(k, get);
   }
@@ -1165,35 +1196,61 @@ function plainSetter() {
   noteWrite();
 }
 
-// The frozen stand-in for `v`, or null where a Proxy must do.
-function plainOf(v) {
+// Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
+// elements.
+function plainKeys(v, extra) {
   if (!idOf.has(v)) return null;
-  const list = Array.isArray(v);
-  if (!list && !isItem(v)) return null;
   const keys = Reflect.ownKeys(v);
-  // Only what the wire makes: no symbol, nothing hidden, no key of a list beyond its elements.
-  if (keys.length !== Object.keys(v).length + (list ? 1 : 0)) return null;
-  const p = list ? new Array(v.length) : Object.create(Object.getPrototypeOf(v));
-  membraneOf.set(v, p);
-  targetOf.set(p, v);
-  if (list) {
-    for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
-  } else {
-    for (const k of keys) {
-      const d = reflectOwnDescriptor(v, k);
-      const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || d.value instanceof OriginalDate);
-      defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get: plainGetter(k), set: plainSetter, enumerable: true });
-    }
-  }
+  return keys.length === Object.keys(v).length + extra ? keys : null;
+}
+
+function sealStandIn(p) {
   objectFreeze(p);
   frozenByUs.add(p);
   watchedObjects.add(p);
   return p;
 }
 
+// The frozen stand-in for the list or collection item `v`, or null where a Proxy must do.
+function plainOf(v) {
+  if (!Array.isArray(v)) {
+    const p = isItem(v) ? plainObject(v, membrane) : null;
+    if (p !== null) membraneOf.set(v, p);
+    return p;
+  }
+  if (plainKeys(v, 1) === null) return null;
+  const p = new Array(v.length);
+  // Before its elements: a list may hold itself.
+  membraneOf.set(v, p);
+  targetOf.set(p, v);
+  for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
+  return sealStandIn(p);
+}
+
+// The frozen stand-in for the object `v`, whose objects are read as `handler` reads them.
+function plainObject(v, handler) {
+  const keys = plainKeys(v, 0);
+  if (keys === null) return null;
+  const p = Object.create(Object.getPrototypeOf(v));
+  new StandIn(p, v, handler);
+  targetOf.set(p, v);
+  for (const k of keys) {
+    const d = reflectOwnDescriptor(v, k);
+    const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || isDateValue(d.value));
+    const get = k === "data" && handler === membrane ? itemData : plainGetter(k);
+    defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get, set: plainSetter, enumerable: true });
+  }
+  return sealStandIn(p);
+}
+
+// `instanceof` asks a Proxy for its prototype, which a placeholder that may not be used refuses.
+function isDateValue(v) {
+  return !utilTypes.isProxy(v) && v instanceof OriginalDate;
+}
+
 // A Date read without a trap: its setters say when it is changed (see `watchedObjects`).
 function plainDate(v) {
-  if (v instanceof OriginalDate) watchedObjects.add(v);
+  if (isObject(v) && isDateValue(v)) watchedObjects.add(v);
   return v;
 }
 
@@ -1249,6 +1306,13 @@ const pageObjects = new Map();
 // every page doesn't make each one's key again. A write to any of them drops both.
 let pageObjectOf = new WeakMap();
 const rootOfData = new WeakMap();
+// How many requests have a `liveRoot`: with none, an item's `data` is the same on every read.
+let liveRoots = 0;
+function setLiveRoot(root) {
+  const s = S();
+  if ((s.liveRoot === null) !== (root === null)) liveRoots += root === null ? -1 : 1;
+  s.liveRoot = root;
+}
 
 
 function pageKeyOf(page) {
@@ -1302,7 +1366,7 @@ function dataOfItem(v) {
   if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
-  p = rootView(v, null);
+  p = rootView(v, null, plainReads);
   rootOfData.set(v, p);
   return p;
 }
@@ -1390,7 +1454,7 @@ const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, s
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
-function rootView(data, same) {
+function rootView(data, same, plain = false) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -1410,7 +1474,7 @@ function rootView(data, same) {
   }
   const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined };
   handler.top = handler;
-  return view(data, handler);
+  return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
@@ -3642,7 +3706,7 @@ async function renderTemplate(t, data, first) {
   const inst = t.inst;
   const wdata = rootView(data, null);
   const before = S().liveRoot;
-  S().liveRoot = { key: dataKeyOf(data), view: wdata };
+  setLiveRoot({ key: dataKeyOf(data), view: wdata });
   let value;
   let isBuffer = false;
   try {
@@ -3673,12 +3737,12 @@ async function renderTemplate(t, data, first) {
       }
     }
   } catch (e) {
-    S().liveRoot = before;
+    setLiveRoot(before);
     const failed = renderRefusal(inst);
     if (failed) return failed;
     throw e;
   }
-  S().liveRoot = before;
+  setLiveRoot(before);
   const failed = renderRefusal(inst);
   if (failed) return failed;
   let text;
@@ -4115,7 +4179,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   if (late) return late;
   let value;
   const before = S().liveRoot;
-  if (page !== null) S().liveRoot = { key: dataKeyOf(page.data), view: page.view };
+  if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
@@ -4137,13 +4201,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       value.catch(() => {});
     }
   } catch (e) {
-    S().liveRoot = before;
+    setLiveRoot(before);
     S().liveOwn = null;
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   }
-  S().liveRoot = before;
+  setLiveRoot(before);
   S().liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
