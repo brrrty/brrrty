@@ -342,6 +342,17 @@ function sawStrict(why) {
   if (strictified.size > 0) redo(why);
 }
 
+// A builtin of `UNSEEN_BUILTINS` was loaded. `node:vm` runs nothing until one
+// of its functions is called, and each of those is watched (below), so loading
+// it only rules out freezing: a file already loaded as strict doesn't send the
+// build back, which would load the config a second time.
+function sawBuiltin(id) {
+  const why = `the site's code loads ${id}`;
+  if (id !== "node:vm") return sawStrict(why);
+  cantVouch(why);
+  noStrictify = true;
+}
+
 // What `this` as a value is in a file loaded as strict (see `strictEdits`):
 // itself where it is an object, and an error the watcher sees where sloppy
 // mode would have made it one. It asks nothing a Proxy could notice.
@@ -784,7 +795,7 @@ if (loadHooks) {
     resolve(specifier, context, nextResolve) {
       const r = nextResolve(specifier, context);
       if (r && typeof r.url === "string" && UNSEEN_BUILTINS.has(r.url)) {
-        sawStrict(`the site's code loads ${r.url}`);
+        sawBuiltin(r.url);
       }
       return r;
     },
@@ -859,7 +870,7 @@ if (loadHooks) {
     if (!walkOnly) {
       const standIn = {
         getBuiltinModule(id) {
-          if (typeof id === "string" && names.has(id)) sawStrict(`the site's code loads ${id.startsWith("node:") ? id : `node:${id}`}`);
+          if (typeof id === "string" && names.has(id)) sawBuiltin(id.startsWith("node:") ? id : `node:${id}`);
           return original.apply(this, arguments);
         },
       }.getBuiltinModule;
@@ -890,9 +901,14 @@ if (loadHooks) {
             },
           });
           try {
+            // A class is also reached through its own instances' `constructor`.
+            const proto = d.value.prototype;
+            if (proto && ownDescriptor(proto, "constructor")?.value === d.value) {
+              defineProperty(proto, "constructor", { ...ownDescriptor(proto, "constructor"), value: standIn });
+            }
             defineProperty(mod, k, { ...d, value: disguise(standIn, d.value) });
           } catch {
-            // Left as it is: its name still gives it away.
+            // Left as it is.
           }
         }
       }
