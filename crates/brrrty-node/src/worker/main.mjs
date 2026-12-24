@@ -1532,11 +1532,11 @@ const ownHandler = {
       return v;
     }
     if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
+    if (this.root && k === "page") return pageObject(v);
     // A collection item is the live page, put there after 11ty's merge (a config collection linked
     // the page to it, a computed function returned it): no page has its own copy.
     if (isItem(v)) return watch(v);
     if (this.root) {
-      if (k === "page") return pageObject(v);
       if (k === "eleventy" || k === "pkg") iceReserved(v);
       if (this.paged) {
         if (SAME_WHEN_PAGED.has(k) || this.same.has(k)) return watch(v);
