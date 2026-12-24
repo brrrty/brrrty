@@ -152,7 +152,9 @@ function fixtures(env, testsDir, outDir) {
   const sections = corpus(corpusFile);
   fs.mkdirSync(outDir, { recursive: true });
   const byName = {};
-  for (const [dir, section, names] of FIXTURES) {
+  for (const [dir, section, all] of FIXTURES) {
+    const names = all.filter((n) => FENCES.includes(n));
+    if (!names.length) continue;
     const codes = [];
     const full = path.join(testsDir, dir);
     for (const f of fs.readdirSync(full).sort()) {

@@ -1,5 +1,6 @@
 //! Prism's grammars, as tools/gen-grammars.cjs dumped them from Prism 1.30.0
-//! loaded the way @11ty/eleventy-plugin-syntaxhighlight 5.0.2 loads it.
+//! loaded the way @11ty/eleventy-plugin-syntaxhighlight 5.0.2 loads it, and
+//! from Prism 1.23.0 as plugin 2.0.3 loads it ([`grammars_1_23`]).
 //!
 //! A grammar is an ordered list of tokens, each with its patterns, and an
 //! optional `rest` grammar that Prism's `tokenize` merges into it on first
@@ -12,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
-use crate::regex::{JsRegex, Untranslatable, translate};
+use crate::regex::{JsRegex, Untranslatable, translate, translate_spans};
 
 const JSON: &str = include_str!("../grammars/prism.json");
 
@@ -65,6 +66,8 @@ pub struct Grammar {
 pub struct RegexEntry {
     pub source: String,
     pub flags: String,
+    /// Whether a `lookbehind` pattern uses it: Prism reads no other pattern's groups.
+    groups_read: bool,
     compiled: OnceLock<Result<Arc<JsRegex>, Untranslatable>>,
 }
 
@@ -97,12 +100,25 @@ pub struct Grammars {
     /// Prism's `loadLanguages` reads it, and from loading each one.
     pub mutators: Vec<(String, Vec<String>)>,
     pub grammars: Vec<Grammar>,
+    /// A grammar with no tokens: `plain`, or one added for a release that has
+    /// no such language.
+    pub plain: GrammarId,
     pub regexes: Vec<RegexEntry>,
     /// Each grammar's tokens once `rest` is merged in, made on first use.
     merged: Vec<OnceLock<Vec<Token>>>,
 }
 
-/// The grammars, read on first use.
+const JSON_1_23: &str = include_str!("../grammars/prism-1.23.json");
+
+/// The grammars of Prism 1.23.0, as plugin 2.0.3 loads them, for sites locked
+/// to it: only the languages [`Grammars::parse`] finds there; Brrrty refuses
+/// the rest. Read on first use.
+pub fn grammars_1_23() -> &'static Grammars {
+    static G: OnceLock<Grammars> = OnceLock::new();
+    G.get_or_init(|| Grammars::parse(JSON_1_23).expect("grammars/prism-1.23.json is valid"))
+}
+
+/// The grammars of Prism 1.30.0, read on first use.
 pub fn grammars() -> &'static Grammars {
     static G: OnceLock<Grammars> = OnceLock::new();
     G.get_or_init(|| Grammars::parse(JSON).expect("grammars/prism.json is valid"))
@@ -204,12 +220,15 @@ impl Grammars {
                             source: key.0,
                             flags: key.1,
                             compiled: OnceLock::new(),
+                            groups_read: false,
                         });
                         RegexId(regexes.len() - 1)
                     });
+                    let lookbehind = p["lookbehind"].as_bool().unwrap_or(false);
+                    regexes[regex.0].groups_read |= lookbehind;
                     patterns.push(Pattern {
                         regex,
-                        lookbehind: p["lookbehind"].as_bool().unwrap_or(false),
+                        lookbehind,
                         greedy: p["greedy"].as_bool().unwrap_or(false),
                         alias: strings(&p["alias"]),
                         inside: id(&p["inside"])?.map(GrammarId),
@@ -235,8 +254,21 @@ impl Grammars {
             keys_by_language,
             mutators,
             grammars,
+            plain: GrammarId(0),
             regexes,
             merged,
+        };
+        let mut out = out;
+        out.plain = match out.language("plain") {
+            Some(id) => id,
+            None => {
+                out.grammars.push(Grammar {
+                    tokens: Vec::new(),
+                    rest: None,
+                });
+                out.merged.push(OnceLock::new());
+                GrammarId(out.grammars.len() - 1)
+            }
         };
         let n = out.grammars.len();
         let in_range = |g: &Option<GrammarId>| g.is_none_or(|g| g.0 < n);
@@ -295,7 +327,14 @@ impl Grammars {
     pub fn regex(&self, id: RegexId) -> Result<&JsRegex, &Untranslatable> {
         let e = &self.regexes[id.0];
         e.compiled
-            .get_or_init(|| translate(&e.source, &e.flags).map(Arc::new))
+            .get_or_init(|| {
+                if e.groups_read {
+                    translate(&e.source, &e.flags)
+                } else {
+                    translate_spans(&e.source, &e.flags)
+                }
+                .map(Arc::new)
+            })
             .as_ref()
             .map(|r| r.as_ref())
     }
