@@ -1794,6 +1794,38 @@ fn get_all_is_refused_for_a_tag_list_that_follows_which_javascript_template_is_f
     assert_order_refused(&t);
 }
 
+/// An object's keys are listed in the order they were added, which here is the order
+/// of the pages.
+#[test]
+fn get_all_is_refused_for_an_object_whose_key_order_follows_the_pages() {
+    if !has_node() {
+        return;
+    }
+    let t = three_sets_site(
+        &[("a/one", "x"), ("b/one", "y")],
+        "const by = {}; for (const i of api.getAll()) if (i.data.topic) by[i.data.topic] = 1; return by;",
+    );
+    fs::write(
+        t.path().join("src/index.njk"),
+        "{% for k, v in collections.result %}{{ k }} {% endfor %}",
+    )
+    .unwrap();
+    assert_order_refused(&t);
+}
+
+/// All orders are tried in one call: a callback that keeps one list and fills it again
+/// each time is compared by what the list held.
+#[test]
+fn get_all_is_refused_when_the_callback_refills_one_list_in_the_order_of_the_pages() {
+    if !has_node() {
+        return;
+    }
+    assert_order_refused(&three_sets_site(
+        &[("a/one", "x"), ("b/one", "y")],
+        "const kept = (globalThis.kept ??= []); kept.length = 0; for (const i of api.getAll()) if (i.data.topic) kept.push(i.data.topic); return kept;",
+    ));
+}
+
 /// The usual sorted tag list is the same in any order of the sets.
 #[test]
 fn get_all_is_allowed_for_a_sorted_tag_list_of_three_sets() {
