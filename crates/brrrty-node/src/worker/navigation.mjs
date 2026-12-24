@@ -2,9 +2,9 @@
 // per page: the filter goes over every page of the site each time.
 //
 // Only for a function that is known to give the same every time: `findNavigationEntries` of a
-// published @11ty/eleventy-navigation, by the hash of the file it is in. It reads its arguments,
-// JavaScript's own `Object`, `Boolean`, lists and texts, and nothing else, and it changes only
-// what it made. And only for a collection that can't change: one Brrrty keeps, given as a frozen
+// published @11ty/eleventy-navigation, told by the hash of the file and recorded as it finishes
+// loading. It reads its arguments, JavaScript's own `Object`, `Boolean`, lists and texts, and
+// nothing else, and it changes only what it made. And only for a collection that can't change: one Brrrty keeps, given as a frozen
 // stand-in, whose items' navigation data is texts, numbers and the like. The reply holds the
 // items' `data` by its id, so it stands as long as the collection does: when the worker forgets
 // what Brrrty sent (`dropPersistent`), the next request brings another list.
@@ -30,28 +30,28 @@ const NAVIGATION_FILES = new Set([
   "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
 ]);
 
-const navigationFns = new WeakMap();
+// The functions such files made: only `navigationCompiled` adds one.
+const navigationFns = new WeakSet();
+// What a published file is run as: its text, or that text made strict (see `asStrict`).
+const navigationTexts = new Set();
 // By the list: whether its items are as above, and the reply for each key.
 let navigationReplies = new WeakMap();
 let navigationHits = 0;
 
-function isNavigation(fn) {
-  let known = navigationFns.get(fn);
-  if (known === undefined) {
-    known = false;
-    try {
-      if (fn.name === "findNavigationEntries") {
-        for (const [file, m] of Object.entries(nodeModule._cache)) {
-          if (path.basename(file) !== "eleventy-navigation.js" || ownDescriptor(m.exports, "findNavigationEntries")?.value !== fn) continue;
-          known = NAVIGATION_FILES.has(nodeCrypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
-        }
-      }
-    } catch {
-      // Not known: called every time.
-    }
-    navigationFns.set(fn, known);
-  }
-  return known;
+const sha256 = (text) => nodeCrypto.createHash("sha256").update(text).digest("hex");
+const isNavigationFile = (file) => typeof file === "string" && path.basename(file) === "eleventy-navigation.js";
+
+// A file is about to run as `text`, which was `written` on disk.
+function navigationText(file, written, text) {
+  if (typeof written === "string" && isNavigationFile(file) && NAVIGATION_FILES.has(sha256(written))) navigationTexts.add(text);
+}
+
+// `m` has just run `text`, and no other code has run since: what it exports is still what the
+// text made. Later the site's code can put any function there, so it is never looked up again.
+function navigationCompiled(m, file, text) {
+  if (!isNavigationFile(file) || !navigationTexts.has(text)) return;
+  const fn = ownDescriptor(ownDescriptor(m, "exports")?.value ?? {}, "findNavigationEntries")?.value;
+  if (typeof fn === "function") navigationFns.add(fn);
 }
 
 // What the function uses of JavaScript is JavaScript's own.
@@ -98,7 +98,7 @@ function navigationHeldStill(list) {
 // The replies for the collection this call is given and the key among them, or null where the
 // call must be made.
 function navigationReply(fn, args) {
-  if (!plainReads || S().liveRoot !== null || typeof fn !== "function" || !isNavigation(fn)) return null;
+  if (!plainReads || S().liveRoot !== null || !navigationFns.has(fn)) return null;
   const [list, key] = args;
   if (args.length > 2 || (key !== undefined && typeof key !== "string")) return null;
   if (!Array.isArray(list) || !idOf.has(list) || !navigationBuiltIns()) return null;

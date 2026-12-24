@@ -804,7 +804,10 @@ if (loadHooks) {
             if (typeof source !== "string" || !isStrictSource(source)) {
               const file = url.startsWith("file:") ? fileURLToPath(url.split("?")[0]) : null;
               const strict = typeof source === "string" && file !== null ? asStrict(source, file) : null;
-              if (strict !== null) return { ...r, source: strict };
+              if (strict !== null) {
+                navigationText(file, source, strict);
+                return { ...r, source: strict };
+              }
               cantVouch(`${file !== null ? relFile(file) : url} is not in strict mode, and has code that strict mode changes`);
             }
           }
@@ -830,6 +833,7 @@ if (loadHooks) {
   const compile = nodeModule.prototype._compile;
   if (typeof compile === "function" && !walkOnly) {
     compileStandIn = function (content, ...rest) {
+      const written = content;
       // Node compiles an ES module that is required here too, and says so: it is strict.
       if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
@@ -839,7 +843,10 @@ if (loadHooks) {
           cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
         }
       }
-      return compile.call(this, content, ...rest);
+      navigationText(rest[0], written, content);
+      const result = compile.call(this, content, ...rest);
+      navigationCompiled(this, rest[0], content);
+      return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
     Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
