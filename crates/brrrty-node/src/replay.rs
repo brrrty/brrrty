@@ -1046,7 +1046,7 @@ mod difference_tests {
             answers: Vec::new(),
             one_way: false,
             unchecked: false,
-            at: (0, 0),
+            at: 0,
         }
     }
 

@@ -1,5 +1,5 @@
-//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 5.0.1, 5.0.0, 4.2.0 and 3.2.2,
-//! [`Options::for_version`]): Markdown fences and the
+//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 5.0.1, 5.0.0, 4.2.0, 3.2.2 and
+//! 2.0.3, [`Options::for_version`]): Markdown fences and the
 //! Liquid `{% highlight %}` tag, highlighted with Prism 1.30.0
 //! ([`brrrty_prism`]).
 //!
@@ -75,6 +75,8 @@ pub type Attributes = Option<Vec<(String, Value)>>;
 /// blocks line by line. It is there for every page rendered after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffPlugin {
+    /// 2.0: never, and it has no `diff-` languages.
+    Never,
     /// 5.0.1 and later: up front.
     Always,
     /// 5.0.0: at the first `diff-` language.
@@ -89,7 +91,7 @@ impl DiffPlugin {
     fn leaves(self, language: &str) -> Option<&'static str> {
         let prefixed = language.starts_with("diff-");
         match self {
-            DiffPlugin::Always => None,
+            DiffPlugin::Never | DiffPlugin::Always => None,
             DiffPlugin::OnDiffLanguage => prefixed.then_some(scan::DIFF_PLUGIN),
             DiffPlugin::UnlessDiffLoaded if loads_diff(language) => Some(scan::DIFF_LOADED),
             DiffPlugin::UnlessDiffLoaded => prefixed.then_some(scan::DIFF_PLUGIN),
@@ -101,7 +103,7 @@ impl DiffPlugin {
     fn depends_on(self, language: &str) -> Option<&'static str> {
         let prefixed = language.starts_with("diff-");
         match self {
-            DiffPlugin::Always => None,
+            DiffPlugin::Never | DiffPlugin::Always => None,
             DiffPlugin::OnDiffLanguage => (language == "diff").then_some(scan::DIFF_PLUGIN),
             DiffPlugin::UnlessDiffLoaded if loads_diff(language) => Some(scan::DIFF_PLUGIN),
             DiffPlugin::UnlessDiffLoaded => prefixed.then_some(scan::DIFF_LOADED),
@@ -112,6 +114,7 @@ impl DiffPlugin {
     /// leaves what it [depends on](Self::depends_on).
     fn loaded_for(self, language: &str) -> bool {
         match self {
+            DiffPlugin::Never => false,
             DiffPlugin::Always => true,
             DiffPlugin::OnDiffLanguage => language.starts_with("diff-"),
             DiffPlugin::UnlessDiffLoaded => language.starts_with("diff-") && !loads_diff(language),
@@ -138,8 +141,17 @@ pub struct Options {
     pub merges_class: bool,
     /// 4.0 and later: `njk` and `nunjucks` are `jinja2`.
     pub nunjucks_aliases: bool,
-    /// 3.2 splits a tag's code on `\n` alone, so a `\r` stays on its line.
+    /// 3.2 and 2.0 split a tag's code on `\n` alone, so a `\r` stays on its line.
     pub keeps_carriage_returns: bool,
+    /// 2.0 looks up `Prism.languages` under the name as written, and has no `diff-`
+    /// languages.
+    pub looks_up_written_name: bool,
+    /// 2.0 gives Prism no language name in a tag, so the hooks that check it (templating
+    /// languages, JSX) don't run there.
+    pub tag_without_language: bool,
+    /// 2.0's Liquid tag joins its tokens' `raw`, which liquidjs 9 and later don't set: it
+    /// highlights nothing.
+    pub empty_liquid_tag: bool,
     /// `lineSeparator`: what joins the lines; empty means `<br>`.
     pub line_separator: String,
     pub error_on_invalid_language: bool,
@@ -165,6 +177,9 @@ impl Default for Options {
             merges_class: true,
             nunjucks_aliases: true,
             keeps_carriage_returns: false,
+            looks_up_written_name: false,
+            tag_without_language: false,
+            empty_liquid_tag: false,
             line_separator: "\n".into(),
             error_on_invalid_language: false,
             always_wrap_line_highlights: false,
@@ -179,11 +194,19 @@ impl Default for Options {
 
 impl Options {
     /// The defaults and behavior of the installed plugin's exact `version`; `None` for one
-    /// Brrrty doesn't have. 4.2 and 3.2 join lines with `<br>` and always throw on a language
-    /// Prism doesn't have.
+    /// Brrrty doesn't have. 4.2, 3.2 and 2.0 join lines with `<br>` and always throw on a
+    /// language Prism doesn't have.
     pub fn for_version(version: &str) -> Option<Self> {
         let latest = Self::default();
         Some(match version {
+            "2.0.3" => Self {
+                diff_plugin: DiffPlugin::Never,
+                looks_up_written_name: true,
+                tag_without_language: true,
+                empty_liquid_tag: true,
+                always_wrap_line_highlights: true,
+                ..Self::for_version("3.2.2")?
+            },
             "3.2.2" => Self {
                 merges_class: false,
                 nunjucks_aliases: false,
@@ -305,7 +328,10 @@ impl SyntaxHighlight {
     /// Refuses Markdown the site's own markdown-it highlights, with the installed plugin, when
     /// a fence in it depends on the pages rendered before: Brrrty's order isn't 11ty's.
     pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
-        if self.options.diff_plugin == DiffPlugin::Always {
+        if matches!(
+            self.options.diff_plugin,
+            DiffPlugin::Never | DiffPlugin::Always
+        ) {
             return Ok(());
         }
         let mut page = self.page();
@@ -329,7 +355,12 @@ impl SyntaxHighlight {
 
     /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
     pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
-        self.tag(args, js_trim(body))
+        let body = if self.options.empty_liquid_tag {
+            ""
+        } else {
+            js_trim(body)
+        };
+        self.tag(args, body)
     }
 
     /// The plugin's Nunjucks paired shortcode: `(content, args) => args.split(" ")`. Only the
@@ -554,7 +585,8 @@ impl Page<'_> {
     fn loader(&mut self, language: &str) -> Result<Option<GrammarId>, Error> {
         self.diff_order(language)?;
         self.state.diff_plugin = self.options.diff_plugin.loaded_for(language);
-        let diff = language.strip_prefix("diff-");
+        let written_only = self.options.looks_up_written_name;
+        let diff = language.strip_prefix("diff-").filter(|_| !written_only);
         // Aliasing ignores `diff-`.
         let written = diff.unwrap_or(language);
         let aliased = if !self.options.nunjucks_aliases && matches!(written, "njk" | "nunjucks") {
@@ -588,10 +620,13 @@ impl Page<'_> {
                 });
             }
         }
-        let found = self
-            .state
-            .get(&aliased)
-            .map_err(|r| Error::Unsupported(r.0))?;
+        // 2.0 looks the name up as it is, and nothing ever adds a `diff-` one.
+        let found = if written_only && language.starts_with("diff-") {
+            None
+        } else {
+            let name = if written_only { language } else { &aliased };
+            self.state.get(name).map_err(|r| Error::Unsupported(r.0))?
+        };
         if self.error_on_invalid && found.is_none() {
             return Err(Error::Thrown(format!(
                 "\"{language}\" is not a valid Prism.js language for eleventy-plugin-syntaxhighlight"
@@ -629,7 +664,12 @@ impl Page<'_> {
         let no_yaml = !self.state.keys.contains("yaml")
             && RECORD.with(|r| r.borrow().as_ref().is_some_and(|rec| rec.no_yaml));
         self.state.no_yaml = no_yaml;
-        let html = brrrty_prism::highlight(code, grammar, language, &mut self.state)
+        let named = if self.tag && self.options.tag_without_language {
+            ""
+        } else {
+            language
+        };
+        let html = brrrty_prism::highlight(code, grammar, named, &mut self.state)
             .map_err(|r| Error::Unsupported(r.0));
         self.state.no_yaml = false;
         let html = html?;

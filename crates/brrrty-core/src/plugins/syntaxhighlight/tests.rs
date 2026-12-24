@@ -279,6 +279,8 @@ fn the_diff_plugin_loads_as_each_version_does() {
         ("4.2.0", "diff", "{{ lang }}", true),
         ("4.2.0", "diff-js", "{{ lang }}", true),
         ("4.2.0", "js", "diff-js", false),
+        ("2.0.3", "diff", "diff-js", false),
+        ("2.0.3", "diff", "{{ lang }}", false),
         ("5.0.0", "diff", "diff-js/1", true),
         ("5.0.0", "diff", "diff-diff", true),
         ("5.0.0", "diff", "{{ lang }}", true),
@@ -301,6 +303,7 @@ fn the_diff_plugin_loads_as_each_version_does() {
         "5.0.3",
         "5.1.0",
         "3.2.1",
+        "2.0.2",
     ] {
         assert!(Options::for_version(version).is_none(), "{version}");
     }
