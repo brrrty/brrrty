@@ -4294,6 +4294,39 @@ fn loading_lightningcsss_addon_doesnt_load_the_config_again() {
     }
 }
 
+/// Once a file has ruled out freezing, the build walks: rewriting the files loaded after it as
+/// strict would only make them slow to load (a plugin's compiled Sass is megabytes).
+#[test]
+fn files_after_one_that_cant_be_strict_load_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "old.js",
+            "var o = { a: 1 };\nwith (o) { module.exports = a; }\n",
+        ),
+        (
+            "helper.js",
+            "module.exports = function (s) { return '<' + s + '>'; };\n",
+        ),
+        (
+            ".eleventy.js",
+            "'use strict';\nrequire('./old.js');\nconst tag = require('./helper.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("old.js is not in strict mode"), "{out}");
+    assert!(
+        out.contains("note: 0 files run as strict (worker)"),
+        "{out}"
+    );
+}
+
 /// Using it does: code the worker never saw may tell that a file runs as strict.
 #[test]
 fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
