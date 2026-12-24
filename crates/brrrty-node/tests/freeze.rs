@@ -148,8 +148,18 @@ fn sloppy_commonjs_that_strict_mode_leaves_alone_is_frozen() {
         "module.exports = { list: [], f: function (a) { a = 2; return arguments.length; } };",
         // A file it requires, sloppy too.
         "module.exports = { list: require('./lib.js'), f: () => 1 };",
+        // An ES module it requires: strict by nature.
+        "module.exports = { list: [require('./esm').default()], f: () => 1 };",
     ] {
-        let t = site(&[("d.js", body), ("lib.js", "module.exports = [1, 2];")]);
+        let t = site(&[
+            ("d.js", body),
+            ("lib.js", "module.exports = [1, 2];"),
+            ("esm/package.json", r#"{"type":"module","main":"i.js"}"#),
+            (
+                "esm/i.js",
+                "import { sep } from 'node:path';\nexport default function name() { return typeof this + sep.length; }\n",
+            ),
+        ]);
         let (w, _) = begun(&node, &t);
         assert_eq!(w.exports_frozen(), Ok(()), "{body}");
     }
