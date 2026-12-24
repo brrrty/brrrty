@@ -535,7 +535,7 @@ weren't there, and they differ from 11ty's. The scoreboard shows them as
 
 ### `syntaxhighlight`
 
-`@11ty/eleventy-plugin-syntaxhighlight` 5.0.2, with Prism 1.30.0:
+`@11ty/eleventy-plugin-syntaxhighlight` 5, 4.2.0 or 3.2.2 (whichever the site installs; another version is an error), with Prism 1.30.0:
 
 ```js
 const syntaxHighlight = require("@11ty/eleventy-plugin-syntaxhighlight");
