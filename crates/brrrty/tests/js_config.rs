@@ -10743,3 +10743,111 @@ module.exports = function (c) {
     let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
     assert_eq!(got, "<pre>stub</pre>");
 }
+
+fn highlight_config(options: &str) -> String {
+    HIGHLIGHT_4_CONFIG.replace(
+        "c.addPlugin(highlight);",
+        &format!("c.addPlugin(highlight, {options});"),
+    )
+}
+
+/// Plugin 5.0.0 has no `languages` option (5.0.1 added it) and ignores it. The expected file is
+/// real 11ty 3.1.8 with plugin 5.0.0 on this source.
+#[test]
+fn syntaxhighlight_5_0_0_ignores_the_languages_option() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight(
+        "5.0.0",
+        &highlight_config(r#"{ languages: ["yaml"] }"#),
+        &[(
+            "src/md.md",
+            include_str!("data/syntaxhighlight-5-0-0-languages/md.md"),
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(
+        got,
+        include_str!("data/syntaxhighlight-5-0-0-languages/md.html")
+    );
+}
+
+/// Every version Brrrty has its own copy of, and which options that version reads. One it
+/// doesn't read is ignored, whatever it holds, as in 11ty.
+#[test]
+fn syntaxhighlight_reads_the_options_the_installed_version_reads() {
+    if !has_node() {
+        return;
+    }
+    let front_matter = include_str!("data/syntaxhighlight-5-0-0-languages/md.md");
+    let unknown = "```nolang-xyz\nx\n```\n";
+    let mut wrong = Vec::new();
+    // (version, reads `errorOnInvalidLanguage`, throws without it, reads `languages`)
+    for (version, reads_error, throws, reads_languages) in [
+        ("4.2.0", false, true, false),
+        ("5.0.0", true, false, false),
+        ("5.0.1", true, false, true),
+        ("5.0.2", true, false, true),
+    ] {
+        let mut check =
+            |what: &str, options: &str, page: &str, want: &dyn Fn(bool, &str) -> bool| {
+                let (t, o) =
+                    build_highlight(version, &highlight_config(options), &[("src/md.md", page)]);
+                let html =
+                    fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_default();
+                if !want(o.status.success(), &html) {
+                    wrong.push(format!("{version} {what}:\n{html}\n{}", text(&o)));
+                }
+            };
+        for (value, asked) in [("true", true), ("false", false)] {
+            let fails = if reads_error { asked } else { throws };
+            check(
+                &format!("errorOnInvalidLanguage: {value}"),
+                &format!("{{ errorOnInvalidLanguage: {value} }}"),
+                unknown,
+                &|ok, _| ok != fails,
+            );
+        }
+        check(
+            "languages",
+            r#"{ languages: ["yaml"] }"#,
+            front_matter,
+            &|ok, html| ok && html.contains("token key atrule") == reads_languages,
+        );
+        if !reads_languages {
+            check(
+                "languages holding a function",
+                "{ languages: () => {} }",
+                front_matter,
+                &|ok, html| ok && html.contains("front-matter"),
+            );
+        }
+        check(
+            "the options every version reads",
+            r#"{ lineSeparator: "@@", alwaysWrapLineHighlights: true, preAttributes: { "data-p": "1" }, codeAttributes: { "data-c": "2" } }"#,
+            "```js\na\nb\n```\n",
+            &|ok, html| {
+                ok && ["@@", "highlight-line", r#"data-p="1""#, r#"data-c="2""#]
+                    .iter()
+                    .all(|s| html.contains(s))
+            },
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A version Brrrty hasn't been checked against is not taken for the one before it.
+#[test]
+fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "5.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```js\na\n```\n")],
+    );
+    assert!(text(&o).contains("5.0.3"), "{}", text(&o));
+}
