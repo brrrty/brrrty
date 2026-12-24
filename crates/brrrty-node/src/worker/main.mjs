@@ -2352,53 +2352,47 @@ function recordRoot(root, file) {
   }
 }
 
-// A root too large to record whole: its surface (the plain objects and lists
-// down to the parts that cross as refused, which a page can only trap on) is
-// recorded like any other root, so every guard that watches loaded roots
-// covers all a page can read. Run after the root was encoded, which marks
-// the refused parts. False where even the surface is too large.
+// Roots recorded by their surface only.
+const surfaceRoots = new WeakSet();
+let anySurface = false;
+
+// A root too large to record whole: its surface (the plain objects, lists and
+// Maps, down to the functions and class instances) is recorded like any other
+// root, so every guard that watches loaded roots covers all a page can read.
+// The functions and instances it stops at are marked `uncheckable`, which
+// makes every encoding refuse them. False where even the surface is too large.
 function recordSurface(root, file) {
   surfaceRoots.add(root);
-  try {
-    const record = completeRecord(root, false, false, true);
-    loadedRoots.set(root, file);
-    loadRecords.set(root, record);
-    return true;
-  } catch (e) {
-    surfaceRoots.delete(root);
-    if (!(e instanceof RecordTooLarge)) throw e;
-    return false;
-  }
+  if (recordRoot(root, file)) return (anySurface = true);
+  surfaceRoots.delete(root);
+  return false;
 }
 
-// Record `root` and encode it. A root too large to record whole is encoded
-// with its functions refused (no function can be checked against it), and
-// recorded by its surface; where that is too large too, every read of it is
-// refused.
+// Record `root`, then encode it. Where even its surface is too large to
+// record, every read of it is refused.
 function encodeRoot(root, file) {
-  if (loadedRoots.has(root) || recordRoot(root, file)) return encodeValue(root, register);
-  const wire = encodeValue(root, () => TOO_LARGE_TEXT);
-  return recordSurface(root, file) ? wire : { $x: TOO_LARGE_TEXT };
+  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register);
+  return { $x: TOO_LARGE_TEXT };
 }
 
 // A root's record again, for comparing with the one taken at load. A root
 // that has grown past the limit since is never the same: a fresh list that
 // matches nothing, so it is reported as changed.
-function recheckRecord(v, mark = false, byShape = false) {
+function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.has(v)) {
   try {
-    return completeRecord(v, mark, byShape, surfaceRoots.has(v));
+    return completeRecord(v, mark, byShape, surface);
   } catch (e) {
     if (!(e instanceof RecordTooLarge)) throw e;
     return [{}];
   }
 }
 
-// Roots recorded by their surface only (see `recordSurface`).
-const surfaceRoots = new WeakSet();
+// With `surface`, it stops at each function and class instance, and marks it.
 function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v)) {
   const out = [];
   const seen = new Map();
   const stack = [[v, byShape]];
+  const stopped = [];
   while (stack.length) {
     const [x, viaGetter] = stack.pop();
     if (x === null || (typeof x !== "object" && typeof x !== "function")) {
@@ -2407,6 +2401,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v))
     }
     if (typeof x === "function") {
       out.push(x);
+      if (surface) stopped.push(x);
       continue;
     }
     if (seen.has(x)) {
@@ -2417,9 +2412,18 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v))
     if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
-    if (surface && refusedObjects.has(x)) continue;
+    if (surface && !crossesOpen(x)) {
+      stopped.push(x);
+      continue;
+    }
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
     if (utilTypes.isProxy(x)) continue;
+    // A Map's entries aren't properties, and templates read them.
+    if (utilTypes.isMap(x)) {
+      const entries = mapItems(x);
+      out.push(entries.length);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i], viaGetter]);
+    }
     const keys = Reflect.ownKeys(x);
     out.push(keys.length);
     for (let i = keys.length - 1; i >= 0; i--) {
@@ -2435,6 +2439,16 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v))
       }
     }
   }
+  // Only a record that is whole marks anything.
+  for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
+  return out;
+}
+
+// A Map's keys and values, in turn.
+const mapForEach = Map.prototype.forEach;
+function mapItems(m) {
+  const out = [];
+  mapForEach.call(m, (v, k) => out.push(k, v));
   return out;
 }
 
@@ -2465,8 +2479,8 @@ function quickRecord(v, freezing = false) {
     if (x === null || typeof x !== "object" || seen.has(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
-    // A refused part of a surface-recorded root: a page can't read inside it.
-    if (surface && refusedObjects.has(x)) continue;
+    // An instance in a surface-recorded root: a page can't read inside it.
+    if (surface && !crossesOpen(x)) continue;
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
@@ -2483,6 +2497,12 @@ function quickRecord(v, freezing = false) {
       if (!freezing) out.push(x, proto, 1, OriginalDate.prototype.getTime.call(x), 0);
       continue;
     }
+    if (utilTypes.isMap(x) && !utilTypes.isProxy(x)) {
+      // Freezing doesn't hold a Map's entries.
+      const items = mapItems(x);
+      out.push(x, proto, 3, items, 0);
+      for (const item of items) stack.push(item);
+    }
     const keys = Object.keys(x);
     const vals = new Array(keys.length);
     const getters = [];
@@ -2491,7 +2511,7 @@ function quickRecord(v, freezing = false) {
       if (d && !("value" in d)) {
         // What a getter gives is compared by its shape: it may build it anew.
         getters.push(i);
-        vals[i] = completeRecord(readGetter(x, keys[i]), false, true);
+        vals[i] = recheckRecord(readGetter(x, keys[i]), false, true, surface);
       } else {
         vals[i] = d ? d.value : undefined;
         stack.push(vals[i]);
@@ -2503,6 +2523,7 @@ function quickRecord(v, freezing = false) {
   // `soft`: something in the value can still change (what is recorded
   // here, or behind a key this walk doesn't follow).
   if (out.length) out.soft = true;
+  out.surface = surface;
   return out;
 }
 
@@ -2548,6 +2569,8 @@ function quickSame(rec) {
     } else if (kind === 1) {
       const t = OriginalDate.prototype.getTime.call(x);
       if (t !== rec[j + 3] && !(t !== t && rec[j + 3] !== rec[j + 3])) return false;
+    } else if (kind === 3) {
+      if (!sameList(mapItems(x), rec[j + 3])) return false;
     } else {
       const [keys, vals, getters] = rec[j + 3];
       let gi = 0;
@@ -2555,7 +2578,7 @@ function quickSame(rec) {
         const was = vals[i];
         if (gi < getters.length && getters[gi] === i) {
           gi++;
-          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true), was)) return false;
+          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true, rec.surface), was)) return false;
           continue;
         }
         const now = x[keys[i]];
@@ -2994,6 +3017,9 @@ function untilSentBack(run) {
     run().then(resolve, reject).finally(() => waiting.delete(resolve));
   });
 }
+
+// The handles below this are the config's functions.
+let configHandles = 0;
 
 function register(fn) {
   let at = handleOf.get(fn);
@@ -4810,6 +4836,7 @@ async function handle(req) {
       rebaselineProtos();
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
+      configHandles = handles.length;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -4821,6 +4848,9 @@ async function handle(req) {
     }
     case "call": {
       const fn = getHandle(req.handle);
+      // It crossed before a page's own too large data marked it. The config's
+      // own functions aren't data.
+      if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
@@ -4915,7 +4945,9 @@ async function handle(req) {
       const out = [];
       for (const [v, file] of loadedRoots) {
         const now = recheckRecord(v);
-        if (!sameList(now, loadRecords.get(v))) {
+        // A root that crossed before a too large one marked a function they
+        // share crosses again, without it.
+        if (!sameList(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
