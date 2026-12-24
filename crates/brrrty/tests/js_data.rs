@@ -4281,3 +4281,31 @@ fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
         assert!(out.contains("sent back"), "{code}: {out}");
     }
 }
+
+/// The replay check's workers load files as strict only to watch frozen values: where the build
+/// walks, rewriting every file again only makes them slow to load.
+#[test]
+fn a_walking_builds_replay_check_loads_files_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "helper.js",
+            "const made = {};\nmodule.exports = function (s) { return made[s] || (made[s] = '<' + s + '>'); };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const tag = require('./helper.js');\nrequire('node:vm');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/a.njk", "{{ 'a' | tag | safe }}"),
+        ("src/b.njk", "{{ 'b' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("files run as strict (worker): 1"), "{out}");
+    assert!(out.contains("files run as strict (replay): 0"), "{out}");
+    assert!(!out.contains("files run as strict (replay): 1"), "{out}");
+}
