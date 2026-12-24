@@ -8,7 +8,7 @@
 //! that asks for the order is rendered once in each of several orders, and
 //! is refused only when the results differ.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,62 +20,56 @@ use crate::frontmatter::Data;
 use crate::problem::Problem;
 use crate::render::{Job, Output};
 
-/// How many orders a page is tried in.
-pub(crate) const ORDERS: usize = 4;
-
-/// `list` as it is, in reverse, and dealt out in two piles and in three. The
-/// reverse swaps every two entries; the piles move the entry in the middle,
-/// which the reverse leaves where it is.
-pub(crate) fn orders<T: Clone>(list: &[T]) -> [Vec<T>; ORDERS] {
-    let pile = |from: usize, of: usize| list.iter().skip(from).step_by(of).cloned();
-    [
-        list.to_vec(),
-        list.iter().rev().cloned().collect(),
-        pile(1, 2).chain(pile(0, 2)).collect(),
+/// `list` in the orders a page is tried in, the first being its own.
+///
+/// Which entries a template keeps isn't known (it may map or slice them), so
+/// these must do for any of them. The list is halved again and again, and
+/// each order swaps the halves on one more level, from the pairs up to the
+/// whole list (its reverse). Whichever entries are kept, each then changes
+/// its place among them. To keep it, an entry would need as many of the
+/// others before it after a level is swapped as it had, but the others it
+/// parts from on that level are all on one side of it, and swap to the other.
+/// By the same count, no slice of the kept ones holds the same entries in
+/// every order, unless it holds them all.
+///
+/// The halves themselves stay together in all of these, so two more orders
+/// deal the list out in two piles and in three. Those are a sample: entries
+/// kept from a long list may still be paired up the same way every time (see
+/// [`same_group`]).
+pub(crate) fn orders<T: Clone>(list: &[T]) -> Vec<Vec<T>> {
+    let len = list.len();
+    let size = len.next_power_of_two();
+    let mut tried: Vec<Vec<usize>> = (0..=size.trailing_zeros())
+        .map(|level| {
+            let swapped = (1usize << level) - 1;
+            (0..size)
+                .map(|i| i ^ swapped)
+                .filter(|i| *i < len)
+                .collect()
+        })
+        .collect();
+    let pile = |from: usize, of: usize| (from..len).step_by(of);
+    for dealt in [
+        pile(1, 2).chain(pile(0, 2)).collect::<Vec<_>>(),
         pile(1, 3).chain(pile(2, 3)).chain(pile(0, 3)).collect(),
-    ]
+    ] {
+        if !tried.contains(&dealt) {
+            tried.push(dealt);
+        }
+    }
+    tried
+        .into_iter()
+        .map(|order| order.into_iter().map(|i| list[i].clone()).collect())
+        .collect()
 }
 
 /// `collections` with its names in each of the orders.
-pub(crate) fn reordered(c: &IndexMap<String, Value>) -> [Arc<IndexMap<String, Value>>; ORDERS] {
-    reordered_by(c, |_| true)
-}
-
-/// `collections` with the names `kept` in each of the orders, and the others
-/// after them. An entry that moves among all the names may still have as
-/// many kept ones before it as it had, so what lists only some of the names
-/// is tried with those in mind.
-pub(crate) fn reordered_by(
-    c: &IndexMap<String, Value>,
-    kept: impl Fn(&str) -> bool,
-) -> [Arc<IndexMap<String, Value>>; ORDERS] {
-    let (listed, others): (Vec<&String>, Vec<&String>) = c.keys().partition(|n| kept(n));
-    orders(&listed).map(|names| {
-        Arc::new(
-            names
-                .into_iter()
-                .chain(others.iter().copied())
-                .filter_map(|n| Some((n.clone(), c.get(n)?.clone())))
-                .collect(),
-        )
-    })
-}
-
-/// The names the pages in `run` are made from.
-pub(crate) fn names_of(run: &[Made<'_>]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for page in run {
-        if let Some(Value::Object(p)) = page.data.get("pagination")
-            && let Some(Value::Array(items)) = p.get("items")
-        {
-            for item in items.iter() {
-                if let Value::String(s) = item {
-                    names.insert(s.to_string());
-                }
-            }
-        }
-    }
-    names
+pub(crate) fn reordered(c: &IndexMap<String, Value>) -> Vec<Arc<IndexMap<String, Value>>> {
+    let entries: Vec<(&String, &Value)> = c.iter().collect();
+    orders(&entries)
+        .into_iter()
+        .map(|o| Arc::new(o.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+        .collect()
 }
 
 /// What a page of a template that paginates the names has in one order.
@@ -116,7 +110,9 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
             .unwrap_or(Value::Undefined);
         for (page, places) in base.iter().zip(&mut places) {
             let twin = by_output.get(page.output?)?;
-            if !same_but_pagination(page.data, twin.data) {
+            if !same_but_pagination(page.data, twin.data)
+                || base.len() > 1 && !same_group(page.data, twin.data)
+            {
                 return None;
             }
             places.push(PagePlace {
@@ -126,6 +122,23 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
         }
     }
     Some(places)
+}
+
+/// Whether two pages that hold several items hold the same ones, in the same
+/// order. Which names share a page follows their order, and a page that sorts
+/// its own would hide that where the orders tried happen to keep them
+/// together.
+fn same_group(a: &Data, b: &Data) -> bool {
+    let items = |d: &Data| match d.get("pagination") {
+        Some(Value::Object(p)) => p.get("items").cloned(),
+        _ => None,
+    };
+    match (items(a), items(b)) {
+        (Some(Value::Array(x)), Some(Value::Array(y))) => {
+            x.len() < 2 && y.len() < 2 || same(&Value::Array(x), &Value::Array(y))
+        }
+        _ => true,
+    }
 }
 
 /// Whether the template's first page is another one in another order.
@@ -164,7 +177,7 @@ pub(crate) struct Names {
     /// Why the order isn't known, as the refusals word it.
     pub why: String,
     /// `collections` in each order, when the build has them.
-    pub collections: Option<[Arc<IndexMap<String, Value>>; ORDERS]>,
+    pub collections: Option<Vec<Arc<IndexMap<String, Value>>>>,
 }
 
 /// One render of a page's content or layouts.
@@ -211,12 +224,17 @@ pub(crate) fn render<T>(
     // They may print the time, which isn't what the tries are to show.
     let _clock = brrrty_js::clock::StopGuard::now();
     let mut kept: Option<Attempt<T>> = None;
-    for n in 0..ORDERS {
+    let listed = names.collections.as_deref().unwrap_or_default();
+    // The pages may have been made before the last names were known, so in
+    // fewer orders than there are now.
+    let tries = listed.len().max(places.map_or(0, Vec::len));
+    for n in 0..tries {
         let mut data = job.data.clone();
-        if let (Some(c), Some(names)) = (data.get_mut("collections"), &names.collections) {
-            *c = Value::Object(names[n].clone());
+        if let (Some(c), Some(names)) = (data.get_mut("collections"), listed.iter().cycle().nth(n))
+        {
+            *c = Value::Object(names.clone());
         }
-        let place = places.and_then(|p| p.get(n));
+        let place = places.and_then(|p| p.iter().cycle().nth(n));
         if let Some(place) = place {
             data.insert("pagination".to_string(), place.pagination.clone());
         }

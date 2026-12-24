@@ -2400,21 +2400,17 @@ impl Deferred {
         };
         // The pages' data may hold the time, which isn't what is compared.
         let _clock = StopGuard::now();
-        // The names it makes pages from, which the orders are of.
-        let known = Arc::new(known);
-        let Some(first) = place(&known)? else {
-            return Ok(None);
-        };
-        let kept = any_order::names_of(&made(&first));
-        // Every run warns of the same things: the first one's stay.
-        let warned = lock(&shared.warnings).len();
         let mut runs: Vec<Vec<Prepared>> = Vec::new();
-        for names in any_order::reordered_by(&known, |n| kept.contains(n)) {
+        // Every run warns of the same things: the first one's stay.
+        let mut warned = None;
+        for names in any_order::reordered(&known) {
             let Some(pages) = place(&names)? else {
                 return Ok(None);
             };
             runs.push(pages);
-            lock(&shared.warnings).truncate(warned);
+            let mut warnings = lock(&shared.warnings);
+            let len = *warned.get_or_insert(warnings.len());
+            warnings.truncate(len);
         }
         // Computed functions that read the collections run later, once.
         if runs.iter().flatten().any(|p| !p.deferred.is_empty()) {
