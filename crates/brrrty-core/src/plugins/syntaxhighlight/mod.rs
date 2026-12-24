@@ -270,6 +270,8 @@ pub struct SyntaxHighlight {
     /// Every language highlighted with that changes grammars, as the
     /// build asked for it: a check on the scan.
     asked: Arc<Mutex<Vec<scan::Found>>>,
+    /// The YAML loaded outside a page's own content.
+    yaml: Arc<YamlLoads>,
 }
 
 impl SyntaxHighlight {
@@ -281,6 +283,7 @@ impl SyntaxHighlight {
             loaded: grammars().base_keys.iter().cloned().collect(),
             mutated: Arc::default(),
             asked: Arc::default(),
+            yaml: Arc::default(),
         };
         let mut page = plugin.page();
         // `PrismLoader(language)`, without the options.
@@ -305,6 +308,7 @@ impl SyntaxHighlight {
         Self {
             mutated: Arc::new(scan::by_key(found)),
             asked: Arc::default(),
+            yaml: Arc::default(),
             ..self.clone()
         }
     }
@@ -322,12 +326,18 @@ impl SyntaxHighlight {
             .collect()
     }
 
+    /// The YAML loaded outside a page's own content.
+    pub(crate) fn yaml_loads(&self) -> &YamlLoads {
+        &self.yaml
+    }
+
     /// Highlighting for one page: what it loads is known to be loaded for
     /// the rest of it.
     pub fn page(&self) -> Page<'_> {
         Page {
             options: &self.options,
             asked: &self.asked,
+            yaml: &self.yaml,
             at: None,
             unplaced: scan::Place::Tag,
             error_on_invalid: self.options.error_on_invalid_language,
@@ -570,6 +580,7 @@ impl Languages for State {
 pub struct Page<'a> {
     options: &'a Options,
     asked: &'a Mutex<Vec<scan::Found>>,
+    yaml: &'a YamlLoads,
     /// The file and line being highlighted, when known.
     at: Option<(PathBuf, usize)>,
     /// What highlights it, when they aren't.
@@ -655,10 +666,9 @@ impl Page<'_> {
                 self.state.keys.extend(keys.iter().cloned());
             }
             if self.state.keys.contains("yaml") {
-                RECORD.with(|r| {
-                    if let Some(rec) = r.borrow_mut().as_mut() {
-                        rec.loaded_yaml = true;
-                    }
+                RECORD.with(|r| match r.borrow_mut().as_mut() {
+                    Some(rec) => rec.loaded_yaml = true,
+                    None => self.yaml.note(),
                 });
             }
         }
@@ -737,16 +747,14 @@ impl Page<'_> {
             }
             let unknown = RECORD.with(|r| match r.borrow().as_ref() {
                 Some(Record {
-                    before: YamlBefore::Unknown(loader),
+                    before: YamlBefore::Unknown(why),
                     loaded_yaml: false,
                     ..
-                }) => Some(loader.clone()),
+                }) => Some(why.clone()),
                 _ => None,
             });
-            if let Some(loader) = unknown {
-                return Err(Error::Unsupported(format!(
-                    "{YAML_ORDER}. {loader} loads YAML, and which of the two 11ty renders first depends on how fast it loads its JavaScript templates"
-                )));
+            if let Some(why) = unknown {
+                return Err(Error::Unsupported(format!("{YAML_ORDER}. {why}")));
             }
             // A fence or a tag: the problem, if no earlier page loaded YAML,
             // names which.
@@ -912,9 +920,58 @@ pub(crate) enum YamlBefore {
     /// None does: Markdown's front matter is text, until this page loads
     /// YAML itself.
     No,
-    /// This page (as problems name it) may or may not be rendered before:
-    /// front matter is refused, until this page loads YAML itself.
+    /// One may or may not, for this reason (a sentence): front matter is
+    /// refused, until this page loads YAML itself.
     Unknown(String),
+}
+
+/// How far the build is, in 11ty's order: every page's data is computed
+/// before any content is rendered, and every content before any layout.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Stage {
+    #[default]
+    Data,
+    Content,
+    Layouts,
+}
+
+/// YAML loaded outside a page's own content, by the stage that loaded it. What
+/// a page's content loads is in its [`Record`]: every load is in one or the
+/// other, so none can be missed when front matter depends on it.
+#[derive(Debug, Default)]
+pub(crate) struct YamlLoads(Mutex<(Stage, HashSet<Stage>)>);
+
+impl YamlLoads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Stage, HashSet<Stage>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The build moves on to `stage`.
+    pub fn enter(&self, stage: Stage) {
+        self.lock().0 = stage;
+    }
+
+    fn note(&self) {
+        let mut l = self.lock();
+        let stage = l.0;
+        l.1.insert(stage);
+    }
+
+    /// What the loads here mean for every page's content; `None` when nothing here
+    /// says, so only the pages' own loads count.
+    pub fn before_content(&self) -> Option<YamlBefore> {
+        let l = self.lock();
+        if l.1.contains(&Stage::Data) {
+            return Some(YamlBefore::Yes);
+        }
+        // Loaded while content is rendered, but not by a page Brrrty can name.
+        // What a layout loads comes after every page's content.
+        l.1.contains(&Stage::Content).then(|| {
+            YamlBefore::Unknown(
+                "Something other than a page's content loads YAML while 11ty renders the pages, and Brrrty can't tell when".into(),
+            )
+        })
+    }
 }
 
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).

@@ -25,7 +25,7 @@ use brrrty_js::Value;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 
 use crate::any_order::{self, Attempt, Names, Places};
-use crate::plugins::syntaxhighlight::{Record, Recording, YamlBefore};
+use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
 
@@ -361,12 +361,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Render the content of every page 11ty renders, in parallel. `check`
 /// turns what a page read that nothing defined into its problem, if any.
+/// `highlight` is the syntax highlighting plugin, for any language's templates.
 pub(crate) fn render_all(
     pipeline: &Pipeline<'_>,
+    highlight: Option<&SyntaxHighlight>,
     names: Option<&Names>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
+    let yaml_loads = highlight.map(SyntaxHighlight::yaml_loads);
+    let enter = |stage| {
+        if let Some(l) = yaml_loads {
+            l.enter(stage);
+        }
+    };
+    enter(Stage::Content);
     // Markdown's front matter is highlighted as YAML only when a page 11ty
     // renders before it loaded YAML. Which pages those are is known only
     // once the pages are rendered, so the pages with none are rendered again
@@ -379,7 +388,8 @@ pub(crate) fn render_all(
     loop {
         let mut contents = render_pass(pipeline, names, pages, check, &yaml, before.take());
         let order = contents.replay(pages);
-        let unmet = contents.yaml_unmet(&order, pages);
+        let elsewhere = yaml_loads.and_then(|l| l.before_content());
+        let unmet = contents.yaml_unmet(&order, pages, elsewhere.as_ref());
         let flipped: Vec<usize> = unmet
             .into_iter()
             .filter_map(|(i, unmet)| {
@@ -391,6 +401,7 @@ pub(crate) fn render_all(
             })
             .collect();
         if flipped.is_empty() {
+            enter(Stage::Layouts);
             return contents;
         }
         before = Some((contents, flipped));
@@ -540,7 +551,17 @@ impl Contents {
     /// `import()` finishes, so its place among the other templates is
     /// file-read timing: only YAML its own template loaded is surely there
     /// for it, and what it loads may or may not be there for the others.
-    fn yaml_unmet(&self, order: &[usize], pages: &[ContentPage<'_>]) -> Vec<(usize, YamlBefore)> {
+    ///
+    /// `elsewhere` is what YAML loaded outside the pages' content means for them.
+    fn yaml_unmet(
+        &self,
+        order: &[usize],
+        pages: &[ContentPage<'_>],
+        elsewhere: Option<&YamlBefore>,
+    ) -> Vec<(usize, YamlBefore)> {
+        if elsewhere == Some(&YamlBefore::Yes) {
+            return Vec::new();
+        }
         let js = |i: usize| matches!(pages[i].job.engines, Engines::Js(_));
         let loads = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.loaded_yaml);
         let loaders: Vec<(usize, usize)> = order
@@ -572,8 +593,11 @@ impl Contents {
             unmet.push((
                 i,
                 match unknown {
-                    Some(&(_, j)) => YamlBefore::Unknown(self.labels[j].clone()),
-                    None => YamlBefore::No,
+                    Some(&(_, j)) => YamlBefore::Unknown(format!(
+                        "{} loads YAML, and which of the two 11ty renders first depends on how fast it loads its JavaScript templates",
+                        self.labels[j]
+                    )),
+                    None => elsewhere.cloned().unwrap_or(YamlBefore::No),
                 },
             ));
         }

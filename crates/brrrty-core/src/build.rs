@@ -5241,7 +5241,8 @@ fn build_once(
             &custom,
         ));
     }
-    let contents = content::render_all(&pipeline, names.as_ref(), &jobs, &check);
+    let contents =
+        content::render_all(&pipeline, highlight.as_ref(), names.as_ref(), &jobs, &check);
     let settled = contents.settled_source();
 
     // Each result names the page whose problem explains it, if another; a
