@@ -26,6 +26,12 @@ fn encode_token(t: &mut Token) {
     }
 }
 
+/// `Prism.util.encode` on text: what code in an empty grammar is written as.
+pub fn encode_text(code: &str) -> String {
+    let units: Units = code.encode_utf16().collect();
+    String::from_utf16_lossy(&encode_units(&units))
+}
+
 /// `encode` of one string.
 pub fn encode_units(s: &[u16]) -> Units {
     let mut out = Vec::with_capacity(s.len());
@@ -143,6 +149,9 @@ impl Highlighter<'_> {
     /// of changed lines is written line by line behind its prefix, the code
     /// highlighted as `<language>` when Prism has it.
     fn wrap_diff(&mut self, env: &mut WrapEnv<'_>) -> Result<(), Refusal> {
+        if !self.languages.diff_highlight() {
+            return Ok(());
+        }
         let mut diff_language = None;
         let mut diff_grammar = None;
         if env.language != "diff" {

@@ -10515,3 +10515,339 @@ fn the_config_logger_has_the_console_logger_methods() {
     }
     assert!(t.path().join("_site/index.html").exists());
 }
+
+/// Plugin 4.2's export is an object, not a function. The stub's own markdown highlighter is
+/// what the site's markdown-it must get; Brrrty's native version never calls the rest.
+const HIGHLIGHT_4_STUB: &str = r#"module.exports = {
+  initArguments: {},
+  configFunction: function (c) {
+    c.addLiquidTag("highlight", () => ({}));
+    c.addMarkdownHighlighter((str) => "<pre>stub</pre>");
+  },
+};
+"#;
+
+fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    build_highlight("4.2.0", config, files)
+}
+
+fn build_highlight(
+    version: &str,
+    config: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let pkg = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let package_json = format!("{pkg}/package.json");
+    let main = format!("{pkg}/.eleventy.js");
+    let manifest = format!(
+        r#"{{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "{version}", "main": ".eleventy.js" }}"#
+    );
+    let mut all = vec![
+        ("eleventy.config.js", config),
+        (package_json.as_str(), manifest.as_str()),
+        (main.as_str(), HIGHLIGHT_4_STUB),
+    ];
+    all.extend_from_slice(files);
+    build_with(&all, &[])
+}
+
+const HIGHLIGHT_4_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// The expected files are real 11ty 3.1.6 with plugin 4.2.0 on these sources.
+#[test]
+fn syntaxhighlight_4_is_highlighted_as_plugin_4_does() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+            (
+                "src/njk.njk",
+                include_str!("data/syntaxhighlight-4/njk.njk"),
+            ),
+            (
+                "src/liquid.liquid",
+                include_str!("data/syntaxhighlight-4/liquid.liquid"),
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, expected) in [
+        ("md", include_str!("data/syntaxhighlight-4/md.html")),
+        ("njk", include_str!("data/syntaxhighlight-4/njk.html")),
+        ("liquid", include_str!("data/syntaxhighlight-4/liquid.html")),
+    ] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got, expected, "{page}");
+    }
+}
+
+/// Plugin 4 throws on a language Prism doesn't have.
+#[test]
+fn syntaxhighlight_4_throws_on_an_unknown_language() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```nolang-xyz\nx\n```\n")],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// When Prism's diff plugin loads differs in every version. The expected files are real 11ty
+/// 3.1.8 with that plugin version on these sources.
+#[test]
+fn syntaxhighlight_diff_blocks_match_the_installed_version() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! case {
+        ($version:literal, $dir:literal) => {
+            (
+                $version,
+                include_str!(concat!("data/", $dir, "/md.md")),
+                include_str!(concat!("data/", $dir, "/md.html")),
+                include_str!(concat!("data/", $dir, "/njk.njk")),
+                include_str!(concat!("data/", $dir, "/njk.html")),
+            )
+        };
+    }
+    let mut wrong = Vec::new();
+    for (version, md, md_html, njk, njk_html) in [
+        case!("4.2.0", "syntaxhighlight-4-diff-lang"),
+        case!("5.0.0", "syntaxhighlight-5-0-0"),
+        case!("5.0.0", "syntaxhighlight-5-0-0-diff-lang"),
+        case!("5.0.1", "syntaxhighlight-5-0-1"),
+    ] {
+        let (t, o) = build_highlight(
+            version,
+            HIGHLIGHT_4_CONFIG,
+            &[("src/md.md", md), ("src/njk.njk", njk)],
+        );
+        for (page, expected) in [("md", md_html), ("njk", njk_html)] {
+            let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{version} {page}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
+const HIGHLIGHT_LIBRARY_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) {
+      const call = /^call (\S+)/m.exec(source);
+      if (call) return options.highlight("x", call[1]);
+      return source.replace(/```(\S+)\n([^]*?)```/g, (_, lang, code) => options.highlight(code, lang));
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// With plain `diff` and a `diff-` language in one site, what 4.2.0 and 5.0.0 write depends on
+/// which page renders first. That is refused whether Brrrty or the site's own markdown-it
+/// highlights, wherever the languages are named; 5.0.1 and later don't depend on it.
+#[test]
+fn syntaxhighlight_refuses_diff_blocks_that_depend_on_page_order() {
+    if !has_node() {
+        return;
+    }
+    let plain = "```diff\n-a\n```\n";
+    let lang = "```diff-js\n-a\n```\n";
+    let from_data = "---\nlang: diff-js\n---\n```{{ lang }}\n-a\n```\n";
+    let mut wrong = Vec::new();
+    for config in [HIGHLIGHT_4_CONFIG, HIGHLIGHT_LIBRARY_CONFIG] {
+        let library = config == HIGHLIGHT_LIBRARY_CONFIG;
+        for (version, other, refused) in [
+            ("4.2.0", lang, true),
+            ("5.0.0", lang, true),
+            ("4.2.0", from_data, true),
+            ("5.0.0", from_data, true),
+            ("5.0.2", lang, false),
+            ("4.2.0", plain, false),
+            ("5.0.0", plain, false),
+        ] {
+            let (_t, o) =
+                build_highlight(version, config, &[("src/a.md", plain), ("src/b.md", other)]);
+            let out = text(&o);
+            if o.status.success() == refused
+                || (refused && !out.contains("depends on the order it renders pages in"))
+            {
+                wrong.push(format!("{version}, library {library}, {other:?}:\n{out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A library that highlights `diff` code no fence names (a container plugin, say) is refused
+/// too: the check on page order can't see it.
+#[test]
+fn syntaxhighlight_refuses_diff_code_a_library_highlights_outside_a_fence() {
+    if !has_node() {
+        return;
+    }
+    for (version, refused) in [("4.2.0", true), ("5.0.0", true), ("5.0.2", false)] {
+        let (_t, o) = build_highlight(
+            version,
+            HIGHLIGHT_LIBRARY_CONFIG,
+            &[("src/a.md", "call diff\n")],
+        );
+        assert_eq!(o.status.success(), !refused, "{version}: {}", text(&o));
+        if refused {
+            assert!(text(&o).contains("no fence names"), "{}", text(&o));
+        }
+    }
+}
+
+/// A site's own markdown-it gets the installed plugin's own highlighter.
+#[test]
+fn syntaxhighlight_4_gives_the_sites_markdown_library_its_highlighter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) { return options.highlight("x", "js"); },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_highlight_4(config, &[("src/md.md", "text\n")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(got, "<pre>stub</pre>");
+}
+
+fn highlight_config(options: &str) -> String {
+    HIGHLIGHT_4_CONFIG.replace(
+        "c.addPlugin(highlight);",
+        &format!("c.addPlugin(highlight, {options});"),
+    )
+}
+
+/// Plugin 5.0.0 has no `languages` option (5.0.1 added it) and ignores it. The expected file is
+/// real 11ty 3.1.8 with plugin 5.0.0 on this source.
+#[test]
+fn syntaxhighlight_5_0_0_ignores_the_languages_option() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight(
+        "5.0.0",
+        &highlight_config(r#"{ languages: ["yaml"] }"#),
+        &[(
+            "src/md.md",
+            include_str!("data/syntaxhighlight-5-0-0-languages/md.md"),
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(
+        got,
+        include_str!("data/syntaxhighlight-5-0-0-languages/md.html")
+    );
+}
+
+/// Every version Brrrty has its own copy of, and which options that version reads. One it
+/// doesn't read is ignored, whatever it holds, as in 11ty.
+#[test]
+fn syntaxhighlight_reads_the_options_the_installed_version_reads() {
+    if !has_node() {
+        return;
+    }
+    let front_matter = include_str!("data/syntaxhighlight-5-0-0-languages/md.md");
+    let unknown = "```nolang-xyz\nx\n```\n";
+    let mut wrong = Vec::new();
+    // (version, reads `errorOnInvalidLanguage`, throws without it, reads `languages`)
+    for (version, reads_error, throws, reads_languages) in [
+        ("4.2.0", false, true, false),
+        ("5.0.0", true, false, false),
+        ("5.0.1", true, false, true),
+        ("5.0.2", true, false, true),
+    ] {
+        let mut check =
+            |what: &str, options: &str, page: &str, want: &dyn Fn(bool, &str) -> bool| {
+                let (t, o) =
+                    build_highlight(version, &highlight_config(options), &[("src/md.md", page)]);
+                let html =
+                    fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_default();
+                if !want(o.status.success(), &html) {
+                    wrong.push(format!("{version} {what}:\n{html}\n{}", text(&o)));
+                }
+            };
+        for (value, asked) in [("true", true), ("false", false)] {
+            let fails = if reads_error { asked } else { throws };
+            check(
+                &format!("errorOnInvalidLanguage: {value}"),
+                &format!("{{ errorOnInvalidLanguage: {value} }}"),
+                unknown,
+                &|ok, _| ok != fails,
+            );
+        }
+        check(
+            "languages",
+            r#"{ languages: ["yaml"] }"#,
+            front_matter,
+            &|ok, html| ok && html.contains("token key atrule") == reads_languages,
+        );
+        if !reads_languages {
+            check(
+                "languages holding a function",
+                "{ languages: () => {} }",
+                front_matter,
+                &|ok, html| ok && html.contains("front-matter"),
+            );
+        }
+        check(
+            "the options every version reads",
+            r#"{ lineSeparator: "@@", alwaysWrapLineHighlights: true, preAttributes: { "data-p": "1" }, codeAttributes: { "data-c": "2" } }"#,
+            "```js\na\nb\n```\n",
+            &|ok, html| {
+                ok && ["@@", "highlight-line", r#"data-p="1""#, r#"data-c="2""#]
+                    .iter()
+                    .all(|s| html.contains(s))
+            },
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A version Brrrty hasn't been checked against is not taken for the one before it.
+#[test]
+fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "5.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```js\na\n```\n")],
+    );
+    assert!(text(&o).contains("5.0.3"), "{}", text(&o));
+}
