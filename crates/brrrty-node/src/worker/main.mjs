@@ -1011,9 +1011,28 @@ const LIST_WALKS = new Map(
   ["filter", "map", "forEach", "find", "findIndex", "some", "every"].map((n) => [n, Array.prototype[n]]),
 );
 
+// The list methods that look for a value. A number, text or the like is the same value in the list
+// itself as through the membrane, so it is looked for there, as one read. An object isn't (the
+// list holds it unwrapped), so that search goes through the membrane.
+const LIST_SEARCHES = new Map(["includes", "indexOf", "lastIndexOf"].map((n) => [n, Array.prototype[n]]));
+
+function listSearch(native, t, r) {
+  return function (x) {
+    const direct = this === r && !isObject(x);
+    return Reflect.apply(native, direct ? t : this, arguments);
+  };
+}
+
+function listMethod(k, v, t, r) {
+  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
+  if (LIST_SEARCHES.get(k) === v) return listSearch(v, t, r);
+  return v;
+}
+
 function listWalk(name, native, t, r) {
   return function (cb, thisArg) {
-    if (typeof cb !== "function") return Reflect.apply(native, r, arguments);
+    // Borrowed for another list (`list.filter.call(other, f)`), or nothing to call: as it is.
+    if (this !== r || typeof cb !== "function") return Reflect.apply(native, this, arguments);
     const each = (x, i) => {
       if (++readMeter.n > readMeter.max) throw readMeter.over();
       return cb.call(thisArg, watch(x), i, r);
@@ -1039,12 +1058,11 @@ const membrane = {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") {
-      if (typeof v === "function" && Array.isArray(t) && LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
-      return v;
+      return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
     }
     // A Date comes back as itself whatever the property's attributes, so the invariant check
     // below has nothing to protect; this is the read a date-matching filter makes per item.
-    if (v instanceof OriginalDate) return watch(v);
+    if (v instanceof OriginalDate) return noteDate(v);
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     // A collection item's `data` is that page's data, and its `page` the
@@ -1111,17 +1129,20 @@ function ownedView(v) {
   return p;
 }
 
+// A Date is handed out as it is: its time is checked after the call (see `takeWrote`).
+function noteDate(v) {
+  const seen = W().touchedDates;
+  if (!seen.has(v)) seen.set(v, OriginalDate.prototype.getTime.call(v));
+  return v;
+}
+
 function watch(v) {
   if (v === null || typeof v !== "object") return v;
   // Most reads are of a value already wrapped.
   const known = membraneOf.get(v);
   if (known) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
-  if (v instanceof OriginalDate) {
-    const seen = W().touchedDates;
-    if (!seen.has(v)) seen.set(v, OriginalDate.prototype.getTime.call(v));
-    return v;
-  }
+  if (v instanceof OriginalDate) return noteDate(v);
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
   let p = membraneOf.get(v);
   if (!p) {
@@ -1155,6 +1176,9 @@ const SAME_WHEN_PAGED = new Set(["page", "eleventy", "pkg"]);
 // The live `page` objects by what they say, and the data of the pages
 // being read, so that one page has one of each however it is reached.
 const pageObjects = new Map();
+// The same, by the object itself, so a filter that reads `item.page` of thousands of items on
+// every page doesn't make each one's key again. A write to any of them drops both.
+let pageObjectOf = new WeakMap();
 const rootOfData = new WeakMap();
 
 
@@ -1172,6 +1196,8 @@ function pageKeyOf(page) {
 }
 
 function pageObject(v) {
+  const known = pageObjectOf.get(v);
+  if (known !== undefined) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   const key = Array.isArray(v) ? null : pageKeyOf(v);
   if (key === null) return watch(v);
@@ -1180,6 +1206,7 @@ function pageObject(v) {
     p = watch(v);
     pageObjects.set(key, p);
   }
+  pageObjectOf.set(v, p);
   return p;
 }
 
@@ -1370,6 +1397,7 @@ function dropPersistent() {
   idOf = new WeakMap();
   keptObjects = new WeakSet();
   pageObjects.clear();
+  pageObjectOf = new WeakMap();
 }
 
 // --- The clock, timers and random numbers. ---
