@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.188 - 2026-12-24
+
+- Pages of an extension the config adds with `addExtension` (`.js` or `.scss` assets, say) now take their place in the collections in 11ty's order. Before, a site with such pages could be refused for `.11ty.js` file-read timing although it had no `.11ty.js` template. A page whose layout uses an extension whose order isn't known is still refused, and the error names the extension (#919, #920).
+- WebC pages now come before Markdown pages in that order, as in 11ty. Before, they came after (#919, #920).
+- A page of an extension with a dot in it now reads its own data file (`a.json` for `a.mod.css`). Before, it was built without it and no warning (#919, #920).
+
 ## 0.2.187 - 2026-12-24
 
 - `pagination.before` can now use `this`, which 11ty sets to the site's filters and shortcodes (`this.myFilter(list)`). Before, Brrrty refused the page. A write to `this` or to anything in it is refused, because 11ty keeps it for the rest of the build. On 11ty before 2.0.0-canary.17, where `this` is the page's `pagination` object, using it is still refused (#973, #991).
