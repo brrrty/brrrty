@@ -116,7 +116,8 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 /// runs config JS freeze its own clock at `SOURCE_DATE_EPOCH`, and a preload
 /// would make it walk the data files' values after every call (it can't vouch
 /// they stay frozen). Only the harnesses set that switch; `SOURCE_DATE_EPOCH`
-/// alone leaves JavaScript's clock live, as 11ty's is.
+/// alone leaves JavaScript's clock live, as 11ty's is. `build` picks the
+/// conditions, the same ones 11ty's side of the pair gets.
 pub fn brrrty_build(brrrty: &Path, build: Build) -> std::process::Command {
     brrrty_build_in(brrrty, false, build)
 }
