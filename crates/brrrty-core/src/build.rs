@@ -4713,7 +4713,12 @@ fn build_once(
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).
+    // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
+    // kept.
     let entry_fn = |html: &str, page: &Value, base: &str| -> Result<String, FeedError> {
+        if brrrty_js::traps::is_draft() {
+            return Ok(html.to_string());
+        }
         let out = match page.get("outputPath") {
             Value::String(s) => s.to_string(),
             v if !v.js_truthy() => String::new(),
