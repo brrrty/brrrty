@@ -29,12 +29,14 @@ use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
-use crate::options::{BuildOptions, JsPosthtml, TemplateEngines};
+use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
 use crate::order::{OrderEngine, OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::permalink::{
+    LateExtensions, Located, Locator, Permalink, allows_missing_extension, moved_to,
+};
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
@@ -161,8 +163,8 @@ struct Prepared {
     /// Where it is written; `None` for `permalink: false`, which is still a
     /// page of the collections.
     output_rel: Option<PathBuf>,
-    /// Where its permalink put it, when a config collection's function moved it from there.
-    moved_from: Option<PathBuf>,
+    /// Set when a config collection's function moved it from where its permalink put it.
+    moved: Option<Moved>,
     data: IndexMap<String, Value>,
     /// `pagination.pageNumber` of a generated page.
     page_number: Option<usize>,
@@ -179,12 +181,32 @@ struct Prepared {
     places: Option<Places>,
 }
 
+/// A page a config collection's function moved (`item.outputPath = ...`).
+struct Moved {
+    /// Where its permalink put it, which `page.outputPath` still says.
+    from: PathBuf,
+    /// The path the function set, on an 11ty whose transforms and HTML pass go by that one rather
+    /// than by `page.outputPath`.
+    handed: Option<String>,
+}
+
 impl Prepared {
-    /// The extension of the path 11ty's HTML pass goes by: `page.outputPath`, which stays what the
-    /// permalink gave when a collection's function moves the page (`item.outputPath`).
+    /// The path transforms get, as 11ty spells it. Its extension is [`Prepared::page_extension`].
+    fn transform_path(&self, page: &Value) -> Value {
+        match &self.moved {
+            Some(Moved {
+                handed: Some(path), ..
+            }) => Value::String(path.as_str().into()),
+            _ => page.get("outputPath"),
+        }
+    }
+
+    /// The extension of the path 11ty's HTML pass goes by: [`Prepared::transform_path`]'s.
     fn page_extension(&self) -> &str {
-        self.moved_from
+        self.moved
             .as_ref()
+            .filter(|m| m.handed.is_none())
+            .map(|m| &m.from)
             .or(self.output_rel.as_ref())
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
@@ -2016,7 +2038,7 @@ fn load_page_inner(
         return templ(Pages::Ready(vec![Prepared {
             source: source.clone(),
             output_rel,
-            moved_from: None,
+            moved: None,
             data,
             page_number: None,
             drawn,
@@ -2345,7 +2367,7 @@ impl Place<'_, '_> {
                 let page = Some(Prepared {
                     source: self.source.clone(),
                     output_rel,
-                    moved_from: None,
+                    moved: None,
                     data,
                     page_number: Some(n),
                     drawn,
@@ -4502,6 +4524,8 @@ fn build_once(
         if !built.written.is_empty() {
             let mut seen = collections::SwapMemo::default();
             let swaps = &built.writes.swaps;
+            let hands_moved =
+                brrrty_js::eleventy_version(&root).transforms_get_the_items_output_path();
             for ((slot, made), items) in slots.iter_mut().zip(&mut made).zip(&mut slot_items) {
                 let pages = match (slot, made) {
                     (Slot::Ready(p), _) => p,
@@ -4524,8 +4548,18 @@ fn build_once(
                         if let Some(path) = &written.output_path
                             && p.output_rel.is_some()
                         {
-                            match moved_to(&p.source.shown, &shared.output_shown, path) {
-                                Ok(to) => p.moved_from = p.output_rel.replace(to),
+                            match moved_to(
+                                &p.source.shown,
+                                &shared.output_shown,
+                                path,
+                                allows_missing_extension(&p.data),
+                            ) {
+                                Ok(to) => {
+                                    p.moved = p.output_rel.replace(to).map(|from| Moved {
+                                        from,
+                                        handed: hands_moved.then(|| path.clone()),
+                                    });
+                                }
                                 Err(problem) => misplaced.push(problem),
                             }
                         }
@@ -4655,7 +4689,7 @@ fn build_once(
                 let Some(Value::Object(page)) = p.data.get("page") else {
                     continue;
                 };
-                if p.moved_from.is_none()
+                if p.moved.is_none()
                     && let Some(Value::String(url)) = page.get("url")
                     && let Some(problem) = late.problem(&p.source.shown, url)
                 {
@@ -4997,7 +5031,10 @@ fn build_once(
             bundles.as_deref(),
             map,
             html.to_string(),
-            page,
+            &TransformPage {
+                page,
+                output_path: page.get("outputPath"),
+            },
             &extension,
             Some((base, url.as_deref())),
             false,
@@ -5396,7 +5433,10 @@ fn build_once(
                 bundles.as_deref(),
                 content_map,
                 rendered.html,
-                &page,
+                &TransformPage {
+                    page: &page,
+                    output_path: p.transform_path(&page),
+                },
                 p.page_extension(),
                 None,
                 buffer,
@@ -6326,8 +6366,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
 /// config's in Node, then the URL callbacks), then the bundles' last stage and the rest of the
-/// config's transforms. `page` is the page they are for (`this.page`), `extension` its output
-/// file's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
+/// config's transforms. `on` is the page they are for, `extension` its output
+/// path's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
 /// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
 /// runs last of the URL callbacks.
 #[allow(clippy::too_many_arguments)]
@@ -6336,7 +6376,7 @@ pub(crate) fn run_transforms(
     bundles: Option<&crate::plugins::bundle::Bundles>,
     content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
     mut html: String,
-    page: &Value,
+    on: &TransformPage<'_>,
     extension: &str,
     base: Option<(&str, Option<&str>)>,
     mut buffer: bool,
@@ -6344,7 +6384,7 @@ pub(crate) fn run_transforms(
     // `buffer`: the content is a Buffer 11ty hands the first transform as it is; what a transform
     // returns is text from then on.
     let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
-        (t.run)(html, page, std::mem::take(&mut buffer)).map_err(|why| {
+        (t.run)(html, on, std::mem::take(&mut buffer)).map_err(|why| {
             TransformFail::new(
                 codes::JS_DATA_FUNCTION,
                 why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
@@ -6353,7 +6393,7 @@ pub(crate) fn run_transforms(
             )
         })
     };
-    let page_string = |key: &str| match page.get(key) {
+    let page_string = |key: &str| match on.page.get(key) {
         Value::String(u) => u.to_string(),
         _ => String::new(),
     };
@@ -6407,7 +6447,7 @@ pub(crate) fn run_transforms(
     for step in steps {
         let pass: Result<String, String> = match step {
             PosthtmlStep::Node(picked) => match &config.js_posthtml {
-                Some(js) => (js.run)(&html, page, &picked).map_err(|why| {
+                Some(js) => (js.run)(&html, on, &picked).map_err(|why| {
                     why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
                         .unwrap_or(&why)
                         .to_string()

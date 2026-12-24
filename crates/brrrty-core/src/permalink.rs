@@ -38,7 +38,7 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
 
 /// The page's `eleventyAllowMissingExtension`, which 11ty checks with JavaScript truthiness, so
 /// `"yes"` and `1` count too.
-fn allows_missing_extension(data: &Data) -> bool {
+pub(crate) fn allows_missing_extension(data: &Data) -> bool {
     data.get("eleventyAllowMissingExtension")
         .is_some_and(crate::js::js_truthy)
 }
@@ -330,10 +330,12 @@ impl LateExtensions {
 
 /// Where a config collection's function moved a page: the file `output_path` names (what it set
 /// `item.outputPath` to), relative to the output folder, which 11ty spells `output_shown`.
+/// `allow_missing`: the page allows a path without an extension.
 pub(crate) fn moved_to(
     shown: &Path,
     output_shown: &str,
     output_path: &str,
+    allow_missing: bool,
 ) -> Result<PathBuf, Problem> {
     let rel = output_path.strip_prefix(output_shown).map(Path::new);
     let Some(rel) = rel.filter(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
@@ -345,7 +347,7 @@ pub(crate) fn moved_to(
         .with_path(shown)
         .with_help(format!("Brrrty only writes inside the output folder: keep the path under `{output_shown}`.")));
     };
-    if output_path.ends_with('/') || rel.extension().is_none() {
+    if output_path.ends_with('/') || (rel.extension().is_none() && !allow_missing) {
         return Err(Problem::error(
             codes::PERMALINK_NO_EXTENSION,
             format!("a collection function set this page's `outputPath` to `{output_path}`, which has no file extension"),

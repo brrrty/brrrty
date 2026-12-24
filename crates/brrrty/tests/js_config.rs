@@ -11268,9 +11268,10 @@ blue,green,red
 }
 
 /// 11ty's HTML pass goes by `page.outputPath`, which a write to the item's `outputPath` leaves as
-/// it was: a page moved to an `index.html` gets no heading ids (probe `item-outputpath-html`).
+/// it was: a page moved to an `index.html` gets no heading ids. Up to 3.0.0-alpha.10 the pass goes
+/// by the moved path, and it does (probe `item-outputpath-html`).
 #[test]
-fn js_collection_moved_page_gets_no_html_pass() {
+fn js_collection_moved_page_gets_the_html_pass_only_before_eleventy_3() {
     if !has_node() {
         return;
     }
@@ -11285,18 +11286,29 @@ module.exports = (c) => {
   return { dir: { input: \"src\" } };
 };
 ";
-    let (t, o) = build_with(
-        &[
-            ("eleventy.config.js", config),
-            ("src/posts/a.md", "---\npermalink: /2020/a\n---\n# Moved\n"),
-            ("src/plain.md", "# Plain\n"),
-        ],
-        &[],
-    );
-    assert!(o.status.success(), "{}", text(&o));
-    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
-    assert_eq!(read("2020/a/index.html"), "<h1>Moved</h1>\n");
-    assert_eq!(read("plain/index.html"), "<h1 id=\"plain\">Plain</h1>\n");
+    for (version, moved) in [
+        ("3.0.0-alpha.10", "<h1 id=\"moved\">Moved</h1>\n"),
+        ("3.1.8", "<h1>Moved</h1>\n"),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                ("eleventy.config.js", config),
+                ("src/posts/a.md", "---\npermalink: /2020/a\n---\n# Moved\n"),
+                ("src/plain.md", "# Plain\n"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(read("2020/a/index.html"), moved, "{version}");
+        assert_eq!(
+            read("plain/index.html"),
+            "<h1 id=\"plain\">Plain</h1>\n",
+            "{version}"
+        );
+    }
 }
 
 /// The extension check runs on the paths the callbacks leave, as in 11ty: a page none of them
