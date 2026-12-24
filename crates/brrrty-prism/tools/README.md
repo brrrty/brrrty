@@ -11,6 +11,14 @@ Everything they make is committed; nothing here runs during a build.
   serves `tests/highlight_node.rs`.
 - `regex-oracle.cjs`: runs regular expressions for `tests/fuzz.rs`.
 
+## Prism 1.23.0
+
+Sites locked to Prism 1.23.0 (plugin 2.0.3) have their own grammars,
+`grammars/prism-1.23.json`, and probes, `tests/probes/highlight-1.23/`. Make
+them with the steps below and `BRRRTY_PRISM=1.23.0` set (`pins.cjs` picks the
+plugin and the languages), installing `prismjs@1.23.0` and the plugin 2.0.3.
+`tests/highlight_1_23.rs` replays the probes.
+
 ## Upgrading Prism
 
 Run these from `crates/brrrty-prism`, with Node 20 or later.

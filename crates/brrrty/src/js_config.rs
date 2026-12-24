@@ -371,8 +371,17 @@ pub fn apply(
                     }
                     js_highlight = true;
                     let version = text(get(p, "version")).unwrap_or_default();
-                    config.syntax_highlight =
-                        Some(brrrty_config::syntax_highlight_js(&opts, &version).map_err(bad)?);
+                    let prism = text(get(p, "prism"));
+                    let eleventy = text(get(p, "eleventy"));
+                    config.syntax_highlight = Some(
+                        brrrty_config::syntax_highlight_js(
+                            &opts,
+                            &version,
+                            prism.as_deref(),
+                            eleventy.as_deref(),
+                        )
+                        .map_err(bad)?,
+                    );
                 }
                 _ => {}
             }
@@ -394,11 +403,7 @@ pub fn apply(
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
             let message = if let Some(prism) = text(get(p, "prism")) {
                 format!(
-                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
-                )
-            } else if let Some(eleventy) = text(get(p, "eleventy")) {
-                format!(
-                    "{name} {version} is installed with 11ty {eleventy}, and Brrrty's own version of it writes what it writes with 11ty 1.0 and later, so the plugin runs as JavaScript instead"
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do (and 1.23.0 for plugin 2.0.3), so the plugin runs as JavaScript instead"
                 )
             } else if let Some(o) = &option {
                 format!(

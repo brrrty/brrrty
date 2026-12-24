@@ -108,10 +108,10 @@ These projects are released under the MIT License. Their notices:
   the `slugify` filter and its tables
   Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-- Prism 1.30.0, https://prismjs.com/: the language grammars and their
-  regular expressions (brrrty-prism's grammars/prism.json is dumped from
+- Prism 1.30.0 and 1.23.0, https://prismjs.com/: the language grammars and their
+  regular expressions (brrrty-prism's grammars/prism*.json are dumped from
   them), the tokenizer, hooks and highlighting behavior, and the code of
-  its test fixtures (in brrrty-prism's tests/probes/highlight)
+  its test fixtures (in brrrty-prism's tests/probes/highlight*)
   Copyright (c) 2012 Lea Verou
 
 - @11ty/eleventy-dev-server 2.1.2: `brrrty serve`'s live-reload client, the

@@ -275,7 +275,7 @@ fn java_and_properties_match_prism() {
 fn the_diff_plugin_loads_as_each_version_does() {
     let ordered = |version: &str, language: &str, other: &str| {
         let p = SyntaxHighlight::new(Options::for_version(version).unwrap()).unwrap();
-        let found: Vec<_> = scan::changes(other, p.options.diff_plugin)
+        let found: Vec<_> = scan::changes(other, p.options.diff_plugin, grammars())
             .into_iter()
             .map(|keys| scan::Found {
                 at: scan::Place::Line("b.md".into(), 1),

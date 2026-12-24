@@ -1,5 +1,6 @@
 //! Prism's `tokenize` and `matchGrammar` (prism-core.js, Prism 1.30.0),
-//! ported step for step.
+//! ported step for step; where 1.23.0 differs,
+//! the grammars' release says which to do.
 //!
 //! Text is UTF-16 units, as in JavaScript: every position, length and slice
 //! here counts units, so a token can split a character outside the BMP
@@ -406,7 +407,9 @@ impl Tokenizer<'_> {
                             Some(&mut nested),
                             depth,
                         )?;
+                        // 1.23.0 doesn't hand a nested rematch's reach back.
                         if let Some(r) = rematch.as_deref_mut()
+                            && !self.g.prism.starts_with("1.23.")
                             && nested.reach > r.reach
                         {
                             r.reach = nested.reach;

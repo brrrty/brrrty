@@ -27,9 +27,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
-use brrrty_prism::grammar::grammars;
+use brrrty_prism::grammar::Grammars;
 
-use super::{DiffPlugin, normalize};
+use super::{DiffPlugin, normalize_in};
 use crate::frontmatter::{Data, split_front_matter_body as split_front_matter};
 use crate::options::{TemplateEngines, TemplateLanguage as Lang};
 use crate::render::{DataEngine, Engines, engines_for};
@@ -78,6 +78,8 @@ pub(super) const DIFF_LOADED: &str = "(diff is loaded)";
 /// What the scan needs from the config.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
+    /// The installed Prism's grammars.
+    pub grammars: &'static Grammars,
     /// When the installed plugin loads Prism's diff plugin.
     pub diff_plugin: DiffPlugin,
     /// What renders Markdown and HTML.
@@ -189,7 +191,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     let mut out = Vec::new();
     for f in &files {
         let mut add = |line: usize, language: String| {
-            if let Some(keys) = changes(&language, cx.diff_plugin) {
+            if let Some(keys) = changes(&language, cx.diff_plugin, cx.grammars) {
                 out.push(Found {
                     at: Place::Line(f.shown.clone(), line),
                     language,
@@ -849,9 +851,13 @@ fn is_same(a: &Path, b: &Path) -> bool {
 
 /// The keys loading `language` (as a fence or a tag names it) changes.
 /// A name a template writes could be any language: it changes every key
-/// any language changes. `diff_plugin` says what `diff` blocks leave behind.
-pub(crate) fn changes(language: &str, diff_plugin: DiffPlugin) -> Option<Vec<String>> {
-    let g = grammars();
+/// any language changes. `diff_plugin` says what `diff` blocks leave behind, and
+/// `g` is the installed Prism's grammars.
+pub(crate) fn changes(
+    language: &str,
+    diff_plugin: DiffPlugin,
+    g: &Grammars,
+) -> Option<Vec<String>> {
     if language.contains("{{") || language.contains("{%") || language.contains('&') {
         let mut all: Vec<String> = Vec::new();
         for (_, keys) in &g.mutators {
@@ -872,7 +878,7 @@ pub(crate) fn changes(language: &str, diff_plugin: DiffPlugin) -> Option<Vec<Str
     let left = diff_plugin.leaves(name);
     let name = name.strip_prefix("diff-").unwrap_or(name);
     let mut keys = g
-        .mutated_by(&normalize(name))
+        .mutated_by(&normalize_in(g, name))
         .map(<[String]>::to_vec)
         .unwrap_or_default();
     keys.extend(left.map(str::to_string));
@@ -1016,6 +1022,7 @@ pub fn by_key(found: &[Found]) -> Mutated {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brrrty_prism::grammar::grammars;
 
     #[test]
     fn fences_and_tags_name_their_languages() {
@@ -1068,7 +1075,7 @@ mod tests {
         for (_, l) in &got[2..] {
             if l.starts_with("{{") {
                 assert!(
-                    changes(l, DiffPlugin::Always)
+                    changes(l, DiffPlugin::Always, grammars())
                         .is_some_and(|k| k.iter().any(|k| k == "javascript"))
                 );
             }
@@ -1137,6 +1144,7 @@ mod tests {
             fs::write(path, text).expect("write");
         }
         let cx = Context {
+            grammars: grammars(),
             diff_plugin: DiffPlugin::Always,
             engines: TemplateEngines {
                 markdown: markdown.map_or(
@@ -1418,19 +1426,19 @@ mod tests {
 
     #[test]
     fn languages_that_change_grammars_brrrty_has() {
-        let keys = changes("regex", DiffPlugin::Always).unwrap();
+        let keys = changes("regex", DiffPlugin::Always, grammars()).unwrap();
         assert!(keys.iter().any(|k| k == "javascript"));
         assert!(!keys.iter().any(|k| k == "bash"));
-        assert!(changes("diff-regex/1", DiffPlugin::Always).is_some());
+        assert!(changes("diff-regex/1", DiffPlugin::Always, grammars()).is_some());
         assert_eq!(
-            changes("css-extras", DiffPlugin::Always),
-            changes("css-extras/2", DiffPlugin::Always)
+            changes("css-extras", DiffPlugin::Always, grammars()),
+            changes("css-extras/2", DiffPlugin::Always, grammars())
         );
-        assert!(changes("js", DiffPlugin::Always).is_none());
-        assert!(changes("graphql", DiffPlugin::Always).is_some());
-        assert!(changes("kotlin", DiffPlugin::Always).is_none());
-        assert!(changes("REGEX", DiffPlugin::Always).is_none());
-        let any = changes("{{ lang }}", DiffPlugin::Always).unwrap();
+        assert!(changes("js", DiffPlugin::Always, grammars()).is_none());
+        assert!(changes("graphql", DiffPlugin::Always, grammars()).is_some());
+        assert!(changes("kotlin", DiffPlugin::Always, grammars()).is_none());
+        assert!(changes("REGEX", DiffPlugin::Always, grammars()).is_none());
+        let any = changes("{{ lang }}", DiffPlugin::Always, grammars()).unwrap();
         assert!(any.iter().any(|k| k == "bash"));
     }
 }
