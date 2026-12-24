@@ -8256,6 +8256,117 @@ fn async_shortcodes_overlap_across_pages() {
     );
 }
 
+/// A page's quick calls get their replies while another page's slow call still waits: here the
+/// slow one ends only once the other page has made three calls, one after the other. Neither the
+/// replies nor the question whether a function is pure (asked at its first call) may wait for it.
+#[test]
+fn a_pages_calls_do_not_wait_for_another_pages_slow_call() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "eleventy.config.js",
+            r#"let begin;
+const begun = new Promise((r) => {
+  begin = r;
+  setTimeout(r, 4000).unref();
+});
+let calls = 0;
+export default function (cfg) {
+  cfg.addAsyncShortcode("slow", async () => {
+    begin();
+    const until = Date.now() + 4000;
+    while (calls < 3 && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+    return calls < 3 ? `gave up after ${calls}` : "saw all three";
+  });
+  cfg.addAsyncShortcode("quick", async (n) => {
+    await begun;
+    calls++;
+    return "q" + n;
+  });
+  return { dir: { input: "src" } };
+}
+"#,
+        ),
+        ("src/a.njk", "{% slow %}"),
+        ("src/b.njk", "{% quick 1 %}{% quick 2 %}{% quick 3 %}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src", "--js-config", "node"])
+        .args(["--js-data", "node", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        // Two pages at once, however few cores the machine has.
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let page =
+        |n: &str| fs::read_to_string(t.path().join(format!("_site/{n}/index.html"))).unwrap();
+    assert_eq!(page("b"), "q1q2q3");
+    assert_eq!(page("a"), "saw all three");
+}
+
+/// A feed that renders before its posts' content is ready renders again. The site's transforms
+/// run on its entries once, when all of them are there, not on the draft too: a plugin that
+/// encodes images would do all of its work twice.
+#[test]
+fn a_feeds_draft_does_not_run_the_sites_posthtml_plugins() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    // In strict mode: a sloppy one makes Brrrty run the build a second time.
+    files.extend(with_stub(&[]).iter().map(|(name, body)| {
+        let strict = if name.ends_with("posthtml/index.js") {
+            "\"use strict\";\n"
+        } else {
+            ""
+        };
+        (name.to_string(), format!("{strict}{body}"))
+    }));
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            r#"import {{ feedPlugin }} from "@11ty/eleventy-plugin-rss";
+export default (c) => {{
+  c.addPlugin(feedPlugin, {FEED_OPTIONS});
+  c.addAsyncShortcode("later", async () => {{
+    await new Promise((r) => setTimeout(r, 400));
+    return "later";
+  }});
+  c.htmlTransformer.addPosthtmlPlugin("html", (ctx) => (tree) => {{
+    process.stderr.write(`RAN ${{ctx.page.url}}\n`);
+    return tree;
+  }});
+}};
+"#
+        ),
+    ));
+    files.push((
+        "old.njk".into(),
+        "---\ntags: posts\ntitle: Old\ndate: 2024-01-02\n---\n<p>{% later %}</p>".into(),
+    ));
+    files.push((
+        "new.njk".into(),
+        "---\ntags: posts\ntitle: New\ndate: 2024-01-03\n---\n<p>now</p>".into(),
+    ));
+    let (t, o) = build_files(&files, &["--no-order-check"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(feed.contains("&lt;p&gt;later&lt;/p&gt;"), "{feed}");
+    assert!(feed.contains("&lt;p&gt;now&lt;/p&gt;"), "{feed}");
+    // Once for the page, once for the feed's entry.
+    for url in ["/old/", "/new/"] {
+        let ran = s.lines().filter(|l| *l == format!("RAN {url}")).count();
+        assert_eq!(ran, 2, "the plugin ran {ran} times for {url}\n{s}");
+    }
+}
+
 /// 11ty puts the universal shortcodes (`addShortcode`, `addAsyncShortcode`, `addPairedShortcode`)
 /// on `this` in a function-style JavaScript template, as it does the filters; the engine-only
 /// ones stay off it. A shortcode registered in a loop from a required module is no different.
