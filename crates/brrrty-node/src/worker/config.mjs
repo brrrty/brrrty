@@ -188,7 +188,10 @@ const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttribu
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
 // diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
 const HIGHLIGHT_VERSIONS = {
-  // 3.2 allows Prism from 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
+  // 2.0 reads only `templateFormats`. Its Liquid tag writes its code empty with liquidjs 9 and
+  // later (11ty 1.0 and later), which is what Brrrty's version does.
+  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, prism: /^1\.(?:29|30)\./, eleventy: /^(?!0\.)/ },
+  // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
   "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
   "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
   "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
@@ -208,7 +211,7 @@ function optionsRead(pkg, options) {
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "2.0.3, 3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -387,6 +390,17 @@ function installedPrism(packageJson) {
   }
 }
 
+// The version of the `@11ty/eleventy` installed above `dir`, or null.
+function installedEleventy(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    try {
+      return String(JSON.parse(fs.readFileSync(path.join(d, "node_modules", "@11ty/eleventy", "package.json"), "utf8")).version);
+    } catch {
+      if (path.dirname(d) === d) return null;
+    }
+  }
+}
+
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
 // NATIVE_PACKAGES installed above `dir`, else null.
 const packageCache = new Map();
@@ -405,7 +419,10 @@ async function loadPackages(dir) {
             if (typeof pick(dot) === "string") main = pick(dot);
             const entry = path.resolve(path.dirname(pj), main);
             found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
-            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") found.prism = installedPrism(pj);
+            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") {
+              found.prism = installedPrism(pj);
+              found.eleventy = installedEleventy(dir);
+            }
             break;
           }
           if (path.dirname(d) === d) break;
@@ -433,7 +450,7 @@ function packageOf(fn) {
       // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
-    if (kind) return { name, version: f.version, prism: f.prism, kind, ...info };
+    if (kind) return { name, version: f.version, prism: f.prism, eleventy: f.eleventy, kind, ...info };
   }
   // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
   // 1.x) is not the package found above the config; it tags itself with its package name. Its
@@ -893,10 +910,13 @@ function configRecorder() {
       const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       const prism = pkg.versions?.[pkg.version]?.prism;
+      const eleventy = pkg.versions?.[pkg.version]?.eleventy;
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
       } else if (prism && !prism.test(pkg.prism)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, prism: pkg.prism, kind: pkg.kind });
+      } else if (eleventy && pkg.eleventy && !eleventy.test(pkg.eleventy)) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, eleventy: pkg.eleventy, kind: pkg.kind });
       } else if (unknown !== undefined || twice) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
       } else if (pkg.native === "bundle" && plain) {
@@ -1174,6 +1194,76 @@ function configRecorder() {
     }
     return out;
   };
+  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
+  // collect the page: Brrrty has already used them, so a write to one is refused.
+  const REREAD = new Set([
+    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
+    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
+    "templateEngineOverride",
+  ]);
+  // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
+  // callback's own, so a later callback may change one where it is.
+  const writtenObjects = new Map();
+  // Follows what a callback writes onto the items it was given: `outputPath`, and the plain values
+  // of keys of `data`. 11ty hands out the live pages, so those reach the page that is written; here
+  // they land on the worker's one copy of the item, which every later callback is given too, and
+  // are sent with the callback's result as `[index, in data, key, value]`.
+  const writeFollower = (items) => {
+    const written = new Map();
+    let places = null;
+    const placesOf = () => {
+      if (places !== null) return places;
+      places = new Map();
+      items.forEach((item, i) => {
+        const raw = unwrapProxy(item);
+        places.set(raw, { i, data: false });
+        const d = ownDescriptor(raw, "data");
+        if (d && isObject(d.value)) places.set(unwrapProxy(d.value), { i, data: true });
+      });
+      return places;
+    };
+    // Text, numbers, dates, and lists and plain objects of them. An item (or its `data`) inside
+    // would be a link to a live page, which can't cross as a value.
+    const plain = (v, inside = new Set()) => {
+      if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
+      v = unwrapProxy(v);
+      if (inside.has(v) || utilTypes.isProxy(v) || placesOf().has(v) || isItem(v)) return false;
+      if (isDateValue(v)) return true;
+      if (!Array.isArray(v) && !isPlainObject11ty(v)) return false;
+      inside.add(v);
+      const ok = Reflect.ownKeys(v).every((k) => {
+        const d = ownDescriptor(v, k);
+        return typeof k === "string" && "value" in d && plain(d.value, inside);
+      });
+      inside.delete(v);
+      return ok;
+    };
+    const add = (at, key, value) => {
+      const id = `${at.i} ${at.data} ${key}`;
+      written.delete(id);
+      written.set(id, [at.i, at.data, key, value]);
+      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: JSON.stringify(value) });
+      else writtenObjects.delete(id);
+    };
+    return {
+      any: () => written.size > 0,
+      follows(target, key, value) {
+        const at = placesOf().get(target);
+        if (at === undefined || typeof key !== "string") return false;
+        if (at.data ? REREAD.has(key) || !plain(value) : key !== "outputPath" || typeof value !== "string") return false;
+        add(at, key, value);
+        return true;
+      },
+      // Every write of the call, and the earlier values it changed where they are.
+      done() {
+        for (const { at, key, value, text } of [...writtenObjects.values()]) {
+          if (!plain(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          if (JSON.stringify(value) !== text) add(at, key, value);
+        }
+        return [...written.values()];
+      },
+    };
+  };
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1236,20 +1326,29 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
+      const follower = writeFollower(items);
       const failed = (e) => {
+        itemWrites = null;
+        // What it wrote is on the worker's items, and Brrrty won't take it: they are sent again.
+        if (follower.any()) noteWrite();
         throw orderAsked ?? e;
       };
       let result;
+      // A trial is a call 11ty doesn't make: its writes are refused.
+      itemWrites = trial ? null : follower;
       try {
         result = fn(api);
       } catch (e) {
         failed(e);
       }
       const check = (value) => {
-        if (orderAsked) throw orderAsked;
+        if (orderAsked) failed(orderAsked);
+        itemWrites = null;
+        const writes = follower.done();
+        if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
         const sorted = followed(String(name), trial);
         returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
-        return sorted.length ? { "brrrty:result": value, "brrrty:sorted": sorted } : value;
+        return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
       };
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
@@ -1274,7 +1373,7 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true) });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         const permalink = entry.compileOptions?.permalink;
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
