@@ -31,7 +31,7 @@ use crate::order::{OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{Located, Locator, Permalink};
+use crate::permalink::{LateExtensions, Located, Locator, Permalink, moved_to};
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
@@ -158,6 +158,8 @@ struct Prepared {
     /// Where it is written; `None` for `permalink: false`, which is still a
     /// page of the collections.
     output_rel: Option<PathBuf>,
+    /// Where its permalink put it, when a config collection's function moved it from there.
+    moved_from: Option<PathBuf>,
     data: IndexMap<String, Value>,
     /// `pagination.pageNumber` of a generated page.
     page_number: Option<usize>,
@@ -172,6 +174,17 @@ struct Prepared {
 }
 
 impl Prepared {
+    /// The extension of the path 11ty's HTML pass goes by: `page.outputPath`, which stays what the
+    /// permalink gave when a collection's function moves the page (`item.outputPath`).
+    fn page_extension(&self) -> &str {
+        self.moved_from
+            .as_ref()
+            .or(self.output_rel.as_ref())
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+    }
+
     /// The layouts that wrap the page.
     fn layouts(&self) -> &[Arc<LayoutFile>] {
         self.layouts.as_deref().unwrap_or(&self.source.layouts)
@@ -354,6 +367,8 @@ struct Shared<'a> {
     date_parsing: Option<&'a crate::options::JsDateParsing>,
     /// `setDateTimeZone` from the JS config.
     date_time_zone: Option<&'static brrrty_js::tz::Zone>,
+    /// The permalinks without an extension, when the config's collections may move their pages.
+    late_extensions: Option<LateExtensions>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -1852,6 +1867,7 @@ fn load_page_inner(
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
         pre: pre_ext.clone(),
+        late: shared.late_extensions.as_ref(),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
@@ -1974,6 +1990,7 @@ fn load_page_inner(
         return templ(Pages::Ready(vec![Prepared {
             source: source.clone(),
             output_rel,
+            moved_from: None,
             data,
             page_number: None,
             drawn,
@@ -2298,6 +2315,7 @@ impl Place<'_, '_> {
                 let page = Some(Prepared {
                     source: self.source.clone(),
                     output_rel,
+                    moved_from: None,
                     data,
                     page_number: Some(n),
                     drawn,
@@ -2376,6 +2394,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
             pre: self.pre.clone(),
+            late: shared.late_extensions.as_ref(),
         };
         let place = Place {
             shared,
@@ -4095,6 +4114,8 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
+        late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
+            .then(LateExtensions::default),
         date_time_zone: opts
             .config
             .date_time_zone
@@ -4268,6 +4289,8 @@ fn build_once(
         .iter()
         .map(|e| e.membership.pagination.clone())
         .collect();
+    // The pages a config collection's function moved where 11ty can't write.
+    let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
         let built = collections::build(
             entries,
@@ -4336,6 +4359,48 @@ fn build_once(
         );
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
+        }
+        // What the config's collections wrote onto their items is on the pages too, and every
+        // holder of an item has it as it is now.
+        if !built.written.is_empty() {
+            let mut seen = collections::SwapMemo::default();
+            let swaps = &built.writes.swaps;
+            for ((slot, made), items) in slots.iter_mut().zip(&mut made).zip(&mut slot_items) {
+                let pages = match (slot, made) {
+                    (Slot::Ready(p), _) => p,
+                    (Slot::Deferred(_), Some(p)) => p,
+                    (Slot::Deferred(_), None) => continue,
+                };
+                for (p, item) in pages.iter_mut().zip(items) {
+                    for v in p.data.values_mut() {
+                        if let Some(new) = collections::swap_items(v, swaps, &mut seen) {
+                            *v = new;
+                        }
+                    }
+                    let Value::Object(first) = &*item else {
+                        continue;
+                    };
+                    let id = traps::object_id(first);
+                    if let Some(written) = built.written.get(&id) {
+                        p.data.extend(written.data.clone());
+                        // A page that isn't written (`permalink: false`) stays so.
+                        if let Some(path) = &written.output_path
+                            && p.output_rel.is_some()
+                        {
+                            match moved_to(&p.source.shown, &shared.output_shown, path) {
+                                Ok(to) => p.moved_from = p.output_rel.replace(to),
+                                Err(problem) => misplaced.push(problem),
+                            }
+                        }
+                    }
+                    if let Some(new) = swaps.get(&id) {
+                        *item = new.clone();
+                    }
+                }
+            }
+            lock(&shared.items_withheld)
+                .held
+                .extend(built.writes.withheld.iter().cloned());
         }
         let clean = !built.incomplete;
         // A config collection that failed is reported once, where the
@@ -4440,6 +4505,59 @@ fn build_once(
                 });
             }
         }
+    }
+    // 11ty checks that every path has an extension once the collections are made: a page whose
+    // permalink has none is refused here unless a collection's function moved it.
+    if let Some(late) = &shared.late_extensions {
+        for (slot, made) in slots.iter().zip(&made) {
+            let pages = match (slot, made) {
+                (Slot::Ready(p), _) | (Slot::Deferred(_), Some(p)) => p,
+                (Slot::Deferred(_), None) => continue,
+            };
+            for p in pages {
+                let Some(Value::Object(page)) = p.data.get("page") else {
+                    continue;
+                };
+                if p.moved_from.is_none()
+                    && let Some(Value::String(url)) = page.get("url")
+                    && let Some(problem) = late.problem(&p.source.shown, url)
+                {
+                    misplaced.push(problem);
+                }
+            }
+        }
+    }
+    if !misplaced.is_empty() {
+        let bad: BTreeSet<PathBuf> = misplaced.iter().filter_map(|p| p.path.clone()).collect();
+        for (slot, made) in slots.iter_mut().zip(&mut made) {
+            let pages = match (slot, made) {
+                (Slot::Ready(p), _) | (Slot::Deferred(_), Some(p)) => p,
+                (Slot::Deferred(_), None) => continue,
+            };
+            if pages.first().is_some_and(|p| bad.contains(&p.source.shown)) {
+                pages.clear();
+            }
+        }
+        for problem in misplaced {
+            let path = problem.path.clone().unwrap_or_default();
+            // With the collections refused for another problem, no function had its say.
+            let problem = match &gap {
+                Some(g) if problem.code == codes::PERMALINK_NO_EXTENSION => Problem::error(
+                    codes::PERMALINK_NO_EXTENSION,
+                    format!("{}, and whether a collection function of your config moves the page isn't known: {}", problem.message, g.why),
+                )
+                .with_path(&path)
+                .following("Fix the problems reported above."),
+                _ => problem,
+            };
+            if let Some(log) = log {
+                log.problem(&path, &problem);
+            }
+            report.problems.push(problem);
+        }
+        gap = gap.or_else(|| collections_gap(bad.len(), 0, false, 0, js_wanted));
+        collections_value = None;
+        report.refused.extend(bad);
     }
     let mut prepared: Vec<Prepared> = Vec::new();
     // For each page: its template's place in 11ty's order, and its item.
@@ -5007,7 +5125,7 @@ fn build_once(
                     &opts.config,
                     bundles.as_deref(),
                     content_map,
-                    output_rel.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                    p.page_extension(),
                 )
             {
                 if opts.config.js_transforms.iter().any(|t| t.early) {
@@ -5088,10 +5206,6 @@ fn build_once(
             }
             // The transform pass 11ty runs on a written page: see `run_transforms`.
             let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-            let extension = output_rel
-                .extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default();
             // 11ty hands the page's first transform the Buffer its render resolved to, unless a
             // layout wrapped it.
             let buffer = p.layouts().is_empty() && contents.buffered(i);
@@ -5101,7 +5215,7 @@ fn build_once(
                 content_map,
                 rendered.html,
                 &page,
-                &extension,
+                p.page_extension(),
                 None,
                 buffer,
             )

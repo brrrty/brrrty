@@ -1001,6 +1001,10 @@ function noteWrite() {
   W().wrote = true;
 }
 
+// What takes the writes of the config collection callback that is running (see `addCollection`):
+// `follows` says whether Brrrty can follow one. Any other write is noted.
+let itemWrites = null;
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1077,7 +1081,7 @@ const membrane = {
     return d;
   },
   set(t, k, v) {
-    noteWrite();
+    if (itemWrites === null || !itemWrites.follows(t, k, unwrapProxy(v))) noteWrite();
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {

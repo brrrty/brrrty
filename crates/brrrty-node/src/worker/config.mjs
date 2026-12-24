@@ -1157,6 +1157,76 @@ function configRecorder() {
     }
     return out;
   };
+  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
+  // collect the page: Brrrty has already used them, so a write to one is refused.
+  const REREAD = new Set([
+    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
+    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
+    "templateEngineOverride",
+  ]);
+  // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
+  // callback's own, so a later callback may change one where it is.
+  const writtenObjects = new Map();
+  // Follows what a callback writes onto the items it was given: `outputPath`, and the plain values
+  // of keys of `data`. 11ty hands out the live pages, so those reach the page that is written; here
+  // they land on the worker's one copy of the item, which every later callback is given too, and
+  // are sent with the callback's result as `[index, in data, key, value]`.
+  const writeFollower = (items) => {
+    const written = new Map();
+    let places = null;
+    const placesOf = () => {
+      if (places !== null) return places;
+      places = new Map();
+      items.forEach((item, i) => {
+        const raw = unwrapProxy(item);
+        places.set(raw, { i, data: false });
+        const d = ownDescriptor(raw, "data");
+        if (d && isObject(d.value)) places.set(unwrapProxy(d.value), { i, data: true });
+      });
+      return places;
+    };
+    // Text, numbers, dates, and lists and plain objects of them. An item (or its `data`) inside
+    // would be a link to a live page, which can't cross as a value.
+    const plain = (v, inside = new Set()) => {
+      if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
+      v = unwrapProxy(v);
+      if (inside.has(v) || utilTypes.isProxy(v) || placesOf().has(v) || isItem(v)) return false;
+      if (isDateValue(v)) return true;
+      if (!Array.isArray(v) && !isPlainObject11ty(v)) return false;
+      inside.add(v);
+      const ok = Reflect.ownKeys(v).every((k) => {
+        const d = ownDescriptor(v, k);
+        return typeof k === "string" && "value" in d && plain(d.value, inside);
+      });
+      inside.delete(v);
+      return ok;
+    };
+    const add = (at, key, value) => {
+      const id = `${at.i} ${at.data} ${key}`;
+      written.delete(id);
+      written.set(id, [at.i, at.data, key, value]);
+      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: JSON.stringify(value) });
+      else writtenObjects.delete(id);
+    };
+    return {
+      any: () => written.size > 0,
+      follows(target, key, value) {
+        const at = placesOf().get(target);
+        if (at === undefined || typeof key !== "string") return false;
+        if (at.data ? REREAD.has(key) || !plain(value) : key !== "outputPath" || typeof value !== "string") return false;
+        add(at, key, value);
+        return true;
+      },
+      // Every write of the call, and the earlier values it changed where they are.
+      done() {
+        for (const { at, key, value, text } of [...writtenObjects.values()]) {
+          if (!plain(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          if (JSON.stringify(value) !== text) add(at, key, value);
+        }
+        return [...written.values()];
+      },
+    };
+  };
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1219,20 +1289,29 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
+      const follower = writeFollower(items);
       const failed = (e) => {
+        itemWrites = null;
+        // What it wrote is on the worker's items, and Brrrty won't take it: they are sent again.
+        if (follower.any()) noteWrite();
         throw orderAsked ?? e;
       };
       let result;
+      // A trial is a call 11ty doesn't make: its writes are refused.
+      itemWrites = trial ? null : follower;
       try {
         result = fn(api);
       } catch (e) {
         failed(e);
       }
       const check = (value) => {
-        if (orderAsked) throw orderAsked;
+        if (orderAsked) failed(orderAsked);
+        itemWrites = null;
+        const writes = follower.done();
+        if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
         const sorted = followed(String(name), trial);
         returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
-        return sorted.length ? { "brrrty:result": value, "brrrty:sorted": sorted } : value;
+        return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
       };
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };

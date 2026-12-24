@@ -52,12 +52,13 @@ pub use options::{
     BuildOptions, CollectionError, CollectionFn, CollectionInput, CollectionOutput, CollectionPage,
     ConfigCollection, ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest,
     DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
-    FrontMatterDelimiters, FrontMatterExcerpt, JsBundle, JsConfigFilter, JsConfigShortcode,
-    JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents, JsFunctionStats,
-    JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
-    JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems, MarkdownFn,
-    MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
-    SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage, VirtualTemplate,
+    FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
+    JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
+    JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions,
+    JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems,
+    MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed,
+    RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
+    VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

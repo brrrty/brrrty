@@ -1327,15 +1327,17 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
     }
 }
 
-/// A collection callback's result, and the earlier collections it sorted when the worker sent
-/// them with it (see `addCollection` in the worker's config).
+/// A collection callback's result, with the earlier collections it sorted and what it wrote onto
+/// its items when the worker sent them with it (see `addCollection` in the worker's config).
 fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
     let Value::Object(o) = &v else {
         return v.into();
     };
-    let (Some(value), Some(Value::Array(sorted))) =
-        (o.get("brrrty:result"), o.get("brrrty:sorted"))
-    else {
+    let (Some(value), Some(Value::Array(sorted)), Some(Value::Array(writes))) = (
+        o.get("brrrty:result"),
+        o.get("brrrty:sorted"),
+        o.get("brrrty:writes"),
+    ) else {
         return v.into();
     };
     brrrty_core::CollectionOutput {
@@ -1348,6 +1350,27 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                     return None;
                 };
                 Some((name.to_string(), v.clone()))
+            })
+            .collect(),
+        writes: writes
+            .iter()
+            .filter_map(|w| {
+                let Value::Array(w) = w else { return None };
+                let [
+                    Value::Number(page),
+                    Value::Bool(in_data),
+                    Value::String(key),
+                    value,
+                ] = w.as_slice()
+                else {
+                    return None;
+                };
+                Some(brrrty_core::ItemWrite {
+                    page: *page as usize,
+                    in_data: *in_data,
+                    key: key.to_string(),
+                    value: value.clone(),
+                })
             })
             .collect(),
     }

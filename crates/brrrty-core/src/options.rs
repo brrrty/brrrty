@@ -1067,6 +1067,20 @@ pub struct CollectionOutput {
     /// sorted in place, with their value now: 11ty hands every reader the
     /// same lists, so what is computed or rendered from here on sees these.
     pub sorted: Vec<(String, brrrty_js::Value)>,
+    /// What it wrote onto the pages it was given. 11ty hands it the live
+    /// pages, so the page is written with these.
+    pub writes: Vec<ItemWrite>,
+}
+
+/// A key a config collection's function set on one of its items.
+#[derive(Debug, Clone)]
+pub struct ItemWrite {
+    /// Index into [`CollectionInput::pages`].
+    pub page: usize,
+    /// Set on the item's `data` rather than on the item itself.
+    pub in_data: bool,
+    pub key: String,
+    pub value: brrrty_js::Value,
 }
 
 impl From<brrrty_js::Value> for CollectionOutput {
@@ -1074,6 +1088,7 @@ impl From<brrrty_js::Value> for CollectionOutput {
         CollectionOutput {
             value,
             sorted: Vec::new(),
+            writes: Vec::new(),
         }
     }
 }
