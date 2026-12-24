@@ -11084,3 +11084,34 @@ fn a_plugin_that_adds_no_highlight_function_leaves_none() {
     let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
     assert_eq!(got, "function");
 }
+
+/// Brrrty runs a second `addPlugin` of the highlighter as JavaScript. 11ty keeps the later
+/// registration, so that one's function is the one templates get.
+#[test]
+fn a_second_syntaxhighlight_plugin_s_highlight_function_wins() {
+    let package = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl); c.addPlugin(hl); return { dir: { input: \"src\" } }; };\n",
+            ),
+            (
+                &format!("{package}/package.json"),
+                "{\"name\":\"@11ty/eleventy-plugin-syntaxhighlight\",\"version\":\"5.0.2\",\"main\":\".eleventy.js\"}",
+            ),
+            (
+                &format!("{package}/.eleventy.js"),
+                "module.exports = (c) => { c.addJavaScriptFunction(\"highlight\", () => \"second\"); };\n",
+            ),
+            (
+                "src/js.11ty.js",
+                "module.exports = function () { return this.highlight(\"js\", \"let a;\"); };\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(got, "second");
+}
