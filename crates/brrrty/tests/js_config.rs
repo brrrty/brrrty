@@ -10960,3 +10960,67 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
     );
     assert!(text(&o).contains("5.0.3"), "{}", text(&o));
 }
+
+/// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as
+/// `brrrty init` ports it, plus `files`.
+fn build_ported_highlight(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![(
+        "brrrty.config.rhai",
+        "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+    )];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// The installed or locked plugin version picks what the Rhai highlighter writes.
+#[test]
+fn a_ported_syntaxhighlight_plugin_highlights_as_the_installed_version_does() {
+    for (path, json) in [
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "version": "4.2.0" }"#,
+        ),
+        (
+            "package-lock.json",
+            r#"{ "packages": { "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "4.2.0" } } }"#,
+        ),
+        (
+            "package.json",
+            r#"{ "devDependencies": { "@11ty/eleventy-plugin-syntaxhighlight": "^4.2.0" } }"#,
+        ),
+    ] {
+        let (t, o) = build_ported_highlight(&[
+            (path, json),
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+        ]);
+        assert!(o.status.success(), "{path}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-4/md.html"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_ported_syntaxhighlight_plugin_of_a_version_brrrty_lacks_is_an_error() {
+    for version in ["3.0.0", "4.0.0"] {
+        let manifest = format!(r#"{{ "version": "{version}" }}"#);
+        let (_t, o) = build_ported_highlight(&[
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                manifest.as_str(),
+            ),
+            ("src/md.md", "```js\nvar a;\n```\n"),
+        ]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{version}: {s}");
+        assert!(
+            s.contains("eleventy-plugin-syntaxhighlight") && s.contains(version),
+            "{version}: {s}"
+        );
+    }
+}
