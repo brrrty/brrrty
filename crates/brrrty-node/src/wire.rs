@@ -957,6 +957,8 @@ mod tests {
         let id = |v: &Value| ptr_of(v).unwrap();
         let (old, new) = (value(json!({"n": 1})), value(json!({"n": 2})));
         let other = value(json!({"n": 3}));
+        // Held by a page's data, so defined.
+        let _held = [old.clone(), new.clone(), other.clone()];
         traps::stand_for(id(&new), [id(&old)].into());
         let at = traps::all_stand(vec![new.clone()]);
         let mut t = Table::default();
@@ -970,8 +972,8 @@ mod tests {
         t.send_changed(&mut changed);
         // A list that holds it waits for it too.
         let list = Value::Array(Arc::new(vec![new.clone()]));
-        t.argument(&list.clone(), false, &mut out, &mut changed)
-            .unwrap();
+        let _held_too = list.clone();
+        t.argument(&list, false, &mut out, &mut changed).unwrap();
         traps::stand_down(id(&new));
         traps::forget_standing(at);
         let lines: Vec<&str> = changed.lines.iter().map(|l| &*l.text).collect();

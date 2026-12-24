@@ -455,9 +455,10 @@ pub fn stands_for(id: usize) -> Option<Arc<[usize]>> {
     STANDING.read().ok()?.get(&id).cloned()
 }
 
-/// The objects made to stand for others together, by when (see [`stood`]).
-static NEWLY: LazyLock<RwLock<Vec<(usize, Vec<Value>)>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
+/// What [`stood`] was from then on, and the objects made to stand for others.
+type Newly = (usize, Vec<Value>);
+/// The objects made to stand for others together, by when.
+static NEWLY: LazyLock<RwLock<Vec<Newly>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 /// Say that `items` were made to stand for others, all of them, before any more calls are made.
 /// Gives the name to take them back by, with [`forget_standing`].
