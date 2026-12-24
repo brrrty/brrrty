@@ -36,6 +36,10 @@ const CONFIG_FUNCTIONS = {
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
+// Whether any transform has returned a Buffer (see `brrrtyTakesBuffer`).
+let bufferEver = false;
+// Each bundle's export key (see `addBundle`).
+let bundleExportKeys;
 // A Buffer's UTF-8 text, refused when the bytes aren't valid UTF-8 (text can't hold them).
 function utf8Text(buf) {
   const text = buf.toString("utf8");
@@ -49,6 +53,7 @@ function utf8Text(buf) {
 function bufferToText(buf, outputPath) {
   const text = utf8Text(buf);
   bufferResult = { path: outputPath, text };
+  bufferEver = true;
   return text;
 }
 function bufferTransform(fn) {
@@ -63,6 +68,10 @@ function bufferTransform(fn) {
   };
   // A refusal names the function the user wrote, not this wrapper.
   Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
+  // For `touchesNoState`. Pages overlap, so another page's transform may have taken or replaced
+  // the Buffer this call would get when a replay runs the page alone: once any transform has
+  // returned one, no transform call counts as free of state.
+  Object.defineProperty(wrapped, "brrrtyTakesBuffer", { value: (content, outputPath, pageBuffer) => pageBuffer === true || bufferEver });
   return wrapped;
 }
 
@@ -109,18 +118,25 @@ function configPlace() {
 }
 
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded.
-let eleventyRenderFns;
-function eleventyRenderExports() {
-  if (!eleventyRenderFns) {
-    eleventyRenderFns = new Set();
+let eleventyExports;
+function eleventyPackageExports() {
+  if (!eleventyExports) {
+    eleventyExports = { render: new Set(), i18n: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
       for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
-        if (m && typeof m[k] === "function") eleventyRenderFns.add(m[k]);
+        if (m && typeof m[k] === "function") eleventyExports.render.add(m[k]);
       }
+      if (m && typeof m.EleventyI18nPlugin === "function") eleventyExports.i18n.add(m.EleventyI18nPlugin);
     } catch {}
   }
-  return eleventyRenderFns;
+  return eleventyExports;
+}
+
+// 11ty 2.x's i18n plugin: the package's own `EleventyI18nPlugin` export, with no `eleventyPackage`
+// (3.x's has one, and is also exported).
+function i18nOf2x(fn) {
+  return eleventyPackageExports().i18n.has(fn) && fn.eleventyPackage === undefined;
 }
 
 // The Brrrty-native name of 11ty 3.1.8's built-in plugins (src/Plugins/IdAttributePlugin.js,
@@ -134,7 +150,10 @@ function nativePlugin(fn) {
   }
   // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
   // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
-  if (eleventyRenderExports().has(fn)) return "render";
+  const own = eleventyPackageExports();
+  if (own.render.has(fn)) return "render";
+  // Likewise 11ty 2.x's i18n plugin (`EleventyPlugin`, no `eleventyPackage`), by its body.
+  if (i18nOf2x(fn) && src.includes("__locale_page_resolved")) return "i18n";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
@@ -147,15 +166,44 @@ function nativePlugin(fn) {
   return null;
 }
 
+const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
+// The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
+// `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
+// diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
+const HIGHLIGHT_VERSIONS = {
+  // 3.2 allows Prism from 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
+  "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
+  "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
+  "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
+  "5.0.1": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+  "5.0.2": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+};
+
+// `options` without the ones the installed version of `pkg` ignores (a later version reads them).
+function optionsRead(pkg, options) {
+  const version = pkg.versions && Object.hasOwn(pkg.versions, pkg.version) ? pkg.versions[pkg.version] : null;
+  if (!version || !options || typeof options !== "object" || Array.isArray(options)) return options;
+  return Object.fromEntries(Object.entries(options).filter(([k]) => version.reads.includes(k) || !pkg.keys.includes(k)));
+}
+
 // Brrrty's own versions of two npm plugins, and the versions each is byte-identical for.
 // `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
-  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "3", ok: (v) => /^3\./.test(v), keys: ["hoistDuplicateBundlesFor"] },
+  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
+
+// The one decision on which eleventy-plugin-bundle Brrrty emulates: 1 (1.0.2 and later; 1.0.0 and
+// 1.0.1 have no hoisting and write an empty file for an empty bucket), 3, or null (unknown).
+// The top-level gate, the nested copy and the `v1` flag all ask this.
+function bundleMajor(version) {
+  if (/^3\./.test(version)) return 3;
+  if (/^1\.0\.(?:[2-9]|\d{2,})(?!\d)/.test(version) || /^1\.(?:[1-9]\d*)\./.test(version)) return 1;
+  return null;
+}
 
 // True when every key of HtmlBasePlugin's options holds a value it can default to (`baseHref` is
 // the `pathPrefix`: `runPlugins` checks it).
@@ -172,7 +220,7 @@ function holdsFunction(v, seen = new Set()) {
 }
 
 // The globs of `getFilteredByGlob`, as 11ty 3.1.8 matches them (picomatch 4, `dot` and `nocase`),
-// read from the project root. Mirrors `brrrty-config/src/glob.rs`: `*`, `?`, `**` as a whole
+// read from the project root. Mirrors `brrrty-core/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
   const expanded = expandBraces(glob);
@@ -184,7 +232,7 @@ function compileGlob(glob) {
 }
 
 // `{a,b}` alternatives (not nested, no ranges, empty and `/` alternatives are fine) as one plain glob each; mirrors
-// `expand_braces` in `brrrty-config/src/glob.rs`.
+// `expand_braces` in `brrrty-core/src/glob.rs`.
 function expandBraces(glob) {
   const refuse = (why) => {
     throw new Error(`the glob \`${glob}\` ${why}; Brrrty supports \`*\`, \`?\`, \`**\`, literal ASCII text and \`{a,b}\` alternatives in globs, read from the project root. It doesn't support anything else yet`);
@@ -228,10 +276,21 @@ function compileGlob1(glob, expanded) {
     }
     if (part.includes("**")) refuse("has `**` inside a name, not as a whole folder name");
     const tokens = [];
-    for (const c of part) {
+    const chars = [...part];
+    for (let i = 0; i < chars.length; ) {
+      const c = chars[i++];
       if (c === "*") tokens.push("*");
       else if (c === "?") tokens.push("?");
-      else if (/^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(c)) tokens.push(c.toLowerCase());
+      else if (c === "!" && chars[i] === "(") {
+        const len = chars.slice(i).indexOf(")");
+        if (len < 0) refuse("has a `!(` with no closing `)`");
+        const alts = chars.slice(i + 1, i + len).join("").split("|");
+        if (alts.some((a) => a === "" || ![...a].every((x) => /^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(x)))) {
+          refuse("has a `!(...)` whose alternatives aren't literal ASCII text, which Brrrty doesn't support");
+        }
+        tokens.push({ not: alts.map((a) => [...a].map((x) => x.toLowerCase())) });
+        i += len + 1;
+      } else if (/^[A-Za-z0-9 \-_.~$^+%=#,&';]$/.test(c)) tokens.push(c.toLowerCase());
       else if (c.charCodeAt(0) > 127) refuse("has a non-ASCII character, which picomatch matches its own way");
       else refuse(`uses \`${c}\`, which Brrrty doesn't support`);
     }
@@ -271,9 +330,44 @@ function compileGlob1(glob, expanded) {
       return false;
     }
     if (seg === "**+") return pi < parts.length;
-    return pi < parts.length && nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
+    if (pi >= parts.length) return false;
+    if (seg.some((t) => typeof t === "object")) return nameWithNot(seg, parts[pi], si === segments.length - 1, () => walk(si + 1, parts, pi + 1));
+    return nameMatches(seg, parts[pi]) && walk(si + 1, parts, pi + 1);
+  };
+  // A name with `!(a|b)` in it, by backtracking; `then` looks at the folders after it, as picomatch's
+  // `(?!(?:a|b)$)[^/]*?` does: a prefix test, or equality when the `)` ends the glob.
+  const nameWithNot = (tokens, name, last, then) => {
+    const go = (tokens, n) => {
+      if (tokens.length === 0) return n === name.length && then();
+      const [tok, ...rest] = tokens;
+      if (tok === "*") {
+        for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
+        return false;
+      }
+      if (typeof tok === "object") {
+        const atEnd = last && rest.length === 0;
+        const left = name.slice(n).replace(/[A-Z]/g, (c) => c.toLowerCase()); // ASCII only: `İ` and the Kelvin sign must not fold
+        if (tok.not.some((alt) => { const a = alt.join(""); return atEnd ? left === a : left.startsWith(a); })) return false;
+        for (let i = n; i <= name.length; i++) if (go(rest, i)) return true;
+        return false;
+      }
+      if (n >= name.length) return false;
+      const u = name.charCodeAt(n);
+      return (tok === "?" || (u < 128 && String.fromCharCode(u).toLowerCase() === tok)) && go(rest, n + 1);
+    };
+    return go(tokens, 0);
   };
   return (inputPath) => walk(0, String(inputPath).replace(/^\.\//, "").split("/"), 0);
+}
+
+// The version of the `prismjs` the package at `packageJson` loads.
+function installedPrism(packageJson) {
+  try {
+    const found = createRequire(fs.realpathSync(packageJson)).resolve("prismjs/package.json");
+    return String(JSON.parse(fs.readFileSync(found, "utf8")).version);
+  } catch {
+    return "unknown";
+  }
 }
 
 // `{ name, version, native, kind, tested, ok }` when `fn` is an export of one of the
@@ -294,6 +388,7 @@ async function loadPackages(dir) {
             if (typeof pick(dot) === "string") main = pick(dot);
             const entry = path.resolve(path.dirname(pj), main);
             found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
+            if (NATIVE_PACKAGES[name].native === "syntaxhighlight") found.prism = installedPrism(pj);
             break;
           }
           if (path.dirname(d) === d) break;
@@ -317,10 +412,24 @@ function packageOf(fn) {
     if (info.native === "rss") {
       if (mod.feedPlugin === fn || (def && def.feedPlugin === fn)) kind = "feed";
       else if (def === fn || mod.rssPlugin === fn || mod.default === fn) kind = "filters";
-    } else if (def === fn || mod === fn) {
+    } else if (def === fn || mod === fn || (typeof def?.configFunction === "function" && def.configFunction === fn)) {
+      // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
-    if (kind) return { name, version: f.version, kind, ...info };
+    if (kind) return { name, version: f.version, prism: f.prism, kind, ...info };
+  }
+  // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
+  // 1.x) is not the package found above the config; it tags itself with its package name. Its
+  // version is read from its source: 1.0.2+ is CommonJS, never calls `addBundle`, and its
+  // `normalizeOptions({})` has a `hoistDuplicateBundlesFor` list (1.0.0/1.0.1 don't); any other
+  // copy is reported as unknown, so it refuses.
+  if (typeof fn === "function" && fn.eleventyPackage === "@11ty/eleventy-plugin-bundle" && fn.name === "eleventyBundlePlugin") {
+    const info = NATIVE_PACKAGES[fn.eleventyPackage];
+    let v1 = false;
+    try {
+      v1 = typeof fn.normalizeOptions === "function" && !Function.prototype.toString.call(fn).includes("addBundle") && Array.isArray(fn.normalizeOptions({})?.hoistDuplicateBundlesFor);
+    } catch {}
+    return { name: fn.eleventyPackage, version: v1 ? "1.0.2+" : "unknown (a nested copy that is not 1.0.2+)", kind: "plugin", ...info };
   }
   return null;
 }
@@ -349,13 +458,19 @@ async function runPosthtml(html, context, entries) {
   return result.html;
 }
 
+// Whether a fence in `source` names the language `name` (before any `/` and line numbers).
+function fenceNames(source, name) {
+  for (const [, word] of source.matchAll(/(?:`{3,}|~{3,})[ \t]*([^\s`]+)/g)) {
+    if (word.split("/")[0] === name) return true;
+  }
+  return false;
+}
+
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
-// added, once. A page renders as `lib.render(source, env)`; `env` holds the page (11ty gives
-// the page's whole data, which Brrrty doesn't pass: a library that reads other keys of it
-// refuses that page).
-function markdownRunner(library, amendments, findHighlighter) {
+// added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
+function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
   const make = () => {
     if (library === undefined) {
@@ -376,29 +491,66 @@ function markdownRunner(library, amendments, findHighlighter) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, page, dataKeys) => {
+  return (source, dataKeys, values) => {
     lib ||= make();
-    // 11ty gives the library the page's whole data; Brrrty passes only `page`. A read of a key the
-    // page's data has (`dataKeys`) other than `page` would be undefined here (a silent mismatch),
-    // so the page is refused instead. A key the data doesn't have is undefined in 11ty too (a
-    // plugin's own state like `env.markdownItAnchor`, or `env.references`), so it reads the same.
+    // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
+    // (`values`) except `collections`, in one render. A read of a key the page's data has
+    // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
+    // mismatch), so the page is refused instead, also when the library throws on that undefined.
+    // A write to a key the data has would change what the layout sees in 11ty, which Brrrty
+    // doesn't carry, so that refuses too. A key the data doesn't have is undefined in 11ty too (a
+    // plugin's own state like `env.markdownItAnchor`), so it reads and writes the same.
     const have = new Set(dataKeys);
-    have.delete("page");
     const unread = new Set();
-    const env = new Proxy({ page }, {
+    const written = new Set();
+    const base = Object.assign({}, values);
+    const miss = (target, key) => {
+      if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+    };
+    const wrote = (key) => {
+      if (typeof key === "string" && have.has(key)) written.add(key);
+    };
+    const env = new Proxy(base, {
       get: (target, key, receiver) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return Reflect.get(target, key, receiver);
       },
       has: (target, key) => {
-        if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
+        miss(target, key);
         return key in target;
       },
+      set: (target, key, value, receiver) => {
+        wrote(key);
+        return Reflect.set(target, key, value, receiver);
+      },
+      defineProperty: (target, key, desc) => {
+        wrote(key);
+        return Reflect.defineProperty(target, key, desc);
+      },
+      deleteProperty: (target, key) => {
+        wrote(key);
+        return Reflect.deleteProperty(target, key);
+      },
+      // Enumerating (`Object.keys`, `for...in`, spread, `JSON.stringify`) would list the keys that
+      // weren't passed in 11ty, so it counts as a read of each of them.
+      ownKeys: (target) => {
+        for (const key of have) if (!(key in target)) unread.add(key);
+        return Reflect.ownKeys(target);
+      },
     });
-    const html = lib.render(source, env);
+    const names = (set) => [...set].map((k) => `env.${k}`).join(", ");
+    let html;
+    try {
+      rendering.source = source;
+      html = lib.render(source, env);
+    } catch (e) {
+      if (unread.size === 0) throw e;
+    }
     if (unread.size > 0) {
-      const keys = [...unread].map((k) => `env.${k}`).join(", ");
-      throw new Error(`the markdown-it library from your 11ty config reads ${keys}, which Brrrty doesn't pass yet (it passes only env.page)`);
+      throw new Error(`the markdown-it library from your 11ty config reads ${names(unread)}, which Brrrty can't pass (it isn't plain data, or it is \`collections\`)`);
+    }
+    if (written.size > 0) {
+      throw new Error(`the markdown-it library from your 11ty config writes ${names(written)}, which 11ty passes on to the layout and Brrrty doesn't`);
     }
     return html;
   };
@@ -650,7 +802,11 @@ function configRecorder() {
         throw new Error(`Unable to add ${kind} "${name}": the callback must be a function (\`${method}\`)`);
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      // Brrrty's own opt-in, a promise the order check can't verify: a filter registered with
+      // `{ brrrtyPure: true }` (as the third argument) gives the same result in any order of calls,
+      // so the check doesn't replay it. 11ty ignores a third argument it doesn't use.
+      const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -714,23 +870,32 @@ function configRecorder() {
     // and the rss filters' options are not).
     const pkg = native ? null : packageOf(fn);
     if (pkg) {
-      const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+      const given = optionsRead(pkg, options);
+      const plain = given === undefined || given === null || (typeof given === "object" && !Array.isArray(given) && !holdsFunction(given) && !("init" in options));
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+      const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
+      const prism = pkg.versions?.[pkg.version]?.prism;
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
+      } else if (prism && !prism.test(pkg.prism)) {
+        (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, prism: pkg.prism, kind: pkg.kind });
       } else if (unknown !== undefined || twice) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, kind: pkg.kind, option: unknown, twice: !!twice });
       } else if (pkg.native === "bundle" && plain) {
         // 11ty's plugin body: `hoist: hoistDuplicateBundlesFor.includes(name)`, the list defaulting to `[]`.
         const list = Array.isArray(options?.hoistDuplicateBundlesFor) ? options.hoistDuplicateBundlesFor : [];
         // Every option the plugin body passes (`toFileDirectory` defaults to "bundle"), so the default bundles are 11ty's.
-        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle" });
+        // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
+        const v1 = bundleMajor(pkg.version) === 1;
+        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
-        if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: given ?? {} });
+        if (pkg.native === "syntaxhighlight") {
+          highlighterSource = (stub) => fn(stub, options);
+          lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
+        }
         return;
       }
     }
@@ -826,11 +991,16 @@ function configRecorder() {
   // site's own markdown-it needs the plugin's own `highlight(str, lang)`, which this finds by
   // running the installed plugin against a config that keeps only `addMarkdownHighlighter`.
   let highlighterSource;
+  // The installed plugin loads Prism's diff plugin only at some `diff-` block, so `diff` code
+  // depends on page order. Brrrty checks the fences of the Markdown (`library_markdown`); `diff`
+  // code a library highlights from anywhere else is refused.
+  let lazyDiffPlugin = false;
   // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
   let markdownHighlighter;
   methods.addMarkdownHighlighter = (fn) => {
     markdownHighlighter = fn;
   };
+  const rendering = { source: "" };
   const findHighlighter = () => {
     if (markdownHighlighter) return markdownHighlighter;
     if (!highlighterSource) return undefined;
@@ -839,7 +1009,14 @@ function configRecorder() {
       get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
     });
     highlighterSource(stub);
-    return found;
+    if (!found || !lazyDiffPlugin) return found;
+    return (code, language, ...rest) => {
+      const name = String(language ?? "").split("/")[0];
+      if (/^diff(?:-|$)/.test(name) && !fenceNames(rendering.source, name)) {
+        throw new Error(`the library highlights code in \`${name}\` that no fence names, and with this version of the syntaxhighlight plugin what 11ty writes for it depends on the order it renders pages in`);
+      }
+      return found(code, language, ...rest);
+    };
   };
   // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
   // in Node (see `njkRunner`).
@@ -911,18 +1088,145 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
-  const entries = new WeakMap();
-  // The call running now, if any: `{ written, journal, deleted }`. Writes to an item's `data`
-  // are recorded here, where they happen, whichever way the callback reached the item.
-  let ctx = null;
-  // What the kept trial (the first guess at an unknown add order) wrote, applied to the shared
-  // copies only when Brrrty keeps it as the answer (`"keep"`).
-  let kept = null;
-  // The array each collection last returned, with its order then: 11ty hands every reader the
-  // same array, so a later callback that sorts one in place changes the earlier collection too.
-  // Brrrty takes each result when its callback returns, so it refuses that rather than write
-  // the old order.
-  const returnedArrays = new Map();
+  // What each collection last returned, and the lists in it with their order then: 11ty hands
+  // every reader the same lists, so a later callback that sorts one in place changes the earlier
+  // collection too. Brrrty takes each result when its callback returns, so a list sorted since
+  // (a `getFilteredByGlob` one) is sent again with the later result (see `followed`), and any
+  // other change is refused rather than write what the collection held before.
+  const returned = new Map();
+  // The lists `getFilteredByGlob` gave.
+  const globLists = new WeakSet();
+  const sameOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  // Whether `a` holds what `b` does, in any order.
+  const sameMembers = (a, b) => {
+    if (a.length !== b.length) return false;
+    const count = new Map();
+    for (const x of b) count.set(x, (count.get(x) || 0) + 1);
+    for (const x of a) {
+      const n = count.get(x);
+      if (!n) return false;
+      count.set(x, n - 1);
+    }
+    return true;
+  };
+  // The lists in a collection's result: itself, and any inside plain objects and lists of the
+  // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
+  // where they are made.
+  const listsIn = (value) => {
+    const lists = new Map();
+    const seen = new Set();
+    const todo = [value];
+    while (todo.length) {
+      const v = todo.pop();
+      if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
+      seen.add(v);
+      if (Array.isArray(v)) {
+        lists.set(v, v.slice());
+        for (const x of v) todo.push(x);
+      } else if (isPlainObject11ty(v)) {
+        for (const k of Object.keys(v)) {
+          const d = ownDescriptor(v, k);
+          if (d && "value" in d) todo.push(d.value);
+        }
+      }
+    }
+    return lists;
+  };
+  // The earlier collections whose lists were sorted since they were returned, as `[name, value]`.
+  // Once sorted, a collection is sent with every later result: Brrrty may not have been able to
+  // use the one that would have carried it. A `trial` call is one 11ty doesn't make, so it may
+  // sort none (`last` is each list's order when a callback last returned).
+  const followed = (name, trial) => {
+    const out = [];
+    for (const [other, was] of returned) {
+      if (other === name) continue;
+      for (const [list, order] of was.lists) {
+        if (trial) {
+          if (sameOrder(list, was.last.get(list) ?? order)) continue;
+          throw new Error(`this callback sorts in place a list that collection \`${other}\` returned, and its result may follow the order 11ty added the pages in`);
+        }
+        was.last.delete(list);
+        if (sameOrder(list, order)) continue;
+        if (!globLists.has(list) || !sameMembers(list, order)) {
+          throw new Error(`this callback, or one before it, changed in place (a sort, reverse or splice) an array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty only follows a sort or reverse of a \`getFilteredByGlob\` list: change a copy instead (\`[...list]\`)`);
+        }
+        was.sorted = true;
+        was.last.set(list, list.slice());
+      }
+      if (was.sorted && !trial) out.push([other, was.value]);
+    }
+    return out;
+  };
+  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
+  // collect the page: Brrrty has already used them, so a write to one is refused.
+  const REREAD = new Set([
+    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
+    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
+    "templateEngineOverride",
+  ]);
+  // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
+  // callback's own, so a later callback may change one where it is.
+  const writtenObjects = new Map();
+  // Follows what a callback writes onto the items it was given: `outputPath`, and the plain values
+  // of keys of `data`. 11ty hands out the live pages, so those reach the page that is written; here
+  // they land on the worker's one copy of the item, which every later callback is given too, and
+  // are sent with the callback's result as `[index, in data, key, value]`.
+  const writeFollower = (items) => {
+    const written = new Map();
+    let places = null;
+    const placesOf = () => {
+      if (places !== null) return places;
+      places = new Map();
+      items.forEach((item, i) => {
+        const raw = unwrapProxy(item);
+        places.set(raw, { i, data: false });
+        const d = ownDescriptor(raw, "data");
+        if (d && isObject(d.value)) places.set(unwrapProxy(d.value), { i, data: true });
+      });
+      return places;
+    };
+    // Text, numbers, dates, and lists and plain objects of them. An item (or its `data`) inside
+    // would be a link to a live page, which can't cross as a value.
+    const plain = (v, inside = new Set()) => {
+      if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
+      v = unwrapProxy(v);
+      if (inside.has(v) || utilTypes.isProxy(v) || placesOf().has(v) || isItem(v)) return false;
+      if (isDateValue(v)) return true;
+      if (!Array.isArray(v) && !isPlainObject11ty(v)) return false;
+      inside.add(v);
+      const ok = Reflect.ownKeys(v).every((k) => {
+        const d = ownDescriptor(v, k);
+        return typeof k === "string" && "value" in d && plain(d.value, inside);
+      });
+      inside.delete(v);
+      return ok;
+    };
+    const add = (at, key, value) => {
+      const id = `${at.i} ${at.data} ${key}`;
+      written.delete(id);
+      written.set(id, [at.i, at.data, key, value]);
+      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: JSON.stringify(value) });
+      else writtenObjects.delete(id);
+    };
+    return {
+      any: () => written.size > 0,
+      follows(target, key, value) {
+        const at = placesOf().get(target);
+        if (at === undefined || typeof key !== "string") return false;
+        if (at.data ? REREAD.has(key) || !plain(value) : key !== "outputPath" || typeof value !== "string") return false;
+        add(at, key, value);
+        return true;
+      },
+      // Every write of the call, and the earlier values it changed where they are.
+      done() {
+        for (const { at, key, value, text } of [...writtenObjects.values()]) {
+          if (!plain(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          if (JSON.stringify(value) !== text) add(at, key, value);
+        }
+        return [...written.values()];
+      },
+    };
+  };
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -934,107 +1238,27 @@ function configRecorder() {
     if (collectionNames.has(name)) {
       throw new Error(`config.addCollection(${name}) already exists. Try a different name for your collection.`);
     }
-    collectionNames.add(String(name));
-    collectionsAdded[String(name)] = fn;
-    const run = async function (items, sorted, tags, unordered, byDate, tiedDates, trial, commit, undatedPaths = [], undatedTags = []) {
-      // Both trials work on throwaway clones of the shared copies, seeded from the same state.
-      const store = trial ? new WeakMap() : entries;
-      // `"keep"`: Brrrty took the kept trial as the answer, so its writes now go onto the shared
-      // copies (a copy it made for an item with none yet becomes that item's copy).
-      if (items === "keep") {
-        const done = kept;
-        kept = null;
-        for (const { e, key, now } of done ? done.applied : []) {
-          let target = entries.get(e.raw);
-          if (!target) entries.set(e.raw, (target = e));
-          Object.defineProperty(target.mine, key, now);
-        }
-        return null;
-      }
-      kept = null;
-      const call = { written: new Map(), journal: [], deleted: [] };
-      const outer = ctx;
-      ctx = call;
-      const undo = (call) => {
-        for (const { target, key, was } of call.journal.reverse()) {
-          if (was) Object.defineProperty(target, key, was);
-          else delete target[key];
-        }
-        call.journal.length = 0;
-      };
-      // A callback may write onto the `data` of the items it is given (the prev/next idiom:
-      // `post[i].data.prevPost = post[i - 1]`). Each item has one copy for the whole config run
-      // (`entries`, made the first time any call sees it), as 11ty has one object: a memo of
-      // items crosses back as the same item, and a write in one call shows in the next. The copy's
-      // `data` is its own, so the writes land there; a copy crosses back as the item it copies
-      // (`$R`), and the keys it gained or changed are sent as writes for Brrrty to put on the
-      // page's own data and on the item. A write deeper in (a list the page shares) is still
-      // noted, and still refused. A trial run works on throwaway clones of those copies.
-      const touched = new Map();
-      const entryOf = (raw) => {
-        let e = store.get(raw);
-        if (e) return e;
-        const from = entries.get(raw);
-        const c = Object.create(Object.getPrototypeOf(raw), Object.getOwnPropertyDescriptors(raw));
-        if (idOf.has(raw)) idOf.set(c, idOf.get(raw));
-        e = { c, raw, data: null, mine: null };
-        // `template` is a guard the callback may use (`template.read()`); it crosses back as
-        // the same unsupported marker the original has, so it is a trap that still answers.
-        const t = Object.getOwnPropertyDescriptor(raw, "template");
-        if (t && "value" in t && t.value !== null && typeof t.value === "object") {
-          const get = () => t.value;
-          trapGetters.add(get);
-          Object.defineProperty(c, "template", { get, set: undefined, enumerable: t.enumerable, configurable: true });
-        }
-        const d = Object.getOwnPropertyDescriptor(raw, "data");
-        if (d && "value" in d && d.value !== null && typeof d.value === "object" && !Array.isArray(d.value)) {
-          const data = unwrapProxy(d.value);
-          e.data = data;
-          const seed = from && from.mine ? from.mine : data;
-          const mine = Object.create(Object.getPrototypeOf(data), Object.getOwnPropertyDescriptors(seed));
-          e.mine = mine;
-          // A write outside a collection call (a later filter) would change nothing Brrrty holds.
-          const note = (t, k, remove) => {
-            const call = ctx;
-            if (!call) throw new Error("the function changes an item an earlier call kept: Brrrty can't hand a change to an item outside the collection that made it, so change a copy of it instead");
-            call.journal.push({ target: t, key: k, was: Object.getOwnPropertyDescriptor(t, k) });
-            if (remove) call.deleted.push(k);
-            else {
-              let keys = call.written.get(e);
-              if (!keys) call.written.set(e, (keys = new Set()));
-              keys.add(k);
-            }
-          };
-          const view = new Proxy(ownedView(mine), {
-            set: (t, k, v) => (note(t, k), Reflect.set(t, k, v)),
-            defineProperty: (t, k, desc) => (note(t, k), Reflect.defineProperty(t, k, desc)),
-            deleteProperty: (t, k) => (note(t, k, true), Reflect.deleteProperty(t, k)),
-          });
-          targetOf.set(view, mine);
-          Object.defineProperty(c, "data", { ...d, value: view });
-        }
-        store.set(raw, e);
-        return e;
-      };
-      const own = (i) => {
-        let e = touched.get(i);
-        if (!e) {
-          e = entryOf(unwrapProxy(items[i]));
-          touched.set(i, e);
-        }
-        return e.c;
-      };
+    collectionNames.add(name);
+    collectionsAdded[name] = fn;
+    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
       // A page Brrrty can't date that a call would return makes its result unknowable: the
       // error carries the page's path back to Brrrty, which refuses only what reads this.
       const checkUndated = (keep, keepItem = () => true) => {
         const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
         if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
       };
+      // The refusal of a call whose answer follows the unknown add order: it is the callback's
+      // result even when the callback catches it, or throws another error for it.
+      let orderAsked = null;
+      const refuseOrder = (why) => {
+        orderAsked ??= new Error(why);
+        throw orderAsked;
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
         checkUndated(keep, keepItem);
-        if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        if (!isSorted && unordered && !trial) refuseOrder(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
-        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map(own);
+        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };
       const api = {
         getAll: () => pick(false, () => true),
@@ -1046,15 +1270,17 @@ function configRecorder() {
             if (typeof g !== "string") throw new Error(`getFilteredByGlob takes a glob or an array of globs, not a ${g === null ? "null" : typeof g}`);
             return compileGlob(g);
           });
-          return pick(true, () => true, (item) => list.some((g) => g(item.inputPath)));
+          const picked = pick(true, () => true, (item) => list.some((g) => g(item.inputPath)));
+          globLists.add(picked);
+          return picked;
         },
         getFilteredByGlobs: () => {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
           checkUndated(() => true);
-          if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
-          return byDate.map(own);
+          if (unordered && tiedDates) refuseOrder(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
+          return byDate.map((i) => items[i]);
         },
       };
       if (process.env.BRRRTY_JS_TRACE) {
@@ -1063,73 +1289,31 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
+      const follower = writeFollower(items);
+      const failed = (e) => {
+        itemWrites = null;
+        // What it wrote is on the worker's items, and Brrrty won't take it: they are sent again.
+        if (follower.any()) noteWrite();
+        throw orderAsked ?? e;
+      };
       let result;
-      let writes;
-      const applied = [];
+      // A trial is a call 11ty doesn't make: its writes are refused.
+      itemWrites = trial ? null : follower;
       try {
-        try {
-          result = await fn(api);
-          const check = (value) => {
-            for (const [other, seen] of returnedArrays) {
-              if (other === String(name)) continue;
-              const now = seen.array;
-              if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
-                throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
-              }
-            }
-            if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
-            else returnedArrays.delete(String(name));
-            return value;
-          };
-          check(result);
-        } finally {
-          ctx = outer;
-        }
-        // What the callback wrote onto items' `data`, recorded as it happened (so a write
-        // through a memo or any other path counts, and a write an earlier call made does not).
-        // A key that is removed, a symbol key or a getter is not something Brrrty can give the
-        // pages. Any other change to an item is refused too.
-        writes = [];
-        const refuse = (what) => {
-          throw new Error(`the function ${what} of an item it was given, which 11ty keeps for later pages and templates; Brrrty can only follow a new or changed key of an item's \`data\`, so return a new value instead`);
-        };
-        if (call.deleted.length) refuse(`removes \`data.${String(call.deleted[0])}\``);
-        for (const [i, e] of touched) {
-          const { raw, data, c } = e;
-          for (const key of new Set([...Reflect.ownKeys(raw), ...Reflect.ownKeys(c)])) {
-            if (key === "data" && data) continue;
-            if (key === "template") continue;
-            const a = Object.getOwnPropertyDescriptor(c, key);
-            const b = Object.getOwnPropertyDescriptor(raw, key);
-            if (!a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set) refuse(`changes \`${String(key)}\``);
-          }
-        }
-        let indexOf = null;
-        for (const [e, keys] of call.written) {
-          indexOf ||= new Map(items.map((x, i) => [unwrapProxy(x), i]));
-          const i = indexOf.get(e.raw);
-          if (i === undefined) refuse("writes `data` on an item that is not one of this collection's pages");
-          for (const key of keys) {
-            if (typeof key !== "string") refuse("sets a symbol key on `data`");
-            const now = Object.getOwnPropertyDescriptor(e.mine, key);
-            if (!now) continue;
-            if (!("value" in now)) refuse(`sets \`data.${key}\` as a getter`);
-            writes.push([i, key, now.value]);
-            applied.push({ e, key, now });
-          }
-        }
+        result = fn(api);
       } catch (e) {
-        ctx = outer;
-        undo(call);
-        throw e;
+        failed(e);
       }
-      // A trial leaves nothing on the shared copies: a write it made through a memo of earlier
-      // items is undone, and the kept trial's writes are applied only on `"keep"`.
-      if (trial) {
-        undo(call);
-        if (commit) kept = { applied };
-      }
-      return [result, writes];
+      const check = (value) => {
+        if (orderAsked) failed(orderAsked);
+        itemWrites = null;
+        const writes = follower.done();
+        if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
+        const sorted = followed(String(name), trial);
+        returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+        return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
+      };
+      return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
@@ -1282,8 +1466,17 @@ function configRecorder() {
   methods.setDataDeepMerge = (v) => {
     if (v !== true) notedAt("setDataDeepMerge");
   };
+  // `setDateTimeZone(zone, { adapter })` (11ty 4): front matter date strings with no offset are
+  // read in `zone`. Brrrty reads them with its own tz data (in Rust), so a custom `adapter`,
+  // which only stands in for `Temporal`, is not called.
+  methods.setDateTimeZone = (zone) => {
+    values.dateTimeZone = zone;
+  };
   // `addWatchTarget` only feeds 11ty's watcher and dev server; it never changes the files a build writes.
   methods.addWatchTarget = () => {};
+  // `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server.
+  methods.setServerOptions = () => {};
+  methods.setServerPassthroughCopyBehavior = () => {};
   // `setUseGitIgnore(bool)`: read in Rust, where the ignore files are read.
   // 11ty stores `!!enabled`, so any value (or none) is valid.
   methods.setUseGitIgnore = (v) => {
@@ -1295,21 +1488,30 @@ function configRecorder() {
   methods.addTemplateFormats = (formats) => {
     (values.templateFormatsAdded ||= []).push(...[].concat(formats));
   };
+  // `addTemplate(inputPath, content, data)`: a virtual template, built in Rust.
+  methods.addTemplate = (inputPath, content, data) => {
+    (values.virtualTemplates ||= []).push({ inputPath: String(inputPath), content: String(content), data: data ?? {} });
+  };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) return;
     values.bundles.push(name);
-    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, ...r } = o || {};
+    const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && r[k]?.length !== 0 && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
-    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl };
+    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
+    // The template export `addExportsToBundles` reads: `bundle` unless renamed, off when falsy;
+    // bundle plugin 1.x has none.
+    (bundleExportKeys ||= new Map()).set(name, v1 === true ? null : bk === undefined ? "bundle" : bk || null);
   };
   // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
   // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).
   methods.getBundleManagers = () => {
     const out = {};
-    for (const name of values.bundles || []) out[name] = { addToPage() {}, setHoisted() {} };
+    for (const name of values.bundles || []) {
+      out[name] = { addToPage() {}, setHoisted() {}, getBundleExportKey: () => bundleExportKeys?.get(name) ?? null };
+    }
     return out;
   };
   // 11ty's `getFilters()`, `getShortcodes()` and `getPairedShortcodes()`: objects keyed by
@@ -1509,13 +1711,29 @@ function configRecorder() {
     const given = options && typeof options === "object" ? options : {};
     const filters = given.filters && typeof given.filters === "object" ? given.filters : {};
     values.i18n = {
+      // Which 11ty's behavior the plugin has: the `@11ty/eleventy` package's own export is 2.x's.
+      eleventy: i18nOf2x(fn) ? 2 : 3,
       defaultLanguage: String(given.defaultLanguage),
       url: filters.url === undefined ? "locale_url" : String(filters.url),
       links: filters.links === undefined ? "locale_links" : String(filters.links),
       errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
     };
   };
-  const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories };
+  // 11ty's ConsoleLogger as a config sees it: every method writes to stderr (stdout carries the
+  // worker protocol), `logWithOptions` takes a prefix like the real one.
+  const writeLog = (msg) => process.stderr.write(`${msg}\n`);
+  const logger = {
+    log: writeLog,
+    message: writeLog,
+    info: writeLog,
+    warn: writeLog,
+    error: writeLog,
+    forceLog: writeLog,
+    logWithOptions({ message, prefix, type, force } = {}) {
+      writeLog(prefix ? `${prefix} ${message}` : `${message}`);
+    },
+  };
+  const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories, logger };
   // The members the proxy models: `get` and `has` both read these tables, so `key in
   // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
   // `"getFilter" in eleventyConfig`). Any other string key still answers `get` with a recording
@@ -1584,7 +1802,7 @@ function configRecorder() {
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
-        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering) });
       }
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });

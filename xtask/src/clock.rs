@@ -40,20 +40,24 @@ pub fn pin_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
 }
 
 /// The command for a Brrrty build on the host: the zone, locale and clock
-/// pinned. The Node worker that runs config JS inherits `NODE_OPTIONS`, so
-/// the preloaded shim freezes its clock the way 11ty's is.
-pub fn brrrty_build(brrrty: &Path, root: &Path) -> std::process::Command {
-    brrrty_build_in(brrrty, root, false)
+/// pinned. No preload: `BRRRTY_JS_FREEZE_CLOCK=1` makes the Node worker that
+/// runs config JS freeze its own clock at `SOURCE_DATE_EPOCH`, and a preload
+/// would make it walk the data files' values after every call (it can't vouch
+/// they stay frozen). Only the harnesses set that switch; `SOURCE_DATE_EPOCH`
+/// alone leaves JavaScript's clock live, as 11ty's is.
+pub fn brrrty_build(brrrty: &Path) -> std::process::Command {
+    brrrty_build_in(brrrty, false)
 }
 
 /// `brrrty_build`, and with `offline` inside a network namespace with no
 /// network (`unshare -rn`), where 11ty's reference builds run. A site's own
 /// JavaScript in Brrrty's Node worker (eleventy-img fetching a remote image)
-/// then fails as it does for 11ty, rather than succeeding and differing.
-pub fn brrrty_build_in(brrrty: &Path, root: &Path, offline: bool) -> std::process::Command {
+/// then fails as it does for 11ty, rather than succeeding and differing. Both
+/// set the harness clock switch.
+pub fn brrrty_build_in(brrrty: &Path, offline: bool) -> std::process::Command {
     let mut c = brrrty_in(brrrty, offline);
     c.env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
-        .env("NODE_OPTIONS", node_options(root));
+        .env("BRRRTY_JS_FREEZE_CLOCK", "1");
     c
 }
 
@@ -108,25 +112,23 @@ mod tests {
     }
 
     #[test]
-    fn brrrty_builds_freeze_the_node_workers_clock() {
-        let root = Path::new("/repo");
-        let cmd = brrrty_build(Path::new("brrrty"), root);
+    fn brrrty_builds_freeze_the_clock_without_a_node_preload() {
+        let cmd = brrrty_build(Path::new("brrrty"));
         let envs: Vec<_> = cmd.get_envs().collect();
-        let opts = node_options(root);
-        assert!(envs.contains(&("NODE_OPTIONS".as_ref(), Some(opts.as_ref()))));
+        assert!(envs.iter().all(|(k, _)| *k != "NODE_OPTIONS"));
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
+        assert!(envs.contains(&("BRRRTY_JS_FREEZE_CLOCK".as_ref(), Some("1".as_ref()))));
     }
 
     #[test]
     fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
-        let root = Path::new("/repo");
-        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), root, true);
+        let cmd = brrrty_build_in(Path::new("/bin/brrrty"), true);
         assert_eq!(cmd.get_program(), "unshare");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-rn", "/bin/brrrty"]);
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("SOURCE_DATE_EPOCH".as_ref(), Some("1767268800".as_ref()))));
-        let online = brrrty_build_in(Path::new("/bin/brrrty"), root, false);
+        let online = brrrty_build_in(Path::new("/bin/brrrty"), false);
         assert_eq!(online.get_program(), "/bin/brrrty");
     }
 
@@ -156,9 +158,8 @@ mod tests {
         // SAFETY: only this test touches these names, and they are removed again.
         unsafe { std::env::set_var("GITHUB_REPOSITORY", "o/corpus") };
         unsafe { std::env::set_var("ACTIONS_RUNTIME_TOKEN", "secret") };
-        let root = Path::new("/repo");
         for mut cmd in [
-            brrrty_build_in(&stub, root, false),
+            brrrty_build_in(&stub, false),
             brrrty_doctor_in(&stub, false),
         ] {
             let out = cmd.output().unwrap();

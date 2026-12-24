@@ -92,45 +92,55 @@ pub fn apply(
         return Ok(());
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-    let mut worker =
-        brrrty_node::Worker::start_with(node, root, run_mode, order_check).map_err(|e| {
-            vec![problem(
-                format!(
-                    "Brrrty could not start Node to load {}: {e}",
-                    shown.display()
-                ),
-                None,
-                None,
-            )]
-        })?;
-    worker.set_cli_dirs(cli_dirs.0, cli_dirs.1);
-    let loaded = match worker.load_config(&file) {
-        JsResult::Ok(d) => d,
-        JsResult::Thrown(e) => {
-            return Err(vec![problem(
-                format!("{} threw: {}", shown.display(), e.message),
-                e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
-                e.line,
-            )]);
-        }
-        JsResult::Refused(r) => {
-            return Err(vec![problem(
-                format!("{} could not be loaded: {}", shown.display(), r.why),
-                Some(&shown),
-                None,
-            )]);
-        }
-        JsResult::Failed(f) => {
-            return Err(vec![problem(
-                format!(
-                    "Node stopped while loading {}: {}",
-                    shown.display(),
-                    f.message
-                ),
-                Some(&shown),
-                None,
-            )]);
-        }
+    let mut attempt = 0;
+    let (mut worker, loaded) = loop {
+        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
+            .map_err(|e| {
+                vec![problem(
+                    format!(
+                        "Brrrty could not start Node to load {}: {e}",
+                        shown.display()
+                    ),
+                    None,
+                    None,
+                )]
+            })?;
+        worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+        let loaded = match worker.load_config(&file) {
+            JsResult::Ok(d) => d,
+            // The config ran as strict code and then did something that can tell
+            // that from sloppy: the folder is now marked, and a new Node walks.
+            JsResult::Failed(f) if f.again && attempt == 0 => {
+                attempt += 1;
+                continue;
+            }
+            JsResult::Thrown(e) => {
+                return Err(vec![problem(
+                    format!("{} threw: {}", shown.display(), e.message),
+                    e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
+                    e.line,
+                )]);
+            }
+            JsResult::Refused(r) => {
+                return Err(vec![problem(
+                    format!("{} could not be loaded: {}", shown.display(), r.why),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+            JsResult::Failed(f) => {
+                return Err(vec![problem(
+                    format!(
+                        "Node stopped while loading {}: {}",
+                        shown.display(),
+                        f.message
+                    ),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+        };
+        break (worker, loaded);
     };
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
@@ -252,6 +262,9 @@ pub fn apply(
                 }
             }
         }
+        bundle.v1 = bundle_options
+            .and_then(|o| get(o, &name))
+            .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
         config.js_bundles.push(bundle);
     }
 
@@ -266,12 +279,16 @@ pub fn apply(
     }
 
     if let Some(i) = val("i18n") {
+        // `i18n.rs` emulates 11ty 3.1.8, and 2.0.1's different `getLocaleUrlsMap` when the
+        // plugin is 11ty 2's.
+        let eleventy_2 = matches!(get(i, "eleventy"), Some(Value::Number(n)) if *n == 2.0);
         let get_text = |k: &str| text(get(i, k)).unwrap_or_default();
         config.i18n = Some(brrrty_core::plugins::i18n::Options {
             default_language: get_text("defaultLanguage"),
             url_filter: get_text("url"),
             links_filter: get_text("links"),
             error_mode: get_text("errorMode"),
+            eleventy_2,
         });
     }
 
@@ -331,8 +348,9 @@ pub fn apply(
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
                     }
                     js_highlight = true;
+                    let version = text(get(p, "version")).unwrap_or_default();
                     config.syntax_highlight =
-                        Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
+                        Some(brrrty_config::syntax_highlight_js(&opts, &version).map_err(bad)?);
                 }
                 _ => {}
             }
@@ -352,7 +370,11 @@ pub fn apply(
             let tested = text(get(p, "tested")).unwrap_or_default();
             let option = text(get(p, "option"));
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
-            let message = if let Some(o) = &option {
+            let message = if let Some(prism) = text(get(p, "prism")) {
+                format!(
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
+                )
+            } else if let Some(o) = &option {
                 format!(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
@@ -427,7 +449,11 @@ pub fn apply(
     if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
         && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
     {
-        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters { open, close };
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters {
+            open,
+            close,
+            ..Default::default()
+        };
     }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
@@ -441,6 +467,15 @@ pub fn apply(
         Some(Value::Number(n)) => Some(*n),
         _ => None,
     };
+    config.date_time_zone = match val("dateTimeZone").map(|v| text(Some(v)).unwrap_or_default()) {
+        Some(z) if brrrty_js::tz::Zone::named(&z).is_some() => Some(z),
+        Some(z) => {
+            return Err(fmt_err(format!(
+                "Invalid time zone passed to setDateTimeZone: {z}"
+            )));
+        }
+        None => None,
+    };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };
@@ -453,6 +488,19 @@ pub fn apply(
             },
         };
         let mut added = Vec::new();
+        if let Some(Value::Array(a)) = val("virtualTemplates") {
+            for t in a.iter() {
+                let mut data = brrrty_core::frontmatter::Data::default();
+                if let Some(Value::Object(o)) = get(t, "data") {
+                    data = (**o).clone();
+                }
+                config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                    content: text(get(t, "content")).unwrap_or_default(),
+                    data,
+                });
+            }
+        }
         if let Some(Value::Array(a)) = val("templateFormatsAdded") {
             for x in a.iter() {
                 added.extend(normalize("`addTemplateFormats`", x)?);
@@ -670,9 +718,13 @@ pub fn apply(
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            if let (Some("markdownRunner"), Some(Value::Function(h))) =
-                (text(get(f, "kind")).as_deref(), get(f, "fn"))
-            {
+            let exempt = match text(get(f, "kind")).as_deref() {
+                Some("markdownRunner") => true,
+                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
+                _ => false,
+            };
+            if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
         }
@@ -1112,7 +1164,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
-    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool, commit: bool| {
+    let run_once = move |input: &brrrty_core::CollectionInput, trial: bool| {
         let failed = |why: String| {
             CollectionError::Failed(
                 Problem::error(
@@ -1184,7 +1236,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .collect(),
         );
         let this = Value::Undefined;
-        let given = caller
+        caller
             .call(
                 h,
                 This::Value(&this),
@@ -1196,12 +1248,12 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     by_date,
                     Value::Bool(input.tied_dates),
                     Value::Bool(trial),
-                    Value::Bool(commit),
                     undated_paths,
                     undated_tags,
                 ],
                 Settle::Await,
             )
+            .map(collection_output)
             .map_err(|why| {
                 if let Some(at) = why.find("brrrty-undated:") {
                     let rest = &why[at + "brrrty-undated:".len()..];
@@ -1216,55 +1268,37 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     )
                     .replace("; 11ty stops the whole build here", "");
                 failed(why)
-            })?;
-        // The worker answers `[result, writes]`, a write being `[item, key, value]`.
-        let Value::Array(pair) = &given else {
-            return Err(failed("the collection gave no result".to_string()));
-        };
-        let result = pair.first().cloned().unwrap_or(Value::Undefined);
-        let mut writes = Vec::new();
-        if let Some(Value::Array(list)) = pair.get(1) {
-            for w in list.iter() {
-                if let Value::Array(w) = w
-                    && let (Some(Value::Number(i)), Some(Value::String(k)), Some(v)) =
-                        (w.first(), w.get(1), w.get(2))
-                {
-                    writes.push(brrrty_core::ItemWrite {
-                        page: *i as usize,
-                        key: k.to_string(),
-                        value: v.clone(),
-                    });
-                }
-            }
-        }
-        Ok(brrrty_core::CollectionOutput {
-            value: result,
-            writes,
-        })
+            })
     };
-    // When the order 11ty added the pages in is unknown, a callback whose result is the
-    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
-    // first, and keep the refusal for a result that differs (ties, no sort).
+    // 11ty calls the callback once, and one that keeps state (a memo, a counter) may answer
+    // another call differently, so the first call is the real one: it is refused only when the
+    // callback asks for the order 11ty added the pages in and that is unknown. A result that is
+    // the same under two opposite orders (a total sort) doesn't depend on it, so then the
+    // callback is tried that way, and the refusal kept for a result that differs (ties, no
+    // sort). Each try is a render of its own in the replay check: what a second call finds the
+    // first one left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
+        let first = run_once(input, false);
+        let asked_order = match (&first, &input.unordered) {
+            (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
+            _ => false,
+        };
+        if !asked_order {
+            return first;
+        }
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
-        if input.unordered.is_some() {
-            let flipped = reversed(input);
-            if let (Ok(a), Ok(b)) = (run_once(input, true, true), run_once(&flipped, true, false))
-                && same_output(input, &a, &flipped, &b)
-            {
-                // Both trials leave the worker's copies alone; the kept trial's writes are applied only
-                // here, so a refused guess never reaches a later collection.
-                if let Some(caller) = brrrty_js::functions::installed() {
-                    let this = Value::Undefined;
-                    let keep = Value::String("keep".into());
-                    let _ = caller.call(h, This::Value(&this), &[keep], Settle::Await);
-                }
-                return Ok(a);
-            }
+        let trial = |input: &brrrty_core::CollectionInput| {
+            let _own = brrrty_js::functions::UnitGuard::enter("");
+            run_once(input, true)
+        };
+        if let (Ok(a), Ok(b)) = (trial(input), trial(&reversed(input)))
+            && same_result(&a.value, &b.value)
+        {
+            return Ok(a);
         }
-        run_once(input, false, true)
+        first
     };
     std::sync::Arc::new(run)
 }
@@ -1293,42 +1327,53 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
     }
 }
 
-/// Whether two runs of a callback gave the same output: the same result, and the same
-/// values written on the same pages. One comparison over the whole [`CollectionOutput`],
-/// so a field can't be left out. Pages are named by input path and place within it, since
-/// their indexes differ between the two orders.
-fn same_output(
-    input_a: &brrrty_core::CollectionInput,
-    a: &brrrty_core::CollectionOutput,
-    input_b: &brrrty_core::CollectionInput,
-    b: &brrrty_core::CollectionOutput,
-) -> bool {
-    let named = |input: &brrrty_core::CollectionInput, out: &brrrty_core::CollectionOutput| {
-        let mut seen: std::collections::HashMap<&str, usize> = Default::default();
-        let ids: Vec<(String, usize)> = input
-            .pages
-            .iter()
-            .map(|p| {
-                let n = seen.entry(p.input_path.as_str()).or_insert(0);
-                *n += 1;
-                (p.input_path.clone(), *n)
-            })
-            .collect();
-        let mut w: Vec<_> = out
-            .writes
-            .iter()
-            .map(|w| (ids.get(w.page).cloned(), w.key.clone(), w.value.clone()))
-            .collect();
-        w.sort_by(|x, y| (&x.0, &x.1).cmp(&(&y.0, &y.1)));
-        w
+/// A collection callback's result, with the earlier collections it sorted and what it wrote onto
+/// its items when the worker sent them with it (see `addCollection` in the worker's config).
+fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
+    let Value::Object(o) = &v else {
+        return v.into();
     };
-    let (wa, wb) = (named(input_a, a), named(input_b, b));
-    same_result(&a.value, &b.value)
-        && wa.len() == wb.len()
-        && wa
+    let (Some(value), Some(Value::Array(sorted)), Some(Value::Array(writes))) = (
+        o.get("brrrty:result"),
+        o.get("brrrty:sorted"),
+        o.get("brrrty:writes"),
+    ) else {
+        return v.into();
+    };
+    brrrty_core::CollectionOutput {
+        value: value.clone(),
+        sorted: sorted
             .iter()
-            .zip(&wb)
-            .all(|(x, y)| x.0 == y.0 && x.1 == y.1 && same_result(&x.2, &y.2))
+            .filter_map(|e| {
+                let Value::Array(e) = e else { return None };
+                let [Value::String(name), v] = e.as_slice() else {
+                    return None;
+                };
+                Some((name.to_string(), v.clone()))
+            })
+            .collect(),
+        writes: writes
+            .iter()
+            .filter_map(|w| {
+                let Value::Array(w) = w else { return None };
+                let [
+                    Value::Number(page),
+                    Value::Bool(in_data),
+                    Value::String(key),
+                    value,
+                ] = w.as_slice()
+                else {
+                    return None;
+                };
+                Some(brrrty_core::ItemWrite {
+                    page: *page as usize,
+                    in_data: *in_data,
+                    key: key.to_string(),
+                    value: value.clone(),
+                })
+            })
+            .collect(),
+    }
 }
 
 /// Whether two results of a collection callback are the same list of the same pages.
@@ -1462,35 +1507,111 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
-        let fail = |why: String| {
-            format!(
-                "{}{why} (markdown-it from {shown})",
-                brrrty_js::REFUSAL_PREFIX
-            )
+    let plain = PlainCache::default();
+    std::sync::Arc::new(
+        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (markdown-it from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            // One render with every plain top-level key of the page's data except `collections`
+            // (costly); the keys left out are named so a read of one refuses the page.
+            let keys = Value::Array(std::sync::Arc::new(
+                data.into_iter()
+                    .flat_map(|d| d.keys())
+                    .map(|k| Value::String(k.as_str().into()))
+                    .collect(),
+            ));
+            let values: indexmap::IndexMap<String, Value> = data
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| k.as_str() != "collections" && plain.is_plain(v))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let args = [
+                Value::String(source.into()),
+                keys,
+                Value::Object(std::sync::Arc::new(values)),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            match called {
+                Ok(Value::String(s)) => Ok(s.to_string()),
+                Ok(other) => Err(fail(format!(
+                    "render() gave {}, not text",
+                    other.to_js_string()
+                ))),
+                Err(why) => Err(why),
+            }
+        },
+    )
+}
+
+/// [`is_plain`] answers for the lists and objects the pages share (a global data file), by
+/// identity, so a big shared value is walked once per build, not once per page. The value is held
+/// so its address can't be reused for another.
+#[derive(Default)]
+struct PlainCache {
+    seen: std::sync::Mutex<std::collections::HashMap<usize, (Value, bool)>>,
+    walks: std::sync::atomic::AtomicUsize,
+}
+
+impl PlainCache {
+    fn is_plain(&self, v: &Value) -> bool {
+        let (ptr, shared) = match v {
+            Value::Array(a) => (
+                std::sync::Arc::as_ptr(a) as usize,
+                std::sync::Arc::strong_count(a) > 1,
+            ),
+            Value::Object(o) => (
+                std::sync::Arc::as_ptr(o) as usize,
+                std::sync::Arc::strong_count(o) > 1,
+            ),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => return is_plain(v),
         };
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let args = [
-            Value::String(source.into()),
-            page.cloned().unwrap_or(Value::Undefined),
-            Value::Array(std::sync::Arc::new(
-                keys.iter().map(|k| Value::String((*k).into())).collect(),
-            )),
-        ];
-        let started = std::time::Instant::now();
-        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
-        stats.record(started.elapsed());
-        match called {
-            Ok(Value::String(s)) => Ok(s.to_string()),
-            Ok(other) => Err(fail(format!(
-                "render() gave {}, not text",
-                other.to_js_string()
-            ))),
-            Err(why) => Err(why),
+        if !shared {
+            return is_plain(v);
         }
-    })
+        if let Some((_, plain)) = self.seen.lock().unwrap().get(&ptr) {
+            return *plain;
+        }
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plain = is_plain(v);
+        self.seen.lock().unwrap().insert(ptr, (v.clone(), plain));
+        plain
+    }
+}
+
+/// Data that crosses into Node as itself: no function, URL, class instance or refused part
+/// anywhere inside it.
+fn is_plain(v: &Value) -> bool {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            true
+        }
+        Value::Date(_) => true,
+        Value::Array(a) => a.iter().all(is_plain),
+        Value::Object(o) => o.values().all(is_plain),
+        Value::Map(m) => m.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
+        Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => false,
+    }
 }
 
 /// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the
@@ -1740,4 +1861,28 @@ pub fn function_signature(d: &brrrty_js::runtime::Decoded) -> Vec<String> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod plain_cache_tests {
+    use super::*;
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn a_shared_value_is_walked_once_however_many_pages_hold_it() {
+        let cache = PlainCache::default();
+        let big = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let held = big.clone();
+        for _ in 0..50 {
+            assert!(cache.is_plain(&held));
+        }
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 1);
+        let bad = Value::Array(Arc::new(vec![Value::Refused("x".into())]));
+        let held = bad.clone();
+        assert!(!cache.is_plain(&held));
+        assert!(!cache.is_plain(&held));
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
 }

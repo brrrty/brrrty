@@ -13,6 +13,7 @@ pub mod discover;
 pub mod doctor;
 pub mod filters;
 pub mod frontmatter;
+pub mod glob;
 pub mod helpers;
 pub mod ignore_files;
 #[doc(hidden)]
@@ -57,6 +58,7 @@ pub use options::{
     JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsUnsupported, LateProblems,
     MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed,
     RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, UndatedPage,
+    VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

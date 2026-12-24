@@ -45,6 +45,9 @@ pub struct FrontMatterExcerpt {
 pub struct FrontMatterDelimiters {
     pub open: String,
     pub close: String,
+    /// Keep the blanks before a line break in a quoted YAML scalar, as 11ty
+    /// before 3.0.0 does. Set from the site's 11ty version when a build starts.
+    pub keep_fold_blanks: bool,
 }
 
 impl Default for FrontMatterDelimiters {
@@ -52,6 +55,7 @@ impl Default for FrontMatterDelimiters {
         FrontMatterDelimiters {
             open: "---".into(),
             close: "---".into(),
+            keep_fold_blanks: false,
         }
     }
 }
@@ -59,7 +63,7 @@ impl Default for FrontMatterDelimiters {
 impl FrontMatterDelimiters {
     /// Whether the config changed them.
     pub fn is_custom(&self) -> bool {
-        *self != Self::default()
+        self.open != "---" || self.close != "---"
     }
 
     /// A line that is the closing fence: the delimiter, then only whitespace.
@@ -204,6 +208,17 @@ impl RunMode {
     }
 }
 
+/// One `addTemplate(inputPath, content, data)` call: a template that has no file.
+#[derive(Debug, Clone)]
+pub struct VirtualTemplate {
+    /// The path in the input folder; its extension picks the template language.
+    pub input_path: String,
+    /// The template text (its own front matter, if any, comes first).
+    pub content: String,
+    /// The data object: it is merged over the front matter.
+    pub data: crate::frontmatter::Data,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -237,6 +252,9 @@ pub struct ConfigOptions {
     /// The feeds `feedPlugin` (`@11ty/eleventy-plugin-rss`) adds, in the
     /// order they were added: each is a virtual template.
     pub feeds: Vec<crate::plugins::rss::FeedOptions>,
+    /// `eleventyConfig.addTemplate(path, content, data)` calls, in order: each is a virtual
+    /// template, added after every file (and before the feeds' plugin templates).
+    pub virtual_templates: Vec<VirtualTemplate>,
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,
@@ -284,6 +302,9 @@ pub struct ConfigOptions {
     /// `setLiquidOptions({ timezoneOffset })` as a number: minutes west of UTC the Liquid date
     /// filters use when a call names no zone.
     pub liquid_timezone_offset: Option<f64>,
+    /// `setDateTimeZone(zone)`: the IANA zone front matter date strings with no offset are read in
+    /// (UTC when `None`).
+    pub date_time_zone: Option<String>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.
@@ -880,9 +901,12 @@ pub struct JsMarkdown {
     pub rhai_highlight_unused: bool,
 }
 
-/// `(markdown source, the page's `page` object, the names of the page's data keys) -> html`.
+/// `(markdown source, the page's data) -> html`: the library's `render(source, env)`, `env` being
+/// the page's data (the values the library reads are passed, plain ones only).
 pub type MarkdownFn = std::sync::Arc<
-    dyn Fn(&str, Option<&brrrty_js::Value>, &[&str]) -> Result<String, String> + Send + Sync,
+    dyn Fn(&str, Option<&indexmap::IndexMap<String, brrrty_js::Value>>) -> Result<String, String>
+        + Send
+        + Sync,
 >;
 
 /// The Nunjucks environment the JS config gave with `setLibrary("njk", ...)`.
@@ -963,6 +987,10 @@ pub struct JsBundle {
     /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
     /// it a selector's swap comes after the posthtml pass but before the transforms.
     pub delayed: bool,
+    /// The bundle comes from eleventy-plugin-bundle 1.x, which never registers a bundle manager
+    /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets
+    /// no posthtml pass of the bundles'.
+    pub v1: bool,
 }
 
 impl JsBundle {
@@ -974,6 +1002,7 @@ impl JsBundle {
             selector: None,
             hoist: true,
             delayed: false,
+            v1: false,
         }
     }
 }
@@ -1030,31 +1059,38 @@ pub type CollectionFn = std::sync::Arc<
     dyn Fn(&CollectionInput) -> Result<CollectionOutput, CollectionError> + Send + Sync,
 >;
 
-/// What a config collection gave: its value, and the keys it wrote onto the `data` of the
-/// items it was given (11ty keeps those on the page's own data too).
+/// What a config collection's function gave.
 #[derive(Debug, Clone)]
 pub struct CollectionOutput {
     pub value: brrrty_js::Value,
+    /// Collections computed before it whose lists it (or one between them)
+    /// sorted in place, with their value now: 11ty hands every reader the
+    /// same lists, so what is computed or rendered from here on sees these.
+    pub sorted: Vec<(String, brrrty_js::Value)>,
+    /// What it wrote onto the pages it was given. 11ty hands it the live
+    /// pages, so the page is written with these.
     pub writes: Vec<ItemWrite>,
 }
 
-impl From<brrrty_js::Value> for CollectionOutput {
-    fn from(value: brrrty_js::Value) -> Self {
-        CollectionOutput {
-            value,
-            writes: Vec::new(),
-        }
-    }
-}
-
-/// A key a collection callback set on the `data` of one of its items.
+/// A key a config collection's function set on one of its items.
 #[derive(Debug, Clone)]
 pub struct ItemWrite {
     /// Index into [`CollectionInput::pages`].
     pub page: usize,
+    /// Set on the item's `data` rather than on the item itself.
+    pub in_data: bool,
     pub key: String,
-    /// May hold the items themselves (a neighbour link), as the callback's own objects did.
     pub value: brrrty_js::Value,
+}
+
+impl From<brrrty_js::Value> for CollectionOutput {
+    fn from(value: brrrty_js::Value) -> CollectionOutput {
+        CollectionOutput {
+            value,
+            sorted: Vec::new(),
+            writes: Vec::new(),
+        }
+    }
 }
 
 /// The pages 11ty's `TemplateCollection` holds when it computes a config

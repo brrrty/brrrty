@@ -27,7 +27,11 @@ pub(crate) struct YamlError {
 type Events<'a> = std::iter::Peekable<Parser<'a, saphyr_parser::StrInput<'a>>>;
 
 /// Parses a single YAML document the way `js-yaml`'s `load` does.
-pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
+///
+/// `keep_fold_blanks`: 11ty before 3.0.0 keeps the blanks before a line break in a
+/// quoted scalar; 3.0.0 on strips them, as the YAML spec does (probed on 1.0.0, 2.0.1,
+/// 3.0.0 and 3.1.8).
+pub(crate) fn load(text: &str, keep_fold_blanks: bool) -> Result<Value, YamlError> {
     // js-yaml accepts a quoted scalar whose continuation lines are indented
     // less than the enclosing block (it only warns); saphyr rejects them.
     // Indenting those lines does not change the
@@ -35,7 +39,7 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
     // retry with them indented, once per offending scalar.
     let mut text = std::borrow::Cow::Borrowed(text);
     for _ in 0..1000 {
-        match load_once(&text) {
+        match load_scanning(&text, keep_fold_blanks) {
             Err(e) if e.message.contains("invalid indentation in quoted scalar") => {
                 match indent_quoted_continuations(&text, e.line, e.column) {
                     Some(fixed) => text = std::borrow::Cow::Owned(fixed),
@@ -56,10 +60,78 @@ pub(crate) fn load(text: &str) -> Result<Value, YamlError> {
                     None => return Err(e),
                 }
             }
+            // js-yaml does not check the indentation of a flow collection's closing
+            // bracket; saphyr wants it indented past the block parent.
+            Err(e) if e.message.contains("invalid indentation") => {
+                match indent_flow_closer(&text, e.line) {
+                    Some(fixed) => text = std::borrow::Cow::Owned(fixed),
+                    None => return Err(e),
+                }
+            }
             other => return other,
         }
     }
-    load_once(&text)
+    load_scanning(&text, keep_fold_blanks)
+}
+
+/// Indents 1-based `line`, which must start with a flow closer (`]` or `}`), to one
+/// space past the line that opens its flow collection. Brackets inside quotes are
+/// ignored.
+fn indent_flow_closer(text: &str, line: usize) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let closer = lines.get(line.checked_sub(1)?)?;
+    let lead = closer.bytes().take_while(|b| *b == b' ').count();
+    let closers = closer[lead..]
+        .bytes()
+        .take_while(|b| matches!(b, b']' | b'}'))
+        .count();
+    if closers == 0 {
+        return None;
+    }
+    let mut depth = closers - 1;
+    for i in (0..line - 1).rev() {
+        let mut marks = Vec::new();
+        let mut quote = None;
+        let mut chars = lines[i].chars().peekable();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some('"'), '\\') => {
+                    chars.next();
+                }
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => break,
+                (None, '[' | '{') => marks.push(true),
+                (None, ']' | '}') => marks.push(false),
+                _ => {}
+            }
+        }
+        for open in marks.into_iter().rev() {
+            if !open {
+                depth += 1;
+            } else if depth == 0 {
+                let indent = lines[i].bytes().take_while(|b| *b == b' ').count() + 1;
+                if indent <= lead {
+                    return None;
+                }
+                let mut out = String::with_capacity(text.len() + indent);
+                for (n, l) in lines.iter().enumerate() {
+                    if n > 0 {
+                        out.push('\n');
+                    }
+                    if n + 1 == line {
+                        out.extend(std::iter::repeat_n(' ', indent - lead));
+                    }
+                    out.push_str(l);
+                }
+                return Some(out);
+            } else {
+                depth -= 1;
+            }
+        }
+    }
+    None
 }
 
 /// Removes the tabs that follow the leading spaces of 1-based `line`, but only
@@ -123,9 +195,17 @@ fn indent_quoted_continuations(text: &str, line: usize, column: usize) -> Option
     changed.then_some(out)
 }
 
-fn load_once(text: &str) -> Result<Value, YamlError> {
+fn load_scanning(text: &str, scan: bool) -> Result<Value, YamlError> {
     let mut events: Events<'_> = Parser::new_from_str(text).peekable();
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        text: (scan && has_blank_before_break(text)).then(|| {
+            // Char index -> byte offset, built once.
+            let mut offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            offsets.push(text.len());
+            (text, offsets)
+        }),
+        ..Builder::default()
+    };
     let mut result = Value::Null;
     let mut documents = 0;
     while let Some(event) = events.next() {
@@ -153,7 +233,144 @@ fn load_once(text: &str) -> Result<Value, YamlError> {
             result = builder.node(&mut events, 0)?;
         }
     }
-    Ok(result)
+    if builder.kept.is_empty() {
+        return Ok(result);
+    }
+    // js-yaml keeps the blanks before a line break in a quoted scalar (the spec
+    // strips them): rewrite those scalars so the parser keeps them, read again.
+    let (src, _) = builder.text.take().expect("kept ranges come from a scan");
+    let rewritten = rewrite_kept_blanks(src, &builder.kept);
+    load_scanning(&rewritten, false)
+}
+
+fn has_blank_before_break(text: &str) -> bool {
+    [" \n", "\t\n", " \r\n", "\t\r\n"]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
+fn blank_before_break(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    (1..b.len()).any(|i| {
+        (b[i] == b'\n' || (b[i] == b'\r' && b.get(i + 1) == Some(&b'\n')))
+            && matches!(b[i - 1], b' ' | b'\t')
+    })
+}
+
+/// The byte range of the quoted token inside a scalar's span: the span may
+/// start with properties (tag, anchor) and may run past the closing quote.
+/// `None` when no well-formed quoted token is found; the parser's value stays.
+fn quoted_token(raw: &str) -> Option<(usize, usize)> {
+    let mut start = 0;
+    loop {
+        let rest = raw[start..].trim_start();
+        start = raw.len() - rest.len();
+        if rest.starts_with(['!', '&']) {
+            start += rest.find(char::is_whitespace)?;
+        } else {
+            break;
+        }
+    }
+    let quote = raw[start..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\''))?;
+    let mut chars = raw[start + 1..].char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if quote == '"' && c == '\\' {
+            chars.next();
+        } else if c == quote {
+            if quote == '\'' && matches!(chars.peek(), Some((_, '\''))) {
+                chars.next();
+            } else {
+                return Some((start, start + 1 + i + 1));
+            }
+        }
+    }
+    None
+}
+
+/// Rewrites each quoted scalar at `ranges` (byte ranges of the quoted tokens)
+/// as a double-quoted one whose blanks before a line break are escapes, which
+/// the parser keeps. Other text is copied as is, so no input can collide.
+fn rewrite_kept_blanks(text: &str, ranges: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut at = 0;
+    for &(start, end) in ranges {
+        out.push_str(&text[at..start]);
+        at = end;
+        let raw = &text[start..end];
+        let double = raw.starts_with('"');
+        let inner = &raw[1..raw.len() - 1];
+        out.push('"');
+        let chars: Vec<char> = inner.chars().collect();
+        let mut i = 0;
+        // True when the previous char is content on its line (the opening
+        // quote counts), so blanks after it that end the line are kept.
+        let mut content = true;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' && double {
+                out.push(c);
+                // An escaped line break skips the next line's blanks, blank lines too.
+                let skip = match (chars.get(i + 1), chars.get(i + 2)) {
+                    (Some('\n'), _) => 1,
+                    (Some('\r'), Some('\n')) => 2,
+                    _ => 0,
+                };
+                if skip > 0 {
+                    out.extend(&chars[i + 1..=i + skip]);
+                    i += skip + 1;
+                    content = false;
+                } else {
+                    if let Some(&n) = chars.get(i + 1) {
+                        out.push(n);
+                    }
+                    i += 2;
+                    content = true;
+                }
+            } else if c == ' ' || c == '\t' {
+                let mut j = i;
+                while j < chars.len() && matches!(chars[j], ' ' | '\t') {
+                    j += 1;
+                }
+                let at_break = chars.get(j) == Some(&'\n')
+                    || (chars.get(j) == Some(&'\r') && chars.get(j + 1) == Some(&'\n'));
+                for &b in &chars[i..j] {
+                    match (content && at_break, b) {
+                        (true, ' ') => out.push_str("\\ "),
+                        (true, _) => out.push_str("\\t"),
+                        (false, _) => out.push(b),
+                    }
+                }
+                i = j;
+                content = true;
+            } else {
+                match c {
+                    '\n' => content = false,
+                    '\r' => {}
+                    _ => content = true,
+                }
+                if double {
+                    out.push(c);
+                } else {
+                    match c {
+                        '\'' if chars.get(i + 1) == Some(&'\'') => {
+                            out.push('\'');
+                            i += 1;
+                        }
+                        '\\' => out.push_str("\\\\"),
+                        '"' => out.push_str("\\\""),
+                        _ => out.push(c),
+                    }
+                }
+                i += 1;
+            }
+        }
+        out.push('"');
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 fn error(span: Span, message: impl Into<String>) -> YamlError {
@@ -165,7 +382,7 @@ fn error(span: Span, message: impl Into<String>) -> YamlError {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
     /// Anchored values with their nesting height and expanded size.
     anchors: HashMap<usize, (Value, usize, usize)>,
     /// Nesting height of the value `node` returned last (0 for a scalar).
@@ -175,6 +392,10 @@ struct Builder {
     size: usize,
     /// Entries copied by `<<` merges so far.
     merged: usize,
+    /// The source, while quoted scalars are still checked for blanks before a fold.
+    text: Option<(&'a str, Vec<usize>)>,
+    /// Byte ranges of quoted scalars with a blank before a line break.
+    kept: Vec<(usize, usize)>,
 }
 
 /// The most entries `<<` merges may copy in one document. Chained merges copy
@@ -204,7 +425,7 @@ fn grow(total: &mut usize, n: usize, span: Span) -> Result<(), YamlError> {
     Ok(())
 }
 
-impl Builder {
+impl Builder<'_> {
     fn next<'a>(&self, events: &mut Events<'a>) -> Result<(Event<'a>, Span), YamlError> {
         match events.next() {
             Some(Ok(pair)) => Ok(pair),
@@ -237,6 +458,16 @@ impl Builder {
                 return Ok(value);
             }
             Event::Scalar(text, style, anchor, tag) => {
+                if let Some((src, offsets)) = &self.text
+                    && matches!(style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
+                {
+                    let (from, to) = (offsets[span.start.index()], offsets[span.end.index()]);
+                    if let Some((a, b)) = quoted_token(&src[from..to])
+                        && blank_before_break(&src[from + a..from + b])
+                    {
+                        self.kept.push((from + a, from + b));
+                    }
+                }
                 self.height = 0;
                 self.size = 1;
                 (scalar(&text, style, tag.as_deref(), span)?, anchor)

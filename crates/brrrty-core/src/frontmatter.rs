@@ -138,7 +138,8 @@ pub fn front_matter_yaml_block<'a>(source: &'a str, d: &FrontMatterDelimiters) -
         offset += remaining.len() - after.len();
         remaining = after;
     }
-    None
+    // Unclosed: the matter runs to the end of the file.
+    Some(&source[begin..])
 }
 
 fn is_script_language(lang: &str) -> bool {
@@ -153,7 +154,13 @@ fn block_to_delimiter<'a>(rest: &'a str, d: &FrontMatterDelimiters) -> (&'a str,
     let mut remaining = rest;
     loop {
         match next_line(remaining) {
-            Some((line, after)) if d.is_close(line) => return (&rest[..offset], after),
+            Some((line, _)) if d.is_close(line) => {
+                // gray-matter closes at `\n---` and strips only a `\r` and a `\n` right after
+                // the fence, so spaces after it stay in the body.
+                let body = &rest[offset + d.close.len()..];
+                let body = body.strip_prefix('\r').unwrap_or(body);
+                return (&rest[..offset], body.strip_prefix('\n').unwrap_or(body));
+            }
             Some((_, after)) => {
                 offset += remaining.len() - after.len();
                 remaining = after;
@@ -201,41 +208,45 @@ fn split<'a>(
     }
     if json_opener {
         let (json, body) = block_to_delimiter(rest, d);
-        return Ok((parse_json(json)?, body));
+        return Ok((
+            parse_json(json).map_err(|p| unclosed_help(p, json, rest, d))?,
+            body,
+        ));
     }
     if !yaml_opener {
         return Ok((Data::new(), source));
     }
 
-    let mut offset = 0;
-    let mut remaining = rest;
-    while let Some((line, after)) = next_line(remaining) {
-        if d.is_close(line) {
-            // The config's own YAML parser reads this file's block, never Brrrty's.
-            match scripts {
-                Scripts::Table(t, file) => match t.get(file) {
-                    Some(done) => return done.clone().map(|data| (data, after)),
-                    None if t.yaml_engine => return Err(engine_unread(first)),
-                    None => {}
-                },
-                Scripts::Skip(true) => return Err(engine_unread(first)),
-                _ => {}
-            }
-            let yaml = &rest[..offset];
-            return Ok((parse_yaml(yaml)?, after));
-        }
-        offset += remaining.len() - after.len();
-        remaining = after;
+    // The closing line, or the end of the file: gray-matter reads an unclosed block as all
+    // matter with an empty body.
+    let (yaml, body) = block_to_delimiter(rest, d);
+    // The config's own YAML parser reads this file's block, never Brrrty's.
+    match scripts {
+        Scripts::Table(t, file) => match t.get(file) {
+            Some(done) => return done.clone().map(|data| (data, body)),
+            None if t.yaml_engine => return Err(engine_unread(first)),
+            None => {}
+        },
+        Scripts::Skip(true) => return Err(engine_unread(first)),
+        _ => {}
     }
-    Err(Problem::error(
-        codes::FRONT_MATTER_INVALID,
-        format!("front matter is missing its closing `{}` line", d.close),
-    )
-    .at(1, 1)
-    .with_help(format!(
-        "add a line containing only `{}` after the front matter",
-        d.close
-    )))
+    Ok((
+        parse_yaml(yaml, d.keep_fold_blanks).map_err(|p| unclosed_help(p, yaml, rest, d))?,
+        body,
+    ))
+}
+
+/// A block that ran to the end of the file and failed to parse is most often a forgotten
+/// closing line: the prose below it was read as matter. Say so.
+fn unclosed_help(p: Problem, block: &str, rest: &str, d: &FrontMatterDelimiters) -> Problem {
+    if block.len() == rest.len() && p.help.is_none() {
+        p.with_help(format!(
+            "the front matter has no closing `{}` line, so the whole file was read as front matter; add the line after the front matter",
+            d.close
+        ))
+    } else {
+        p
+    }
 }
 
 fn unsupported(lang: &str, first: &str) -> Problem {
@@ -316,8 +327,10 @@ fn parse_json(text: &str) -> Result<Data, Problem> {
 
 /// Parses front matter YAML as js-yaml does (see [`crate::yaml`]), so scalars such as
 /// `0123`, `.inf` and `2020-01-02` resolve to the numbers and dates 11ty sees.
-fn parse_yaml(yaml: &str) -> Result<Data, Problem> {
-    match crate::yaml::load(yaml) {
+/// With `keep_fold_blanks` (the site runs 11ty before 3.0.0) blanks before a fold in a quoted
+/// scalar are kept: see `crate::yaml::load`.
+fn parse_yaml(yaml: &str, keep_fold_blanks: bool) -> Result<Data, Problem> {
+    match crate::yaml::load(yaml, keep_fold_blanks) {
         Ok(Value::Object(map)) => Ok(Arc::unwrap_or_clone(map)),
         // Lists and scalars are not data; 11ty renders the page with none.
         Ok(_) => Ok(Data::new()),
@@ -347,6 +360,15 @@ mod tests {
     /// The value of `v:` in front matter.
     fn v(text: &str) -> Value {
         let (m, _) = split_front_matter(&format!("---\nv: {text}\n---\n")).unwrap();
+        m["v"].clone()
+    }
+    /// [`v`], read as 11ty before 3.0.0 does: blanks before a fold in a quoted scalar kept.
+    fn vk(text: &str) -> Value {
+        let d = FrontMatterDelimiters {
+            keep_fold_blanks: true,
+            ..Default::default()
+        };
+        let (m, _) = split(&format!("---\nv: {text}\n---\n"), Scripts::Refuse, &d).unwrap();
         m["v"].clone()
     }
 
@@ -446,6 +468,70 @@ mod tests {
                 .unwrap()
                 .0["k"],
             Value::Array(Arc::new(vec![n(1.0), date("2020-01-02T00:00:00Z")]))
+        );
+    }
+
+    /// js-yaml (11ty before 3.0.0, probed on 1.0.0 and 2.0.1) keeps the blanks before a line break in a quoted scalar (the YAML
+    /// spec strips them); a plain scalar still strips them. Seen in a corpus
+    /// site (brrrty#942).
+    #[test]
+    fn trailing_blanks_before_fold_in_quoted_scalars() {
+        assert_eq!(vk("\"one two.  \n  three\""), s("one two.   three"));
+        assert_eq!(vk("'one two.  \n  three'"), s("one two.   three"));
+        assert_eq!(vk("\"a \\ \n b\""), s("a   b"));
+        assert_eq!(vk("one two.  \n  three"), s("one two. three"));
+        assert_eq!(vk("\"a\\ \n b\""), s("a  b"));
+        // Tabs are blanks too, and so is a first line of only blanks.
+        assert_eq!(vk("\"one\t\n three\""), s("one\t three"));
+        assert_eq!(vk("\"  \n three\""), s("   three"));
+        assert_eq!(vk("'it''s \\ \"x\"  \n b'"), s("it's \\ \"x\"   b"));
+        // A blank line in the middle is indentation, not content.
+        assert_eq!(vk("\"a\n  \n b\""), s("a\nb"));
+    }
+
+    /// The rewrite only touches the quoted token: tags, anchors, a span that
+    /// runs past the closing quote, and an escaped break then a blank line.
+    #[test]
+    fn fold_fix_works_on_the_quoted_token_only() {
+        assert_eq!(vk("!!str \"one  \n three\""), s("one   three"));
+        assert_eq!(vk("&a \"one  \n three\""), s("one   three"));
+        assert_eq!(vk("!!str 'one  \n three'"), s("one   three"));
+        assert_eq!(
+            vk("[ 'x  \n y', \"p  \n q\" ]"),
+            Value::Array(Arc::new(vec![s("x   y"), s("p   q")]))
+        );
+        assert_eq!(vk("\"a\\\n   \n b\""), s("a\nb"));
+        assert_eq!(vk("\"a \\\n  b  \n c\""), s("a b   c"));
+    }
+
+    /// A private-use char (icon fonts) next to a fold is left alone.
+    #[test]
+    fn private_use_char_survives_fold_fix() {
+        let doc = "[\"\u{E000} home\", \"one two.  \n three\"]";
+        assert_eq!(
+            vk(doc),
+            Value::Array(Arc::new(vec![s("\u{E000} home"), s("one two.   three")]))
+        );
+    }
+
+    /// 11ty 3.0.0 and later (probed on 3.0.0 and 3.1.8) strip the blanks before a
+    /// fold, as the YAML spec does, and so does the default.
+    #[test]
+    fn blanks_before_fold_are_stripped_from_11ty_3() {
+        for (src, want) in [
+            ("\"one two.  \n  three\"", "one two. three"),
+            ("'one two.  \n  three'", "one two. three"),
+            ("\"one\t\n three\"", "one three"),
+            ("\"  \n three\"", " three"),
+            ("!!str \"one  \n three\"", "one three"),
+            ("&a \"one  \n three\"", "one three"),
+            ("\"a\\\n   \n b\"", "a\nb"),
+        ] {
+            assert_eq!(v(src), s(want), "{src:?}");
+        }
+        assert_eq!(
+            v("[ 'x  \n y', \"p  \n q\" ]"),
+            Value::Array(Arc::new(vec![s("x y"), s("p q")]))
         );
     }
 
@@ -561,7 +647,7 @@ mod tests {
         // Unknown tags are refused.
         assert!(load("a: !custom x").is_err());
         // A second document is an error, as in js-yaml.
-        assert!(crate::yaml::load("a: 1\n---\nb: 2").is_err());
+        assert!(crate::yaml::load("a: 1\n---\nb: 2", false).is_err());
     }
 
     #[test]
@@ -569,6 +655,20 @@ mod tests {
         let (m, body) = split_front_matter("---  \n---\nx").unwrap();
         assert!(m.is_empty());
         assert_eq!(body, "x");
+    }
+
+    #[test]
+    fn text_after_the_closing_fence_stays_in_the_body() {
+        // gray-matter closes at `\n---` and strips only a `\r` and `\n` right after it.
+        let (m, body) = split_front_matter("---\na: 1\n--- \n\nx").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, " \n\nx");
+        let (_, body) = split_front_matter("---\na: 1\r\n---  \r\nx").unwrap();
+        assert_eq!(body, "  \r\nx");
+        // The plain case is unchanged.
+        assert_eq!(split_front_matter("---\na: 1\n---\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\r\n---\r\nx").unwrap().1, "x");
+        assert_eq!(split_front_matter("---\na: 1\n---").unwrap().1, "");
     }
 
     #[test]
@@ -625,11 +725,23 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_front_matter_is_an_error() {
-        let p = split_front_matter("---\ntitle: x\n").unwrap_err();
+    fn unclosed_front_matter_runs_to_the_end_of_the_file() {
+        // gray-matter: no closing line means the rest of the file is the matter, body empty.
+        let (m, body) = split_front_matter("---\ntitle: A\ntags:\n  - x\n").unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(body, "");
+        let (m, body) = split_front_matter("---\ntitle: A").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(body, "");
+        // A forgotten closer above a prose body: the parse error says so.
+        let p = split_front_matter("---\ntitle: P\n\nSome body text.\n").unwrap_err();
+        assert!(p.help.as_deref().unwrap_or("").contains("no closing `---`"));
+        // A closed block with bad YAML gets no such help.
+        let p = split_front_matter("---\ntitle: [x\n---\nbody\n").unwrap_err();
+        assert!(p.help.is_none());
+        // Still an error when the matter itself is bad.
+        let p = split_front_matter("---\ntitle: [unclosed\n").unwrap_err();
         assert_eq!(p.code, codes::FRONT_MATTER_INVALID);
-        assert_eq!(p.line, Some(1));
-        assert!(p.message.contains("closing"));
     }
 
     #[test]
@@ -667,6 +779,28 @@ mod tests {
         assert_eq!(body, "hello");
         // Still refused where js-yaml refuses: a tab can't start a nested mapping key.
         assert!(split_front_matter("---\na:\n\tb: 1\n---\n").is_err());
+    }
+
+    /// js-yaml does not check the indentation of a flow collection's closing
+    /// bracket, so `]` or `}` at column 0 under a block key is accepted.
+    #[test]
+    fn flow_collection_closer_at_column_zero() {
+        let (m, _) = split_front_matter(
+            "---\ntitle: T\nitems: [\n  {\n    \"a\": \"x\"\n  },\n  {\n    \"a\": \"y\"\n  }\n]\nafter: 1\n---\nbody",
+        )
+        .unwrap();
+        let Value::Array(items) = &m["items"] else {
+            panic!("not a list: {:?}", m["items"]);
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(m["after"], n(1.0));
+        let (m, _) =
+            split_front_matter("---\nk: {\n  a: 1,\n  b: [\n    2\n]\n}\nz: 3\n---\n").unwrap();
+        assert_eq!(m["z"], n(3.0));
+        let Value::Object(o) = &m["k"] else {
+            panic!("not a map: {:?}", m["k"]);
+        };
+        assert_eq!(o.len(), 2);
     }
 
     #[test]

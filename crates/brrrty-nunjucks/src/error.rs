@@ -22,7 +22,18 @@ pub enum ErrorKind {
     Render,
     /// A loop, the output or nesting went past Brrrty's limits.
     Limit,
+    /// The syntax highlighting plugin's `{% highlight %}` can't be run the way 11ty runs it.
+    /// The embedder gives the help.
+    HighlightUnsupported,
+    /// The syntax highlighting plugin's `{% highlight %}` throws, as it does in 11ty.
+    HighlightFailed,
 }
+
+/// What a shortcode's error starts with when it is the highlight tag's refusal
+/// ([`ErrorKind::HighlightUnsupported`]); the rest is the message.
+pub const HIGHLIGHT_UNSUPPORTED_PREFIX: &str = "Brrrty highlight-unsupported: ";
+/// Likewise for what the plugin throws ([`ErrorKind::HighlightFailed`]).
+pub const HIGHLIGHT_FAILED_PREFIX: &str = "Brrrty highlight-failed: ";
 
 /// An error with its position in the template source.
 ///

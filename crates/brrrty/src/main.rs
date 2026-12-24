@@ -387,7 +387,12 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         }
         // SAFETY: nothing else runs yet: no thread has started, and the build that reads
         // the variable starts after this.
-        unsafe { std::env::set_var("SOURCE_DATE_EPOCH", verify_epoch().to_string()) };
+        unsafe {
+            std::env::set_var("SOURCE_DATE_EPOCH", verify_epoch().to_string());
+            // Both builds read the same instant: 11ty through its preload, the Node worker
+            // through this switch (`SOURCE_DATE_EPOCH` alone leaves its clock live).
+            std::env::set_var("BRRRTY_JS_FREEZE_CLOCK", "1");
+        }
         // From here, Ctrl-C or SIGTERM stops 11ty, removes the temporary folder and exits
         // 130 or 143.
         if let Err(e) = brrrty::cleanup::install_signals()

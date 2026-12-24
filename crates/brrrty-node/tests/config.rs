@@ -571,7 +571,7 @@ fn js_glob_matcher_agrees_with_the_picomatch_table() {
             .find("function compileGlob1(")
             .expect("compileGlob1");
     let end = last + src[last..].find("\n}\n").expect("end of compileGlob1") + 3;
-    let rows = fs::read_to_string(root.join("../brrrty-config/src/glob_rows.tsv")).unwrap();
+    let rows = fs::read_to_string(root.join("../brrrty-core/src/glob_rows.tsv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let script = format!(
         "{}\nconst fs = require('fs');\nlet bad = [];\nlet n = 0;\nfor (const line of fs.readFileSync(process.argv[2], 'utf8').split('\\n')) {{\n  if (!line) continue;\n  const [p, g, want] = line.split('\\t');\n  n++;\n  let got;\n  try {{ got = compileGlob(g)(p); }} catch (e) {{ got = 'threw: ' + e.message; }}\n  if (got !== (want === 'true')) bad.push(p + ' ' + g + ' -> ' + got);\n}}\nconsole.log(JSON.stringify({{ n, bad }}));\n",
@@ -794,6 +794,40 @@ module.exports = (c) => { c.addPlugin(inner); return {}; };
     assert_eq!(
         list(get(get(&d.value, "values"), "nativePlugins")),
         [s("render")]
+    );
+    let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
+        .iter()
+        .map(|u| get(u, "method"))
+        .collect();
+    assert!(methods.is_empty(), "{methods:?}");
+}
+
+/// 11ty 2.0.1's `EleventyI18nPlugin` is a function named `EleventyPlugin` with no
+/// `eleventyPackage`: it is told by being the `@11ty/eleventy` package's own export.
+#[test]
+fn i18n_plugin_export_of_eleventy_2x_is_native() {
+    let Some(node) = node() else { return };
+    let pkg = r#"function EleventyPlugin(c, o){ c.on("eleventy.contentMap", () => {}); c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } module.exports={EleventyI18nPlugin:EleventyPlugin};"#;
+    let cfg = r#"const { EleventyI18nPlugin } = require('@11ty/eleventy');
+module.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: "en" }); return {}; };
+"#;
+    let t = site(&[
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+    ]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let d = match w.load_config(&t.path().join("eleventy.config.js")) {
+        JsResult::Ok(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        get(get(get(&d.value, "values"), "i18n"), "defaultLanguage"),
+        &s("en")
     );
     let methods: Vec<&Value> = list(get(&d.value, "unsupported"))
         .iter()

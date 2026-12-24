@@ -127,7 +127,6 @@ mod eleventy_js;
 mod files;
 mod filters;
 mod git;
-mod glob;
 mod highlight;
 mod jshelpers;
 mod markdown_rules;
@@ -261,6 +260,7 @@ impl SiteConfig {
             syntax_highlight: self.syntax_highlight.clone(),
             markdown_rules: self.markdown_rules.clone(),
             feeds: self.feeds.clone(),
+            virtual_templates: Vec::new(),
             rss_filters: self.rss_filters,
             rss_version: self.rss_version,
             html_base: self.html_base,
@@ -284,6 +284,7 @@ impl SiteConfig {
             nunjucks_lex: Default::default(),
             nunjucks_autoescape: None,
             liquid_timezone_offset: None,
+            date_time_zone: None,
             template_formats_set: self.template_formats_set,
             added_template_formats: self.added_template_formats.clone(),
             reads: self.reads.clone(),

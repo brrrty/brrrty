@@ -1,8 +1,8 @@
 //! Permalink resolution: where a page is written and what its URL is.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::Hook;
@@ -29,20 +29,27 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
     resolve_value(
         rel_to_input,
         front_matter.get("permalink"),
-        front_matter,
+        allows_missing_extension(front_matter),
         None,
         None,
         None,
     )
 }
 
-/// Resolve a rendered `permalink` value. `data` is only read for
-/// `eleventyAllowMissingExtension`. `subdir` is a generated page's number,
+/// The page's `eleventyAllowMissingExtension`, which 11ty checks with JavaScript truthiness, so
+/// `"yes"` and `1` count too.
+fn allows_missing_extension(data: &Data) -> bool {
+    data.get("eleventyAllowMissingExtension")
+        .is_some_and(crate::js::js_truthy)
+}
+
+/// Resolve a rendered `permalink` value. `allow_missing`: a path without an
+/// extension is fine. `subdir` is a generated page's number,
 /// the folder 11ty adds to a default permalink.
 fn resolve_value(
     rel: &Path,
     permalink: Option<&Value>,
-    data: &Data,
+    allow_missing: bool,
     subdir: Option<usize>,
     output_ext: Option<&str>,
     custom: Option<&str>,
@@ -59,7 +66,7 @@ fn resolve_value(
         .with_help("Did you mean `permalink: false`?")),
         Some(Value::Null) => Ok(default_permalink(rel)),
         Some(Value::String(s)) if s.is_empty() => Ok(default_permalink(rel)),
-        Some(Value::String(s)) => explicit_permalink(rel, s, data),
+        Some(Value::String(s)) => explicit_permalink(rel, s, allow_missing),
         // A map: `build` is the path; with none, nothing is written (probed).
         Some(Value::Object(o)) if o.is_empty() => Ok(default_permalink(rel)),
         Some(Value::Object(o)) => match o.get("build") {
@@ -67,7 +74,7 @@ fn resolve_value(
             Some(Value::String(s)) if s.is_empty() => {
                 Err(empty_permalink("`permalink.build`", rel))
             }
-            Some(Value::String(s)) => explicit_permalink(rel, s, data),
+            Some(Value::String(s)) => explicit_permalink(rel, s, allow_missing),
             Some(_) => Err(map_unsupported(rel)),
         },
         Some(other) => Err(Problem::error(
@@ -194,7 +201,7 @@ fn default_permalink(
     build(&segments, true)
 }
 
-fn explicit_permalink(rel: &Path, raw: &str, front_matter: &Data) -> Result<Permalink, Problem> {
+fn explicit_permalink(rel: &Path, raw: &str, allow_missing: bool) -> Result<Permalink, Problem> {
     let is_drive = |seg: &str| {
         let b = seg.as_bytes();
         b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -225,10 +232,6 @@ fn explicit_permalink(rel: &Path, raw: &str, front_matter: &Data) -> Result<Perm
     if segments.is_empty() {
         trailing_slash = true;
     }
-    // 11ty checks this flag with JavaScript truthiness, so `"yes"` and `1` count too.
-    let allow_missing = front_matter
-        .get("eleventyAllowMissingExtension")
-        .is_some_and(crate::js::js_truthy);
     if !trailing_slash
         && !allow_missing
         && !matches!(
@@ -302,6 +305,55 @@ pub(crate) struct Locator<'a> {
     /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
     /// permalink string.
     pub pre: Option<(String, PathBuf)>,
+    /// Where a permalink without an extension is noted instead of refused.
+    pub late: Option<&'a LateExtensions>,
+}
+
+/// The pages whose permalink has no file extension, on a site whose config collections run in Node:
+/// 11ty checks only once the collections are made, and their functions may move a page before that
+/// (`item.outputPath = ...`). Each has its problem, by source file and `page.url`.
+#[derive(Default)]
+pub(crate) struct LateExtensions(Mutex<HashMap<(PathBuf, String), Problem>>);
+
+impl LateExtensions {
+    fn note(&self, shown: &Path, url: &str, problem: Problem) {
+        let mut noted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        noted.insert((shown.to_path_buf(), url.to_string()), problem);
+    }
+
+    /// The problem noted for the page of `shown` at `url`.
+    pub fn problem(&self, shown: &Path, url: &str) -> Option<Problem> {
+        let noted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        noted.get(&(shown.to_path_buf(), url.to_string())).cloned()
+    }
+}
+
+/// Where a config collection's function moved a page: the file `output_path` names (what it set
+/// `item.outputPath` to), relative to the output folder, which 11ty spells `output_shown`.
+pub(crate) fn moved_to(
+    shown: &Path,
+    output_shown: &str,
+    output_path: &str,
+) -> Result<PathBuf, Problem> {
+    let rel = output_path.strip_prefix(output_shown).map(Path::new);
+    let Some(rel) = rel.filter(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
+    else {
+        return Err(Problem::error(
+            codes::OUTPUT_ESCAPES,
+            format!("a collection function set this page's `outputPath` to `{output_path}`, outside the output folder"),
+        )
+        .with_path(shown)
+        .with_help(format!("Brrrty only writes inside the output folder: keep the path under `{output_shown}`.")));
+    };
+    if output_path.ends_with('/') || rel.extension().is_none() {
+        return Err(Problem::error(
+            codes::PERMALINK_NO_EXTENSION,
+            format!("a collection function set this page's `outputPath` to `{output_path}`, which has no file extension"),
+        )
+        .with_path(shown)
+        .with_help("11ty stops the whole build here. Give the path a file extension."));
+    }
+    Ok(rel.to_path_buf())
 }
 
 impl Locator<'_> {
@@ -340,13 +392,16 @@ impl Locator<'_> {
         computed_permalink: Option<Option<&Value>>,
     ) -> Result<Located, Problem> {
         self.locate_inner(data, undefined, page, computed_permalink)
-            .map_err(|mut p| {
-                p.path = Some(self.shown.to_path_buf());
-                if p.line.is_none() && self.from.is_none() {
-                    p.line = self.line;
-                }
-                p
-            })
+            .map_err(|p| self.placed(p))
+    }
+
+    /// `p`, at the permalink it is about.
+    fn placed(&self, mut p: Problem) -> Problem {
+        p.path = Some(self.shown.to_path_buf());
+        if p.line.is_none() && self.from.is_none() {
+            p.line = self.line;
+        }
+        p
     }
 
     fn locate_inner(
@@ -453,14 +508,26 @@ impl Locator<'_> {
             }
             other => other.cloned(),
         };
-        let permalink = resolve_value(
-            self.rel,
-            rendered.as_ref(),
-            data,
-            self.subdir,
-            self.output_ext,
-            self.custom,
-        )?;
+        let resolve = |allow_missing: bool| {
+            resolve_value(
+                self.rel,
+                rendered.as_ref(),
+                allow_missing,
+                self.subdir,
+                self.output_ext,
+                self.custom,
+            )
+        };
+        let permalink = match (resolve(allows_missing_extension(data)), self.late) {
+            (Err(p), Some(late)) if p.code == codes::PERMALINK_NO_EXTENSION => {
+                let permalink = resolve(true)?;
+                if let Permalink::Write { url, .. } = &permalink {
+                    late.note(self.shown, url, self.placed(p));
+                }
+                permalink
+            }
+            (resolved, _) => resolved?,
+        };
         let (url, output_path) = match &permalink {
             Permalink::Write { url, output_rel } => {
                 let path: Vec<String> = output_rel

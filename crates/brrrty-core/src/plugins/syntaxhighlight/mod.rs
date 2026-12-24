@@ -1,4 +1,5 @@
-//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2: Markdown fences and the
+//! `@11ty/eleventy-plugin-syntaxhighlight` 5.0.2 (and 5.0.1, 5.0.0, 4.2.0 and 3.2.2,
+//! [`Options::for_version`]): Markdown fences and the
 //! Liquid `{% highlight %}` tag, highlighted with Prism 1.30.0
 //! ([`brrrty_prism`]).
 //!
@@ -45,14 +46,100 @@ pub enum Error {
     Thrown(String),
 }
 
+impl Error {
+    /// The problem code, the message about `subject` (what couldn't be highlighted, such as
+    /// "this `{% highlight %}`") and the help. Every place that reports one of these uses it.
+    pub(crate) fn parts(&self, subject: &str) -> (&'static str, String, &'static str) {
+        use crate::problem::codes;
+        match self {
+            Error::Unsupported(why) => (
+                codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+                format!("{subject} can't be highlighted the way 11ty highlights it: {why}"),
+                crate::render::HIGHLIGHT_HELP,
+            ),
+            Error::Thrown(why) => (
+                codes::SYNTAX_HIGHLIGHT_FAILED,
+                format!("the syntax highlighting plugin fails on {subject}: {why}"),
+                crate::render::HIGHLIGHT_THROWN_HELP,
+            ),
+        }
+    }
+}
+
 /// HTML attributes for `<pre>` or `<code>` (`preAttributes`,
 /// `codeAttributes`), in JavaScript's key order. `None` is a falsy option:
 /// only the language class.
 pub type Attributes = Option<Vec<(String, Value)>>;
 
+/// When the plugin loads Prism's diff-highlight plugin, which rewrites `diff` and `diff-<x>`
+/// blocks line by line. It is there for every page rendered after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffPlugin {
+    /// 5.0.1 and later: up front.
+    Always,
+    /// 5.0.0: at the first `diff-` language.
+    OnDiffLanguage,
+    /// 4.2 and 3.2: at the first `diff-` language, unless `diff` itself was loaded before.
+    UnlessDiffLoaded,
+}
+
+impl DiffPlugin {
+    /// What highlighting in `language` (without line numbers) does to the diff blocks of pages
+    /// rendered after it, as a [`scan::Mutated`] key.
+    fn leaves(self, language: &str) -> Option<&'static str> {
+        let prefixed = language.starts_with("diff-");
+        match self {
+            DiffPlugin::Always => None,
+            DiffPlugin::OnDiffLanguage => prefixed.then_some(scan::DIFF_PLUGIN),
+            DiffPlugin::UnlessDiffLoaded if loads_diff(language) => Some(scan::DIFF_LOADED),
+            DiffPlugin::UnlessDiffLoaded => prefixed.then_some(scan::DIFF_PLUGIN),
+        }
+    }
+
+    /// The [`scan::Mutated`] key that decides, when another page leaves it, whether `language`
+    /// is highlighted with the diff plugin.
+    fn depends_on(self, language: &str) -> Option<&'static str> {
+        let prefixed = language.starts_with("diff-");
+        match self {
+            DiffPlugin::Always => None,
+            DiffPlugin::OnDiffLanguage => (language == "diff").then_some(scan::DIFF_PLUGIN),
+            DiffPlugin::UnlessDiffLoaded if loads_diff(language) => Some(scan::DIFF_PLUGIN),
+            DiffPlugin::UnlessDiffLoaded => prefixed.then_some(scan::DIFF_LOADED),
+        }
+    }
+
+    /// Whether Prism has the diff plugin when it highlights `language`, once no other page
+    /// leaves what it [depends on](Self::depends_on).
+    fn loaded_for(self, language: &str) -> bool {
+        match self {
+            DiffPlugin::Always => true,
+            DiffPlugin::OnDiffLanguage => language.starts_with("diff-"),
+            DiffPlugin::UnlessDiffLoaded => language.starts_with("diff-") && !loads_diff(language),
+        }
+    }
+}
+
+/// Whether the plugin loads Prism's `diff` grammar as `language`'s own (`diff`, `diff-diff`).
+fn loads_diff(language: &str) -> bool {
+    normalize(language.strip_prefix("diff-").unwrap_or(language)) == "diff"
+}
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// When Prism's diff plugin loads. Set by the version, like the next two.
+    pub diff_plugin: DiffPlugin,
+    /// 5.0.1 gives a `diff-` language an empty grammar: the code is only escaped.
+    pub empty_diff_grammar: bool,
+    /// 4.2 and earlier drop a Markdown fence's last line even when it isn't empty.
+    pub drops_last_line: bool,
+    /// 4.0 and later: a `class` in the attributes replaces the language's. 3.2 always writes
+    /// the language's class first, then every attribute.
+    pub merges_class: bool,
+    /// 4.0 and later: `njk` and `nunjucks` are `jinja2`.
+    pub nunjucks_aliases: bool,
+    /// 3.2 splits a tag's code on `\n` alone, so a `\r` stays on its line.
+    pub keeps_carriage_returns: bool,
     /// `lineSeparator`: what joins the lines; empty means `<br>`.
     pub line_separator: String,
     pub error_on_invalid_language: bool,
@@ -72,6 +159,12 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            diff_plugin: DiffPlugin::Always,
+            empty_diff_grammar: false,
+            drops_last_line: false,
+            merges_class: true,
+            nunjucks_aliases: true,
+            keeps_carriage_returns: false,
             line_separator: "\n".into(),
             error_on_invalid_language: false,
             always_wrap_line_highlights: false,
@@ -85,6 +178,38 @@ impl Default for Options {
 }
 
 impl Options {
+    /// The defaults and behavior of the installed plugin's exact `version`; `None` for one
+    /// Brrrty doesn't have. 4.2 and 3.2 join lines with `<br>` and always throw on a language
+    /// Prism doesn't have.
+    pub fn for_version(version: &str) -> Option<Self> {
+        let latest = Self::default();
+        Some(match version {
+            "3.2.2" => Self {
+                merges_class: false,
+                nunjucks_aliases: false,
+                keeps_carriage_returns: true,
+                ..Self::for_version("4.2.0")?
+            },
+            "4.2.0" => Self {
+                diff_plugin: DiffPlugin::UnlessDiffLoaded,
+                drops_last_line: true,
+                line_separator: "<br>".into(),
+                error_on_invalid_language: true,
+                ..latest
+            },
+            "5.0.0" => Self {
+                diff_plugin: DiffPlugin::OnDiffLanguage,
+                ..latest
+            },
+            "5.0.1" => Self {
+                empty_diff_grammar: true,
+                ..latest
+            },
+            "5.0.2" => latest,
+            _ => return None,
+        })
+    }
+
     /// `hasTemplateFormat(options.templateFormats, format)`.
     pub fn has_format(&self, format: &str) -> bool {
         match &self.template_formats {
@@ -171,19 +296,57 @@ impl SyntaxHighlight {
                 keys: self.loaded.clone(),
                 added: HashMap::new(),
                 mutated: self.mutated.clone(),
+                no_yaml: false,
+                diff_plugin: true,
             },
         }
     }
 
-    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The
-    /// arguments are split on single spaces, the first being the language;
-    /// the body is trimmed.
-    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+    /// Refuses Markdown the site's own markdown-it highlights, with the installed plugin, when
+    /// a fence in it depends on the pages rendered before: Brrrty's order isn't 11ty's.
+    pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
+        if self.options.diff_plugin == DiffPlugin::Always {
+            return Ok(());
+        }
+        let mut page = self.page();
+        for (_, info) in scan::fences(source) {
+            let language = info.split('/').next().unwrap_or("");
+            page.at(file, 0);
+            page.diff_order(language)
+                .map_err(|e| (language.to_string(), e))?;
+        }
+        Ok(())
+    }
+
+    /// The plugin's tag arguments, as one string (`js 1,3`) and the body: the language is
+    /// the part before the first single space, the rest the line numbers. Both tags use it.
+    fn tag(&self, args: &str, body: &str) -> Result<String, Error> {
         let mut split = args.split(' ');
         let language = split.next().unwrap_or("");
         let numbers: Vec<&str> = split.collect();
-        let body = js_trim(body);
         self.page().paired(body, language, &numbers.join(" "))
+    }
+
+    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
+    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+        self.tag(args, js_trim(body))
+    }
+
+    /// The plugin's Nunjucks paired shortcode: `(content, args) => args.split(" ")`. Only the
+    /// first argument counts, and `split` throws unless it is a string.
+    pub fn nunjucks_tag(&self, args: &[brrrty_js::Value], body: &str) -> Result<String, Error> {
+        match args.first() {
+            Some(brrrty_js::Value::String(args)) => self.tag(args, body),
+            Some(brrrty_js::Value::Null) => Err(Error::Thrown(
+                "TypeError: Cannot read properties of null (reading 'split')".to_string(),
+            )),
+            Some(brrrty_js::Value::Undefined) | None => Err(Error::Thrown(
+                "TypeError: Cannot read properties of undefined (reading 'split')".to_string(),
+            )),
+            Some(_) => Err(Error::Thrown(
+                "TypeError: args.split is not a function".to_string(),
+            )),
+        }
     }
 }
 
@@ -255,6 +418,10 @@ struct State {
     added: HashMap<String, GrammarId>,
     /// The grammars another page could change.
     mutated: Arc<scan::Mutated>,
+    /// Markdown was loaded before YAML: its front matter is not tokenized.
+    no_yaml: bool,
+    /// Prism has its diff-highlight plugin for the code being highlighted.
+    diff_plugin: bool,
 }
 
 impl State {
@@ -291,6 +458,10 @@ impl State {
 }
 
 impl Languages for State {
+    fn diff_highlight(&self) -> bool {
+        self.diff_plugin
+    }
+
     fn get(&self, name: &str) -> Result<Option<GrammarId>, Refusal> {
         if let Some(&g) = self.added.get(name) {
             self.unchanged("diff")?;
@@ -311,6 +482,14 @@ impl Languages for State {
     fn set(&mut self, name: &str, grammar: GrammarId) {
         self.added.insert(name.to_string(), grammar);
     }
+
+    fn without_inside(&self) -> Option<GrammarId> {
+        if self.no_yaml {
+            grammars().language("yaml")
+        } else {
+            None
+        }
+    }
 }
 
 /// Highlighting on one page.
@@ -328,15 +507,14 @@ pub struct Page<'a> {
 }
 
 impl Page<'_> {
-    /// `PrismLoader(language, options)`: the grammar to highlight with,
-    /// loading the language first; `None` when Prism has none.
     /// Says which file and line the next code is in, for problems.
     pub fn at(&mut self, file: &Path, line: usize) {
         self.at = Some((file.to_path_buf(), line));
     }
 
-    fn loader(&mut self, language: &str) -> Result<Option<GrammarId>, Error> {
-        if let Some(keys) = scan::changes(language) {
+    /// Notes what highlighting in `language` changes for other pages ([`scan::changes`]).
+    fn ask(&self, language: &str) {
+        if let Some(keys) = scan::changes(language, self.options.diff_plugin) {
             let (path, line) = self.at.clone().unwrap_or_default();
             self.asked
                 .lock()
@@ -348,9 +526,42 @@ impl Page<'_> {
                     keys,
                 });
         }
+    }
+
+    /// Notes `language` ([`Self::ask`]) and refuses it when whether the diff plugin is loaded
+    /// for it depends on another page.
+    fn diff_order(&self, language: &str) -> Result<(), Error> {
+        self.ask(language);
+        let rule = self.options.diff_plugin;
+        let Some((path, line, other)) = rule
+            .depends_on(language)
+            .and_then(|key| self.state.mutated.get(key))
+        else {
+            return Ok(());
+        };
+        let at = match (path.as_os_str().is_empty(), line) {
+            (true, _) => "a `{% highlight %}` tag".to_string(),
+            (false, 0) => path.display().to_string(),
+            (false, line) => format!("{}:{line}", path.display()),
+        };
+        Err(Error::Unsupported(format!(
+            "the installed plugin loads Prism's diff highlighting only once a page needs it, and {at} names the language `{other}`, so what 11ty writes for `{language}` depends on the order it renders pages in (version 5.0.2 of the plugin always loads it)"
+        )))
+    }
+
+    /// `PrismLoader(language, options)`: the grammar to highlight with,
+    /// loading the language first; `None` when Prism has none.
+    fn loader(&mut self, language: &str) -> Result<Option<GrammarId>, Error> {
+        self.diff_order(language)?;
+        self.state.diff_plugin = self.options.diff_plugin.loaded_for(language);
         let diff = language.strip_prefix("diff-");
         // Aliasing ignores `diff-`.
-        let aliased = normalize(diff.unwrap_or(language));
+        let written = diff.unwrap_or(language);
+        let aliased = if !self.options.nunjucks_aliases && matches!(written, "njk" | "nunjucks") {
+            written.to_string()
+        } else {
+            normalize(written)
+        };
         if OBJECT_KEYS.contains(&aliased.as_str()) {
             return Err(Error::Unsupported(format!(
                 "`{aliased}` names a property of Prism's objects, not a language"
@@ -413,8 +624,15 @@ impl Page<'_> {
 
     /// `Prism.highlight(code, grammar, language)`.
     fn prism(&mut self, code: &str, grammar: GrammarId, language: &str) -> Result<String, Error> {
+        // A page 11ty renders with no YAML loaded before it (see `Record`)
+        // gets Markdown's front matter as text.
+        let no_yaml = !self.state.keys.contains("yaml")
+            && RECORD.with(|r| r.borrow().as_ref().is_some_and(|rec| rec.no_yaml));
+        self.state.no_yaml = no_yaml;
         let html = brrrty_prism::highlight(code, grammar, language, &mut self.state)
-            .map_err(|r| Error::Unsupported(r.0))?;
+            .map_err(|r| Error::Unsupported(r.0));
+        self.state.no_yaml = false;
+        let html = html?;
         // prism-markdown is loaded again when YAML is loaded after it, which
         // adds its hooks a second time: a code block in a language then has
         // that class twice. Whether that happened, and whether its front
@@ -428,6 +646,9 @@ impl Page<'_> {
             self.state
                 .unchanged("yaml")
                 .map_err(|r| Error::Unsupported(r.0))?;
+            if no_yaml {
+                return Ok(html);
+            }
             // A fence or a tag: the problem, if no earlier page loaded YAML,
             // names which.
             let what = match (&self.fence, self.tag) {
@@ -464,6 +685,9 @@ impl Page<'_> {
             return Ok(code.to_string());
         }
         match self.loader(language)? {
+            Some(_) if self.options.empty_diff_grammar && language.starts_with("diff-") => {
+                Ok(brrrty_prism::encode(code))
+            }
             Some(grammar) => self.prism(code, grammar, language),
             None => Ok(code.to_string()),
         }
@@ -471,8 +695,9 @@ impl Page<'_> {
 
     /// `<pre ...><code ...>` around `lines`.
     fn wrap(&self, lines: &[String], language: &str) -> Result<String, Error> {
-        let pre = attributes(&self.options.pre_attributes, language)?;
-        let code = attributes(&self.options.code_attributes, language)?;
+        let merge = self.options.merges_class;
+        let pre = attributes(&self.options.pre_attributes, language, merge)?;
+        let code = attributes(&self.options.code_attributes, language, merge)?;
         let separator = match self.options.line_separator.as_str() {
             "" => "<br>",
             s => s,
@@ -496,7 +721,7 @@ impl Page<'_> {
         let wrap = self.options.always_wrap_line_highlights || !numbers.is_empty();
         let group = HighlightLinesGroup::new(&numbers.join("/"), "/")?;
         let mut lines: Vec<&str> = html.split('\n').collect();
-        if lines.last() == Some(&"") {
+        if self.options.drops_last_line || lines.last() == Some(&"") {
             lines.pop();
         }
         let lines: Vec<String> = lines
@@ -531,14 +756,14 @@ impl Page<'_> {
         let html = html?;
         let group = HighlightLinesGroup::new(numbers, " ")?;
         let wrap = self.options.always_wrap_line_highlights || !numbers.is_empty();
-        // `split(/\r?\n/)`.
+        // `split(/\r?\n/)`, or 3.2's `split("\n")`.
         let pieces: Vec<&str> = html.split('\n').collect();
         let last = pieces.len() - 1;
         let lines: Vec<String> = pieces
             .iter()
             .enumerate()
             .map(|(j, piece)| {
-                let line = if j < last {
+                let line = if j < last && !self.options.keeps_carriage_returns {
                     piece.strip_suffix('\r').unwrap_or(piece)
                 } else {
                     piece
@@ -565,8 +790,8 @@ thread_local! {
 /// knows (see `content.rs`), and `Prism.languages` keeps what each loaded.
 /// Markdown's front matter in a Markdown fence is highlighted as YAML only
 /// once YAML is loaded. Recorded, such a fence is written as YAML is
-/// highlighted, and the page is kept only if a page 11ty renders before
-/// it loaded YAML.
+/// highlighted; if no page 11ty renders before it loaded YAML, the page is
+/// rendered again with `no_yaml`, which writes the front matter as text.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Record {
     /// The first fence that needs YAML loaded by an earlier page: its file
@@ -575,6 +800,9 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
+    /// No page 11ty renders before this one loads YAML: Markdown's front
+    /// matter is text, until this page loads YAML itself.
+    pub no_yaml: bool,
 }
 
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).
@@ -585,8 +813,13 @@ pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 pub(crate) struct Recording(Option<Record>);
 
 impl Recording {
-    pub fn start() -> Recording {
-        Recording(RECORD.with(|r| r.borrow_mut().replace(Record::default())))
+    pub fn start(no_yaml: bool) -> Recording {
+        Recording(RECORD.with(|r| {
+            r.borrow_mut().replace(Record {
+                no_yaml,
+                ..Record::default()
+            })
+        }))
     }
 
     pub fn finish(mut self) -> Record {
@@ -649,21 +882,24 @@ fn type_of(v: &Value) -> &'static str {
 }
 
 /// `getAttributes(attributes, { language })`: ` key="value"` for each,
-/// the language's class first unless there is a `class`.
-pub fn attributes(attrs: &Attributes, language: &str) -> Result<String, Error> {
+/// the language's class first unless there is a `class`. Without `merge_class` (3.2), the
+/// language's class is written first and the attributes follow as given.
+pub fn attributes(attrs: &Attributes, language: &str, merge_class: bool) -> Result<String, Error> {
     let lang_class = (!language.is_empty()).then(|| format!("language-{language}"));
     let Some(list) = attrs else {
         return Ok(lang_class.map_or_else(String::new, |c| format!(" class=\"{c}\"")));
     };
     let mut list = list.clone();
-    if let Some(c) = lang_class
-        && !list.iter().any(|(k, _)| k == "class")
-    {
-        // "class attribute should be first in order".
-        list.insert(0, ("class".to_string(), Value::String(c.into())));
+    let mut out = String::new();
+    if let Some(c) = lang_class {
+        if !merge_class {
+            out = format!(" class=\"{c}\"");
+        } else if !list.iter().any(|(k, _)| k == "class") {
+            // "class attribute should be first in order".
+            list.insert(0, ("class".to_string(), Value::String(c.into())));
+        }
     }
     let list = js_order(list);
-    let mut out = String::new();
     for (key, value) in &list {
         let text = match value {
             Value::String(s) => s.to_string(),

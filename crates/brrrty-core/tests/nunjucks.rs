@@ -59,6 +59,10 @@ fn errors(r: &BuildReport) -> Vec<&Problem> {
         .collect()
 }
 
+const HIGHLIGHT_HELP: &str = "Brrrty refuses this page rather than write it differently from 11ty; the rest of the site still builds";
+const HIGHLIGHT_THROWN_HELP: &str =
+    "11ty stops the whole build here. Fix the code's language, or the plugin's options";
+
 fn only_error(r: &BuildReport) -> &Problem {
     let all = errors(r);
     assert_eq!(all.len(), 1, "{:#?}", r.problems);
@@ -340,16 +344,9 @@ fn errors_in_pages_are_placed_in_the_file() {
 }
 
 /// With 11ty's syntax highlighting plugin, `{% highlight %}` is its
-/// paired shortcode, which Brrrty refuses as such until it highlights.
+/// paired shortcode: it highlights as the Liquid tag does.
 #[test]
-fn the_highlight_tag_is_refused_as_the_plugin_tag() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path();
-    write(
-        root,
-        "src/a.njk",
-        "{% highlight \"js\" %}x{% endhighlight %}\n",
-    );
+fn the_highlight_tag_highlights_as_the_liquid_tag_does() {
     use brrrty_core::plugins::syntaxhighlight::{Options, SyntaxHighlight};
     let with = |formats: Option<Vec<String>>| ConfigOptions {
         syntax_highlight: Some(
@@ -361,12 +358,33 @@ fn the_highlight_tag_is_refused_as_the_plugin_tag() {
         ),
         ..Default::default()
     };
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        "{% highlight \"js\" %}\nconst a = 1;\n{% endhighlight %}\n{% highlight 'html' %}\n<p>x</p>\n{% endhighlight %}\n",
+    );
+    write(
+        root,
+        "src/b.liquid",
+        "{% highlight js %}\nconst a = 1;\n{% endhighlight %}\n{% highlight html %}\n<p>x</p>\n{% endhighlight %}\n",
+    );
     let r = build(&opts(root, with(None)), &MarkdownIt::new());
-    let p = only_error(&r);
-    assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED);
-    assert!(p.message.contains("in Nunjucks"), "{p:?}");
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let a = read(root, "a/index.html");
+    let b = read(root, "b/index.html");
+    assert!(a.contains("language-js"), "{a}");
+    assert_eq!(a.trim(), b.trim());
     // Without `njk` in its formats the plugin adds no Nunjucks tag, and
-    // 11ty fails on the unknown tag too.
+    // 11ty fails on the unknown tag.
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        "{% highlight \"js\" %}x{% endhighlight %}\n",
+    );
     let r = build(
         &opts(
             root,
@@ -377,6 +395,70 @@ fn the_highlight_tag_is_refused_as_the_plugin_tag() {
     assert_eq!(only_error(&r).code, codes::NUNJUCKS_SYNTAX);
     let r = run(root);
     assert_eq!(only_error(&r).code, codes::NUNJUCKS_SYNTAX);
+}
+
+/// The plugin's Nunjucks tag takes one string, split on spaces into the language and the
+/// line numbers, as the Liquid tag does; anything else is a TypeError in 11ty.
+#[test]
+fn the_highlight_tag_takes_the_languages_and_line_numbers_as_one_string() {
+    use brrrty_core::plugins::syntaxhighlight::SyntaxHighlight;
+    let config = || ConfigOptions {
+        syntax_highlight: Some(SyntaxHighlight::new(Default::default()).unwrap()),
+        ..Default::default()
+    };
+    let code = "const a = 1;\nconst b = 2;\n";
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/a.njk",
+        format!("{{% highlight \"js 1\" %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    write(
+        root,
+        "src/b.liquid",
+        format!("{{% highlight js 1 %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    let r = build(&opts(root, config()), &MarkdownIt::new());
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let (a, b) = (read(root, "a/index.html"), read(root, "b/index.html"));
+    assert!(a.contains("highlight-line-active"), "{a}");
+    assert!(!a.contains("language-js 1"), "{a}");
+    assert_eq!(a.trim(), b.trim());
+    // A language from a variable could be any language, so the scan refuses it rather than
+    // guess which grammar loads; no page is written.
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(
+        root,
+        "src/c.njk",
+        format!("{{% set l = \"js\" %}}{{% highlight l %}}\n{code}{{% endhighlight %}}\n"),
+    );
+    let r = build(&opts(root, config()), &MarkdownIt::new());
+    let p = only_error(&r);
+    assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_UNSUPPORTED, "{p:?}");
+    assert_eq!(p.help.as_deref(), Some(HIGHLIGHT_HELP), "{p:?}");
+    assert!(!root.join("_site/c").exists());
+    // No argument, or one that isn't a string, throws in 11ty and writes no page.
+    for (name, tag) in [
+        ("d", "{% highlight %}"),
+        ("e", "{% highlight 5 %}"),
+        ("f", "{% highlight null %}"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            &format!("src/{name}.njk"),
+            format!("{tag}x{{% endhighlight %}}\n"),
+        );
+        let r = build(&opts(root, config()), &MarkdownIt::new());
+        let p = only_error(&r);
+        assert_eq!(p.code, codes::SYNTAX_HIGHLIGHT_FAILED, "{tag}");
+        assert_eq!(p.help.as_deref(), Some(HIGHLIGHT_THROWN_HELP), "{tag}");
+        assert!(p.message.contains("TypeError"), "{}", p.message);
+        assert!(!root.join("_site").join(name).exists(), "{tag}");
+    }
 }
 
 /// A config filter runs in Nunjucks as in Liquid.

@@ -1,0 +1,622 @@
+// Whether a function from the site is provably pure, so Brrrty may remember what it returned for
+// the same plain arguments instead of calling it again. The proof is from the function's own
+// text and is deliberately narrow. Every name it uses is one of:
+// - a local: a parameter, a `const`, an inner function;
+// - its own name, only to call itself;
+// - a built-in below, only in the forms listed there.
+// The last two are the same object in every call, so any other use of them (a member of its own
+// name, a built-in under another name) could reach state a call before left there. For the same
+// reason it writes only to its locals and to members of an object or array it made itself: any
+// other object could be a shared one (`text.trim` is). It never reads `this` or `arguments`. A
+// function that fails any check, or whose text the scan below can't follow for certain, is not
+// pure: it is called every time, in order.
+
+// `call`: may be called (or constructed). `members`: members that may be called.
+// `constants`: members that may be read. `value`: a constant itself.
+const PURE_GLOBALS = new Map([
+  ["String", { call: true, members: ["fromCharCode", "fromCodePoint"] }],
+  ["Number", { call: true, members: ["isInteger", "isFinite", "isNaN", "isSafeInteger", "parseInt", "parseFloat"], constants: ["MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "MAX_VALUE", "MIN_VALUE", "EPSILON", "POSITIVE_INFINITY", "NEGATIVE_INFINITY"] }],
+  ["Boolean", { call: true }],
+  ["Math", { members: ["abs", "ceil", "floor", "round", "trunc", "min", "max", "pow", "sqrt", "sign", "log", "log2", "log10", "exp"], constants: ["PI", "E"] }],
+  ["JSON", { members: ["stringify", "parse"] }],
+  ["Array", { call: true, members: ["isArray", "from", "of"] }],
+  ["Object", { call: true, members: ["keys", "values", "entries", "fromEntries", "hasOwn", "is"] }],
+  ["Set", { call: true }],
+  // `RegExp.$1` is shared state.
+  ["RegExp", { call: true }],
+  ["parseInt", { call: true }],
+  ["parseFloat", { call: true }],
+  ["isNaN", { call: true }],
+  ["isFinite", { call: true }],
+  ["encodeURIComponent", { call: true }],
+  ["decodeURIComponent", { call: true }],
+  ["encodeURI", { call: true }],
+  ["decodeURI", { call: true }],
+  ["undefined", { value: true }],
+  ["NaN", { value: true }],
+  ["Infinity", { value: true }],
+]);
+
+// The methods a built-in may be handed to by name: `list.map(String)`, `list.filter(Boolean)`.
+const CALLBACK_METHODS = new Set(["map", "filter", "some", "every", "find", "findIndex", "flatMap"]);
+
+const PURE_KEYWORDS = new Set([
+  "typeof", "return", "if", "else", "for", "while", "do", "break", "continue", "new", "in", "of", "instanceof",
+  "switch", "case", "default", "void", "throw", "try", "catch", "finally", "true", "false", "null", "const", "let", "var", "function",
+]);
+
+const BANNED_NAMES = new Set(["prototype", "constructor", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "caller", "callee",
+  "assign", "defineProperty", "defineProperties", "setPrototypeOf", "getPrototypeOf"]);
+
+// Text that names a way to a built-in's shared objects, for a member read by a computed key.
+const BANNED_TEXT = /constructor|prototype|__proto__/;
+function bannedText(raw) {
+  const plain = raw.replace(/\\(?:u\{([0-9a-f]+)\}|u([0-9a-f]{4})|x([0-9a-f]{2})|\r?\n|([^]))/gi, (_, a, b, c, d) => {
+    const hex = a || b || c;
+    return hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : d || "";
+  });
+  return BANNED_TEXT.test(plain);
+}
+
+const ASSIGN_OPS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=", "++", "--"]);
+
+const PUNCTS = [
+  ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+  "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "<<", ">>",
+];
+
+// The words a `/` after which starts a regex. After one of the second set it could be either.
+const REGEX_AFTER_WORDS = new Set(["return", "typeof", "in", "instanceof", "new", "delete", "void", "throw", "case", "do", "else"]);
+const UNSURE_WORDS = new Set(["of", "let", "yield", "await", "async"]);
+const LINE_END = /[\n\r\u2028\u2029]/;
+
+// The tokens of `src` (`{ t: "id" | "p" | "x", v, nl }`; `x` is a literal, `nl` says a line ended
+// before it), or null when something isn't followed: the caller then calls the function every
+// time. A template is a literal, then `+ ( ... ) + literal` for each `${}` part.
+function pureTokens(src) {
+  const out = [];
+  let nl = false;
+  const push = (t, v) => {
+    out.push({ t, v, nl });
+    nl = false;
+  };
+  let i = 0;
+  const n = src.length;
+  const isIdStart = (c) => /[A-Za-z_$]/.test(c);
+  const isId = (c) => /[A-Za-z0-9_$]/.test(c);
+  // A template's text and its `${}` parts, from just after the opening backtick.
+  const template = () => {
+    push("x", "s");
+    let from = i;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") i += 2;
+      else if (c === "`") {
+        return !bannedText(src.slice(from, i++));
+      } else if (c === "$" && src[i + 1] === "{") {
+        if (bannedText(src.slice(from, i))) return false;
+        i += 2;
+        push("p", "+");
+        push("p", "(");
+        for (let depth = 1; depth > 0; ) {
+          if (i >= n) return false;
+          if (src[i] === "}" && depth === 1) {
+            i++;
+            break;
+          }
+          const had = out.length;
+          const brace = src[i];
+          if (!step()) return false;
+          if (out.length === had + 1 && out[had].t === "p") {
+            if (brace === "{") depth++;
+            else if (brace === "}") depth--;
+          }
+        }
+        push("p", ")");
+        push("p", "+");
+        push("x", "s");
+        from = i;
+      } else i++;
+    }
+    return false;
+  };
+  function step() {
+    const c = src[i];
+    if (/\s/.test(c)) {
+      if (LINE_END.test(c)) nl = true;
+      i++;
+      return true;
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < n && !LINE_END.test(src[i])) i++;
+      return true;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return false;
+      if (LINE_END.test(src.slice(i, end))) nl = true;
+      i = end + 2;
+      return true;
+    }
+    // Comments of old web pages, which hide the rest of the line.
+    if (src.startsWith("<!--", i) || src.startsWith("-->", i)) return false;
+    if (c === '"' || c === "'") {
+      const from = ++i;
+      while (i < n && src[i] !== c) {
+        if (src[i] === "\\") i++;
+        else if (src[i] === "\n") return false;
+        i++;
+      }
+      if (i >= n || bannedText(src.slice(from, i))) return false;
+      i++;
+      push("x", "s");
+      return true;
+    }
+    if (c === "`") {
+      i++;
+      return template();
+    }
+    if (isIdStart(c)) {
+      let j = i + 1;
+      while (j < n && isId(src[j])) j++;
+      push("id", src.slice(i, j));
+      i = j;
+      return true;
+    }
+    if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] || ""))) {
+      const m = /^(?:0[xob][0-9a-f_]+n?|(?:(?:0|[1-9][0-9_]*)(?:n|\.[0-9_]*)?|\.[0-9_]+)(?:e[+-]?[0-9_]+)?)/i.exec(src.slice(i, i + 400));
+      if (m === null || isId(src[i + m[0].length] || "")) return false;
+      push("x", "n");
+      i += m[0].length;
+      return true;
+    }
+    if (c === "/") {
+      const at = out.length - 1;
+      const prev = out[at];
+      let regex = false;
+      if (prev === undefined) regex = true;
+      else if (prev.t === "p") {
+        // After `if (x)`, a block or `++` it could be either.
+        if (["}", "++", "--"].includes(prev.v)) return false;
+        if (prev.v === ")") {
+          const head = out[pureOpener(out, at) - 1];
+          if (head && head.t === "id" && ["if", "while", "for", "with"].includes(head.v)) return false;
+        } else regex = prev.v !== "]";
+      } else if (prev.t === "id" && !isMember(out, at)) {
+        if (UNSURE_WORDS.has(prev.v)) return false;
+        regex = REGEX_AFTER_WORDS.has(prev.v);
+      }
+      if (regex) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < n) {
+          const d = src[j];
+          if (LINE_END.test(d)) return false;
+          if (d === "\\") j++;
+          else if (d === "[") inClass = true;
+          else if (d === "]") inClass = false;
+          else if (d === "/" && !inClass) break;
+          j++;
+        }
+        if (j >= n) return false;
+        j++;
+        while (j < n && isId(src[j])) j++;
+        if (bannedText(src.slice(i, j))) return false;
+        push("x", "r");
+        i = j;
+        return true;
+      }
+    }
+    for (const p of PUNCTS) {
+      if (src.startsWith(p, i)) {
+        if (p === "?." && /[0-9]/.test(src[i + 2] || "")) continue;
+        push("p", p);
+        i += p.length;
+        return true;
+      }
+    }
+    if ("{}()[];,.:?!~+-*/%<>=&|^".includes(c)) {
+      push("p", c);
+      i++;
+      return true;
+    }
+    return false;
+  }
+  while (i < n) if (!step()) return null;
+  return out;
+}
+
+// The index of the token that closes the bracket at `open`, or -1.
+function pureClose(tokens, open) {
+  const pairs = { "(": ")", "[": "]", "{": "}" };
+  const stack = [];
+  for (let k = open; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.t !== "p") continue;
+    if (pairs[t.v]) stack.push(pairs[t.v]);
+    else if (t.v === ")" || t.v === "]" || t.v === "}") {
+      if (stack.pop() !== t.v) return -1;
+      if (stack.length === 0) return k;
+    }
+  }
+  return -1;
+}
+
+// The names in a parameter list `tokens[open..close]` that is only names, commas and a rest
+// `...`: no defaults and no patterns, which could name something outside. Null otherwise.
+function pureParams(tokens, open, close) {
+  const names = [];
+  for (let k = open + 1; k < close; k++) {
+    const t = tokens[k];
+    if (t.t === "id" && !PURE_KEYWORDS.has(t.v)) names.push(t.v);
+    else if (t.t === "p" && (t.v === "," || t.v === "...")) continue;
+    else return null;
+  }
+  return names;
+}
+
+const isOpen = (t) => t.t === "p" && (t.v === "(" || t.v === "[" || t.v === "{");
+const isClose = (t) => t.t === "p" && (t.v === ")" || t.v === "]" || t.v === "}");
+
+// Whether the word at `k` is a member's name (`a.of`), not a word of its own.
+const isMember = (tokens, k) => k > 0 && tokens[k - 1].t === "p" && (tokens[k - 1].v === "." || tokens[k - 1].v === "?.");
+
+// Whether a value can end with the token at `k`.
+function endsValue(tokens, k) {
+  const t = tokens[k];
+  if (t === undefined) return false;
+  if (t.t === "p") return isClose(t) || t.v === "++" || t.v === "--";
+  return t.t === "x" || isMember(tokens, k) || !REGEX_AFTER_WORDS.has(t.v);
+}
+
+// Whether the line break before the token at `k` may have ended the statement before it: a scope
+// ends there at the latest, so that no name is taken for a local past its scope.
+function startsStatement(tokens, k) {
+  const t = tokens[k];
+  return t.nl && endsValue(tokens, k - 1) && (t.t !== "p" || ["{", "++", "--", "!", "~"].includes(t.v));
+}
+
+// The index of the opener that the closer at `close` ends, or -1.
+function pureOpener(tokens, close) {
+  let depth = 0;
+  for (let k = close; k >= 0; k--) {
+    if (isClose(tokens[k])) depth++;
+    else if (isOpen(tokens[k]) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+// Where the expression that starts at `start` ends (exclusive): at a `,` `;` or unmatched closer,
+// at the `:` of a `?` before it, or where a line break may end it.
+function exprEnd(tokens, start) {
+  let depth = 0;
+  let choices = 0;
+  for (let k = start; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (depth === 0 && k > start && startsStatement(tokens, k)) return k;
+    if (isOpen(t)) depth++;
+    else if (isClose(t)) {
+      if (depth === 0) return k;
+      depth--;
+    } else if (depth === 0 && t.t === "p") {
+      if (t.v === "," || t.v === ";") return k;
+      if (t.v === "?") choices++;
+      else if (t.v === ":" && choices-- === 0) return k;
+    }
+  }
+  return tokens.length;
+}
+
+// Where an arrow or function body that starts at `start` ends (exclusive).
+function bodyEnd(tokens, start) {
+  if (tokens[start] && tokens[start].t === "p" && tokens[start].v === "{") {
+    const close = pureClose(tokens, start);
+    return close < 0 ? -1 : close + 1;
+  }
+  return exprEnd(tokens, start);
+}
+
+// Where the block that holds the declaration at `k` ends (exclusive): at its closing brace. A
+// `for (let ...)` head reaches through the loop's body.
+function blockEnd(tokens, k) {
+  let depth = 0;
+  for (let j = k + 1; j < tokens.length; j++) {
+    const t = tokens[j];
+    if (isOpen(t)) depth++;
+    else if (isClose(t)) {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (t.v === ")") {
+        const open = pureOpener(tokens, j);
+        const head = tokens[open - 1];
+        if (open > 0 && head.t === "id" && head.v === "for") {
+          // Without braces, only a body that is an expression is followed.
+          const body = tokens[j + 1];
+          if (!body || (body.t === "id" && PURE_KEYWORDS.has(body.v))) return -1;
+          return bodyEnd(tokens, j + 1);
+        }
+      }
+      return j;
+    }
+  }
+  return tokens.length;
+}
+
+const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
+
+function analyzePure(fn) {
+  if (typeof fn !== "function") return false;
+  let src;
+  try {
+    src = Function.prototype.toString.call(fn);
+  } catch {
+    return false;
+  }
+  const tokens = pureTokens(src);
+  if (tokens === null || tokens.length === 0) return false;
+  // Every declaration is a name with the token range it is visible in (`from` inclusive, `to`
+  // exclusive): a use counts as the function's own only inside such a range, so a name that is
+  // declared in one scope and used free in another is not mistaken for a local.
+  const decls = [];
+  // `self` is the function's own name; `made` a name for an object or array made right there.
+  const declare = (name, from, to, kind = "local") => {
+    decls.push({ name, from, to, kind });
+  };
+  const seenAt = (name, at) => decls.filter((d) => d.name === name && d.from <= at && at < d.to);
+  const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
+  let bodyStart;
+  const first = tokens[0];
+  if (first.t === "id" && first.v === "function") {
+    let k = 1;
+    if (tokens[k] && tokens[k].v === "*") return false;
+    const nameAt = tokens[k] && tokens[k].t === "id" ? k++ : -1;
+    if (!tokens[k] || tokens[k].v !== "(") return false;
+    const close = pureClose(tokens, k);
+    const names = close < 0 ? null : pureParams(tokens, k, close);
+    if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
+    const end = bodyEnd(tokens, close + 1);
+    if (end < 0) return false;
+    if (nameAt >= 0) declare(tokens[nameAt].v, 0, end, "self");
+    for (const nm of names) declare(nm, 0, end);
+    bodyStart = close + 1;
+  } else if (first.t === "id" && !PURE_KEYWORDS.has(first.v) && tokens[1] && tokens[1].v === "=>") {
+    const end = bodyEnd(tokens, 2);
+    if (end < 0) return false;
+    declare(first.v, 0, end);
+    bodyStart = 2;
+  } else if (first.t === "p" && first.v === "(") {
+    const close = pureClose(tokens, 0);
+    const names = close < 0 ? null : pureParams(tokens, 0, close);
+    if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "=>") return false;
+    const end = bodyEnd(tokens, close + 2);
+    if (end < 0) return false;
+    for (const nm of names) declare(nm, 0, end);
+    bodyStart = close + 2;
+  } else {
+    // A method, a class, `async`: not followed.
+    return false;
+  }
+  // Declarations in the body: arrow parameters, inner functions, `const`/`let`/`var`, `catch`.
+  for (let k = bodyStart; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.t === "p" && t.v === "=>") {
+      const before = tokens[k - 1];
+      const end = bodyEnd(tokens, k + 1);
+      if (end < 0) return false;
+      if (before.t === "id") declare(before.v, k - 1, end);
+      else if (before.t === "p" && before.v === ")") {
+        const open = pureOpener(tokens, k - 1);
+        const names = open < 0 ? null : pureParams(tokens, open, k - 1);
+        if (names === null) return false;
+        for (const nm of names) declare(nm, open, end);
+      } else return false;
+    } else if (t.t === "id" && t.v === "function") {
+      let j = k + 1;
+      if (tokens[j] && tokens[j].v === "*") return false;
+      const nameAt = tokens[j] && tokens[j].t === "id" ? j++ : -1;
+      if (!tokens[j] || tokens[j].v !== "(") return false;
+      const close = pureClose(tokens, j);
+      const names = close < 0 ? null : pureParams(tokens, j, close);
+      if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
+      const end = bodyEnd(tokens, close + 1);
+      if (end < 0) return false;
+      for (const nm of names) declare(nm, j, end);
+      if (nameAt >= 0) {
+        // A declaration names the function in its block; an expression only inside itself.
+        const prev = tokens[k - 1];
+        const statement = prev === undefined || (prev.t === "p" && (prev.v === ";" || prev.v === "{" || prev.v === "}"));
+        const to = statement ? blockEnd(tokens, k) : end;
+        if (to < 0) return false;
+        declare(tokens[nameAt].v, k, Math.max(to, end));
+      }
+    } else if (t.t === "id" && (t.v === "const" || t.v === "let" || t.v === "var")) {
+      const next = tokens[k + 1];
+      if (!next || next.t !== "id" || PURE_KEYWORDS.has(next.v)) return false;
+      const to = blockEnd(tokens, k);
+      if (to < 0) return false;
+      const opens = tokens[k + 2] && tokens[k + 2].v === "=" && tokens[k + 3];
+      const closes = opens && opens.t === "p" && (opens.v === "{" || opens.v === "[") ? pureClose(tokens, k + 3) : -1;
+      const after = tokens[closes + 1];
+      const made = closes > 0 && (after === undefined || (after.t === "p" && [";", ",", "}"].includes(after.v)) || (startsStatement(tokens, closes + 1) && !["in", "instanceof"].includes(after.v)));
+      declare(next.v, k, to, made ? "made" : "local");
+      // `let a = 1, b = 2`: a name after a comma at this level is declared as well.
+      let depth = 0;
+      for (let j = k + 2; j < tokens.length; j++) {
+        const u = tokens[j];
+        if (depth === 0 && startsStatement(tokens, j)) break;
+        if (isOpen(u)) depth++;
+        else if (isClose(u)) {
+          if (depth === 0) break;
+          depth--;
+        } else if (depth === 0 && u.t === "p" && u.v === ";") break;
+        else if (depth === 0 && u.t === "p" && u.v === ",") {
+          const nx = tokens[j + 1];
+          if (nx && nx.t === "id" && tokens[j + 2] && (tokens[j + 2].v === "=" || tokens[j + 2].v === "," || tokens[j + 2].v === ";")) declare(nx.v, k, to);
+        }
+      }
+    } else if (t.t === "id" && t.v === "catch") {
+      if (tokens[k + 1] && tokens[k + 1].v === "(") {
+        const nm = tokens[k + 2];
+        if (!nm || nm.t !== "id" || !tokens[k + 3] || tokens[k + 3].v !== ")" || !tokens[k + 4] || tokens[k + 4].v !== "{") return false;
+        const end = bodyEnd(tokens, k + 4);
+        if (end < 0) return false;
+        declare(nm.v, k, end);
+      }
+    }
+  }
+  // The locals given a new value after their declaration: no longer surely the object made there.
+  const reassigned = new Set();
+  tokens.forEach((t, k) => {
+    if (t.t !== "p" || !ASSIGN_OPS.has(t.v)) return;
+    const before = tokens[k - 2];
+    if (!(before && before.t === "id" && ["const", "let", "var"].includes(before.v))) reassigned.add(tokens[k - 1] && tokens[k - 1].v);
+    if (t.v === "++" || t.v === "--") reassigned.add(tokens[k + 1] && tokens[k + 1].v);
+  });
+  const isMade = (k) => {
+    const t = tokens[k];
+    if (!t || t.t !== "id" || isMember(tokens, k) || reassigned.has(t.v)) return false;
+    const seen = seenAt(t.v, k);
+    return seen.length > 0 && seen.every((d) => d.kind === "made");
+  };
+  let writesMember = false;
+  let passesBuiltIn = false;
+  // Whether what ends at `end` may be written to: a local, or a member of an object made here.
+  const writable = (end) => {
+    const t = tokens[end];
+    if (!t) return false;
+    if (t.t === "id" && !isMember(tokens, end)) return isDeclared(t.v, end);
+    writesMember = true;
+    if (t.t === "id") return isMade(end - 2);
+    return t.t === "p" && t.v === "]" && isMade(pureOpener(tokens, end) - 1);
+  };
+  for (const name of ["toString", "valueOf", "toJSON", "exec", Symbol.iterator]) if (isPatched(name)) return false;
+  for (let k = bodyStart; k < tokens.length; k++) {
+    const t = tokens[k];
+    const prev = tokens[k - 1];
+    const next = tokens[k + 1];
+    const nextIs = (...vs) => next !== undefined && next.t === "p" && vs.includes(next.v);
+    if (t.t === "p") {
+      if (t.v === "++" || t.v === "--") {
+        if (prev && prev.t === "p" && prev.v === ")") return false;
+        const prefix = t.nl || !endsValue(tokens, k - 1) || prev.v === "}";
+        if (!prefix) {
+          if (!writable(k - 1)) return false;
+        } else {
+          const past = tokens[k + 2];
+          if (!next || next.t !== "id" || !isDeclared(next.v, k + 1)) return false;
+          if (past && past.t === "p" && [".", "?.", "[", "("].includes(past.v)) return false;
+        }
+      } else if (ASSIGN_OPS.has(t.v) && !writable(k - 1)) return false;
+      if (t.v === "[" && prev && (prev.t === "x" || (prev.t === "id" && (isMember(tokens, k - 1) || !PURE_KEYWORDS.has(prev.v))) || (prev.t === "p" && (isClose(prev) || prev.v === "?.")))) {
+        // Member access by a computed key: the key can name `constructor` without spelling it.
+        // Only a number, or one local (a loop index), is followed; a local key may hold any
+        // string, so its result is never indexed or called straight away.
+        const close = pureClose(tokens, k);
+        if (close !== k + 2) return false;
+        const numeric = next.t === "x" && next.v === "n";
+        if (!numeric && !(next.t === "id" && isDeclared(next.v, k))) return false;
+        const after = tokens[close + 1];
+        if (!numeric && after && after.t === "p" && (after.v === "[" || after.v === "(" || after.v === "?.")) return false;
+      }
+      continue;
+    }
+    if (t.t !== "id") continue;
+    if (BANNED_NAMES.has(t.v)) return false;
+    if (isMember(tokens, k)) {
+      if (isPatched(t.v)) return false;
+      continue;
+    }
+    if (NEVER.includes(t.v)) return false;
+    if (t.v === "of") {
+      // A word of the language only in `for (const x of`; anywhere else it's a name.
+      const word = tokens[k - 2];
+      if (!word || word.t !== "id" || !["const", "let", "var"].includes(word.v) || tokens[k - 3].v !== "(") return false;
+      continue;
+    }
+    if (t.v === "for") {
+      // `for (a.b of list)` writes to `a.b`.
+      const head = tokens[k + 2];
+      if (!nextIs("(") || !head) return false;
+      const plain = head.t === "id" && tokens[k + 3] && tokens[k + 3].v === "=";
+      if (!["const", "let", "var", ";"].includes(head.v) && !plain) return false;
+      continue;
+    }
+    if (PURE_KEYWORDS.has(t.v)) continue;
+    if (isDeclared(t.v, k)) continue;
+    if (seenAt(t.v, k).length > 0) {
+      if (!nextIs("(") || (prev && prev.t === "id" && prev.v === "new")) return false;
+      continue;
+    }
+    const allowed = PURE_GLOBALS.get(t.v);
+    if (allowed === undefined) return false;
+    if (allowed.value) continue;
+    const builtIn = globalThis[t.v];
+    if (typeof builtIn === "function" && !isNative(builtIn)) return false;
+    let end = k;
+    if (nextIs(".")) {
+      const member = tokens[k + 2];
+      if (!member || member.t !== "id") return false;
+      end = k + 2;
+      if (allowed.constants && allowed.constants.includes(member.v)) continue;
+      if (!allowed.members || !allowed.members.includes(member.v) || !isNative(builtIn[member.v])) return false;
+    } else if (!allowed.call) return false;
+    const after = tokens[end + 1];
+    if (after && after.t === "p" && after.v === "(") continue;
+    // Otherwise only as the callback of a list's method.
+    const method = tokens[k - 2];
+    if (!(after && after.t === "p" && (after.v === ")" || after.v === ","))) return false;
+    if (!(prev && prev.t === "p" && prev.v === "(" && method && method.t === "id" && CALLBACK_METHODS.has(method.v) && isMember(tokens, k - 2))) return false;
+    passesBuiltIn = true;
+  }
+  // An object made here could have its own `map`, which would get the built-in to do as it likes.
+  return !(passesBuiltIn && writesMember);
+}
+
+// Whether `f` is JavaScript's own function, not one the site put in its place.
+function isNative(f) {
+  return typeof f === "function" && /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(f)) && !String(f.name).startsWith("bound ");
+}
+
+const BUILT_IN_PROTOTYPES = [Object, Function, String, Number, Boolean, Array, RegExp, Set, Symbol, BigInt].map((c) => c.prototype);
+
+// Whether the site added a member called `name` to a built-in prototype, or replaced one: calling
+// it runs code the function's text doesn't show.
+function isPatched(name) {
+  return BUILT_IN_PROTOTYPES.some((proto) => {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (d === undefined) return false;
+    return [d.value, d.get].some((f) => typeof f === "function" && !isNative(f));
+  });
+}
+
+const pureCache = new WeakMap();
+
+// Whether calling `fn` with `args` provably neither reads nor changes anything a call before or
+// after it could: the order check then has nothing to learn from running the call again. Asked
+// before each call. Not changing state isn't enough (a function that only reads a counter another
+// one moves follows the order of the calls), so this is the proof above, which allows neither, on
+// arguments that can't be changed or shared. Anything not proven is false: the call is replayed.
+function touchesNoState(fn, args) {
+  if (args.some((a) => a !== null && (typeof a === "object" || typeof a === "function"))) return false;
+  if (typeof fn !== "function") return false;
+  // A transform runs in the worker's wrapper, which may hand it a Buffer the call before it left.
+  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn);
+  return isPureFunction(fn);
+}
+
+function isPureFunction(fn) {
+  // A wrapper the config made adds behavior of its own: not followed.
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
+  let known = pureCache.get(fn);
+  if (known === undefined) {
+    try {
+      known = analyzePure(fn);
+    } catch {
+      known = false;
+    }
+    pureCache.set(fn, known);
+  }
+  return known;
+}

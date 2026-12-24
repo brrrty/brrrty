@@ -424,3 +424,31 @@ fn eleventy_version_is_found_in_a_parent_node_modules() {
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(read(&root, "index.html"), "Eleventy v3.1.6|3.1.6");
 }
+
+/// 11ty before 3.0.0 keeps the blanks before a fold in a quoted front matter scalar;
+/// 3.x strips them (probed on 1.0.0, 2.0.1, 3.0.0 and 3.1.8; brrrty#942).
+#[test]
+fn quoted_fold_blanks_follow_the_11ty_version() {
+    for (version, want) in [
+        ("1.0.0", "one two.   three"),
+        ("2.0.1", "one two.   three"),
+        ("3.0.0", "one two. three"),
+        ("3.1.8", "one two. three"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "src/index.njk",
+            "---\nsummary: \"one two.  \nthree\"\n---\n{{ summary }}",
+        );
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+        assert_eq!(read(root, "index.html"), want, "{version}");
+    }
+}

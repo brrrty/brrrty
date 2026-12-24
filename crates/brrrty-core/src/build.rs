@@ -31,9 +31,9 @@ use crate::order::{OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{Located, Locator, Permalink};
+use crate::permalink::{LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
-use crate::plugins::rss::{FeedOptions, FeedTemplate};
 use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
 use crate::render::{DataEngine, Engines, Job, Pipeline, body_line, engines_for};
@@ -158,6 +158,8 @@ struct Prepared {
     /// Where it is written; `None` for `permalink: false`, which is still a
     /// page of the collections.
     output_rel: Option<PathBuf>,
+    /// Where its permalink put it, when a config collection's function moved it from there.
+    moved_from: Option<PathBuf>,
     data: IndexMap<String, Value>,
     /// `pagination.pageNumber` of a generated page.
     page_number: Option<usize>,
@@ -172,6 +174,17 @@ struct Prepared {
 }
 
 impl Prepared {
+    /// The extension of the path 11ty's HTML pass goes by: `page.outputPath`, which stays what the
+    /// permalink gave when a collection's function moves the page (`item.outputPath`).
+    fn page_extension(&self) -> &str {
+        self.moved_from
+            .as_ref()
+            .or(self.output_rel.as_ref())
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+    }
+
     /// The layouts that wrap the page.
     fn layouts(&self) -> &[Arc<LayoutFile>] {
         self.layouts.as_deref().unwrap_or(&self.source.layouts)
@@ -306,6 +319,14 @@ struct Deferred {
     pagination_line: Option<usize>,
 }
 
+/// A template that has no file: an `addTemplate` call, or a feed the RSS plugin adds.
+struct Virtual {
+    content: String,
+    data: Data,
+    /// A feed's own template, which Brrrty renders itself.
+    feed: Option<Arc<FeedTemplate>>,
+}
+
 /// What every page shares while loading.
 struct Shared<'a> {
     langs: &'a Langs<'a>,
@@ -326,7 +347,7 @@ struct Shared<'a> {
     dir_data: &'a DirDataIndex,
     data_dir: PathBuf,
     /// Virtual templates (the feeds), by their path in the input folder.
-    virtuals: &'a HashMap<PathBuf, FeedOptions>,
+    virtuals: &'a HashMap<PathBuf, Virtual>,
     /// The survey being recorded, in a survey build.
     survey: Option<&'a Log>,
     /// Collection items whose `data` lacks keys Brrrty can't supply.
@@ -344,6 +365,10 @@ struct Shared<'a> {
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
     /// `addDateParsing` from the JS config.
     date_parsing: Option<&'a crate::options::JsDateParsing>,
+    /// `setDateTimeZone` from the JS config.
+    date_time_zone: Option<&'static brrrty_js::tz::Zone>,
+    /// The permalinks without an extension, when the config's collections may move their pages.
+    late_extensions: Option<LateExtensions>,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -441,6 +466,7 @@ fn js_filters(
     path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
+    bundles: Option<Arc<crate::plugins::bundle::Bundles>>,
 ) -> crate::data::JsFilters {
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
@@ -461,6 +487,22 @@ fn js_filters(
             input_path_to_url(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local))
         }),
     );
+    // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
+    // worker asks for them as `bundle:<name>`.
+    if let Some(b) = bundles {
+        for name in b.names() {
+            let (b, n) = (b.clone(), name.clone());
+            table.insert(
+                format!("bundle:{name}"),
+                Arc::new(move |input, args| {
+                    let all: Vec<Value> = std::iter::once(input.clone())
+                        .chain(args.iter().cloned())
+                        .collect();
+                    b.add_from_js(&n, &all).map(|()| Value::String("".into()))
+                }),
+            );
+        }
+    }
     let args_filters = plugin_own
         .into_iter()
         .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
@@ -757,20 +799,6 @@ impl ItemsWithheld {
         }
     }
 
-    /// Register the `data` of an item a collection wrote to as lacking `keys`.
-    fn add_data(&mut self, data: &Arc<IndexMap<String, Value>>, keys: &[String], limit: &[String]) {
-        if keys.is_empty() {
-            return;
-        }
-        traps::withhold(traps::object_id(data), keys.into());
-        self.held.push(data.clone());
-        for k in keys {
-            if limit.contains(k) {
-                self.reasons.entry(k.clone()).or_insert(Withheld::LinkLimit);
-            }
-        }
-    }
-
     /// Register one item's `data` as lacking `withheld`.
     fn add_item(&mut self, item: &Value, withheld: &[(String, Withheld)]) {
         if withheld.is_empty() {
@@ -820,9 +848,6 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
-    /// A neighbour link a collection wrote onto its items, followed past the depth Brrrty
-    /// makes them to.
-    LinkLimit,
 }
 
 impl Withheld {
@@ -839,9 +864,6 @@ impl Withheld {
                 brrrty_js::runtime::path_text(at)
             ),
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
-            Withheld::LinkLimit => format!(
-                "reads `{key}` of a page that a collection linked to another page's `data` more than three links deep, which Brrrty doesn't follow"
-            ),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
             ),
@@ -880,7 +902,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections | Withheld::LinkLimit => continue,
+                Withheld::AfterCollections => continue,
             });
         }
         Ok(())
@@ -1329,7 +1351,7 @@ fn load_page_inner(
 ) -> Result<Loaded, Problem> {
     let shown = shared.input_rel.join(rel);
     let full = shared.input.join(rel);
-    let feed = shared.virtuals.get(rel);
+    let virt = shared.virtuals.get(rel);
     // A JavaScript template has no text: its data is its front matter.
     let mut pre = None;
     let js = match shared.js_templates.get(rel) {
@@ -1342,10 +1364,10 @@ fn load_page_inner(
         None if is_js_template(rel) => return Err(unsupported_template(&shown)),
         None => None,
     };
-    let text = match feed {
+    let text = match virt {
         _ if js.is_some() => String::new(),
         // A virtual template's text and data come from the config.
-        Some(f) => f.content(),
+        Some(f) => f.content.clone(),
         None => {
             let bytes = fs::read(&full).map_err(|e| {
                 Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -1366,12 +1388,12 @@ fn load_page_inner(
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
-    let excerpted = match (shared.excerpt, js, feed) {
+    let excerpted = match (shared.excerpt, js, virt) {
         (Some(opts), None, None) => crate::frontmatter::apply_excerpt(&mut front, body, opts),
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);
-    if let Some(f) = feed {
+    if let Some(f) = virt {
         // `Object.assign(frontMatterData, virtualTemplateData)`.
         for (k, v) in &f.data {
             front.insert(k.clone(), v.clone());
@@ -1500,7 +1522,7 @@ fn load_page_inner(
     }
 
     let source = |key: &str| source_of(key, &front, &local, &data_layouts, &shared.data_dir);
-    let meta = fs::metadata(&full).ok().filter(|_| feed.is_none());
+    let meta = fs::metadata(&full).ok().filter(|_| virt.is_none());
     // A virtual template has no file: 11ty dates it `new Date()`.
     let now = || match brrrty_js::clock::source_date_epoch() {
         Ok(Some(ms)) => SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64),
@@ -1516,7 +1538,7 @@ fn load_page_inner(
                 (t, t)
             }
         },
-        None if feed.is_some() => {
+        None if virt.is_some() => {
             let t = now();
             (t, t)
         }
@@ -1592,9 +1614,14 @@ fn load_page_inner(
         // 11ty keeps an Invalid Date as the page's date.
         Ok(None)
     } else {
-        resolve_date(&dated, &shown, created, changed, &|w| {
-            crate::page::git_date(&full, w)
-        })
+        resolve_date(
+            &dated,
+            &shown,
+            created,
+            changed,
+            shared.date_time_zone,
+            &|w| crate::page::git_date(&full, w),
+        )
         .map(Some)
     };
     let (date, date_problem) = match resolved {
@@ -1840,11 +1867,12 @@ fn load_page_inner(
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
         pre: pre_ext.clone(),
+        late: shared.late_extensions.as_ref(),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
-        real: feed.is_none().then(|| full.clone()),
+        real: virt.is_none().then(|| full.clone()),
         body: body.to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
@@ -1854,7 +1882,7 @@ fn load_page_inner(
         uses_layouts,
         withheld,
         traps: traps.clone(),
-        feed: feed.map(|f| f.template.clone()),
+        feed: virt.and_then(|f| f.feed.clone()),
     });
     let values_paginated = values.contains_key("pagination");
     // Computed `tags` decide membership per page; Brrrty can't follow them
@@ -1906,13 +1934,13 @@ fn load_page_inner(
         layout: order_layouts.first().map(|(n, _)| n.clone()),
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
-        dated: feed.is_some()
+        dated: virt.is_some()
             || js.is_none()
                 && reads_no_file_date(
                     data.get("date"),
                     &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
                 ),
-        added_last: feed.is_some(),
+        added_last: virt.is_some(),
         js: js.is_some(),
     };
     let templ = |pages: Pages| {
@@ -1962,6 +1990,7 @@ fn load_page_inner(
         return templ(Pages::Ready(vec![Prepared {
             source: source.clone(),
             output_rel,
+            moved_from: None,
             data,
             page_number: None,
             drawn,
@@ -2286,6 +2315,7 @@ impl Place<'_, '_> {
                 let page = Some(Prepared {
                     source: self.source.clone(),
                     output_rel,
+                    moved_from: None,
                     data,
                     page_number: Some(n),
                     drawn,
@@ -2364,6 +2394,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
             pre: self.pre.clone(),
+            late: shared.late_extensions.as_ref(),
         };
         let place = Place {
             shared,
@@ -2392,7 +2423,8 @@ impl Deferred {
 
 /// Whether the installed 11ty renders `renderData` values. 0.5 to 0.10 did it
 /// only in `getRenderedData()`, which the build calls for pagination pages;
-/// 0.11 and 0.12 moved it into computed data, so every page. 1.0 dropped it.
+/// 0.11 and 0.12 moved it into computed data, so every page; 1.0.x kept that.
+/// 2.0 dropped it.
 /// (In 0.11/0.12 it runs after the first computed round, so an
 /// `eleventyComputed` value reading `renderData.x` sees the raw string there;
 /// Brrrty gives it the rendered one. Rare, left as is.)
@@ -2404,8 +2436,10 @@ fn renders_render_data(global: &Data, paginated: bool) -> bool {
         return false;
     };
     let mut parts = v.split('.');
-    if parts.next() != Some("0") {
-        return false;
+    match parts.next() {
+        Some("0") => {}
+        Some("1") => return true,
+        _ => return false,
     }
     let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
     minor >= 11 || paginated
@@ -2768,23 +2802,12 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
-    let mut too_deep: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
-            Withheld::LinkLimit => too_deep.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
-    }
-    if !too_deep.is_empty() {
-        return Some(Problem::error(
-            codes::DATA_UNSUPPORTED,
-            format!(
-                "this page reads {} of a page more than three links deep: a collection wrote them onto its pages as links to each other (prev and next), and Brrrty follows those three links deep",
-                names(&too_deep)
-            ),
-        ));
     }
     if failed.is_empty() {
         return Some(
@@ -3232,6 +3255,11 @@ fn build_once(
             return finish(report, strict, start);
         }
     };
+    // 11ty before 3.0.0 keeps the blanks before a line break in a quoted YAML scalar.
+    let fm_delimiters = crate::options::FrontMatterDelimiters {
+        keep_fold_blanks: brrrty_js::eleventy_version(&root).major() < 3,
+        ..opts.config.front_matter_delimiters.clone()
+    };
     // A plain build owns the whole output folder, so a serve session's staging folder left
     // there (by a session that was killed) goes. A serve build writes elsewhere and leaves it.
     if opts.write_to.is_none()
@@ -3361,6 +3389,12 @@ fn build_once(
         timezone: Tz::Local,
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
+    engine.set_default_zone(
+        opts.config
+            .date_time_zone
+            .as_deref()
+            .and_then(|name| brrrty_js::tz::Zone::named(name).map(|z| (name.to_string(), z))),
+    );
     engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());
@@ -3414,6 +3448,7 @@ fn build_once(
             &input_rel,
             &out,
             crate::plugins::syntaxhighlight::scan::Context {
+                diff_plugin: p.options.diff_plugin,
                 engines: opts.config.template_engines,
                 liquid_tag: p.options.has_format("liquid"),
                 nunjucks_tag: p.options.has_format("njk"),
@@ -3422,7 +3457,7 @@ fn build_once(
                 layouts: Path::new(opts.config.layouts_dir()),
                 data: Path::new(opts.config.data_dir()),
                 yaml_engine: opts.config.front_matter_yaml_js,
-                delimiters: &opts.config.front_matter_delimiters,
+                delimiters: &fm_delimiters,
             },
         );
         all.extend(found.iter().cloned());
@@ -3445,19 +3480,18 @@ fn build_once(
         engine.register_raw_block(
             "highlight",
             Arc::new(move |args: &str, body: &str| {
-                use crate::plugins::syntaxhighlight::Error;
                 use brrrty_liquid::{ErrorKind, TagError};
-                plugin.liquid_tag(args, body).map_err(|e| match e {
-                    Error::Unsupported(why) => TagError {
-                        kind: ErrorKind::Unsupported,
-                        message: format!("this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {why}"),
-                        help: Some(crate::render::HIGHLIGHT_HELP.to_string()),
-                    },
-                    Error::Thrown(why) => TagError {
-                        kind: ErrorKind::TagFailed,
-                        message: format!("the syntax highlighting plugin fails on this `{{% highlight %}}`: {why}"),
-                        help: Some(crate::render::HIGHLIGHT_THROWN_HELP.to_string()),
-                    },
+                plugin.liquid_tag(args, body).map_err(|e| {
+                    let (code, message, help) = e.parts("this `{% highlight %}`");
+                    TagError {
+                        kind: if code == codes::SYNTAX_HIGHLIGHT_UNSUPPORTED {
+                            ErrorKind::Unsupported
+                        } else {
+                            ErrorKind::TagFailed
+                        },
+                        message,
+                        help: Some(help.to_string()),
+                    }
                 })
             }),
         );
@@ -3521,6 +3555,31 @@ fn build_once(
     if let Some(b) = &bundles {
         b.register(&mut nunjucks);
     }
+    // The syntax highlighting plugin's paired `highlight` shortcode, which a shortcode of the
+    // site's own of that name replaces (registered below).
+    if let Some(plugin) = &highlight
+        && plugin.options.has_format("njk")
+    {
+        let plugin = Arc::new(plugin.clone());
+        nunjucks.register_shortcode(
+            "highlight",
+            true,
+            Arc::new(move |body, args, _env| {
+                use crate::plugins::syntaxhighlight::Error;
+                let body = body.to_js_string().to_string();
+                plugin
+                    .nunjucks_tag(args, &body)
+                    .map(|html| brrrty_js::Value::String(html.into()))
+                    .map_err(|e| {
+                        let prefix = match e {
+                            Error::Unsupported(_) => brrrty_nunjucks::HIGHLIGHT_UNSUPPORTED_PREFIX,
+                            Error::Thrown(_) => brrrty_nunjucks::HIGHLIGHT_FAILED_PREFIX,
+                        };
+                        format!("{prefix}{}", e.parts("this `{% highlight %}`").1)
+                    })
+            }),
+        );
+    }
     crate::filters::register_nunjucks_shortcodes(&mut nunjucks, &opts.config.js_shortcodes);
     for (name, value) in &opts.config.nunjucks_globals {
         nunjucks.add_global(name, value.clone());
@@ -3564,9 +3623,6 @@ fn build_once(
         liquid_loader: &loader,
         nunjucks: &nunjucks,
         nunjucks_loader: &nunjucks_loader,
-        nunjucks_highlight: highlight
-            .as_ref()
-            .is_some_and(|p| p.options.has_format("njk")),
         js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
@@ -3651,6 +3707,7 @@ fn build_once(
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
         i18n_own,
+        bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
     js.filters = Some((js_names, js_filter_fns.clone()));
@@ -3755,12 +3812,52 @@ fn build_once(
     }
     // The feeds' virtual templates come after every file, as 11ty adds
     // them. One that has a file's path is refused, as 11ty refuses it.
-    let mut virtuals: HashMap<PathBuf, FeedOptions> = HashMap::new();
+    let mut virtuals: HashMap<PathBuf, Virtual> = HashMap::new();
     let on_disk: HashSet<PathBuf> = loadable
         .iter()
         .chain(&discovery.unsupported)
         .cloned()
         .collect();
+    for t in &opts.config.virtual_templates {
+        let rel = PathBuf::from(&t.input_path);
+        if on_disk.contains(&rel) {
+            report.problems.push(
+                Problem::error(
+                    codes::TEMPLATE_UNREADABLE,
+                    format!(
+                        "a virtual template (`addTemplate`) has the same path as a file: `{}`",
+                        t.input_path
+                    ),
+                )
+                .with_path(input_rel.join(&rel))
+                .with_help("11ty stops the whole build here (\"A virtual template had the same path as a file on the file system\"). Give it another path, or rename the file."),
+            );
+            continue;
+        }
+        // A later call with the same path replaces nothing in 11ty: it stops the build.
+        if virtuals.contains_key(&rel) {
+            report.problems.push(
+                Problem::error(
+                    codes::TEMPLATE_UNREADABLE,
+                    format!(
+                        "Virtual template conflict: you can\u{2019}t add multiple virtual templates that have the same inputPath: {}",
+                        t.input_path
+                    ),
+                )
+                .with_path(input_rel.join(&rel)),
+            );
+            continue;
+        }
+        loadable.push(rel.clone());
+        virtuals.insert(
+            rel,
+            Virtual {
+                content: t.content.clone(),
+                data: t.data.clone(),
+                feed: None,
+            },
+        );
+    }
     for feed in &opts.config.feeds {
         let rel = PathBuf::from(&feed.input_path);
         if on_disk.contains(&rel) {
@@ -3778,7 +3875,14 @@ fn build_once(
             continue;
         }
         loadable.push(rel.clone());
-        virtuals.insert(rel, feed.clone());
+        virtuals.insert(
+            rel,
+            Virtual {
+                content: feed.content(),
+                data: feed.data.clone(),
+                feed: Some(feed.template.clone()),
+            },
+        );
     }
     let dir_data = DirDataIndex::load(
         &input,
@@ -3797,10 +3901,7 @@ fn build_once(
     }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
-    let mut front_js = FrontJs::new(
-        opts.config.front_matter_yaml_js,
-        opts.config.front_matter_delimiters.clone(),
-    );
+    let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js, fm_delimiters.clone());
     if js_wanted {
         let pages = loadable
             .iter()
@@ -3809,11 +3910,7 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(
-                &full,
-                yaml_engine,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(text) = read_if_script_front_matter(&full, yaml_engine, &fm_delimiters) else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -3833,10 +3930,8 @@ fn build_once(
             };
             // The config's own YAML parser reads a plain front matter block.
             if yaml_engine
-                && let Some(block) = crate::frontmatter::front_matter_yaml_block(
-                    &text,
-                    &opts.config.front_matter_delimiters,
-                )
+                && let Some(block) =
+                    crate::frontmatter::front_matter_yaml_block(&text, &fm_delimiters)
             {
                 let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
@@ -3847,10 +3942,7 @@ fn build_once(
                     None => break,
                 }
             }
-            let Some(code) = crate::frontmatter::front_matter_script(
-                &text,
-                &opts.config.front_matter_delimiters,
-            ) else {
+            let Some(code) = crate::frontmatter::front_matter_script(&text, &fm_delimiters) else {
                 continue;
             };
             let key = full.canonicalize().unwrap_or_else(|_| full.clone());
@@ -4022,6 +4114,13 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
+        late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
+            .then(LateExtensions::default),
+        date_time_zone: opts
+            .config
+            .date_time_zone
+            .as_deref()
+            .and_then(brrrty_js::tz::Zone::named),
     };
 
     crate::trace::phase("data and setup done");
@@ -4190,7 +4289,8 @@ fn build_once(
         .iter()
         .map(|e| e.membership.pagination.clone())
         .collect();
-    let mut links = collections::Links::default();
+    // The pages a config collection's function moved where 11ty can't write.
+    let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
         let built = collections::build(
             entries,
@@ -4260,24 +4360,48 @@ fn build_once(
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
         }
-        // The items a collection wrote to are made again with what it wrote.
-        if !built.links.swaps.is_empty() {
-            let mut items = lock(&shared.items_withheld);
-            for (data, keys) in &built.links.traps {
-                items.add_data(data, keys, &built.links.limit_keys);
-            }
-            drop(items);
-            for list in slot_items.iter_mut() {
-                for it in list.iter_mut() {
-                    if let Value::Object(o) = it
-                        && let Some(new) = built.links.swaps.get(&traps::object_id(o))
-                    {
-                        *it = new.clone();
+        // What the config's collections wrote onto their items is on the pages too, and every
+        // holder of an item has it as it is now.
+        if !built.written.is_empty() {
+            let mut seen = collections::SwapMemo::default();
+            let swaps = &built.writes.swaps;
+            for ((slot, made), items) in slots.iter_mut().zip(&mut made).zip(&mut slot_items) {
+                let pages = match (slot, made) {
+                    (Slot::Ready(p), _) => p,
+                    (Slot::Deferred(_), Some(p)) => p,
+                    (Slot::Deferred(_), None) => continue,
+                };
+                for (p, item) in pages.iter_mut().zip(items) {
+                    for v in p.data.values_mut() {
+                        if let Some(new) = collections::swap_items(v, swaps, &mut seen) {
+                            *v = new;
+                        }
+                    }
+                    let Value::Object(first) = &*item else {
+                        continue;
+                    };
+                    let id = traps::object_id(first);
+                    if let Some(written) = built.written.get(&id) {
+                        p.data.extend(written.data.clone());
+                        // A page that isn't written (`permalink: false`) stays so.
+                        if let Some(path) = &written.output_path
+                            && p.output_rel.is_some()
+                        {
+                            match moved_to(&p.source.shown, &shared.output_shown, path) {
+                                Ok(to) => p.moved_from = p.output_rel.replace(to),
+                                Err(problem) => misplaced.push(problem),
+                            }
+                        }
+                    }
+                    if let Some(new) = swaps.get(&id) {
+                        *item = new.clone();
                     }
                 }
             }
+            lock(&shared.items_withheld)
+                .held
+                .extend(built.writes.withheld.iter().cloned());
         }
-        links = built.links;
         let clean = !built.incomplete;
         // A config collection that failed is reported once, where the
         // config says.
@@ -4382,6 +4506,59 @@ fn build_once(
             }
         }
     }
+    // 11ty checks that every path has an extension once the collections are made: a page whose
+    // permalink has none is refused here unless a collection's function moved it.
+    if let Some(late) = &shared.late_extensions {
+        for (slot, made) in slots.iter().zip(&made) {
+            let pages = match (slot, made) {
+                (Slot::Ready(p), _) | (Slot::Deferred(_), Some(p)) => p,
+                (Slot::Deferred(_), None) => continue,
+            };
+            for p in pages {
+                let Some(Value::Object(page)) = p.data.get("page") else {
+                    continue;
+                };
+                if p.moved_from.is_none()
+                    && let Some(Value::String(url)) = page.get("url")
+                    && let Some(problem) = late.problem(&p.source.shown, url)
+                {
+                    misplaced.push(problem);
+                }
+            }
+        }
+    }
+    if !misplaced.is_empty() {
+        let bad: BTreeSet<PathBuf> = misplaced.iter().filter_map(|p| p.path.clone()).collect();
+        for (slot, made) in slots.iter_mut().zip(&mut made) {
+            let pages = match (slot, made) {
+                (Slot::Ready(p), _) | (Slot::Deferred(_), Some(p)) => p,
+                (Slot::Deferred(_), None) => continue,
+            };
+            if pages.first().is_some_and(|p| bad.contains(&p.source.shown)) {
+                pages.clear();
+            }
+        }
+        for problem in misplaced {
+            let path = problem.path.clone().unwrap_or_default();
+            // With the collections refused for another problem, no function had its say.
+            let problem = match &gap {
+                Some(g) if problem.code == codes::PERMALINK_NO_EXTENSION => Problem::error(
+                    codes::PERMALINK_NO_EXTENSION,
+                    format!("{}, and whether a collection function of your config moves the page isn't known: {}", problem.message, g.why),
+                )
+                .with_path(&path)
+                .following("Fix the problems reported above."),
+                _ => problem,
+            };
+            if let Some(log) = log {
+                log.problem(&path, &problem);
+            }
+            report.problems.push(problem);
+        }
+        gap = gap.or_else(|| collections_gap(bad.len(), 0, false, 0, js_wanted));
+        collections_value = None;
+        report.refused.extend(bad);
+    }
     let mut prepared: Vec<Prepared> = Vec::new();
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
@@ -4405,23 +4582,6 @@ fn build_once(
             page_items.push(slot_items[i].get(n).cloned());
         }
         prepared.extend(pages);
-    }
-    // What the config's collections wrote onto their items is on the pages' own data as well,
-    // and every holder of an item has its latest version.
-    if !links.swaps.is_empty() {
-        let mut seen = collections::SwapMemo::default();
-        for (p, item) in prepared.iter_mut().zip(&page_items) {
-            for v in p.data.values_mut() {
-                if let Some(new) = collections::swap_items(v, &links.swaps, &mut seen) {
-                    *v = new;
-                }
-            }
-            if let Some(Value::Object(o)) = item {
-                for (k, v) in links.written(traps::object_id(o)) {
-                    p.data.insert(k, v);
-                }
-            }
-        }
     }
     // The registered `collections` object makes a read of a name that isn't
     // a tag a trap when the site's config may add collections.
@@ -4965,7 +5125,7 @@ fn build_once(
                     &opts.config,
                     bundles.as_deref(),
                     content_map,
-                    output_rel.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                    p.page_extension(),
                 )
             {
                 if opts.config.js_transforms.iter().any(|t| t.early) {
@@ -5046,10 +5206,6 @@ fn build_once(
             }
             // The transform pass 11ty runs on a written page: see `run_transforms`.
             let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-            let extension = output_rel
-                .extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default();
             // 11ty hands the page's first transform the Buffer its render resolved to, unless a
             // layout wrapped it.
             let buffer = p.layouts().is_empty() && contents.buffered(i);
@@ -5059,7 +5215,7 @@ fn build_once(
                 content_map,
                 rendered.html,
                 &page,
-                &extension,
+                p.page_extension(),
                 None,
                 buffer,
             )
@@ -5298,9 +5454,13 @@ fn build_once(
         }
     }
 
+    // A template that gave nothing (a custom `compile` returning `undefined`) writes no file, so
+    // a passthrough copy of the same path stays.
     let pages: HashMap<PathBuf, PathBuf> = prepared
         .iter()
-        .filter(|p| writes(p) && unsupported_layout(p).is_none())
+        .enumerate()
+        .filter(|(i, p)| !empty_pages.contains(i) && writes(p) && unsupported_layout(p).is_none())
+        .map(|(_, p)| p)
         .filter_map(|p| {
             p.output_rel
                 .as_ref()
@@ -5345,10 +5505,7 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. }
-            | Withheld::Failed
-            | Withheld::AfterCollections
-            | Withheld::LinkLimit => None,
+            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
@@ -5362,14 +5519,8 @@ fn build_once(
                 }
             }
         }
-        crate::scan::Scanner::new(
-            &langs,
-            template_engines,
-            &root,
-            &js_keys,
-            &opts.config.front_matter_delimiters,
-        )
-        .add_findings(&mut templates);
+        crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys, &fm_delimiters)
+            .add_findings(&mut templates);
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
@@ -6156,7 +6307,7 @@ fn native_posthtml(
     content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
     is_html: bool,
 ) -> bool {
-    is_html && (bundles.is_some() || config.id_attribute || content_map.is_some())
+    is_html && (bundles.is_some_and(|b| b.prunes()) || config.id_attribute || content_map.is_some())
 }
 
 /// Whether 11ty's HTML pass (posthtml) runs on a page with this output extension: Brrrty's own
@@ -6261,8 +6412,8 @@ pub(crate) fn run_transforms(
         config.js_posthtml.as_ref(),
         extension,
         (
-            is_html && (bundles.is_some() || config.id_attribute),
-            bundles.is_some(),
+            is_html && (bundles.is_some_and(|b| b.prunes()) || config.id_attribute),
+            bundles.is_some_and(|b| b.prunes()),
         ),
         is_html && content_map.is_some(),
     );

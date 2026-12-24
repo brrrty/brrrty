@@ -214,7 +214,11 @@ fn run_user(
     let rest = values.get(1..).unwrap_or(&[]);
     let out = f(&input, rest, &env).map_err(|m| {
         // Eleventy wraps what a filter throws.
-        if m.starts_with(brrrty_js::REFUSAL_PREFIX) {
+        if let Some(why) = m.strip_prefix(crate::error::HIGHLIGHT_UNSUPPORTED_PREFIX) {
+            RenderErr::new(ErrorKind::HighlightUnsupported, why)
+        } else if let Some(why) = m.strip_prefix(crate::error::HIGHLIGHT_FAILED_PREFIX) {
+            RenderErr::new(ErrorKind::HighlightFailed, why)
+        } else if m.starts_with(brrrty_js::REFUSAL_PREFIX) {
             RenderErr::new(ErrorKind::Unsupported, m)
         } else if shortcode.is_some() {
             let kind = if paired {
