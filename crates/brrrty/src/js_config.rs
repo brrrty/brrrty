@@ -92,45 +92,55 @@ pub fn apply(
         return Ok(());
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-    let mut worker =
-        brrrty_node::Worker::start_with(node, root, run_mode, order_check).map_err(|e| {
-            vec![problem(
-                format!(
-                    "Brrrty could not start Node to load {}: {e}",
-                    shown.display()
-                ),
-                None,
-                None,
-            )]
-        })?;
-    worker.set_cli_dirs(cli_dirs.0, cli_dirs.1);
-    let loaded = match worker.load_config(&file) {
-        JsResult::Ok(d) => d,
-        JsResult::Thrown(e) => {
-            return Err(vec![problem(
-                format!("{} threw: {}", shown.display(), e.message),
-                e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
-                e.line,
-            )]);
-        }
-        JsResult::Refused(r) => {
-            return Err(vec![problem(
-                format!("{} could not be loaded: {}", shown.display(), r.why),
-                Some(&shown),
-                None,
-            )]);
-        }
-        JsResult::Failed(f) => {
-            return Err(vec![problem(
-                format!(
-                    "Node stopped while loading {}: {}",
-                    shown.display(),
-                    f.message
-                ),
-                Some(&shown),
-                None,
-            )]);
-        }
+    let mut attempt = 0;
+    let (mut worker, loaded) = loop {
+        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
+            .map_err(|e| {
+                vec![problem(
+                    format!(
+                        "Brrrty could not start Node to load {}: {e}",
+                        shown.display()
+                    ),
+                    None,
+                    None,
+                )]
+            })?;
+        worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+        let loaded = match worker.load_config(&file) {
+            JsResult::Ok(d) => d,
+            // The config ran as strict code and then did something that can tell
+            // that from sloppy: the folder is now marked, and a new Node walks.
+            JsResult::Failed(f) if f.again && attempt == 0 => {
+                attempt += 1;
+                continue;
+            }
+            JsResult::Thrown(e) => {
+                return Err(vec![problem(
+                    format!("{} threw: {}", shown.display(), e.message),
+                    e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
+                    e.line,
+                )]);
+            }
+            JsResult::Refused(r) => {
+                return Err(vec![problem(
+                    format!("{} could not be loaded: {}", shown.display(), r.why),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+            JsResult::Failed(f) => {
+                return Err(vec![problem(
+                    format!(
+                        "Node stopped while loading {}: {}",
+                        shown.display(),
+                        f.message
+                    ),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+        };
+        break (worker, loaded);
     };
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
@@ -269,12 +279,16 @@ pub fn apply(
     }
 
     if let Some(i) = val("i18n") {
+        // `i18n.rs` emulates 11ty 3.1.8, and 2.0.1's different `getLocaleUrlsMap` when the
+        // plugin is 11ty 2's.
+        let eleventy_2 = matches!(get(i, "eleventy"), Some(Value::Number(n)) if *n == 2.0);
         let get_text = |k: &str| text(get(i, k)).unwrap_or_default();
         config.i18n = Some(brrrty_core::plugins::i18n::Options {
             default_language: get_text("defaultLanguage"),
             url_filter: get_text("url"),
             links_filter: get_text("links"),
             error_mode: get_text("errorMode"),
+            eleventy_2,
         });
     }
 
@@ -334,8 +348,9 @@ pub fn apply(
                         return Err(bad("addPlugin(syntaxhighlight, ...) is called twice; Brrrty takes it once, with all its options".to_string()));
                     }
                     js_highlight = true;
+                    let version = text(get(p, "version")).unwrap_or_default();
                     config.syntax_highlight =
-                        Some(brrrty_config::syntax_highlight_js(&opts).map_err(bad)?);
+                        Some(brrrty_config::syntax_highlight_js(&opts, &version).map_err(bad)?);
                 }
                 _ => {}
             }
@@ -355,7 +370,11 @@ pub fn apply(
             let tested = text(get(p, "tested")).unwrap_or_default();
             let option = text(get(p, "option"));
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
-            let message = if let Some(o) = &option {
+            let message = if let Some(prism) = text(get(p, "prism")) {
+                format!(
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
+                )
+            } else if let Some(o) = &option {
                 format!(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
@@ -430,7 +449,11 @@ pub fn apply(
     if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
         && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
     {
-        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters { open, close };
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters {
+            open,
+            close,
+            ..Default::default()
+        };
     }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
@@ -465,6 +488,19 @@ pub fn apply(
             },
         };
         let mut added = Vec::new();
+        if let Some(Value::Array(a)) = val("virtualTemplates") {
+            for t in a.iter() {
+                let mut data = brrrty_core::frontmatter::Data::default();
+                if let Some(Value::Object(o)) = get(t, "data") {
+                    data = (**o).clone();
+                }
+                config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                    content: text(get(t, "content")).unwrap_or_default(),
+                    data,
+                });
+            }
+        }
         if let Some(Value::Array(a)) = val("templateFormatsAdded") {
             for x in a.iter() {
                 added.extend(normalize("`addTemplateFormats`", x)?);
@@ -682,9 +718,13 @@ pub fn apply(
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            if let (Some("markdownRunner"), Some(Value::Function(h))) =
-                (text(get(f, "kind")).as_deref(), get(f, "fn"))
-            {
+            let exempt = match text(get(f, "kind")).as_deref() {
+                Some("markdownRunner") => true,
+                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
+                _ => false,
+            };
+            if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
         }
@@ -1213,6 +1253,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 ],
                 Settle::Await,
             )
+            .map(collection_output)
             .map_err(|why| {
                 if let Some(at) = why.find("brrrty-undated:") {
                     let rest = &why[at + "brrrty-undated:".len()..];
@@ -1229,20 +1270,35 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 failed(why)
             })
     };
-    // When the order 11ty added the pages in is unknown, a callback whose result is the
-    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
-    // first, and keep the refusal for a result that differs (ties, no sort).
+    // 11ty calls the callback once, and one that keeps state (a memo, a counter) may answer
+    // another call differently, so the first call is the real one: it is refused only when the
+    // callback asks for the order 11ty added the pages in and that is unknown. A result that is
+    // the same under two opposite orders (a total sort) doesn't depend on it, so then the
+    // callback is tried that way, and the refusal kept for a result that differs (ties, no
+    // sort). Each try is a render of its own in the replay check: what a second call finds the
+    // first one left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
+        let first = run_once(input, false);
+        let asked_order = match (&first, &input.unordered) {
+            (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
+            _ => false,
+        };
+        if !asked_order {
+            return first;
+        }
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
-        if input.unordered.is_some()
-            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
-            && same_result(&a, &b)
+        let trial = |input: &brrrty_core::CollectionInput| {
+            let _own = brrrty_js::functions::UnitGuard::enter("");
+            run_once(input, true)
+        };
+        if let (Ok(a), Ok(b)) = (trial(input), trial(&reversed(input)))
+            && same_result(&a.value, &b.value)
         {
             return Ok(a);
         }
-        run_once(input, false)
+        first
     };
     std::sync::Arc::new(run)
 }
@@ -1268,6 +1324,32 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
         sorted: map(&input.sorted),
         by_date: map(&input.by_date),
         ..input.clone()
+    }
+}
+
+/// A collection callback's result, and the earlier collections it sorted when the worker sent
+/// them with it (see `addCollection` in the worker's config).
+fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
+    let Value::Object(o) = &v else {
+        return v.into();
+    };
+    let (Some(value), Some(Value::Array(sorted))) =
+        (o.get("brrrty:result"), o.get("brrrty:sorted"))
+    else {
+        return v.into();
+    };
+    brrrty_core::CollectionOutput {
+        value: value.clone(),
+        sorted: sorted
+            .iter()
+            .filter_map(|e| {
+                let Value::Array(e) = e else { return None };
+                let [Value::String(name), v] = e.as_slice() else {
+                    return None;
+                };
+                Some((name.to_string(), v.clone()))
+            })
+            .collect(),
     }
 }
 

@@ -231,7 +231,7 @@ fn split<'a>(
         _ => {}
     }
     Ok((
-        parse_yaml(yaml).map_err(|p| unclosed_help(p, yaml, rest, d))?,
+        parse_yaml(yaml, d.keep_fold_blanks).map_err(|p| unclosed_help(p, yaml, rest, d))?,
         body,
     ))
 }
@@ -327,8 +327,10 @@ fn parse_json(text: &str) -> Result<Data, Problem> {
 
 /// Parses front matter YAML as js-yaml does (see [`crate::yaml`]), so scalars such as
 /// `0123`, `.inf` and `2020-01-02` resolve to the numbers and dates 11ty sees.
-fn parse_yaml(yaml: &str) -> Result<Data, Problem> {
-    match crate::yaml::load(yaml) {
+/// With `keep_fold_blanks` (the site runs 11ty before 3.0.0) blanks before a fold in a quoted
+/// scalar are kept: see `crate::yaml::load`.
+fn parse_yaml(yaml: &str, keep_fold_blanks: bool) -> Result<Data, Problem> {
+    match crate::yaml::load(yaml, keep_fold_blanks) {
         Ok(Value::Object(map)) => Ok(Arc::unwrap_or_clone(map)),
         // Lists and scalars are not data; 11ty renders the page with none.
         Ok(_) => Ok(Data::new()),
@@ -358,6 +360,15 @@ mod tests {
     /// The value of `v:` in front matter.
     fn v(text: &str) -> Value {
         let (m, _) = split_front_matter(&format!("---\nv: {text}\n---\n")).unwrap();
+        m["v"].clone()
+    }
+    /// [`v`], read as 11ty before 3.0.0 does: blanks before a fold in a quoted scalar kept.
+    fn vk(text: &str) -> Value {
+        let d = FrontMatterDelimiters {
+            keep_fold_blanks: true,
+            ..Default::default()
+        };
+        let (m, _) = split(&format!("---\nv: {text}\n---\n"), Scripts::Refuse, &d).unwrap();
         m["v"].clone()
     }
 
@@ -457,6 +468,70 @@ mod tests {
                 .unwrap()
                 .0["k"],
             Value::Array(Arc::new(vec![n(1.0), date("2020-01-02T00:00:00Z")]))
+        );
+    }
+
+    /// js-yaml (11ty before 3.0.0, probed on 1.0.0 and 2.0.1) keeps the blanks before a line break in a quoted scalar (the YAML
+    /// spec strips them); a plain scalar still strips them. Seen in a corpus
+    /// site (brrrty#942).
+    #[test]
+    fn trailing_blanks_before_fold_in_quoted_scalars() {
+        assert_eq!(vk("\"one two.  \n  three\""), s("one two.   three"));
+        assert_eq!(vk("'one two.  \n  three'"), s("one two.   three"));
+        assert_eq!(vk("\"a \\ \n b\""), s("a   b"));
+        assert_eq!(vk("one two.  \n  three"), s("one two. three"));
+        assert_eq!(vk("\"a\\ \n b\""), s("a  b"));
+        // Tabs are blanks too, and so is a first line of only blanks.
+        assert_eq!(vk("\"one\t\n three\""), s("one\t three"));
+        assert_eq!(vk("\"  \n three\""), s("   three"));
+        assert_eq!(vk("'it''s \\ \"x\"  \n b'"), s("it's \\ \"x\"   b"));
+        // A blank line in the middle is indentation, not content.
+        assert_eq!(vk("\"a\n  \n b\""), s("a\nb"));
+    }
+
+    /// The rewrite only touches the quoted token: tags, anchors, a span that
+    /// runs past the closing quote, and an escaped break then a blank line.
+    #[test]
+    fn fold_fix_works_on_the_quoted_token_only() {
+        assert_eq!(vk("!!str \"one  \n three\""), s("one   three"));
+        assert_eq!(vk("&a \"one  \n three\""), s("one   three"));
+        assert_eq!(vk("!!str 'one  \n three'"), s("one   three"));
+        assert_eq!(
+            vk("[ 'x  \n y', \"p  \n q\" ]"),
+            Value::Array(Arc::new(vec![s("x   y"), s("p   q")]))
+        );
+        assert_eq!(vk("\"a\\\n   \n b\""), s("a\nb"));
+        assert_eq!(vk("\"a \\\n  b  \n c\""), s("a b   c"));
+    }
+
+    /// A private-use char (icon fonts) next to a fold is left alone.
+    #[test]
+    fn private_use_char_survives_fold_fix() {
+        let doc = "[\"\u{E000} home\", \"one two.  \n three\"]";
+        assert_eq!(
+            vk(doc),
+            Value::Array(Arc::new(vec![s("\u{E000} home"), s("one two.   three")]))
+        );
+    }
+
+    /// 11ty 3.0.0 and later (probed on 3.0.0 and 3.1.8) strip the blanks before a
+    /// fold, as the YAML spec does, and so does the default.
+    #[test]
+    fn blanks_before_fold_are_stripped_from_11ty_3() {
+        for (src, want) in [
+            ("\"one two.  \n  three\"", "one two. three"),
+            ("'one two.  \n  three'", "one two. three"),
+            ("\"one\t\n three\"", "one three"),
+            ("\"  \n three\"", " three"),
+            ("!!str \"one  \n three\"", "one three"),
+            ("&a \"one  \n three\"", "one three"),
+            ("\"a\\\n   \n b\"", "a\nb"),
+        ] {
+            assert_eq!(v(src), s(want), "{src:?}");
+        }
+        assert_eq!(
+            v("[ 'x  \n y', \"p  \n q\" ]"),
+            Value::Array(Arc::new(vec![s("x y"), s("p q")]))
         );
     }
 
@@ -572,7 +647,7 @@ mod tests {
         // Unknown tags are refused.
         assert!(load("a: !custom x").is_err());
         // A second document is an error, as in js-yaml.
-        assert!(crate::yaml::load("a: 1\n---\nb: 2").is_err());
+        assert!(crate::yaml::load("a: 1\n---\nb: 2", false).is_err());
     }
 
     #[test]
@@ -704,6 +779,28 @@ mod tests {
         assert_eq!(body, "hello");
         // Still refused where js-yaml refuses: a tab can't start a nested mapping key.
         assert!(split_front_matter("---\na:\n\tb: 1\n---\n").is_err());
+    }
+
+    /// js-yaml does not check the indentation of a flow collection's closing
+    /// bracket, so `]` or `}` at column 0 under a block key is accepted.
+    #[test]
+    fn flow_collection_closer_at_column_zero() {
+        let (m, _) = split_front_matter(
+            "---\ntitle: T\nitems: [\n  {\n    \"a\": \"x\"\n  },\n  {\n    \"a\": \"y\"\n  }\n]\nafter: 1\n---\nbody",
+        )
+        .unwrap();
+        let Value::Array(items) = &m["items"] else {
+            panic!("not a list: {:?}", m["items"]);
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(m["after"], n(1.0));
+        let (m, _) =
+            split_front_matter("---\nk: {\n  a: 1,\n  b: [\n    2\n]\n}\nz: 3\n---\n").unwrap();
+        assert_eq!(m["z"], n(3.0));
+        let Value::Object(o) = &m["k"] else {
+            panic!("not a map: {:?}", m["k"]);
+        };
+        assert_eq!(o.len(), 2);
     }
 
     #[test]

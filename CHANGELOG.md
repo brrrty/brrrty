@@ -1,5 +1,115 @@
 # Changelog
 
+## 0.2.185 - 2026-12-24
+
+- `brrrty init` now reads the 11ty command given to `netlify dev -c "…"`, and a variable set to a command's output that the config reads (`BUILD_DATE=$(date) eleventy`) is a note to give `brrrty build` the same variable. Both were blocking TODOs (#971, #986).
+
+## 0.2.184 - 2026-12-24
+
+- `@11ty/eleventy-plugin-syntaxhighlight` 3.2.2 (what `^3.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it: the language's class always comes first, a tag's CRLF lines keep their `\r`, and `njk` is not a language it knows. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30 installed it still runs as JavaScript, with a warning that says why, and so do other 3.x versions, 4.0 and 4.1 (#573, #990).
+
+## 0.2.183 - 2026-12-24
+
+- A JavaScript config filter that keeps state on itself or on a built-in (`count.n++` inside `function count`, `Math.floor.n++`) is now called for every use, as in 11ty. Before, Brrrty could take it for a pure function and reuse an earlier result, so pages came out wrong with no warning (#988, #983).
+- The check that runs JavaScript calls again in another order now skips calls that provably neither read nor change shared state. Sites with slow, self-contained transforms build faster; a transform that calls a library is still checked as before (#751, #983).
+
+## 0.2.182 - 2026-12-23
+
+- JavaScript config filters that are given a large collection on every page now build much faster: where Brrrty can check every file of the config, lists and collection items are handed over frozen and read directly, and a large value is no longer searched again on each call. Pages are unchanged. A write to these values is still refused, including one from a timer or a promise nothing waits for (#735, #968).
+
+## 0.2.181 - 2026-12-23
+
+- `@11ty/eleventy-plugin-syntaxhighlight` 4.2.0 and 5.0.0 are now highlighted by Brrrty's own version of the plugin, each as that version writes it. Before, every page was refused at `addLiquidTag`. Versions 3.x, 4.0 and 4.1 still run as JavaScript (#573, #960).
+- With 4.2.0 and 5.0.0, a `diff` block whose output depends on the order 11ty renders pages in is refused, naming the other file (#960).
+- With plugin 5.0.1, `diff-` code blocks (such as `diff-js`) are written without highlighting, as 11ty does. Before, Brrrty highlighted them (#960).
+- An option the installed version of the plugin doesn't read, such as `languages` before 5.0.1, is ignored, as in 11ty (#960).
+
+## 0.2.180 - 2026-12-23
+
+- When JavaScript config collections share a `getFilteredByGlob` list and a later one sorts or reverses it in place, the earlier collections now show the new order, as in 11ty, including lists inside a returned object. Before, this was refused, or a list inside an object silently kept its old order. Any other change to a shared list, such as a splice, is still refused, naming both collections (#637, #962).
+- Each JavaScript collection callback is called once, as in 11ty, unless it asks for the order pages were added in and Brrrty can't know it (#962).
+
+## 0.2.179 - 2026-12-23
+
+- A JavaScript computed-data function that copies or lists a collection item's `data` (`{ ...item.data }`, `Object.entries(item.data)`) is no longer refused just because that data holds `collections`. Using the copied `collections` is still refused. A key another page computes after the collections still refuses, now with a message naming that key ("reads `graph` of another page's `data`") instead of the generic `collections` one (#956, #957).
+
+## 0.2.178 - 2026-12-23
+
+- `eleventyConfig.addTemplate(path, content, data)` now works in JS configs: each call adds a template with no file, after every file, with the data object merged over its front matter and the path's extension picking the template language. Before, it was skipped and its pages were missing (#953, #954).
+
+## 0.2.177 - 2026-12-23
+
+- On sites using 11ty before 3.0.0, a quoted YAML front matter scalar that continues onto the next line now keeps the spaces or tabs before the line break, as 11ty 1.x and 2.x do (`"one two.  ` then `three"` gives `one two.   three`). 11ty 3.0 and later strip them, and so does Brrrty for those sites (#942, #943).
+
+## 0.2.176 - 2026-12-23
+
+- On sites using 11ty 1.0.x, Brrrty now renders `renderData` front matter values on every page, as 11ty 1.0.x does. Before, it left them as raw template strings (for example `{{ tag }}` in a tag page title). 11ty 2.0 and later still treat `renderData` as plain data (#949, #950).
+- `eleventyConfig.setServerOptions` and `setServerPassthroughCopyBehavior` are accepted as build no-ops without a warning (#948).
+
+## 0.2.175 - 2026-12-23
+
+- `eleventyConfig.logger` now exists in JS configs, with the ConsoleLogger methods (`log`, `info`, `warn`, `error`, `message`, `forceLog`, `logWithOptions`), writing to stderr. Plugins such as the official Vite plugin no longer fail in `eleventy.after` (#944, #946).
+
+## 0.2.174 - 2026-12-22
+
+- `eleventyConfig.setUseTemplateCache` no longer refuses pages: it only toggles 11ty's in-memory template compile cache, so doctor warns and the build goes on. `brrrty init` leaves the line out with a note instead of a TODO (#939, #940).
+
+## 0.2.173 - 2026-12-22
+
+- A site on 11ty 2.x that adds the `EleventyI18nPlugin` from `@11ty/eleventy` is no longer refused: Brrrty now emulates the 2.x plugin. `locale_url`, `locale_links`, `locale_page` and `page.lang` follow 11ty 2.0.1's rules: a page's language comes from its input path only, a paginated template is listed once per language (its first page), and a page is left out of its own `locale_links`. Before, Brrrty refused these sites (#932, #935).
+
+## 0.2.172 - 2026-12-22
+
+- A site on 11ty 2.x that adds the `EleventyI18nPlugin` from `@11ty/eleventy` is now refused with a message saying Brrrty only emulates the 3.x plugin, whose `locale_url`, `locale_links` and `page.lang` differ from 2.x's. Before, Brrrty ran the plugin as JavaScript and stopped on its `eleventyConfig.on("eleventy.contentMap")` call (#932, #933).
+
+## 0.2.171 - 2026-12-22
+
+- A filter registered with `{ brrrtyPure: true }` as the third argument of `addFilter` is not replayed by the order check, so a site can promise a filter gives the same result in any order of calls and skip the extra runs. 11ty ignores the argument (#118, #930).
+
+## 0.2.170 - 2026-12-22
+
+- A Markdown code block (a ```` ```markdown ```` fence or `{% highlight markdown %}`) whose content starts with front matter now builds when no page 11ty renders before it loaded YAML. Its front matter is written as text, as Prism does when Markdown is loaded before YAML. Before, Brrrty refused the page and every page that read its content (#925, #926).
+
+## 0.2.169 - 2026-12-22
+
+- A build that ran again twice (once to check the JavaScript data files' values after every call, then once to render pages one at a time in 11ty's order) now loads its 11ty config again for the last run. Before, a config whose code loads `node:vm` stopped the build with "did not load again for the second run of the build" (#921, #923).
+
+## 0.2.168 - 2026-12-22
+
+- YAML front matter whose flow sequence or mapping has its closing `]` or `}` at column 0 under a block key (for example `items: [` ... `]`) now parses, as js-yaml does, instead of being refused with `invalid indentation` (#916, #917).
+
+## 0.2.167 - 2026-12-21
+
+- `doctor --verify` now freezes the clock of Brrrty's Node worker at the same instant as 11ty's, so a JavaScript data file or template that prints `new Date()` or `Date.now()` matches in the comparison. Outside `--verify`, `SOURCE_DATE_EPOCH` still leaves JavaScript's clock live, as in 11ty (#909, #913).
+
+## 0.2.166 - 2026-12-21
+
+- Nunjucks `sort` by an attribute that is a Date on some items and missing on others (for example `data.date` when only some pages set `date`) now builds instead of being refused, in the same order as 11ty, which follows V8's sort. A sort over dates that includes an Invalid Date now follows V8's order too (#908, #911).
+
+## 0.2.165 - 2026-12-21
+
+- Nunjucks `sort` by an attribute that is missing on some items (strings or numbers mixed with `undefined`) now builds instead of being refused, in the same order 11ty gives: Nunjucks' comparator calls those pairs equal, so the result follows V8's sort, which Brrrty reproduces (#906, #907).
+
+## 0.2.164 - 2026-12-21
+
+- A JS config filter that keeps no state is now also reused for array and object arguments, and its array or object result is remembered too. A filter given a page's `tags` once cost a Node round trip per call (2,000 pages with 90 calls each took 25 s), and `new Set(...)` no longer stops the purity check. Filters that change their argument or keep state still run once per call, in order. Output is unchanged (#903, #904).
+
+## 0.2.163 - 2026-12-21
+
+- A passthrough file is now copied when a custom template format's `compile` (from `addExtension`) returns nothing for it, as in 11ty. Before, Brrrty treated the template as writing the same output path, dropped the copy and warned `passthrough-overrides-page`. The same goes for a `.11ty.js` template whose `render` gives `undefined` (#900, #901).
+
+## 0.2.162 - 2026-12-21
+
+- `!(...)` in a JS config `getFilteredByGlob` glob no longer drops a name whose rest starts with a non-ASCII character that lowercases to an ASCII letter (`İ`, U+0130, or the Kelvin sign, U+212A), so `!(i)ndex.md` now matches `İndex.md` as in 11ty. Only ASCII letters match in any case, as in the rest of the matcher (#896, #898).
+
+## 0.2.161 - 2026-12-21
+
+- Passthrough copy and `getFilteredByGlob` globs now read extglob negation `!(a|b)`, as 11ty does, for example `src/articles/**/*.!(md|yml)` or `src/pages/!(404)/index.njk`. As in picomatch, the group rejects a name that starts with one of the alternatives, or that equals one when the `)` ends the glob. Before, passthrough copied nothing for such a glob and didn't warn, and `getFilteredByGlob` refused it. `brrrty init` now ports these passthrough globs instead of leaving a TODO. Passthrough globs with other extglobs (`@(...)`, `+(...)`) or a `!(...)` Brrrty can't read (`*` or `/` inside it) now refuse instead of matching nothing (#894, #895).
+
+## 0.2.160 - 2026-12-21
+
+- A JS config filter that provably keeps no state (it uses only its own names and a few stateless built-ins) is no longer called again for the same plain arguments (strings, numbers, booleans, null); Brrrty reuses what it returned. A filter called once per link on every page cost a Node round trip each (2,000 pages x 90 links: 16.9 s before, 0.54 s after). Filters that keep state, and calls carrying a link or a SafeString, still run once per call, in order. Output is unchanged (#890, #891).
+
 ## 0.2.159 - 2026-12-21
 
 - A markdown-it library set with `setLibrary("md", ...)` in the 11ty config now gets the page's data in `env` (`env.layout`, `env.title`, `env.tags` and so on), as in 11ty. Before, Brrrty passed only `env.page` and refused any page whose library read another key. Values that aren't plain data (functions, class instances) and `collections` still aren't passed. Reading one of them, listing `env`'s keys while one is left out, or writing to a data key refuses the page and names the key (#887, #888).

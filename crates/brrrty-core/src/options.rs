@@ -45,6 +45,9 @@ pub struct FrontMatterExcerpt {
 pub struct FrontMatterDelimiters {
     pub open: String,
     pub close: String,
+    /// Keep the blanks before a line break in a quoted YAML scalar, as 11ty
+    /// before 3.0.0 does. Set from the site's 11ty version when a build starts.
+    pub keep_fold_blanks: bool,
 }
 
 impl Default for FrontMatterDelimiters {
@@ -52,6 +55,7 @@ impl Default for FrontMatterDelimiters {
         FrontMatterDelimiters {
             open: "---".into(),
             close: "---".into(),
+            keep_fold_blanks: false,
         }
     }
 }
@@ -59,7 +63,7 @@ impl Default for FrontMatterDelimiters {
 impl FrontMatterDelimiters {
     /// Whether the config changed them.
     pub fn is_custom(&self) -> bool {
-        *self != Self::default()
+        self.open != "---" || self.close != "---"
     }
 
     /// A line that is the closing fence: the delimiter, then only whitespace.
@@ -204,6 +208,17 @@ impl RunMode {
     }
 }
 
+/// One `addTemplate(inputPath, content, data)` call: a template that has no file.
+#[derive(Debug, Clone)]
+pub struct VirtualTemplate {
+    /// The path in the input folder; its extension picks the template language.
+    pub input_path: String,
+    /// The template text (its own front matter, if any, comes first).
+    pub content: String,
+    /// The data object: it is merged over the front matter.
+    pub data: crate::frontmatter::Data,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -237,6 +252,9 @@ pub struct ConfigOptions {
     /// The feeds `feedPlugin` (`@11ty/eleventy-plugin-rss`) adds, in the
     /// order they were added: each is a virtual template.
     pub feeds: Vec<crate::plugins::rss::FeedOptions>,
+    /// `eleventyConfig.addTemplate(path, content, data)` calls, in order: each is a virtual
+    /// template, added after every file (and before the feeds' plugin templates).
+    pub virtual_templates: Vec<VirtualTemplate>,
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,
@@ -1038,8 +1056,27 @@ impl std::fmt::Debug for ConfigCollection {
 /// Runs a config collection over the pages added so far, as 11ty calls
 /// the function with its `TemplateCollection`.
 pub type CollectionFn = std::sync::Arc<
-    dyn Fn(&CollectionInput) -> Result<brrrty_js::Value, CollectionError> + Send + Sync,
+    dyn Fn(&CollectionInput) -> Result<CollectionOutput, CollectionError> + Send + Sync,
 >;
+
+/// What a config collection's function gave.
+#[derive(Debug, Clone)]
+pub struct CollectionOutput {
+    pub value: brrrty_js::Value,
+    /// Collections computed before it whose lists it (or one between them)
+    /// sorted in place, with their value now: 11ty hands every reader the
+    /// same lists, so what is computed or rendered from here on sees these.
+    pub sorted: Vec<(String, brrrty_js::Value)>,
+}
+
+impl From<brrrty_js::Value> for CollectionOutput {
+    fn from(value: brrrty_js::Value) -> CollectionOutput {
+        CollectionOutput {
+            value,
+            sorted: Vec::new(),
+        }
+    }
+}
 
 /// The pages 11ty's `TemplateCollection` holds when it computes a config
 /// collection.

@@ -3016,6 +3016,103 @@ fn a_computed_function_reads_the_collections_after_they_are_built() {
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
 }
 
+/// A refused build: exit 1, no page, and the refusal text names `want`.
+fn refused_computed(body: &str, want: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            &format!(
+                "module.exports = {{ graph: async (data) => JSON.stringify(data.collections.note.map(v => {body})) }};"
+            ),
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
+        ("src/b.njk", "---\ntags: note\n---\n{{ graph }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{body}: {}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{body}: {}", text(&o));
+    assert!(text(&o).contains(want), "{body}: {}", text(&o));
+}
+
+/// Items without a late key (the computed key is on one page only): their
+/// `data.collections` is an object in 11ty too, so copying or listing it is
+/// fine and using it is refused with the `collections` text.
+#[test]
+fn a_computed_function_using_a_listed_items_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (body, ok) in [
+        ("Object.entries(v.data).length > 0", true),
+        ("Object.keys({ ...v.data }).length > 0", true),
+        (
+            "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1]",
+            false,
+        ),
+        (
+            "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1].note",
+            false,
+        ),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            (
+                "src/_data/eleventyComputed.js",
+                &format!(
+                    "module.exports = {{ graph: async (data) => data.page.fileSlug === 'a' ? JSON.stringify(data.collections.note.map(v => {body})) : undefined }};"
+                ),
+            ),
+            ("src/a.njk", "---\n---\n{{ graph }}"),
+            ("src/b.njk", "---\ntags: note\n---\nb"),
+        ]);
+        let o = build(t.path(), &[], &[]);
+        if ok {
+            assert_eq!(o.status.code(), Some(0), "{body}: {}", text(&o));
+            assert_eq!(
+                written(&t, "a/index.html").as_deref(),
+                Some("[true]"),
+                "{body}"
+            );
+        } else {
+            assert_eq!(o.status.code(), Some(1), "{body}: {}", text(&o));
+            assert!(
+                text(&o).contains("reads `collections`"),
+                "{body}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_computed_function_copying_or_reading_a_late_key_of_an_items_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // A late key's value is one Brrrty doesn't have: reading, copying or
+    // listing it refuses, as before.
+    let late = "reads `graph` of another page's `data`";
+    for body in [
+        "!!v.data.graph",
+        "typeof v.data.graph",
+        "v.data.graph === undefined",
+        "v.data.graph ?? 1",
+        "Object.entries(v.data).length > 0",
+        "Object.keys({ ...v.data }).length > 0",
+        "Object.values(v.data).length > 0",
+        "Object.entries(v.data).filter(e => e[1]).length",
+        "Object.entries(v.data).map(e => !!e[1])",
+        "!!({ ...v.data }).graph",
+        "!!Object.assign({}, v.data).graph",
+        "typeof ({ ...v.data }).graph",
+        "(() => { const r = []; for (const k in v.data) if (k === 'graph') r.push(!!v.data[k]); return r; })()",
+        "Object.keys(v.data).filter(k => k === 'graph').map(k => !!v.data[k])",
+    ] {
+        refused_computed(body, late);
+    }
+}
+
 #[test]
 fn collection_items_hold_the_computed_values_pages_get_after_the_collections() {
     if !has_node() {
@@ -3652,4 +3749,29 @@ fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
             "{name}"
         );
     }
+}
+
+/// A sloppy 11ty config that changes nothing loads as strict like a data
+/// file does, even though it is the first file to load: the build stays
+/// frozen instead of walking the values after every call.
+#[test]
+fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "const path = require('path');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('up', function (s) { return String(s).toUpperCase(); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | up }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }

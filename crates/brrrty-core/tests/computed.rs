@@ -457,9 +457,22 @@ fn render_data_is_rendered_on_a_paginated_page_for_eleventy_0_10() {
     assert_eq!(read(t.path(), "b/index.html"), "<title>b page</title>");
 }
 
-/// 11ty 1.0 and later leave `renderData` as plain data.
+/// 11ty 1.0.x still renders `renderData` on every page (in `Template.js`
+/// `getData`, "Deprecated, use eleventyComputed instead").
 #[test]
-fn render_data_is_plain_data_for_eleventy_1_and_later() {
+fn render_data_is_rendered_for_eleventy_1_0() {
+    let t = render_data_site(Some("1.0.2"));
+    let r = run(t.path());
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "index.html"),
+        "<title>Acc page</title>|name|false"
+    );
+}
+
+/// 11ty 2.0 removed it: `renderData` is plain data from then on.
+#[test]
+fn render_data_is_plain_data_for_eleventy_2_and_later() {
     let t = render_data_site(Some("2.0.1"));
     let r = run(t.path());
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);

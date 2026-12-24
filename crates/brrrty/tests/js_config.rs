@@ -1947,6 +1947,30 @@ fn add_watch_target_builds_without_a_warning() {
     assert!(t.path().join("_site/index.html").exists(), "{s}");
 }
 
+/// `setServerOptions` and `setServerPassthroughCopyBehavior` only configure the dev server,
+/// so a build neither warns nor changes output.
+#[test]
+fn server_config_methods_build_without_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) { c.setServerPassthroughCopyBehavior("copy"); c.setServerOptions({ domDiff: false }); return { dir: { input: "src" } }; };"#,
+            ),
+            ("src/index.njk", "hi"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("setServer"), "{s}");
+    assert!(!s.contains("config-unsupported"), "{s}");
+    assert!(t.path().join("_site/index.html").exists(), "{s}");
+}
+
 /// `setDataDeepMerge(true)` is 11ty 3's default, so it changes nothing; `false` does.
 #[test]
 fn set_data_deep_merge_true_builds_and_false_refuses() {
@@ -8933,44 +8957,201 @@ fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeate
     );
 }
 
-/// In 11ty a collection that sorts in place the array an earlier collection returned
-/// changes that earlier collection too. Brrrty takes each result when its callback
-/// returns, so it refuses, naming both collections, rather than write the old order.
+/// A dated page of the in-place sort fixtures.
+fn dated(title: &str, date: &str) -> String {
+    format!("---\ntitle: {title}\ndate: {date}\npermalink: false\n---\n{title}\n")
+}
+
+/// Expected from 11ty 3.1.8 (probe `coll-sort-shared`): collections that share one
+/// `getFilteredByGlob` list see a later one's in-place sort or reverse, a collection computed
+/// after it sees the new order, and a page paginated before it keeps its item.
 #[test]
-fn js_collection_sorting_an_earlier_collections_array_in_place_is_refused() {
+fn js_collections_sharing_a_glob_list_follow_an_in_place_sort() {
     if !has_node() {
         return;
     }
-    let config = r#"let memo;
-const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+    let config = r#"const t = (l) => l.map((p) => p.data.title).join("");
 module.exports = function (c) {
+  let memo, rev, nest;
+  const get = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
   c.addCollection("a", (col) => get(col));
-  c.addCollection("b", (col) => get(col).sort((x, _y) => (x.data.title === "B" ? -1 : 1)).filter(() => true));
+  c.addCollection("b", (col) => get(col).sort((x) => (x.data.title === "B" ? -1 : 1)).filter((p) => p.data.title !== "C"));
+  c.addCollection("c", (col) => get(col).slice());
+  c.addCollection("d", (col) => (rev ??= col.getFilteredByGlob("src/p/*.md")));
+  c.addCollection("e", (col) => rev.reverse());
+  c.addCollection("f", (col) => ({ list: (nest ??= col.getFilteredByGlob("src/p/*.md")) }));
+  c.addCollection("g", (col) => { nest.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return nest.slice(0, 1); });
+  c.addFilter("t", t);
   return { dir: { input: "src" } };
 };
 "#;
-    let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\n---\n{t}\n");
-    let (_t, o) = build_with(
+    let (t, o) = build_with(
         &[
             ("eleventy.config.js", config),
-            ("src/p/A.md", &page("A", "2024-01-01")),
-            ("src/p/B.md", &page("B", "2024-01-02")),
-            ("src/p/C.md", &page("C", "2024-01-03")),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
             (
                 "src/index.njk",
-                "a:{% for p in collections.a %}{{ p.data.title }}{% endfor %}",
+                "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }} d={{ collections.d | t }} e={{ collections.e | t }} f={{ collections.f.list | t }} g={{ collections.g | t }}",
+            ),
+            (
+                "src/pag.njk",
+                "---\npagination:\n  data: collections.a\n  size: 1\n  alias: it\npermalink: \"/pag/{{ pagination.pageNumber }}.txt\"\n---\n{{ it.data.title }} now={{ collections.a | t }}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let read = |name: &str| fs::read_to_string(t.path().join("_site").join(name)).unwrap();
+    assert_eq!(
+        read("out.txt"),
+        "a=BACD b=BAD c=BACD d=DCBA e=DCBA f=DCBA g=D"
+    );
+    for (i, title) in ["A", "B", "C", "D"].iter().enumerate() {
+        assert_eq!(read(&format!("pag/{i}.txt")), format!("{title} now=BACD"));
+    }
+}
+
+/// 11ty calls each callback once, and so must Brrrty beside a `.11ty.js` page, whose add order
+/// it doesn't know: a sort in place must not land twice (this comparator reverses the list each
+/// time). A callback that asks for that order is tried more than once, so one that sorts a
+/// shared list too is refused, not built from what the tries left.
+#[test]
+fn js_collection_in_place_sort_lands_once_when_the_add_order_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    let build = |c: &str| {
+        let config = format!(
+            r#"let memo;
+const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {{
+  c.addCollection("a", (col) => get(col));
+  c.addCollection("b", (col) => get(col).sort(() => -1).slice(0, 2));
+  c.addCollection("c", (col) => {c});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                ("src/p/C.md", &dated("C", "2024-01-03")),
+                (
+                    "src/x.11ty.js",
+                    "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+                ),
+                (
+                    "src/index.njk",
+                    "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let by_date = "col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date)";
+    let (t, o) = build(by_date);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "a=CBA b=CB c=ABC"
+    );
+    let (t, o) = build(&format!("[...get(col).sort(() => -1), ...{by_date}]"));
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("in the order 11ty added them") || out.contains("in another order"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
+}
+
+/// A callback that catches the refusal of `getAll()` beside a `.11ty.js` page would go on
+/// without the pages, which 11ty gives it: its result is the refusal all the same.
+#[test]
+fn js_collection_catching_the_add_order_refusal_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("a", (col) => {
+    try {
+      return col.getAll().map((p) => p.inputPath);
+    } catch (e) {
+      return ["none"];
+    }
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/A.md", "A\n"),
+            ("src/B.md", "B\n"),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/index.njk",
+                "---\npermalink: /out.txt\n---\n{{ collections.a | join(\",\") }}",
             ),
         ],
         &[],
     );
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(
-        out.contains("collection `b`")
-            && out.contains("in place")
-            && out.contains("collection `a`"),
-        "{out}"
-    );
+    assert!(out.contains("in the order 11ty added them"), "{out}");
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
+}
+
+/// Only a sort or reverse of a `getFilteredByGlob` list is followed. A splice, or a sort of any
+/// other list an earlier collection returned (by itself or inside its result), changes that
+/// collection in 11ty too, so Brrrty refuses it, naming both.
+#[test]
+fn js_collection_changing_an_earlier_collections_array_otherwise_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let glob = r#"col.getFilteredByGlob("src/p/*.md")"#;
+    for (list, wrap, change) in [
+        (glob, "l", "l.splice(0, 1)"),
+        (glob, "l", "l.push(l[0])"),
+        (glob, "({ inner: { l } })", "l.pop()"),
+        ("col.getFilteredByTag(\"t\")", "l", "l.reverse()"),
+        ("[3, 1, 2]", "l", "l.sort()"),
+    ] {
+        let config = format!(
+            "let l;\nmodule.exports = (c) => {{\n  c.addCollection(\"a\", (col) => {{ l = {list}; return {wrap}; }});\n  c.addCollection(\"b\", () => {{ {change}; return []; }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\ntags: t\n---\n{t}\n");
+        let (_t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &page("A", "2024-01-01")),
+                ("src/p/B.md", &page("B", "2024-01-02")),
+                ("src/p/C.md", &page("C", "2024-01-03")),
+                ("src/index.njk", "{{ collections.b | length }}"),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{list} {change}: {out}");
+        assert!(
+            out.contains("collection `b`")
+                && out.contains("in place")
+                && out.contains("collection `a`"),
+            "{list} {change}: {out}"
+        );
+    }
 }
 
 /// In 11ty a filter that sorts a shared collection in place changes it for every page
@@ -10212,4 +10393,570 @@ fn set_date_time_zone_names_the_zone_in_liquid_date_z() {
     assert!(o.status.success(), "{}", text(&o));
     let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(html, "America/Chicago|-0500\nAmerica/Chicago|-0600");
+}
+
+/// 11ty 2.0.1's `getLocaleUrlsMap` differs from 3.1.8's (a page outside a language folder has no
+/// `lang`, a paginated template is listed once per language, a page is left out of its own
+/// entry): the 2.x plugin is built with 2.x's rules, here with no `lang` for a page in no folder.
+#[test]
+fn the_i18n_plugin_of_eleventy_2x_is_built_with_2x_rules() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function EleventyPlugin(c, o){ c.on("eleventy.contentMap", () => {}); c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } module.exports={EleventyI18nPlugin:EleventyPlugin};"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        (
+            "eleventy.config.js",
+            "const { EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en', errorMode: 'allow-fallback' }); return { dir: { input: 'src' } }; };\n",
+        ),
+        (
+            "src/en/p.liquid",
+            "{% assign l = page.url | locale_links %}{% for x in l %}{{ x.lang }}={{ x.url }};{% endfor %}",
+        ),
+        (
+            "src/fr/p.liquid",
+            "{% assign l = page.url | locale_links %}{% for x in l %}{{ x.lang }}={{ x.url }};{% endfor %}",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let en = fs::read_to_string(t.path().join("_site/en/p/index.html")).unwrap();
+    // 2.x leaves the page out of its own entry: 3.x would list `en=/en/p/` too.
+    assert_eq!(en, "fr=/fr/p/;");
+}
+
+#[test]
+fn a_config_loads_once_when_no_page_calls_a_function() {
+    if !has_node() {
+        return;
+    }
+    // The config registers a filter, but no page uses it: the order check has no calls to
+    // replay, so it must not load the config in two more Nodes.
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (eleventyConfig) {
+  require("fs").appendFileSync(__dirname + "/loads.log", "x");
+  eleventyConfig.addFilter("up", (s) => String(s).toUpperCase());
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/index.njk", "plain"),
+    ]);
+    let o = run(t.path(), "build", &["--js-config", "node"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let loads = fs::read_to_string(t.path().join("loads.log")).unwrap();
+    assert_eq!(loads, "x", "the config loaded {} times", loads.len());
+}
+
+/// `setUseTemplateCache` only toggles 11ty's in-memory compile cache: it never changes written
+/// pages, so it must not refuse them (brrrty#939).
+#[test]
+fn set_use_template_cache_does_not_refuse_pages() {
+    if !has_node() {
+        return;
+    }
+    for arg in ["true", "false"] {
+        let cfg = format!(
+            "module.exports = function (c) {{\n  c.setUseTemplateCache({arg});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", &cfg),
+            ("src/index.njk", "hello"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{arg}: {}", text(&o));
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "hello",
+            "{arg}"
+        );
+    }
+}
+
+const LOGGER_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", async () => {
+    eleventyConfig.logger.logWithOptions({ prefix: "[x]", message: "done", type: "info" });
+    eleventyConfig.logger.info("plain info");
+    eleventyConfig.logger.warn("plain warn");
+    eleventyConfig.logger.log("plain log");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn the_config_logger_has_the_console_logger_methods() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", LOGGER_CONFIG),
+        ("src/index.md", "# hi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(o.status.success(), "{}", text(&o));
+    for line in ["[x] done", "plain info", "plain warn", "plain log"] {
+        assert!(err.contains(line), "missing {line:?} on stderr: {err}");
+    }
+    assert!(t.path().join("_site/index.html").exists());
+}
+
+/// Plugin 4.2's export is an object, not a function. The stub's own markdown highlighter is
+/// what the site's markdown-it must get; Brrrty's native version never calls the rest.
+const HIGHLIGHT_4_STUB: &str = r#"module.exports = {
+  initArguments: {},
+  configFunction: function (c) {
+    c.addLiquidTag("highlight", () => ({}));
+    c.addMarkdownHighlighter((str) => "<pre>stub</pre>");
+  },
+};
+"#;
+
+fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    build_highlight("4.2.0", config, files)
+}
+
+const PRISM_PACKAGE: &str = "node_modules/prismjs/package.json";
+
+fn build_highlight(
+    version: &str,
+    config: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let pkg = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let package_json = format!("{pkg}/package.json");
+    let main = format!("{pkg}/.eleventy.js");
+    let manifest = format!(
+        r#"{{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "{version}", "main": ".eleventy.js" }}"#
+    );
+    let mut all = vec![
+        ("eleventy.config.js", config),
+        (package_json.as_str(), manifest.as_str()),
+        (main.as_str(), HIGHLIGHT_4_STUB),
+    ];
+    if !files.iter().any(|(path, _)| *path == PRISM_PACKAGE) {
+        all.push((
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0" }"#,
+        ));
+    }
+    all.extend_from_slice(files);
+    build_with(&all, &[])
+}
+
+const HIGHLIGHT_4_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// The expected files are real 11ty 3.1.6 with plugin 4.2.0 on these sources.
+#[test]
+fn syntaxhighlight_4_is_highlighted_as_plugin_4_does() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+            (
+                "src/njk.njk",
+                include_str!("data/syntaxhighlight-4/njk.njk"),
+            ),
+            (
+                "src/liquid.liquid",
+                include_str!("data/syntaxhighlight-4/liquid.liquid"),
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, expected) in [
+        ("md", include_str!("data/syntaxhighlight-4/md.html")),
+        ("njk", include_str!("data/syntaxhighlight-4/njk.html")),
+        ("liquid", include_str!("data/syntaxhighlight-4/liquid.html")),
+    ] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(got, expected, "{page}");
+    }
+}
+
+/// Plugin 4 throws on a language Prism doesn't have.
+#[test]
+fn syntaxhighlight_4_throws_on_an_unknown_language() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight_4(
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```nolang-xyz\nx\n```\n")],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// When Prism's diff plugin loads differs in every version. The expected files are real 11ty
+/// 3.1.8 with that plugin version on these sources.
+#[test]
+fn syntaxhighlight_diff_blocks_match_the_installed_version() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! case {
+        ($version:literal, $dir:literal) => {
+            (
+                $version,
+                include_str!(concat!("data/", $dir, "/md.md")),
+                include_str!(concat!("data/", $dir, "/md.html")),
+                include_str!(concat!("data/", $dir, "/njk.njk")),
+                include_str!(concat!("data/", $dir, "/njk.html")),
+            )
+        };
+    }
+    let mut wrong = Vec::new();
+    for (version, md, md_html, njk, njk_html) in [
+        case!("4.2.0", "syntaxhighlight-4-diff-lang"),
+        case!("5.0.0", "syntaxhighlight-5-0-0"),
+        case!("5.0.0", "syntaxhighlight-5-0-0-diff-lang"),
+        case!("5.0.1", "syntaxhighlight-5-0-1"),
+    ] {
+        let (t, o) = build_highlight(
+            version,
+            HIGHLIGHT_4_CONFIG,
+            &[("src/md.md", md), ("src/njk.njk", njk)],
+        );
+        for (page, expected) in [("md", md_html), ("njk", njk_html)] {
+            let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{version} {page}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Plugin 3.x writes the language's class first whatever the attributes say, splits a tag's
+/// lines on `\n` only, and loads the diff plugin as 4.2 does. The expected files are real 11ty
+/// 2.0.1 with plugin 3.2.2 on these sources.
+#[test]
+fn syntaxhighlight_3_is_highlighted_as_plugin_3_does() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! page {
+        ($dir:literal, $name:literal, $ext:literal) => {
+            (
+                $name,
+                concat!("src/", $name, ".", $ext),
+                include_str!(concat!("data/", $dir, "/", $name, ".", $ext)),
+                include_str!(concat!("data/", $dir, "/", $name, ".html")),
+            )
+        };
+    }
+    macro_rules! site {
+        ($dir:literal) => {
+            vec![page!($dir, "md", "md"), page!($dir, "njk", "njk")]
+        };
+        ($dir:literal, liquid) => {
+            vec![
+                page!($dir, "md", "md"),
+                page!($dir, "njk", "njk"),
+                page!($dir, "liquid", "liquid"),
+            ]
+        };
+    }
+    let options = r#"{ alwaysWrapLineHighlights: true, lineSeparator: "\n", preAttributes: { tabindex: 0, class: "mine", "data-a": "b" }, codeAttributes: { "data-lang": "x" }, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut wrong = Vec::new();
+    for (site, config, pages) in [
+        (
+            "base",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3", liquid),
+        ),
+        (
+            "edges",
+            highlight_config(options),
+            site!("syntaxhighlight-3-edges", liquid),
+        ),
+        (
+            "diff",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3-diff"),
+        ),
+    ] {
+        let files: Vec<_> = pages.iter().map(|p| (p.1, p.2)).collect();
+        let (t, o) = build_highlight("3.2.2", &config, &files);
+        for (name, _, _, expected) in pages {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 3.x has no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_3_throws_on_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["njk", "nunjucks", "diff-njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("3.2.2", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// 3.x allows Prism from 1.26, whose grammars aren't Brrrty's: such a site's plugin isn't
+/// Brrrty's to run.
+#[test]
+fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "3.2.2",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.26.0" }"#,
+            ),
+            ("src/md.md", "```js\nx\n```\n"),
+        ],
+    );
+    assert!(text(&o).contains("Prism 1.26.0"), "{}", text(&o));
+}
+
+/// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
+const HIGHLIGHT_LIBRARY_CONFIG: &str = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) {
+      const call = /^call (\S+)/m.exec(source);
+      if (call) return options.highlight("x", call[1]);
+      return source.replace(/```(\S+)\n([^]*?)```/g, (_, lang, code) => options.highlight(code, lang));
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// With plain `diff` and a `diff-` language in one site, what 4.2.0 and 5.0.0 write depends on
+/// which page renders first. That is refused whether Brrrty or the site's own markdown-it
+/// highlights, wherever the languages are named; 5.0.1 and later don't depend on it.
+#[test]
+fn syntaxhighlight_refuses_diff_blocks_that_depend_on_page_order() {
+    if !has_node() {
+        return;
+    }
+    let plain = "```diff\n-a\n```\n";
+    let lang = "```diff-js\n-a\n```\n";
+    let from_data = "---\nlang: diff-js\n---\n```{{ lang }}\n-a\n```\n";
+    let mut wrong = Vec::new();
+    for config in [HIGHLIGHT_4_CONFIG, HIGHLIGHT_LIBRARY_CONFIG] {
+        let library = config == HIGHLIGHT_LIBRARY_CONFIG;
+        for (version, other, refused) in [
+            ("4.2.0", lang, true),
+            ("5.0.0", lang, true),
+            ("4.2.0", from_data, true),
+            ("5.0.0", from_data, true),
+            ("5.0.2", lang, false),
+            ("4.2.0", plain, false),
+            ("5.0.0", plain, false),
+        ] {
+            let (_t, o) =
+                build_highlight(version, config, &[("src/a.md", plain), ("src/b.md", other)]);
+            let out = text(&o);
+            if o.status.success() == refused
+                || (refused && !out.contains("depends on the order it renders pages in"))
+            {
+                wrong.push(format!("{version}, library {library}, {other:?}:\n{out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A library that highlights `diff` code no fence names (a container plugin, say) is refused
+/// too: the check on page order can't see it.
+#[test]
+fn syntaxhighlight_refuses_diff_code_a_library_highlights_outside_a_fence() {
+    if !has_node() {
+        return;
+    }
+    for (version, refused) in [("4.2.0", true), ("5.0.0", true), ("5.0.2", false)] {
+        let (_t, o) = build_highlight(
+            version,
+            HIGHLIGHT_LIBRARY_CONFIG,
+            &[("src/a.md", "call diff\n")],
+        );
+        assert_eq!(o.status.success(), !refused, "{version}: {}", text(&o));
+        if refused {
+            assert!(text(&o).contains("no fence names"), "{}", text(&o));
+        }
+    }
+}
+
+/// A site's own markdown-it gets the installed plugin's own highlighter.
+#[test]
+fn syntaxhighlight_4_gives_the_sites_markdown_library_its_highlighter() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  let options;
+  c.setLibrary("md", {
+    set(o) { options = o; },
+    render(source) { return options.highlight("x", "js"); },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_highlight_4(config, &[("src/md.md", "text\n")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(got, "<pre>stub</pre>");
+}
+
+fn highlight_config(options: &str) -> String {
+    HIGHLIGHT_4_CONFIG.replace(
+        "c.addPlugin(highlight);",
+        &format!("c.addPlugin(highlight, {options});"),
+    )
+}
+
+/// Plugin 5.0.0 has no `languages` option (5.0.1 added it) and ignores it. The expected file is
+/// real 11ty 3.1.8 with plugin 5.0.0 on this source.
+#[test]
+fn syntaxhighlight_5_0_0_ignores_the_languages_option() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_highlight(
+        "5.0.0",
+        &highlight_config(r#"{ languages: ["yaml"] }"#),
+        &[(
+            "src/md.md",
+            include_str!("data/syntaxhighlight-5-0-0-languages/md.md"),
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert_eq!(
+        got,
+        include_str!("data/syntaxhighlight-5-0-0-languages/md.html")
+    );
+}
+
+/// Every version Brrrty has its own copy of, and which options that version reads. One it
+/// doesn't read is ignored, whatever it holds, as in 11ty.
+#[test]
+fn syntaxhighlight_reads_the_options_the_installed_version_reads() {
+    if !has_node() {
+        return;
+    }
+    let front_matter = include_str!("data/syntaxhighlight-5-0-0-languages/md.md");
+    let unknown = "```nolang-xyz\nx\n```\n";
+    let mut wrong = Vec::new();
+    // (version, reads `errorOnInvalidLanguage`, throws without it, reads `languages`)
+    for (version, reads_error, throws, reads_languages) in [
+        ("4.2.0", false, true, false),
+        ("5.0.0", true, false, false),
+        ("5.0.1", true, false, true),
+        ("5.0.2", true, false, true),
+    ] {
+        let mut check =
+            |what: &str, options: &str, page: &str, want: &dyn Fn(bool, &str) -> bool| {
+                let (t, o) =
+                    build_highlight(version, &highlight_config(options), &[("src/md.md", page)]);
+                let html =
+                    fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_default();
+                if !want(o.status.success(), &html) {
+                    wrong.push(format!("{version} {what}:\n{html}\n{}", text(&o)));
+                }
+            };
+        for (value, asked) in [("true", true), ("false", false)] {
+            let fails = if reads_error { asked } else { throws };
+            check(
+                &format!("errorOnInvalidLanguage: {value}"),
+                &format!("{{ errorOnInvalidLanguage: {value} }}"),
+                unknown,
+                &|ok, _| ok != fails,
+            );
+        }
+        check(
+            "languages",
+            r#"{ languages: ["yaml"] }"#,
+            front_matter,
+            &|ok, html| ok && html.contains("token key atrule") == reads_languages,
+        );
+        if !reads_languages {
+            check(
+                "languages holding a function",
+                "{ languages: () => {} }",
+                front_matter,
+                &|ok, html| ok && html.contains("front-matter"),
+            );
+        }
+        check(
+            "the options every version reads",
+            r#"{ lineSeparator: "@@", alwaysWrapLineHighlights: true, preAttributes: { "data-p": "1" }, codeAttributes: { "data-c": "2" } }"#,
+            "```js\na\nb\n```\n",
+            &|ok, html| {
+                ok && ["@@", "highlight-line", r#"data-p="1""#, r#"data-c="2""#]
+                    .iter()
+                    .all(|s| html.contains(s))
+            },
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A version Brrrty hasn't been checked against is not taken for the one before it.
+#[test]
+fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "5.0.3",
+        HIGHLIGHT_4_CONFIG,
+        &[("src/md.md", "```js\na\n```\n")],
+    );
+    assert!(text(&o).contains("5.0.3"), "{}", text(&o));
 }

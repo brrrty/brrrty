@@ -340,6 +340,53 @@ fn the_clock_in_a_render_is_read_once_and_replayed() {
     }
 }
 
+fn clock_site() -> tempfile::TempDir {
+    site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/now.11ty.js",
+            "module.exports = () => `${new Date().toISOString()} ${Date.now()} ${new Date(0).getTime()}`;\n",
+        ),
+    ])
+}
+
+fn clock_build(t: &std::path::Path, freeze: bool) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    c.current_dir(t)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env_remove("BRRRTY_JS_FREEZE_CLOCK")
+        .env("SOURCE_DATE_EPOCH", "1767268800");
+    if freeze {
+        c.env("BRRRTY_JS_FREEZE_CLOCK", "1");
+    }
+    let o = c.output().expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    read(t, "now/index.html")
+}
+
+#[test]
+fn the_harness_switch_freezes_the_clock_of_the_node_worker() {
+    if !has_node() {
+        return;
+    }
+    let t = clock_site();
+    assert_eq!(
+        clock_build(t.path(), true),
+        "2026-01-01T12:00:00.000Z 1767268800000 0"
+    );
+}
+
+#[test]
+fn source_date_epoch_alone_leaves_the_clock_of_the_node_worker_live() {
+    if !has_node() {
+        return;
+    }
+    let t = clock_site();
+    let page = clock_build(t.path(), false);
+    assert!(!page.starts_with("2026-01-01T12:00:00.000Z"), "{page}");
+}
+
 #[test]
 fn a_site_builds_the_same_bytes_every_time() {
     if !has_node() {

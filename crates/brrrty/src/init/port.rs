@@ -68,6 +68,7 @@ const JS_RUNS: &[&str] = &[
     "setTemplateFormats",
     "setUseGitIgnore",
     "addTemplateFormats",
+    "addTemplate",
     "addPlugin",
     "on",
     "once",
@@ -91,6 +92,7 @@ const JS_HARMLESS: &[&str] = &[
     "browserSyncConfig",
     "setQuietMode",
     "setFreezeReservedData",
+    "setUseTemplateCache",
     "addLinter",
 ];
 
@@ -3651,6 +3653,27 @@ impl<'o, 'l> Reader<'o, 'l> {
                 }
                 false
             }
+            "setUseTemplateCache" => {
+                if args
+                    .iter()
+                    .all(|&arg| js::literal(&self.m.toks, arg.0, arg.1).is_some())
+                {
+                    self.left_out(
+                        a,
+                        b,
+                        "this only toggles 11ty's in-memory template compile cache and doesn't change the files 11ty writes",
+                        DOCS,
+                    );
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "this only toggles 11ty's template cache, but its argument runs code when 11ty loads the config; port what it does if it changes files 11ty reads, or delete this line",
+                        PORTING,
+                    );
+                }
+                false
+            }
             "setQuietMode"
             | "setWatchThrottleWaitTime"
             | "setServerOptions"
@@ -4583,9 +4606,13 @@ impl Out<'_> {
     }
 }
 
-/// A glob Brrrty's passthrough copy expands: no negation, no extglob groups.
+/// A glob Brrrty's passthrough copy expands: no negated paths (`!src/x`), and
+/// of the extglob groups only `!(a|b)` with literal alternatives.
 fn copyable_glob(path: &str) -> bool {
-    !path.starts_with('!') && !path.contains(['(', ')'])
+    if path.contains(['(', ')']) {
+        return path.contains("!(") && brrrty_core::glob::Glob::new(path).is_ok();
+    }
+    !path.starts_with('!')
 }
 
 /// A path 11ty would read as a glob.
@@ -5421,6 +5448,25 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn use_template_cache_literal_arg_is_left_out_without_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(false);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("// Left out:"), "{t}");
+        assert!(t.contains("in-memory template compile cache"), "{t}");
+        assert!(!t.contains("TODO"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_non_literal_arg_is_a_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(process.env.X);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("TODO"), "{t}");
+        assert!(t.contains("its argument runs code"), "{t}");
+    }
+
+    #[test]
     fn code_after_return_is_a_todo() {
         let src = "module.exports = function (c) {\n  return { dir: { output: \"out\" } };\n  c.addPassthroughCopy(\"secret\");\n};\n";
         let p = port(src, "eleventy.config.js");
@@ -6052,6 +6098,21 @@ module.exports = function (eleventyConfig) {
         );
         assert_eq!(todos(&p).len(), 1, "{}", p.text);
         assert!(todos(&p)[0].contains("not globs"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_negation_extglob_is_ported_and_the_others_keep_the_todo() {
+        let p = port_js(
+            "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addPassthroughCopy(\"src/art/**/*.!(md|yml)\");\n  c.addPassthroughCopy(\"src/art/!(a*).png\");\n};\n",
+            &[],
+        );
+        assert!(
+            p.text
+                .contains("config.add_passthrough_copy(\"src/art/**/*.!(md|yml)\");"),
+            "{}",
+            p.text
+        );
+        assert_eq!(todos(&p).len(), 1, "{}", p.text);
     }
 
     #[test]

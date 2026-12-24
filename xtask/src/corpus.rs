@@ -28,13 +28,14 @@
 //! `--runner auto` (the default) is native on Linux when `CI` is set, and
 //! Docker everywhere else. Brrrty never runs JavaScript, so `brrrty init`,
 //! `brrrty doctor` and `brrrty build` run on the host against a copy of the
-//! clone either way.
+//! clone either way: natively one hard-linked to the files 11ty read, so both
+//! builds see the same file times.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use brrrty_compat::{AllowList, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
@@ -520,7 +521,7 @@ fn count_files(dir: &Path) -> usize {
 /// path per line. A page that depends on what earlier pages did in the same
 /// process (a lazily loaded highlighter language, say) follows this order.
 fn write_order(dir: &Path) -> String {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(std::time::SystemTime, String)>) {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(SystemTime, String)>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for e in rd.filter_map(Result::ok) {
             let p = e.path();
@@ -1166,18 +1167,14 @@ fn native_reference(
 ) -> Option<bool> {
     r.node_image = Some(format!("host node {}", ctx.node));
     let build = d.build();
+    let host_root = d.work.join("host");
     let _ = fs::remove_dir_all(&build);
-    let copied = fs::create_dir_all(&build).is_ok()
-        && Command::new("cp")
-            .arg("-a")
-            .arg(d.clone.join("."))
-            .arg(&build)
-            .status()
-            .is_ok_and(|s| s.success());
-    if !copied {
+    let _ = fs::remove_dir_all(&host_root);
+    if !native_trees(&d.clone, &build, &host_root) {
         r.install = Some(failed(format!(
-            "cannot copy the clone to {}",
-            build.display()
+            "cannot link the clone into {} and {}",
+            build.display(),
+            host_root.display()
         )));
         return None;
     }
@@ -1223,6 +1220,80 @@ fn native_reference(
     Some(ok)
 }
 
+/// The native runner's two trees: `build`, where npm installs and 11ty
+/// builds, and `host`, where Brrrty builds. Both are hard links to the clone's
+/// files. A page with no date is dated by its file's creation time, which no
+/// copy can keep, so only the same files give both builds the same dates.
+/// Both are linked before either build: linking moves a file's change time.
+fn native_trees(clone: &Path, build: &Path, host: &Path) -> bool {
+    [build, host].iter().all(|to| {
+        fs::create_dir_all(to).is_ok()
+            && Command::new("cp")
+                .arg("-al")
+                .arg(clone.join("."))
+                .arg(to)
+                .status()
+                .is_ok_and(|s| s.success())
+    })
+}
+
+/// Each file under `dir`, with its modification time and length.
+fn file_stamps(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (SystemTime, u64)>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            let Ok(m) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if m.is_dir() {
+                if e.file_name() != ".git" {
+                    walk(root, &p, out);
+                }
+            } else if let (true, Ok(t), Ok(rel)) = (m.is_file(), m.modified(), p.strip_prefix(root))
+            {
+                out.insert(rel.to_path_buf(), (t, m.len()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// The trees share their files, so an install or 11ty build that wrote into
+/// one in place (not over it) changed it for Brrrty too. Put the commit's
+/// bytes back in the clone and `host`; only those files get new times.
+fn restore_written(
+    clone: &Path,
+    host: &Path,
+    before: &BTreeMap<PathBuf, (SystemTime, u64)>,
+) -> Result<(), String> {
+    let now = file_stamps(clone);
+    for (rel, stamp) in before {
+        // A file the build replaced or removed is still whole in the clone.
+        if now.get(rel) == Some(stamp) {
+            continue;
+        }
+        let restored = fs::remove_file(clone.join(rel)).is_ok()
+            && Command::new("git")
+                .arg("-C")
+                .arg(clone)
+                .args(["--literal-pathspecs", "checkout", "-q", "HEAD", "--"])
+                .arg(rel)
+                .status()
+                .is_ok_and(|s| s.success());
+        let _ = fs::remove_file(host.join(rel));
+        if !restored || fs::hard_link(clone.join(rel), host.join(rel)).is_err() {
+            return Err(format!(
+                "cannot restore {}, which the reference build wrote into",
+                rel.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, deadline: Instant) {
     // 1. Clone.
     if !clone_site(entry, r, d, deadline) {
@@ -1242,7 +1313,13 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             }
             .into(),
         );
-        native_reference(ctx, r, d, installer, deadline)
+        let before = file_stamps(&d.clone);
+        let built = native_reference(ctx, r, d, installer, deadline);
+        if let Err(e) = restore_written(&d.clone, &d.work.join("host"), &before) {
+            r.init = Some(failed(e));
+            return;
+        }
+        built
     } else {
         r.runner = Some("docker".into());
         docker_reference(ctx, r, d, installer, deadline)
@@ -1264,30 +1341,33 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         return;
     }
 
-    // 4. A host copy for Brrrty. Natively it gets the installed
-    // `node_modules` too: Brrrty runs JS data files in Node, and their
-    // imports (luxon, zod, ...) must resolve as they do for 11ty.
+    // 4. A host copy for Brrrty. Natively it is the tree `native_trees` made,
+    // and gets the installed `node_modules` too: Brrrty runs JS data files in
+    // Node, and their imports (luxon, zod, ...) must resolve as they do for 11ty.
     let host_root = d.work.join("host");
     let host = host_root.join(&d.sub);
-    let _ = fs::remove_dir_all(&host_root);
-    let copied = Command::new("cp")
-        .arg("-R")
-        .arg(&d.clone)
-        .arg(&host_root)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !copied {
-        r.init = Some(failed(format!(
-            "cannot copy the clone to {}",
-            host_root.display()
-        )));
-        return;
+    if !native {
+        let _ = fs::remove_dir_all(&host_root);
+        let copied = Command::new("cp")
+            .arg("-R")
+            .arg(&d.clone)
+            .arg(&host_root)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !copied {
+            r.init = Some(failed(format!(
+                "cannot copy the clone to {}",
+                host_root.display()
+            )));
+            return;
+        }
     }
     if native {
         let nm = d.build().join("node_modules");
         if nm.is_dir() {
             let _ = Command::new("cp")
                 .arg("-a")
+                .arg("--remove-destination")
                 .arg(&nm)
                 .arg(&host_root)
                 .status();
@@ -1297,6 +1377,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         if !d.sub.as_os_str().is_empty() && site_nm.is_dir() {
             let _ = Command::new("cp")
                 .arg("-a")
+                .arg("--remove-destination")
                 .arg(&site_nm)
                 .arg(&host)
                 .status();
@@ -1336,7 +1417,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let actual = d.outs.join("_brrrty");
     let _ = fs::remove_dir_all(&actual);
     let _ = fs::create_dir_all(&actual);
-    let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+    let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
     c.args(["build", "--quiet", "--output"])
         .arg(&actual)
         .current_dir(&host);
@@ -1416,7 +1497,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .current_dir(&host);
@@ -1437,7 +1518,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // One more build, not timed, with the phase trace on: the log says where the time went.
     if !t.brrrty_host_ms.is_empty() {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.root, ctx.brrrty_offline);
+        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
         c.args(["build", "--quiet", "--output"])
             .arg(&tmp)
             .env("BRRRTY_JS_TRACE", "1")
@@ -1779,6 +1860,60 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_native_builds_see_the_same_file_times() {
+        let dir = std::env::temp_dir().join(format!("xtask-same-times-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [clone, build, host] = ["clone", "build", "host"].map(|n| dir.join(n));
+        fs::create_dir_all(clone.join("posts")).unwrap();
+        fs::write(clone.join("posts/undated.md"), "Hi\n").unwrap();
+        // File times are coarse: make a fresh file's differ from the clone's.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::create_dir_all(&build).unwrap();
+        assert!(native_trees(&clone, &build, &host));
+        let times = |root: &Path| {
+            let m = fs::metadata(root.join("posts/undated.md")).unwrap();
+            // A page with no date is dated by its file's creation time.
+            (m.created().unwrap(), m.modified().unwrap())
+        };
+        assert_eq!(times(&build), times(&host));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_the_reference_wrote_into_is_restored_for_brrrty() {
+        let dir = std::env::temp_dir().join(format!("xtask-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [clone, build, host] = ["clone", "build", "host"].map(|n| dir.join(n));
+        fs::create_dir_all(&clone).unwrap();
+        fs::write(clone.join("data.json"), "committed\n").unwrap();
+        fs::write(clone.join("page.md"), "Hi\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&clone)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "site"]);
+        assert!(native_trees(&clone, &build, &host));
+        let before = file_stamps(&clone);
+        // As a data file's `writeFileSync` does.
+        fs::write(build.join("data.json"), "written by the build\n").unwrap();
+        restore_written(&clone, &host, &before).unwrap();
+        let read = |p: &Path| fs::read_to_string(p).unwrap();
+        assert_eq!(read(&host.join("data.json")), "committed\n");
+        assert_eq!(read(&clone.join("data.json")), "committed\n");
+        assert_eq!(read(&build.join("data.json")), "written by the build\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keep_reference_copies_only_matching_pages() {

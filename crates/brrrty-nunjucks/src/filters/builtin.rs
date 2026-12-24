@@ -869,26 +869,56 @@ impl SortNum {
     }
 }
 
-/// Reads `keys` as one kind, or `None`. Numbers with NaN, `undefined`,
-/// mixed kinds and objects make the comparisons depend on V8's TimSort
-/// (they aren't a consistent order), which Brrrty doesn't reproduce.
-/// With `dates`, a date counts as the number of milliseconds `<` and `>`
-/// compare it by; `===` would compare two dates by identity, so `dictsort`
-/// doesn't take them.
-fn uniform(keys: &[Val], dates: bool) -> Option<Keys> {
-    let number = |k: &Val| match k {
-        Val::V(Value::Number(n)) => SortNum::new(*n),
-        Val::V(Value::Date(d)) if dates => SortNum::new(d.millis()),
+/// A sort key, classified once for every path of `sort` and `dictsort`.
+enum JsKey {
+    /// A number, or a date as the milliseconds `<` and `>` compare it by.
+    Number(f64),
+    Text(String),
+    Undefined,
+}
+
+/// The one place that decides what kind a sort key is: `None` for objects,
+/// booleans and the rest, whose order depends on coercions Brrrty refuses.
+/// With `dates`, a date is its time value; `===` would compare two dates by
+/// identity, so `dictsort` doesn't take them.
+fn classify_key(k: &Val, dates: bool) -> Option<JsKey> {
+    match k {
+        Val::V(Value::Undefined) => Some(JsKey::Undefined),
+        Val::V(Value::Number(n)) => Some(JsKey::Number(*n)),
+        Val::V(Value::Date(d)) if dates => Some(JsKey::Number(d.millis())),
+        k if is_string(k) => Some(JsKey::Text(k.as_str().unwrap_or_default().to_string())),
         _ => None,
-    };
-    let nums: Option<Vec<SortNum>> = keys.iter().map(number).collect();
-    if let Some(nums) = nums {
-        return Some(Keys::Numbers(nums));
     }
-    if keys.iter().all(is_string) {
+}
+
+fn classify_keys(keys: &[Val], dates: bool, what: &str) -> R<Vec<JsKey>> {
+    keys.iter()
+        .map(|k| classify_key(k, dates))
+        .collect::<Option<_>>()
+        .ok_or_else(|| refuse_sort(what))
+}
+
+/// Reads classified `keys` as one consistent kind, or `None`. Numbers with
+/// NaN, `undefined` and mixed kinds make the comparisons depend on V8's
+/// TimSort (they aren't a consistent order), which `sort_inconsistent` runs.
+fn uniform(keys: &[JsKey]) -> Option<Keys> {
+    if keys.iter().all(|k| matches!(k, JsKey::Number(_))) {
+        return keys
+            .iter()
+            .map(|k| match k {
+                JsKey::Number(n) => SortNum::new(*n),
+                _ => None,
+            })
+            .collect::<Option<_>>()
+            .map(Keys::Numbers);
+    }
+    if keys.iter().all(|k| matches!(k, JsKey::Text(_))) {
         return Some(Keys::Strings(
             keys.iter()
-                .map(|k| k.as_str().unwrap_or_default().to_string())
+                .map(|k| match k {
+                    JsKey::Text(s) => s.clone(),
+                    JsKey::Number(_) | JsKey::Undefined => String::new(),
+                })
                 .collect(),
         ));
     }
@@ -909,6 +939,52 @@ fn refuse_sort(what: &str) -> RenderErr {
     .with_help("make the values one type, or sort in the data")
 }
 
+/// `sort` where the keys are numbers, strings and `undefined` (never both
+/// numbers and strings). Nunjucks' comparator returns 0 when `<` and `>` both
+/// fail (`undefined`, NaN), which isn't a consistent order, so the result is
+/// what V8's TimSort makes of it: run the same comparator through a port.
+fn sort_inconsistent(
+    items: Vec<Val>,
+    undefined: Vec<Val>,
+    keys: Vec<JsKey>,
+    reversed: bool,
+    case_sens: bool,
+) -> R<Val> {
+    let parsed: Vec<JsKey> = keys
+        .into_iter()
+        .map(|k| match k {
+            JsKey::Text(s) if !case_sens => JsKey::Text(s.to_lowercase()),
+            k => k,
+        })
+        .collect();
+    let has_number = parsed.iter().any(|k| matches!(k, JsKey::Number(_)));
+    let has_text = parsed.iter().any(|k| matches!(k, JsKey::Text(_)));
+    if has_number && has_text {
+        return Err(refuse_sort("sort"));
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let _ = brrrty_js::timsort::sort::<usize, std::convert::Infallible>(&mut order, &mut |a, b| {
+        let o = match (&parsed[*a], &parsed[*b]) {
+            (JsKey::Number(x), JsKey::Number(y)) => x.partial_cmp(y),
+            (JsKey::Text(x), JsKey::Text(y)) => Some(x.encode_utf16().cmp(y.encode_utf16())),
+            _ => None,
+        };
+        // `x < y` is -1 (1 reversed), `x > y` the opposite, else 0.
+        Ok(match (o, reversed) {
+            (Some(Ordering::Less), false) | (Some(Ordering::Greater), true) => Ordering::Less,
+            (Some(Ordering::Equal) | None, _) => Ordering::Equal,
+            _ => Ordering::Greater,
+        })
+    });
+    Ok(Val::arr(
+        order
+            .into_iter()
+            .map(|i| items[i].clone())
+            .chain(undefined)
+            .collect(),
+    ))
+}
+
 fn sort(argv: &[Val], ops: Ops, limit: usize) -> R<Val> {
     let args = macro_args_named(argv, &["value", "reverse", "case_sensitive", "attribute"]);
     let (arr, reversed, case_sens, attr) = (&args[0], args[1].truthy(), args[2].truthy(), &args[3]);
@@ -927,8 +1003,9 @@ fn sort(argv: &[Val], ops: Ops, limit: usize) -> R<Val> {
             item.clone()
         });
     }
-    let Some(mut uni) = uniform(&keys, true) else {
-        return Err(refuse_sort("sort"));
+    let keys = classify_keys(&keys, true, "sort")?;
+    let Some(mut uni) = uniform(&keys) else {
+        return sort_inconsistent(items, undefined, keys, reversed, case_sens);
     };
     if let Keys::Strings(s) = &mut uni
         && !case_sens
@@ -993,7 +1070,8 @@ fn dictsort(val: &Val, case_sensitive: &Val, by: &Val) -> R<Val> {
             }
         })
         .collect();
-    let Some(mut uni) = uniform(&keys, false) else {
+    let keys = classify_keys(&keys, false, "dictsort")?;
+    let Some(mut uni) = uniform(&keys) else {
         return Err(refuse_sort("dictsort"));
     };
     if let Keys::Strings(s) = &mut uni

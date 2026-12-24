@@ -36,6 +36,17 @@ pub trait Languages {
     fn get(&self, name: &str) -> Result<Option<GrammarId>, Refusal>;
     /// `Prism.languages[name] = grammar`.
     fn set(&mut self, name: &str, grammar: GrammarId);
+    /// A grammar that was not in `Prism.languages` when the grammar that
+    /// refers to it was loaded, so its patterns leave their matches as
+    /// text.
+    fn without_inside(&self) -> Option<GrammarId> {
+        None
+    }
+    /// Whether Prism has its diff-highlight plugin loaded, with the hooks that name
+    /// `diff-` languages and rewrite diff blocks line by line.
+    fn diff_highlight(&self) -> bool {
+        true
+    }
 }
 
 /// Names `Prism.languages` has that aren't grammars: its own functions and
@@ -386,6 +397,7 @@ impl Highlighter<'_> {
         Tokenizer {
             g: grammars(),
             budget: &mut self.budget,
+            without: self.languages.without_inside(),
         }
         .tokenize(code, grammar, self.depth)
     }
@@ -417,9 +429,10 @@ impl Highlighter<'_> {
         let mut code = code.to_vec();
 
         // before-tokenize: diff-highlight.
-        if self
-            .exec(hook_regex::LANGUAGE, &units(language), 0)?
-            .is_some()
+        if self.languages.diff_highlight()
+            && self
+                .exec(hook_regex::LANGUAGE, &units(language), 0)?
+                .is_some()
             && self.languages.get(language)?.is_none()
         {
             self.languages.set(language, language_id("diff"));

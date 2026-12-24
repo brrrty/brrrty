@@ -27,8 +27,8 @@ use rhai::{Array, Dynamic, EvalAltResult, FnPtr, ImmutableString, Position};
 use crate::CONFIG_FILE;
 use crate::api::invalid;
 use crate::filters::Runtime;
-use crate::glob::Glob;
 use crate::object::{JsObject, frozen_dynamic};
+use brrrty_core::glob::Glob;
 
 /// The `api` a collection's function gets.
 #[derive(Clone)]
@@ -196,7 +196,7 @@ const CALL_STACK: usize = 128 * 1024 * 1024;
 /// The collection as the core runs it. `at` is where `add_collection` was
 /// called, for problems that have no place of their own.
 pub fn make(rt: Arc<Runtime>, name: String, f: FnPtr, at: Position) -> CollectionFn {
-    Arc::new(move |input: &CollectionInput| run(&rt, &name, &f, at, input))
+    Arc::new(move |input: &CollectionInput| run(&rt, &name, &f, at, input).map(Into::into))
 }
 
 fn problem(name: &str, message: String, code: &'static str, pos: Position) -> Problem {
