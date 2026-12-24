@@ -294,20 +294,71 @@ mod tests {
         }
     }
 
+    /// What a template keeps of the names isn't known (it may map them), so
+    /// the orders of all the names must do for any it keeps.
     #[test]
-    fn a_kept_name_moves_among_the_kept_ones() {
-        // Six names, one filtered out: the middle one of the other five has
-        // as many of them before it in the reverse.
-        let c: IndexMap<String, Value> = ["all", "blue", "green", "note", "post", "red"]
-            .iter()
-            .map(|n| (n.to_string(), Value::Null))
-            .collect();
-        for x in c.keys().filter(|n| *n != "all") {
-            let ranks: BTreeSet<Option<usize>> = reordered_by(&c, |n| n != "all")
-                .iter()
-                .map(|o| o.keys().filter(|n| *n != "all").position(|n| n == x))
-                .collect();
-            assert!(ranks.len() > 1, "{x}: {ranks:?}");
+    fn a_kept_name_moves_among_the_kept_ones_whichever_are_kept() {
+        for n in 2..11usize {
+            let list: Vec<usize> = (0..n).collect();
+            let tried = orders(&list);
+            for kept in 0u32..1 << n {
+                let ranked: Vec<Vec<usize>> = tried
+                    .iter()
+                    .map(|o| o.iter().copied().filter(|x| kept >> x & 1 == 1).collect())
+                    .collect();
+                let len = ranked[0].len();
+                if len < 2 {
+                    continue;
+                }
+                for place in 0..len {
+                    let x = ranked[0][place];
+                    assert!(
+                        ranked.iter().any(|o| o[place] != x),
+                        "{x} of {n} keeps its place among {:?}",
+                        ranked[0]
+                    );
+                }
+                // A slice of them isn't the same ones every time.
+                for from in 0..len {
+                    for to in from + 1..=len {
+                        let slice = |o: &Vec<usize>| o[from..to].iter().copied().collect();
+                        let first: BTreeSet<usize> = slice(&ranked[0]);
+                        assert!(
+                            to - from == len || ranked.iter().any(|o| slice(o) != first),
+                            "{from}..{to} of {:?}",
+                            ranked[0]
+                        );
+                    }
+                }
+            }
         }
+    }
+
+    /// Pages of two names each, the names of a page sorted when shown: no set
+    /// of orders splits every two names, so the pages must hold the same
+    /// names in the same places.
+    #[test]
+    fn pages_of_several_names_match_only_when_they_are_the_same_in_each_order() {
+        let page = |items: [&str; 2]| -> Data {
+            let items = items.iter().map(|i| Value::String((*i).into())).collect();
+            let paging = IndexMap::from([("items".to_string(), Value::Array(Arc::new(items)))]);
+            IndexMap::from([("pagination".to_string(), Value::Object(Arc::new(paging)))])
+        };
+        let matched = |a: [Data; 2], b: [Data; 2]| {
+            let paths = [PathBuf::from("a/index.html"), PathBuf::from("c/index.html")];
+            let runs = [&a, &b].map(|run| {
+                run.iter()
+                    .zip(&paths)
+                    .map(|(data, path)| Made {
+                        output: Some(path),
+                        data,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            match_pages(&runs).is_some()
+        };
+        let sorted = || [page(["a", "b"]), page(["c", "d"])];
+        assert!(matched(sorted(), sorted()));
+        assert!(!matched(sorted(), [page(["b", "a"]), page(["c", "d"])]));
     }
 }

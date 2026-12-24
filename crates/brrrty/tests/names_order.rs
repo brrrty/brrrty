@@ -328,3 +328,110 @@ fn a_javascript_template_with_one_page_per_name_builds_unless_it_reads_its_first
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert_eq!(written(&t, "tags/post/index.html"), None, "{out}");
 }
+
+/// Front matter of a template whose `pagination` has the lines `paging`.
+fn paged(paging: &str, permalink: &str, body: &str) -> String {
+    format!(
+        "---js\n{{\n  pagination: {{ data: 'collections', size: 1, alias: 'tag', {paging} }},\n  permalink: '{permalink}',\n  eleventyExcludeFromCollections: true\n}}\n---\n{body}"
+    )
+}
+
+#[test]
+fn names_that_before_or_resolve_changes_are_refused_when_a_page_shows_the_order() {
+    if !has_node() {
+        return;
+    }
+    let upper = "before: (n) => n.filter((x) => x != 'all').map((x) => x.toUpperCase())";
+    let objects = "before: (n) => n.filter((x) => x != 'all').map((x) => ({ name: x }))";
+    let slice = "before: (n) => n.filter((x) => x != 'all').slice(0, 2)";
+    let counts = "before: (n, d) => Object.keys(d.collections).map((k) => ({ name: k, c: d.collections[k].length }))";
+    let by_name = "/tags/{{ tag.name }}/";
+    let by_number = "/tags/{{ pagination.pageNumber }}/";
+    let t = site(&[
+        (
+            "src/upper.njk",
+            &paged(
+                upper,
+                "/tags/{{ tag }}/",
+                "{{ tag }} {{ pagination.pageNumber }} next={{ pagination.href.next }}",
+            )
+            .replace("/tags/", "/upper/"),
+        ),
+        (
+            "src/objects.njk",
+            &paged(
+                objects,
+                by_name,
+                "{{ tag.name }} {{ pagination.pageNumber }}",
+            )
+            .replace("/tags/", "/objects/"),
+        ),
+        (
+            "src/numbered.njk",
+            &paged(objects, by_number, "{{ tag.name }}").replace("/tags/", "/numbered/"),
+        ),
+        (
+            "src/slice.njk",
+            &paged(slice, "/tags/{{ tag }}/", "{{ tag }}").replace("/tags/", "/slice/"),
+        ),
+        (
+            "src/values.njk",
+            &paged(
+                "resolve: 'values'",
+                by_number,
+                "{{ tag.length }} {{ tag[0].url }}",
+            )
+            .replace("/tags/", "/values/"),
+        ),
+        (
+            "src/counts.njk",
+            &paged(counts, by_name, "{{ tag.c }} {{ pagination.pageNumber }}")
+                .replace("/tags/", "/counts/"),
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for page in ["upper", "objects", "numbered", "slice", "values", "counts"] {
+        assert!(!t.path().join("_site").join(page).exists(), "{page}: {out}");
+        assert!(out.contains(&format!("src/{page}.njk")), "{page}: {out}");
+    }
+    assert!(out.contains("whose order 11ty decides"), "{out}");
+}
+
+#[test]
+fn names_that_before_maps_build_when_no_page_shows_the_order() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "src/objects.njk",
+            &paged(
+                "before: (n) => n.filter((x) => x != 'all').map((x) => ({ name: x }))",
+                "/objects/{{ tag.name }}/",
+                "{{ tag.name }}",
+            ),
+        ),
+        // Sorted first, so each page's number is the same in any order.
+        (
+            "src/sorted.njk",
+            &paged(
+                "before: (n) => n.filter((x) => x != 'all').sort().map((x) => ({ name: x }))",
+                "/sorted/{{ tag.name }}/",
+                "{{ tag.name }} {{ pagination.pageNumber }}",
+            ),
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    for (n, name) in ["blue", "green", "note", "post", "red"].iter().enumerate() {
+        assert_eq!(
+            written(&t, &format!("objects/{name}/index.html")).as_deref(),
+            Some(*name)
+        );
+        assert_eq!(
+            written(&t, &format!("sorted/{name}/index.html")),
+            Some(format!("{name} {n}"))
+        );
+    }
+}
