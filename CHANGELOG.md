@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.184 - 2026-12-24
+
+- `@11ty/eleventy-plugin-syntaxhighlight` 3.2.2 (what `^3.0.1` installs) is now highlighted by Brrrty's own version of the plugin, as that version writes it: the language's class always comes first, a tag's CRLF lines keep their `\r`, and `njk` is not a language it knows. Before, every page was refused at `addLiquidTag`. With a Prism other than 1.29 or 1.30 installed it still runs as JavaScript, with a warning that says why, and so do other 3.x versions, 4.0 and 4.1 (#573, #990).
+
+## 0.2.183 - 2026-12-24
+
+- A JavaScript config filter that keeps state on itself or on a built-in (`count.n++` inside `function count`, `Math.floor.n++`) is now called for every use, as in 11ty. Before, Brrrty could take it for a pure function and reuse an earlier result, so pages came out wrong with no warning (#988, #983).
+- The check that runs JavaScript calls again in another order now skips calls that provably neither read nor change shared state. Sites with slow, self-contained transforms build faster; a transform that calls a library is still checked as before (#751, #983).
+
+## 0.2.182 - 2026-12-23
+
+- JavaScript config filters that are given a large collection on every page now build much faster: where Brrrty can check every file of the config, lists and collection items are handed over frozen and read directly, and a large value is no longer searched again on each call. Pages are unchanged. A write to these values is still refused, including one from a timer or a promise nothing waits for (#735, #968).
+
+## 0.2.181 - 2026-12-23
+
+- `@11ty/eleventy-plugin-syntaxhighlight` 4.2.0 and 5.0.0 are now highlighted by Brrrty's own version of the plugin, each as that version writes it. Before, every page was refused at `addLiquidTag`. Versions 3.x, 4.0 and 4.1 still run as JavaScript (#573, #960).
+- With 4.2.0 and 5.0.0, a `diff` block whose output depends on the order 11ty renders pages in is refused, naming the other file (#960).
+- With plugin 5.0.1, `diff-` code blocks (such as `diff-js`) are written without highlighting, as 11ty does. Before, Brrrty highlighted them (#960).
+- An option the installed version of the plugin doesn't read, such as `languages` before 5.0.1, is ignored, as in 11ty (#960).
+
 ## 0.2.180 - 2026-12-23
 
 - When JavaScript config collections share a `getFilteredByGlob` list and a later one sorts or reverses it in place, the earlier collections now show the new order, as in 11ty, including lists inside a returned object. Before, this was refused, or a list inside an object silently kept its old order. Any other change to a shared list, such as a splice, is still refused, naming both collections (#637, #962).

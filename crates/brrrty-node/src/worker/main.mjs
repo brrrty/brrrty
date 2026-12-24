@@ -32,8 +32,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 function freshState() {
   return {
     mentionedMade: false,
+    stateFree: false,
     wrote: false,
-    touchedDates: [],
+    // Each `Date` the data handed out, with its time when first handed out (a map: a filter
+    // may read the same few thousand dates on every page).
+    touchedDates: new Map(),
     liveRoot: null,
     liveOwn: null,
     callClock: [],
@@ -139,7 +142,9 @@ function out(text, hold = false) {
 }
 
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
-// function a call made, "q" for a question of the worker's own. The
+// function a call made, "s" for a reply of a call that provably neither
+// read nor changed state other calls share (see `touchesNoState`), "q"
+// for a question of the worker's own. The
 // header carries what differs between two runs of the same request (its
 // id, and the clock and random values it read); the body is the rest, so
 // the replay check compares bodies as text.
@@ -1002,11 +1007,62 @@ function noteWrite() {
 // count follows the function and its arguments, not the clock, so a replay refuses the same calls.
 const readMeter = { n: 0, max: Infinity, over: null };
 
+// The list methods that call back once per element. On a wrapped list they go over the list
+// itself and hand the callback each element as a read through the membrane would (watched, and
+// counted as a read), so a filter over thousands of items doesn't trap twice per item.
+const LIST_WALKS = new Map(
+  ["filter", "map", "forEach", "find", "findIndex", "some", "every"].map((n) => [n, Array.prototype[n]]),
+);
+
+// The list methods that look for a value. A number, text or the like is the same value in the list
+// itself as through the membrane, so it is looked for there, as one read. An object isn't (the
+// list holds it unwrapped), so that search goes through the membrane.
+const LIST_SEARCHES = new Map(["includes", "indexOf", "lastIndexOf"].map((n) => [n, Array.prototype[n]]));
+
+function listSearch(native, t, r) {
+  return function (x) {
+    const direct = this === r && !isObject(x);
+    return Reflect.apply(native, direct ? t : this, arguments);
+  };
+}
+
+function listMethod(k, v, t, r) {
+  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
+  if (LIST_SEARCHES.get(k) === v) return listSearch(v, t, r);
+  return v;
+}
+
+function listWalk(name, native, t, r) {
+  return function (cb, thisArg) {
+    // Borrowed for another list (`list.filter.call(other, f)`), or nothing to call: as it is.
+    if (this !== r || typeof cb !== "function") return Reflect.apply(native, this, arguments);
+    const each = (x, i) => {
+      if (++readMeter.n > readMeter.max) throw readMeter.over();
+      return cb.call(thisArg, watch(x), i, r);
+    };
+    if (name === "filter") {
+      const out = [];
+      native.call(t, (x, i) => {
+        if (each(x, i)) out.push(watch(x));
+      });
+      return out;
+    }
+    if (name === "find") {
+      let found;
+      native.call(t, (x, i) => (each(x, i) ? ((found = watch(x)), true) : false));
+      return found;
+    }
+    return native.call(t, each);
+  };
+}
+
 const membrane = {
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
     const v = Reflect.get(t, k, r);
-    if (v === null || typeof v !== "object") return v;
+    if (v === null || typeof v !== "object") {
+      return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
+    }
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     // A collection item's `data` is that page's data, and its `page` the
@@ -1073,19 +1129,159 @@ function ownedView(v) {
   return p;
 }
 
+// --- Lists and collection items, frozen instead of trapped. ---
+//
+// A filter that goes over a collection on every page reads millions of properties, and a trap for
+// each is most of the build. Where the worker vouches for every file (`exportsMode` is "frozen":
+// strict code only, and the watcher sees each error a write to a frozen object throws, caught or
+// not), a list and a collection item Brrrty defined have a frozen stand-in instead of a Proxy:
+// - a list is a list of its elements as `watch` gives them;
+// - an item, and its `data`, has its texts, numbers and dates as they are, and a getter for each
+//   object it holds, which gives what the Proxy's trap would.
+// `watch` gives the same stand-in every time, and no Proxy of the same value, so what is one
+// object in 11ty is one here. A write throws, and the build runs again with every write trapped;
+// a look at a property's descriptor, which tells a stand-in from the value, sends it back too.
+let plainReads = false;
+// What a stand-in's getters need, in private fields of the stand-in itself: the value it stands
+// for, the handler that would trap its reads and, for an item, its `data` as last read.
+class StandIn extends (function (o) {
+  return o;
+}) {
+  #value;
+  #handler;
+  #data;
+  constructor(o, value, handler) {
+    super(o);
+    this.#value = value;
+    this.#handler = handler;
+  }
+  static read(self, k) {
+    const o = StandIn.#own(self);
+    return o === null ? undefined : o.#handler.get(o.#value, k, o);
+  }
+  static data(self) {
+    const o = StandIn.#own(self);
+    if (o === null) return undefined;
+    // While a page's own function runs, `data` may be that page's (see `dataOfItem`).
+    if (liveRoots !== 0) return o.#handler.get(o.#value, "data", o);
+    return (o.#data ??= o.#handler.get(o.#value, "data", o));
+  }
+  // `self` may be an object made from the stand-in (`Object.create(item)`).
+  static #own(self) {
+    let o = self;
+    while (isObject(o)) {
+      if (#value in o) return o;
+      o = Object.getPrototypeOf(o);
+    }
+    return null;
+  }
+}
+// The getter for each key, one for all stand-ins: they keep one shape, which V8 reads quickly.
+const plainGetters = new Map();
+const itemData = function () {
+  return StandIn.data(this);
+};
+
+function plainGetter(k) {
+  let get = plainGetters.get(k);
+  if (get === undefined) {
+    get = function () {
+      return StandIn.read(this, k);
+    };
+    plainGetters.set(k, get);
+    plainAccessors.add(get);
+  }
+  return get;
+}
+
+// A write to a key with a getter alone throws an error the watcher doesn't count, so the setter
+// says it.
+function plainSetter() {
+  noteWrite();
+}
+// The functions a look at a stand-in's properties would find, where the value has none.
+const plainAccessors = new WeakSet([itemData, plainSetter]);
+
+// Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
+// elements.
+function plainKeys(v, extra) {
+  if (!idOf.has(v)) return null;
+  const keys = Reflect.ownKeys(v);
+  return keys.length === Object.keys(v).length + extra ? keys : null;
+}
+
+function sealStandIn(p) {
+  objectFreeze(p);
+  frozenByUs.add(p);
+  watchedObjects.add(p);
+  return p;
+}
+
+// The frozen stand-in for the list or collection item `v`, or null where a Proxy must do.
+function plainOf(v) {
+  if (!Array.isArray(v)) {
+    const p = isItem(v) ? plainObject(v, membrane) : null;
+    if (p !== null) membraneOf.set(v, p);
+    return p;
+  }
+  if (plainKeys(v, 1) === null) return null;
+  const p = new Array(v.length);
+  // Before its elements: a list may hold itself.
+  membraneOf.set(v, p);
+  targetOf.set(p, v);
+  for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
+  return sealStandIn(p);
+}
+
+// The frozen stand-in for the object `v`, whose objects are read as `handler` reads them.
+function plainObject(v, handler) {
+  const keys = plainKeys(v, 0);
+  if (keys === null) return null;
+  const p = Object.create(Object.getPrototypeOf(v));
+  new StandIn(p, v, handler);
+  targetOf.set(p, v);
+  for (const k of keys) {
+    const d = reflectOwnDescriptor(v, k);
+    const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || isDateValue(d.value));
+    const get = k === "data" && handler === membrane ? itemData : plainGetter(k);
+    defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get, set: plainSetter, enumerable: true });
+  }
+  return sealStandIn(p);
+}
+
+// `instanceof` asks a Proxy for its prototype, which a placeholder that may not be used refuses.
+function isDateValue(v) {
+  return !utilTypes.isProxy(v) && v instanceof OriginalDate;
+}
+
+// A Date read without a trap: its setters say when it is changed (see `watchedObjects`).
+function plainDate(v) {
+  if (isObject(v) && isDateValue(v)) watchedObjects.add(v);
+  return v;
+}
+
+// A Date is handed out as it is: its time is checked after the call (see `takeWrote`).
+function noteDate(v) {
+  const seen = W().touchedDates;
+  if (!seen.has(v)) seen.set(v, OriginalDate.prototype.getTime.call(v));
+  return v;
+}
+
 function watch(v) {
-  if (v === null || typeof v !== "object" || targetOf.has(v) || utilTypes.isProxy(v)) return v;
-  if (v instanceof OriginalDate) {
-    W().touchedDates.push([v, OriginalDate.prototype.getTime.call(v)]);
-    return v;
-  }
+  if (v === null || typeof v !== "object") return v;
+  // Most reads are of a value already wrapped.
+  const known = membraneOf.get(v);
+  if (known) return known;
+  if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
+  if (v instanceof OriginalDate) return noteDate(v);
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
-  let p = membraneOf.get(v);
-  if (!p) {
-    p = new Proxy(v, membrane);
-    membraneOf.set(v, p);
-    targetOf.set(p, v);
+  if (plainReads) {
+    const plain = plainOf(v);
+    if (plain !== null) return plain;
   }
+  const p = new Proxy(v, membrane);
+  membraneOf.set(v, p);
+  targetOf.set(p, v);
   return p;
 }
 
@@ -1112,7 +1308,17 @@ const SAME_WHEN_PAGED = new Set(["page", "eleventy", "pkg"]);
 // The live `page` objects by what they say, and the data of the pages
 // being read, so that one page has one of each however it is reached.
 const pageObjects = new Map();
+// The same, by the object itself, so a filter that reads `item.page` of thousands of items on
+// every page doesn't make each one's key again. A write to any of them drops both.
+let pageObjectOf = new WeakMap();
 const rootOfData = new WeakMap();
+// How many requests have a `liveRoot`: with none, an item's `data` is the same on every read.
+let liveRoots = 0;
+function setLiveRoot(root) {
+  const s = S();
+  if ((s.liveRoot === null) !== (root === null)) liveRoots += root === null ? -1 : 1;
+  s.liveRoot = root;
+}
 
 
 function pageKeyOf(page) {
@@ -1129,6 +1335,8 @@ function pageKeyOf(page) {
 }
 
 function pageObject(v) {
+  const known = pageObjectOf.get(v);
+  if (known !== undefined) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   const key = Array.isArray(v) ? null : pageKeyOf(v);
   if (key === null) return watch(v);
@@ -1137,6 +1345,7 @@ function pageObject(v) {
     p = watch(v);
     pageObjects.set(key, p);
   }
+  pageObjectOf.set(v, p);
   return p;
 }
 
@@ -1163,7 +1372,7 @@ function dataOfItem(v) {
   if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
-  p = rootView(v, null);
+  p = rootView(v, null, plainReads);
   rootOfData.set(v, p);
   return p;
 }
@@ -1251,7 +1460,7 @@ const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, s
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
-function rootView(data, same) {
+function rootView(data, same, plain = false) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -1271,7 +1480,7 @@ function rootView(data, same) {
   }
   const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined };
   handler.top = handler;
-  return view(data, handler);
+  return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
@@ -1312,7 +1521,7 @@ function takeWrote() {
     for (const [d, t] of st.touchedDates) {
       if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
     }
-    st.touchedDates = [];
+    st.touchedDates = new Map();
     out ||= st.wrote;
     st.wrote = false;
   }
@@ -1327,6 +1536,7 @@ function dropPersistent() {
   idOf = new WeakMap();
   keptObjects = new WeakSet();
   pageObjects.clear();
+  pageObjectOf = new WeakMap();
 }
 
 // --- The clock, timers and random numbers. ---
@@ -1667,7 +1877,7 @@ if (!walkOnly) {
       // A Proxy may stand in front of one of them; the worker's own
       // (around a page's data) only when what is behind it is one.
       const behind = isObject(target) ? (targetOf.get(target) ?? guardTarget.get(target) ?? target) : target;
-      if (exportsMode === "frozen" && isObject(behind) && (frozenByUs.has(behind) || (behind === target && utilTypes.isProxy(target)))) {
+      if (exportsMode === "frozen" && isObject(behind) && (frozenByUs.has(behind) || frozenByUs.has(target) || (behind === target && utilTypes.isProxy(target)))) {
         cantVouch(`the site's code calls \`${obj === Object ? "Object" : "Reflect"}.${name}\` on a value a data file gave`);
       }
       // `Error.prepareStackTrace` is the worker's own property here (see
@@ -1701,6 +1911,10 @@ if (!walkOnly) {
         const r = original.call(this, key);
         if (typeof r === "function" && stackHooks.has(r)) {
           redo(`the site's code looks at how \`Error.prepareStackTrace\` is defined (\`${name}\`)`);
+        }
+        // Found by whatever route (an object made from a stand-in, a Proxy around one).
+        if (typeof r === "function" && plainAccessors.has(r)) {
+          redo(`the site's code looks for a getter or a setter on a value it is given (\`${name}\`)`);
         }
         return r;
       },
@@ -1940,9 +2154,14 @@ function checkStackHook() {
     redo("the site's code defines `Error.prepareStackTrace`, or the global `Error`, itself");
   }
 }
+// Whether `v` is a frozen stand-in (see `plainOf`).
+function plainStandIn(v) {
+  return isObject(v) && frozenByUs.has(v) && targetOf.has(v);
+}
 // A write that answers `false` instead of throwing.
 wrapFirst(Reflect, "set", () => {}, (target, rest, r) => {
   const receiver = rest.length >= 3 ? rest[2] : target;
+  if (r === false && plainStandIn(receiver)) noteWrite();
   if (r === false && exportsMode === "frozen" && isObject(receiver) && watchedObjects.has(receiver)) {
     cantVouch("the site's code sets a property of a value a data file gave (`Reflect.set`)");
   }
@@ -1960,12 +2179,58 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
   if (!/^set[A-Z]/.test(name) || typeof Date.prototype[name] !== "function") continue;
   const original = Date.prototype[name];
   setFn(Date.prototype, name, function (...args) {
+    if (plainReads && watchedObjects.has(this)) noteWrite();
     if (exportsMode === "frozen" && watchedObjects.has(this)) {
       cantVouch(`the site's code changes a Date a data file gave (\`${name}\`)`);
     }
     return original.apply(this, args);
   });
 }
+
+// What prints an object would show a stand-in's getters: it is handed the value itself, in a copy
+// of the site's own list or object where that holds one.
+function forPrinting(v, seen = new Map()) {
+  if (!isObject(v) || typeof v === "function") return v;
+  if (plainStandIn(v)) return targetOf.get(v);
+  if (seen.has(v)) return seen.get(v);
+  seen.set(v, v);
+  if (utilTypes.isProxy(v)) return v;
+  if (utilTypes.isMap(v) || utilTypes.isSet(v)) {
+    for (const x of v) {
+      if (forPrinting(x, seen) !== x) redo("the site's code prints a Map or a Set that holds a collection's items");
+    }
+    return v;
+  }
+  if (ArrayBuffer.isView(v)) return v;
+  const found = [];
+  for (const k of Reflect.ownKeys(v)) {
+    const d = reflectOwnDescriptor(v, k);
+    if (!("value" in d) || !isObject(d.value)) continue;
+    const x = forPrinting(d.value, seen);
+    if (x !== d.value) found.push([k, { ...d, value: x }]);
+  }
+  if (found.length === 0) return v;
+  if (!Array.isArray(v) && !isPlainObject11ty(v)) {
+    redo("the site's code prints an object of a class of its own that holds a collection's items");
+    return v;
+  }
+  const copy = Array.isArray(v) ? new Array(v.length) : Object.create(Object.getPrototypeOf(v));
+  const all = ownDescriptors(v);
+  for (const [k, d] of found) all[k] = d;
+  Object.defineProperties(copy, all);
+  return copy;
+}
+for (const name of ["inspect", "format", "formatWithOptions"]) {
+  const original = util[name];
+  const standIn = new Proxy(original, {
+    apply(t, self, args) {
+      if (plainReads) args = args.map((x) => forPrinting(x));
+      return Reflect.apply(t, self, args);
+    },
+  });
+  if (!walkOnly) setFn(util, name, disguise(standIn, original));
+}
+nodeModule.syncBuiltinESMExports();
 
 const BUILTIN_PROTOS = [
   Object.prototype, Array.prototype, String.prototype, Number.prototype, Boolean.prototype,
@@ -2353,6 +2618,7 @@ for (const [obj, name] of [
 ]) {
   wrapFirst(obj, name, (target) => {
     if (isObject(target) && watchedObjects.has(target)) definedOnWatched = true;
+    if (plainStandIn(target)) noteWrite();
   });
 }
 // --- The thread that watches the worker's exceptions. ---
@@ -2637,6 +2903,7 @@ function checkWatcher() {
   const n = Atomics.load(flags, 0);
   if (n !== watcher.seen) {
     watcher.seen = n;
+    if (plainReads && replaying) redo("the site's code tries to change a value it is given");
     if (exportsMode === "frozen") cantVouch("the site's code tries to change a value a data file gave, or shows it through a Proxy");
   }
   const m = Atomics.load(flags, 2);
@@ -2661,6 +2928,37 @@ function checkWatcher() {
 
 // The watcher, turned on and tried, before the first file loads.
 const watching = startWatcher();
+
+// A failed write to a frozen value also throws where no call is running to catch it: in a timer,
+// or a promise nothing waits for. The same code throws nothing in 11ty, so Node must not end over
+// it, nor the site's own handler hear of it. Every error nothing caught passes here, whichever way
+// it came: where the watcher saw such a write, the build is sent back like after any other, and
+// what is running stops waiting (it may wait for the code that threw).
+const waiting = new Set();
+if (!walkOnly) {
+  const original = process.emit;
+  const standIn = {
+    emit(name) {
+      if (name === "uncaughtException" || name === "unhandledRejection") {
+        checkWatcher();
+        if (again !== null) {
+          for (const stop of waiting) stop({ again });
+          return true;
+        }
+      }
+      return Reflect.apply(original, this, arguments);
+    },
+  }.emit;
+  setFn(process, "emit", disguise(standIn, original));
+}
+
+// What `run` replies, or that the build is sent back, whichever is first.
+function untilSentBack(run) {
+  return new Promise((resolve, reject) => {
+    waiting.add(resolve);
+    run().then(resolve, reject).finally(() => waiting.delete(resolve));
+  });
+}
 
 function register(fn) {
   let at = handleOf.get(fn);
@@ -3449,7 +3747,7 @@ async function renderTemplate(t, data, first) {
   const inst = t.inst;
   const wdata = rootView(data, null);
   const before = S().liveRoot;
-  S().liveRoot = { key: dataKeyOf(data), view: wdata };
+  setLiveRoot({ key: dataKeyOf(data), view: wdata });
   let value;
   let isBuffer = false;
   try {
@@ -3480,12 +3778,12 @@ async function renderTemplate(t, data, first) {
       }
     }
   } catch (e) {
-    S().liveRoot = before;
+    setLiveRoot(before);
     const failed = renderRefusal(inst);
     if (failed) return failed;
     throw e;
   }
-  S().liveRoot = before;
+  setLiveRoot(before);
   const failed = renderRefusal(inst);
   if (failed) return failed;
   let text;
@@ -3922,7 +4220,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   if (late) return late;
   let value;
   const before = S().liveRoot;
-  if (page !== null) S().liveRoot = { key: dataKeyOf(page.data), view: page.view };
+  if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
@@ -3944,13 +4242,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       value.catch(() => {});
     }
   } catch (e) {
-    S().liveRoot = before;
+    setLiveRoot(before);
     S().liveOwn = null;
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   }
-  S().liveRoot = before;
+  setLiveRoot(before);
   S().liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
@@ -4526,6 +4824,8 @@ async function handle(req) {
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
       const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+      // A link keeps the result for a later call, which a replay must find too.
+      S().stateFree = link === null && touchesNoState(fn, args);
       const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       return { okText: r.okText };
@@ -4549,6 +4849,7 @@ async function handle(req) {
         if (freezing) {
           quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v, true)]));
           exportsMode = "frozen";
+          plainReads = true;
         }
         for (const v of loadedRoots.keys()) {
           if (freezing && quickRecords.get(v).soft !== true) {
@@ -4560,11 +4861,15 @@ async function handle(req) {
           loadRecords.set(v, recheckRecord(v, true));
         }
         if (!freezing) quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v)]));
+      } else if (req.plain === true) {
+        // As the first run read its lists and items.
+        if (unprovable === null && (await watching)) plainReads = true;
+        else redo("the replay check can't watch for failed writes as the build did");
       }
       // Nothing is frozen and no file runs as strict that wasn't written
       // so: there is nothing for the watcher to see, and every stop at an
       // exception costs.
-      if (exportsMode !== "frozen" && strictified.size === 0) {
+      if (exportsMode !== "frozen" && !plainReads && strictified.size === 0) {
         await watching;
         noStrictify = true;
         stopWatcher();
@@ -4964,12 +5269,13 @@ async function handleRequest(line, prior, after) {
     const savedFeed = s.clockFeed;
     if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
     s.mentionedMade = false;
+    s.stateFree = false;
     activeIds.add(req.id);
     try {
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await requestContext.run({ id: req.id, template: req.template, s }, () => handle(req));
+        reply = await untilSentBack(() => requestContext.run({ id: req.id, template: req.template, s }, () => handle(req)));
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
@@ -5003,8 +5309,11 @@ async function handleRequest(line, prior, after) {
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
     }
+    // Only a plain result: what the proof says is about the function's own text, not a throw, a
+    // refusal, or a clock, random value or item the call turned out to read.
+    const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
     await turn();
-    frame(s.mentionedMade ? "f" : "r", req.id, reply, clock);
+    frame(s.mentionedMade ? "f" : stateFree ? "s" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
       checkAfterCall(() =>
@@ -5021,7 +5330,7 @@ async function handleRequest(line, prior, after) {
     if (overlapped) {
       s.closed = true;
       if (s.wrote) baseState.wrote = true;
-      baseState.touchedDates.push(...s.touchedDates);
+      for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
     }
   }
 }
