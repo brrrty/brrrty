@@ -3338,8 +3338,9 @@ pub fn encode(v: &Value) -> Json {
         Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
             json!({"$f": h.0})
         }
-        // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) | Value::Refused(_) => json!({"$u": 1}),
+        // The function that reads it is refused, as `wire::Writer` does.
+        Value::Refused(what) => json!({"$t": crate::wire::refused_reason(what)}),
+        Value::Url(_) => json!({"$u": 1}),
     }
 }
 

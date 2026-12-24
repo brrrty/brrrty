@@ -1305,7 +1305,15 @@ function plainOf(v) {
   // Before its elements: a list may hold itself.
   membraneOf.set(v, p);
   targetOf.set(p, v);
-  for (let i = 0; i < v.length; i++) if (hasOwn.call(v, i)) p[i] = plainDate(watch(v[i]));
+  const trapped = trappedLists.has(v);
+  for (let i = 0; i < v.length; i++) {
+    if (!hasOwn.call(v, i)) continue;
+    // A trap stays one: read here, it would refuse a call that never reads the element, and leave
+    // this list half filled for the next.
+    const d = trapped ? reflectOwnDescriptor(v, i) : undefined;
+    if (d !== undefined && d.get) defineProperty(p, i, d);
+    else p[i] = plainDate(watch(v[i]));
+  }
   return sealStandIn(p);
 }
 
@@ -3161,19 +3169,46 @@ let brokenTicket = null;
 const PAGE_STEPS = new Set(["pageOpen", "pageVars", "pageCall", "pageSet"]);
 const HOLE = new Trap("a hole");
 
-// A value from its wire form, in place where it can be: what `JSON.parse`
+// A value from its wire form. One that is itself a trap (an argument Brrrty can't hand over) has
+// no key whose read could refuse, so it refuses here: a stand-in would answer `typeof`, `===` or
+// a truth test wrongly.
+function fromWire(w, def = false) {
+  const v = decodeWire(w, def);
+  if (v instanceof Trap) throw refuse(v.why);
+  return v;
+}
+
+// Put what `decodeWire` gave at `k` of the list or object `o`: a trap as a key that refuses.
+// Everything `decodeWire` builds is filled through here, so no `Trap` is ever a plain value.
+function place(o, k, v) {
+  if (v === HOLE) {
+    delete o[k];
+  } else if (v instanceof Trap) {
+    (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
+    if (Array.isArray(o)) trappedLists.add(o);
+  } else if (hasOwn.call(o, k)) {
+    o[k] = v;
+  } else {
+    // A key named `__proto__` is an own property, as in parsed JSON.
+    defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+  }
+}
+// The lists with an element that is a trap.
+const trappedLists = new WeakSet();
+
+// A value from its wire form, in place where it can be, or a `Trap`: what `JSON.parse`
 // made is the value, with each marker in it replaced. With `def`, every
 // list and object takes the next id, in the order Brrrty wrote them.
-function fromWire(w, def = false) {
+// Only `fromWire` and `place` may take what it gives.
+function decodeWire(w, def) {
   if (w === null || typeof w !== "object") return w;
   if (Array.isArray(w)) {
     if (def) idOf.set(w, nextObject), (objects[nextObject++] = w);
     for (let i = 0; i < w.length; i++) {
       const x = w[i];
       if (x === null || typeof x !== "object") continue;
-      const v = fromWire(x, def);
-      if (v === HOLE) delete w[i];
-      else if (v !== x) w[i] = v;
+      const v = decodeWire(x, def);
+      if (v !== x) place(w, i, v);
     }
     return w;
   }
@@ -3188,9 +3223,8 @@ function fromWire(w, def = false) {
     const k = keys[i];
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
-    const v = fromWire(x, def);
-    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
-    else if (v !== x) w[k] = v;
+    const v = decodeWire(x, def);
+    if (v !== x) place(w, k, v);
   }
   return w;
 }
@@ -3210,8 +3244,12 @@ function fromMarker(w, tag, def) {
       return new Date(w.$d);
     case "$D":
       return new Date(NaN);
-    case "$m":
-      return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
+    case "$m": {
+      // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
+      // entry is read first: each takes its ids.
+      const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
+      return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
+    }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
@@ -3246,15 +3284,7 @@ function fromMarker(w, tag, def) {
         keptObjects.add(o);
         idOf.set(o, id);
       }
-      for (const [k, x] of w.$o) {
-        const v = fromWire(x, def);
-        if (v instanceof Trap) {
-          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
-        } else {
-          // A key named `__proto__` is an own property, as in parsed JSON.
-          defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
-        }
-      }
+      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
       const made = w.$c ? guarded(o, w.$c) : o;
       if (def) objects[id] = made;
       return made;

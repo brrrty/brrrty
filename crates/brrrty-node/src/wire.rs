@@ -23,7 +23,7 @@
 //!                  `{"$o": [[key, value], ...]}`
 //!   guarded object `{"$o": [...], "$c": {"missing": why, "list": why}}`
 //!   a kept value   `{"$R": id}`
-//!   a trap         `{"$t": why}` (an object entry's value)
+//!   a trap         `{"$t": why}` (anywhere; reading it refuses)
 //!   undefined, special numbers, dates and functions as `encode.mjs` has
 //!   them.
 
@@ -327,6 +327,11 @@ fn trap_on_use(out: &mut String, why: &str) {
     out.push_str(",\"u\":1}");
 }
 
+/// Why reading a [`Value::Refused`] refuses.
+pub(crate) fn refused_reason(what: &str) -> String {
+    format!("reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly")
+}
+
 /// The `$c` of an object that traps a read or a listing, as JSON text.
 fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     let open = brrrty_js::traps::is_open_object(o);
@@ -367,12 +372,7 @@ impl Writer<'_> {
         if let Value::Refused(what) = v {
             // Reading it in the function refuses the page, as reading a withheld key does,
             // wherever it sits.
-            trap(
-                out,
-                &format!(
-                    "reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly"
-                ),
-            );
+            trap(out, &refused_reason(what));
             return Ok(0);
         }
         if let Value::Map(entries) = v {
