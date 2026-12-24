@@ -42,6 +42,11 @@ pub trait Languages {
     fn without_inside(&self) -> Option<GrammarId> {
         None
     }
+    /// Whether Prism has its diff-highlight plugin loaded, with the hooks that name
+    /// `diff-` languages and rewrite diff blocks line by line.
+    fn diff_highlight(&self) -> bool {
+        true
+    }
 }
 
 /// Names `Prism.languages` has that aren't grammars: its own functions and
@@ -424,9 +429,10 @@ impl Highlighter<'_> {
         let mut code = code.to_vec();
 
         // before-tokenize: diff-highlight.
-        if self
-            .exec(hook_regex::LANGUAGE, &units(language), 0)?
-            .is_some()
+        if self.languages.diff_highlight()
+            && self
+                .exec(hook_regex::LANGUAGE, &units(language), 0)?
+                .is_some()
             && self.languages.get(language)?.is_none()
         {
             self.languages.set(language, language_id("diff"));
