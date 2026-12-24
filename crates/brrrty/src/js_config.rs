@@ -1337,12 +1337,12 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
         value: value.clone(),
         sorted: sorted
             .iter()
-            .filter_map(|e| match e {
-                Value::Array(e) => match e.as_slice() {
-                    [Value::String(name), v] => Some((name.to_string(), v.clone())),
-                    _ => None,
-                },
-                _ => None,
+            .filter_map(|e| {
+                let Value::Array(e) = e else { return None };
+                let [Value::String(name), v] = e.as_slice() else {
+                    return None;
+                };
+                Some((name.to_string(), v.clone()))
             })
             .collect(),
     }
