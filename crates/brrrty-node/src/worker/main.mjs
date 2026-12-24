@@ -5175,7 +5175,7 @@ async function handle(req) {
         noStrictify = true;
         stopWatcher();
       }
-      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: files run as strict (${replaying ? "replay" : "worker"}): ${strictified.size}\n`);
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }

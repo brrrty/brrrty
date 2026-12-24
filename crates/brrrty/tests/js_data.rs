@@ -4305,7 +4305,7 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert_eq!(written(&t, "a/index.html").as_deref(), Some("<a>"), "{out}");
-    assert!(out.contains("files run as strict (worker): 2"), "{out}");
-    assert!(out.contains("files run as strict (replay): 0"), "{out}");
-    assert!(!out.contains("files run as strict (replay): 2"), "{out}");
+    assert!(out.contains("2 files run as strict (worker)"), "{out}");
+    assert!(out.contains("0 files run as strict (replay)"), "{out}");
+    assert!(!out.contains("2 files run as strict (replay)"), "{out}");
 }
