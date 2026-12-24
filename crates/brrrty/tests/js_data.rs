@@ -3952,6 +3952,116 @@ fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
     }
 }
 
+/// A list of class instances, `count` of them, all linked to each other when `linked`, so
+/// that the root is too large to record with a low limit.
+fn instance_list(count: usize, linked: bool) -> String {
+    let link = if linked {
+        "for (const x of n) x.all = n.slice();\n"
+    } else {
+        ""
+    };
+    format!(
+        "class N {{ constructor() {{ this.v = 'orig'; this.all = null; }} }}\n\
+         const n = []; for (let i = 0; i < {count}; i++) n.push(new N());\n{link}\
+         module.exports = {{ title: 'Hi', nodes: n, one: n[0] }};"
+    )
+}
+
+/// JavaScript that reads an instance in a list, or is handed one, is refused by every path; what
+/// reads only the list's length or a plain key beside it builds. All pages are in one build:
+/// a refusal must not leave the list half read for the next page.
+#[test]
+fn javascript_reading_a_refused_list_item_is_refused_not_given_undefined() {
+    if !has_node() {
+        return;
+    }
+    let refused = [
+        ("src/arg.njk", "{{ h.f(big) }}", "arg"),
+        ("src/list.njk", "{{ h.first(big.nodes) }}", "list"),
+        ("src/walk.njk", "{{ h.walk(big.nodes) }}", "walk"),
+        ("src/item.njk", "{{ h.item(big.nodes[0]) }}", "item"),
+        ("src/key.njk", "{{ h.item(big.one) }}", "key"),
+        (
+            "src/loop.njk",
+            "{% for n in big.nodes %}{{ h.item(n) }}{% endfor %}",
+            "loop",
+        ),
+        (
+            "src/paged.njk",
+            "---\npagination:\n  data: big.nodes\n  size: 1\npermalink: \"paged{{ pagination.pageNumber }}/\"\n---\n{{ h.paged(pagination) }}",
+            "paged0",
+        ),
+        (
+            "src/render.11ty.js",
+            "exports.render = (d) => 'v=' + d.big.nodes[0].v;",
+            "render",
+        ),
+        (
+            "src/type.11ty.js",
+            "exports.render = (d) => 't=' + typeof d.big.nodes[0];",
+            "type",
+        ),
+        ("src/c/c.njk", "{{ c }}", "c"),
+    ];
+    let written = [
+        ("src/len.njk", "{{ h.len(big) }}", "len"),
+        (
+            "src/rlen.11ty.js",
+            "exports.render = (d) => d.big.title + d.big.nodes.length;",
+            "rlen",
+        ),
+    ];
+    for (count, linked) in [(300, true), (3, false)] {
+        let big = instance_list(count, linked);
+        let mut files = vec![
+            ("brrrty.config.rhai", ON),
+            ("src/_data/big.js", big.as_str()),
+            (
+                "src/_data/h.js",
+                "module.exports = {\n\
+                 f: (b) => 'f=' + b.nodes[0].v,\n\
+                 first: (l) => 'l=' + l[0].v,\n\
+                 walk: (l) => 'w=' + l.map((x) => x.v).join(),\n\
+                 item: (x) => 'i=' + x.v,\n\
+                 paged: (p) => 'p=' + p.items[0].v,\n\
+                 len: (b) => b.title + b.nodes.length };",
+            ),
+            (
+                "src/c/c.11tydata.js",
+                "module.exports = { eleventyComputed: { c: (d) => 'c=' + d.big.nodes[0].v } };",
+            ),
+        ];
+        files.extend(refused.iter().map(|(p, b, _)| (*p, *b)));
+        files.extend(written.iter().map(|(p, b, _)| (*p, *b)));
+        let t = site(&files);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        for (page, _, name) in refused {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+            assert!(got.is_err(), "{count}: {page} is written as {got:?}: {out}");
+            let part = if name == "key" {
+                "data.one"
+            } else {
+                "data.nodes[0]"
+            };
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(page) && l.contains(part) && l.contains("can't cross")),
+                "{count}: {page} doesn't name {part}: {out}"
+            );
+        }
+        for (page, _, name) in written {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+            assert_eq!(
+                got.unwrap_or_default(),
+                format!("Hi{count}"),
+                "{page}: {out}"
+            );
+        }
+    }
+}
+
 /// A sloppy 11ty config that changes nothing loads as strict like a data
 /// file does, even though it is the first file to load: the build stays
 /// frozen instead of walking the values after every call.

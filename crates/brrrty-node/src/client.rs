@@ -3344,6 +3344,21 @@ pub fn encode(v: &Value) -> Json {
 }
 
 #[cfg(test)]
+mod encode_refused {
+    use super::*;
+
+    /// A reply to the worker traps where the value can't be handed over: `undefined` there would
+    /// be read as the value.
+    #[test]
+    fn a_refused_value_is_a_trap_in_a_reply() {
+        let refused = Value::Refused("data.nodes[0] is a N object".into());
+        let wire = encode(&Value::Array(vec![refused].into()));
+        let why = wire[0]["$t"].as_str().unwrap_or_default();
+        assert!(why.contains("data.nodes[0] is a N object"), "{wire}");
+    }
+}
+
+#[cfg(test)]
 mod source {
     /// The comments are left out of what Node runs, each leaving its
     /// line behind, so a line number in a stack trace is the file's.
