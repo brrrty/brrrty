@@ -8957,44 +8957,201 @@ fn a_page_whose_function_cannot_be_given_an_items_content_is_refused_not_repeate
     );
 }
 
-/// In 11ty a collection that sorts in place the array an earlier collection returned
-/// changes that earlier collection too. Brrrty takes each result when its callback
-/// returns, so it refuses, naming both collections, rather than write the old order.
+/// A dated page of the in-place sort fixtures.
+fn dated(title: &str, date: &str) -> String {
+    format!("---\ntitle: {title}\ndate: {date}\npermalink: false\n---\n{title}\n")
+}
+
+/// Expected from 11ty 3.1.8 (probe `coll-sort-shared`): collections that share one
+/// `getFilteredByGlob` list see a later one's in-place sort or reverse, a collection computed
+/// after it sees the new order, and a page paginated before it keeps its item.
 #[test]
-fn js_collection_sorting_an_earlier_collections_array_in_place_is_refused() {
+fn js_collections_sharing_a_glob_list_follow_an_in_place_sort() {
     if !has_node() {
         return;
     }
-    let config = r#"let memo;
-const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+    let config = r#"const t = (l) => l.map((p) => p.data.title).join("");
 module.exports = function (c) {
+  let memo, rev, nest;
+  const get = (col) => (memo ??= col.getFilteredByGlob("src/p/*.md"));
   c.addCollection("a", (col) => get(col));
-  c.addCollection("b", (col) => get(col).sort((x, _y) => (x.data.title === "B" ? -1 : 1)).filter(() => true));
+  c.addCollection("b", (col) => get(col).sort((x) => (x.data.title === "B" ? -1 : 1)).filter((p) => p.data.title !== "C"));
+  c.addCollection("c", (col) => get(col).slice());
+  c.addCollection("d", (col) => (rev ??= col.getFilteredByGlob("src/p/*.md")));
+  c.addCollection("e", (col) => rev.reverse());
+  c.addCollection("f", (col) => ({ list: (nest ??= col.getFilteredByGlob("src/p/*.md")) }));
+  c.addCollection("g", (col) => { nest.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return nest.slice(0, 1); });
+  c.addFilter("t", t);
   return { dir: { input: "src" } };
 };
 "#;
-    let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\n---\n{t}\n");
-    let (_t, o) = build_with(
+    let (t, o) = build_with(
         &[
             ("eleventy.config.js", config),
-            ("src/p/A.md", &page("A", "2024-01-01")),
-            ("src/p/B.md", &page("B", "2024-01-02")),
-            ("src/p/C.md", &page("C", "2024-01-03")),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
             (
                 "src/index.njk",
-                "a:{% for p in collections.a %}{{ p.data.title }}{% endfor %}",
+                "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }} d={{ collections.d | t }} e={{ collections.e | t }} f={{ collections.f.list | t }} g={{ collections.g | t }}",
+            ),
+            (
+                "src/pag.njk",
+                "---\npagination:\n  data: collections.a\n  size: 1\n  alias: it\npermalink: \"/pag/{{ pagination.pageNumber }}.txt\"\n---\n{{ it.data.title }} now={{ collections.a | t }}",
+            ),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let read = |name: &str| fs::read_to_string(t.path().join("_site").join(name)).unwrap();
+    assert_eq!(
+        read("out.txt"),
+        "a=BACD b=BAD c=BACD d=DCBA e=DCBA f=DCBA g=D"
+    );
+    for (i, title) in ["A", "B", "C", "D"].iter().enumerate() {
+        assert_eq!(read(&format!("pag/{i}.txt")), format!("{title} now=BACD"));
+    }
+}
+
+/// 11ty calls each callback once, and so must Brrrty beside a `.11ty.js` page, whose add order
+/// it doesn't know: a sort in place must not land twice (this comparator reverses the list each
+/// time). A callback that asks for that order is tried more than once, so one that sorts a
+/// shared list too is refused, not built from what the tries left.
+#[test]
+fn js_collection_in_place_sort_lands_once_when_the_add_order_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    let build = |c: &str| {
+        let config = format!(
+            r#"let memo;
+const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
+module.exports = function (c) {{
+  c.addCollection("a", (col) => get(col));
+  c.addCollection("b", (col) => get(col).sort(() => -1).slice(0, 2));
+  c.addCollection("c", (col) => {c});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                ("src/p/C.md", &dated("C", "2024-01-03")),
+                (
+                    "src/x.11ty.js",
+                    "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+                ),
+                (
+                    "src/index.njk",
+                    "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let by_date = "col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date)";
+    let (t, o) = build(by_date);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "a=CBA b=CB c=ABC"
+    );
+    let (t, o) = build(&format!("[...get(col).sort(() => -1), ...{by_date}]"));
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("in the order 11ty added them") || out.contains("in another order"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
+}
+
+/// A callback that catches the refusal of `getAll()` beside a `.11ty.js` page would go on
+/// without the pages, which 11ty gives it: its result is the refusal all the same.
+#[test]
+fn js_collection_catching_the_add_order_refusal_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("a", (col) => {
+    try {
+      return col.getAll().map((p) => p.inputPath);
+    } catch (e) {
+      return ["none"];
+    }
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/A.md", "A\n"),
+            ("src/B.md", "B\n"),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/index.njk",
+                "---\npermalink: /out.txt\n---\n{{ collections.a | join(\",\") }}",
             ),
         ],
         &[],
     );
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(
-        out.contains("collection `b`")
-            && out.contains("in place")
-            && out.contains("collection `a`"),
-        "{out}"
-    );
+    assert!(out.contains("in the order 11ty added them"), "{out}");
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
+}
+
+/// Only a sort or reverse of a `getFilteredByGlob` list is followed. A splice, or a sort of any
+/// other list an earlier collection returned (by itself or inside its result), changes that
+/// collection in 11ty too, so Brrrty refuses it, naming both.
+#[test]
+fn js_collection_changing_an_earlier_collections_array_otherwise_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let glob = r#"col.getFilteredByGlob("src/p/*.md")"#;
+    for (list, wrap, change) in [
+        (glob, "l", "l.splice(0, 1)"),
+        (glob, "l", "l.push(l[0])"),
+        (glob, "({ inner: { l } })", "l.pop()"),
+        ("col.getFilteredByTag(\"t\")", "l", "l.reverse()"),
+        ("[3, 1, 2]", "l", "l.sort()"),
+    ] {
+        let config = format!(
+            "let l;\nmodule.exports = (c) => {{\n  c.addCollection(\"a\", (col) => {{ l = {list}; return {wrap}; }});\n  c.addCollection(\"b\", () => {{ {change}; return []; }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let page = |t: &str, d: &str| format!("---\ntitle: {t}\ndate: {d}\ntags: t\n---\n{t}\n");
+        let (_t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &page("A", "2024-01-01")),
+                ("src/p/B.md", &page("B", "2024-01-02")),
+                ("src/p/C.md", &page("C", "2024-01-03")),
+                ("src/index.njk", "{{ collections.b | length }}"),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{list} {change}: {out}");
+        assert!(
+            out.contains("collection `b`")
+                && out.contains("in place")
+                && out.contains("collection `a`"),
+            "{list} {change}: {out}"
+        );
+    }
 }
 
 /// In 11ty a filter that sorts a shared collection in place changes it for every page
