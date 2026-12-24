@@ -164,6 +164,9 @@ pub(crate) struct Frame {
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
     pub made: bool,
+    /// The worker proved that the call neither read nor changed state other
+    /// calls share: the replay check has nothing to learn from it.
+    pub state_free: bool,
     /// Its place among the frames Node sent. Node runs one request at a
     /// time and answers each as it ends, so this is the order it ran them.
     pub seq: u64,
@@ -601,6 +604,8 @@ struct Stats {
     definitions: u64,
     /// Bytes of replies.
     received: u64,
+    /// Replies of calls that touched no shared state (see [`Frame::state_free`]).
+    state_free: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
@@ -1173,6 +1178,7 @@ impl Worker {
             if let Some(f) = &frame {
                 self.stats.requests += 1;
                 self.stats.received += f.body.len() as u64;
+                self.stats.state_free += u64::from(f.state_free);
                 if f.head.get("stale").is_some() {
                     // The worker forgot the values this refers to (a call
                     // another page made changed one): it ran nothing of
@@ -1220,6 +1226,7 @@ impl Worker {
                 });
             } else if logged(req.op)
                 && (!self.order_check
+                    || frame.as_ref().is_some_and(|f| f.state_free)
                     || (req.op == "call"
                         && req.handle.is_some_and(|h| self.replay_exempt.contains(&h))))
             {
@@ -2784,6 +2791,13 @@ impl JsRuntime for Worker {
         });
         if trace() {
             self.trace("the pages' calls ended");
+            if self.stats.state_free > 0 {
+                eprintln!(
+                    "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",
+                    self.stats.state_free,
+                    self.stats.state_free + calls.records.len() as u64
+                );
+            }
         }
         let checking = Instant::now();
         let [a, b] = replays;
@@ -3161,7 +3175,7 @@ fn read_frames_to(
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
                 let body = it.next()?.parse::<usize>().ok()?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "q"))
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "q"))
                     .then_some((kind, id, clock, body))
             });
         let Some((kind, id, clock_len, body_len)) = fields else {
@@ -3204,6 +3218,7 @@ fn read_frames_to(
                 body: body.into_boxed_str(),
                 clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
                 made: kind == "f",
+                state_free: kind == "s",
                 seq,
             }
         });

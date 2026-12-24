@@ -36,6 +36,8 @@ const CONFIG_FUNCTIONS = {
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
 // transform called on exactly that text for the same output gets a Buffer again.
 let bufferResult = null;
+// Whether any transform has returned a Buffer (see `brrrtyTakesBuffer`).
+let bufferEver = false;
 // Each bundle's export key (see `addBundle`).
 let bundleExportKeys;
 // A Buffer's UTF-8 text, refused when the bytes aren't valid UTF-8 (text can't hold them).
@@ -51,6 +53,7 @@ function utf8Text(buf) {
 function bufferToText(buf, outputPath) {
   const text = utf8Text(buf);
   bufferResult = { path: outputPath, text };
+  bufferEver = true;
   return text;
 }
 function bufferTransform(fn) {
@@ -65,6 +68,10 @@ function bufferTransform(fn) {
   };
   // A refusal names the function the user wrote, not this wrapper.
   Object.defineProperty(wrapped, "brrrtyUserFn", { value: fn });
+  // For `touchesNoState`. Pages overlap, so another page's transform may have taken or replaced
+  // the Buffer this call would get when a replay runs the page alone: once any transform has
+  // returned one, no transform call counts as free of state.
+  Object.defineProperty(wrapped, "brrrtyTakesBuffer", { value: (content, outputPath, pageBuffer) => pageBuffer === true || bufferEver });
   return wrapped;
 }
 

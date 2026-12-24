@@ -423,6 +423,19 @@ function analyzePure(fn) {
 
 const pureCache = new WeakMap();
 
+// Whether calling `fn` with `args` provably neither reads nor changes anything a call before or
+// after it could: the order check then has nothing to learn from running the call again. Asked
+// before each call. Not changing state isn't enough (a function that only reads a counter another
+// one moves follows the order of the calls), so this is the proof above, which allows neither, on
+// arguments that can't be changed or shared. Anything not proven is false: the call is replayed.
+function touchesNoState(fn, args) {
+  if (args.some((a) => a !== null && (typeof a === "object" || typeof a === "function"))) return false;
+  if (typeof fn !== "function") return false;
+  // A transform runs in the worker's wrapper, which may hand it a Buffer the call before it left.
+  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn);
+  return isPureFunction(fn);
+}
+
 function isPureFunction(fn) {
   // A wrapper the config made adds behavior of its own: not followed.
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
