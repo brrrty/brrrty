@@ -1335,8 +1335,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             let _own = brrrty_js::functions::UnitGuard::enter("");
             run_once(input, true)
         };
-        if let (Ok(a), Ok(b)) = (trial(input), trial(&reversed(input)))
-            && same_result(&a.value, &b.value)
+        if let Ok(a) = trial(input)
+            && other_orders(input)
+                .iter()
+                .all(|other| trial(other).is_ok_and(|b| same_result(&a.value, &b.value)))
         {
             return Ok(a);
         }
@@ -1345,17 +1347,41 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     std::sync::Arc::new(run)
 }
 
-/// `input` with its templates added in the opposite order. The pages of one template are
-/// always added together and in order (11ty), so they keep their order.
-fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInput {
-    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+/// `input` with its pages added in other orders 11ty could add them in. What may move as one is a
+/// template's pages (11ty always adds them together and in order), or all the pages of a load group
+/// (see [`brrrty_core::CollectionPage::load_group`]), which keep their order.
+///
+/// Templates are reversed. Load groups needn't be together in `input`, so they are gathered in two
+/// opposite orders: between the two, every pair from different groups swaps.
+fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<brrrty_core::CollectionInput> {
+    let grouped = input.pages.iter().any(|p| p.load_group.is_some());
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
     for (i, p) in input.pages.iter().enumerate() {
-        match groups.last_mut() {
-            Some(g) if input.pages[g.start].input_path == p.input_path => g.end = i + 1,
-            _ => groups.push(i..i + 1),
+        let key = match p.load_group {
+            Some(g) => (Some(g), ""),
+            None => (None, p.input_path.as_str()),
+        };
+        let at = *seen.entry(key).or_insert(groups.len());
+        if at == groups.len() {
+            groups.push(Vec::new());
         }
+        groups[at].push(i);
     }
-    let order: Vec<usize> = groups.iter().rev().flat_map(|g| g.clone()).collect();
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    if grouped {
+        orders.push(groups.concat());
+    }
+    groups.reverse();
+    orders.push(groups.concat());
+    orders.into_iter().map(|o| reordered(input, &o)).collect()
+}
+
+/// `input` with its pages added in `order` (indexes into its pages).
+fn reordered(
+    input: &brrrty_core::CollectionInput,
+    order: &[usize],
+) -> brrrty_core::CollectionInput {
     let mut new_pos = vec![0; order.len()];
     for (new, &old) in order.iter().enumerate() {
         new_pos[old] = new;

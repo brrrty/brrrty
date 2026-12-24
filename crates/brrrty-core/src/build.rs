@@ -4379,6 +4379,16 @@ fn build_once(
     } else {
         None
     };
+    // Only the data files make the order unknown: it still holds among the
+    // pages each set of them covers.
+    let load_groups: Vec<Vec<PathBuf>> = if unplaced.is_none() && js_data_clash.is_some() {
+        let mut sets: Vec<Vec<PathBuf>> = templates.iter().map(|t| t.js_data.clone()).collect();
+        sets.sort();
+        sets.dedup();
+        sets
+    } else {
+        Vec::new()
+    };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let entry_indexes =
         crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
@@ -4441,6 +4451,7 @@ fn build_once(
         let poison = t.date_problem.is_some();
         report.problems.extend(t.date_problem);
         entries.push(Entry {
+            load_group: load_groups.binary_search(&t.js_data).ok(),
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,

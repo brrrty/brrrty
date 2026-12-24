@@ -1148,6 +1148,10 @@ pub struct CollectionPage {
     pub input_path: String,
     /// The tags the page is in (`getIncludedTagNames`).
     pub tags: Vec<String>,
+    /// When [`CollectionInput::unordered`] is because of JavaScript data files that cover
+    /// different templates: which set of them covers this page. 11ty adds the pages of one
+    /// set in the order it would with a single data file; pages of different sets may swap.
+    pub load_group: Option<usize>,
 }
 
 /// A page in a [`CollectionInput`] that Brrrty can't date.
