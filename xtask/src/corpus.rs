@@ -473,6 +473,24 @@ const TIMED: &str = r#"timed() { s=$(date +%s%N); "$@"; rc=$?; e=$(date +%s%N); 
 const ELEVENTY: &str =
     r#"B=node_modules/@11ty/eleventy/cmd.cjs; [ -f "$B" ] || B=node_modules/@11ty/eleventy/cmd.js"#;
 
+/// Shell that builds with 11ty `runs` times into `$T`, printing each time.
+/// `shims` is the folder with the preloads, as the shell sees it.
+fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
+    let shim = sh_quote(&shims.join("freeze-time.cjs").to_string_lossy());
+    format!(
+        "{TIMED}; {ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
+    )
+}
+
+/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`.
+fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path) -> Command {
+    let mut c = brrrty_build_in(brrrty, offline);
+    c.args(["build", "--quiet", "--output"])
+        .arg(out)
+        .current_dir(site);
+    c
+}
+
 /// The flags the site's own build script passes to 11ty that decide what it
 /// builds (`--config`, `--input`), as shell words with a leading space, for
 /// the reference run. `--output` stays the harness's.
@@ -1613,15 +1631,11 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
     let flags = reference_flags(&d.clone.join(&d.sub));
-    let loop_11ty = |input: &str, shim: &str| {
-        format!(
-            "{TIMED}; {input}{ELEVENTY}; for i in $(seq {runs}); do rm -rf \"$T\"; timed node --require {shim} \"$B\" --quiet{flags} --output=\"$T\" >/dev/null; done; rm -rf \"$T\""
-        )
-    };
     if native {
-        let mut c = ctx.native(&loop_11ty("", "\"$SHIM\""), &d.build().join(&d.sub), true);
-        c.env("SHIM", shim_path(ctx.root))
-            .env("T", d.outs.join("_time11ty"));
+        let shims = shim_path(ctx.root).parent().unwrap().to_path_buf();
+        let script = timed_eleventy(runs, &flags, &shims);
+        let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
+        c.env("T", d.outs.join("_time11ty"));
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), None, &log);
         t.eleventy_native_ms = build_ms(&log);
@@ -1643,7 +1657,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                 &image,
                 "sh",
                 "-c",
-                &loop_11ty(&format!("cd {site}; "), "/shim/freeze-time.cjs"),
+                &format!(
+                    "cd {site}; {}",
+                    timed_eleventy(runs, &flags, Path::new("/shim"))
+                ),
             ]);
         let log = d.logs.join("time-eleventy.log");
         let step = run(&mut c, left(deadline), Some(&name), &log);
@@ -1671,10 +1688,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     for _ in 0..runs {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
-        c.args(["build", "--quiet", "--output"])
-            .arg(&tmp)
-            .current_dir(&host);
+        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
         let step = run(
             &mut c,
             left(deadline),
@@ -1692,11 +1706,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     // One more build, not timed, with the phase trace on: the log says where the time went.
     if !t.brrrty_host_ms.is_empty() {
         let _ = fs::remove_dir_all(&tmp);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline);
-        c.args(["build", "--quiet", "--output"])
-            .arg(&tmp)
-            .env("BRRRTY_JS_TRACE", "1")
-            .current_dir(&host);
+        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
+        c.env("BRRRTY_JS_TRACE", "1");
         run(
             &mut c,
             left(deadline),
