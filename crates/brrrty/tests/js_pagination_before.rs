@@ -74,3 +74,85 @@ fn before_builds_the_list_that_is_paginated() {
     }
     assert!(!t.path().join("_site/index.html").exists());
 }
+
+const THIS_CONFIG: &str = r#"module.exports = function (c) {
+  c.addFilter("keepLang", function (list, lang) {
+    return list.filter((e) => e.lang === (lang || this.page.lang));
+  });
+  c.addFilter("seeThis", function () {
+    return `page=${typeof this.page} eleventy=${typeof this.eleventy} ctx=${typeof this.ctx} sibling=${typeof this.keepLang}`;
+  });
+  c.addShortcode("greet", (n) => `hi ${n}`);
+  c.addPairedShortcode("wrap", (body, t) => `<${t}>${body}</${t}>`);
+  c.addNunjucksFilter("njkOnly", (v) => v);
+  c.addLiquidFilter("liquidOnly", (v) => v);
+  c.addAsyncFilter("later", async (v) => v);
+  c.addGlobalData("rows", [{ n: "a", lang: "en" }, { n: "b", lang: "fr" }, { n: "c", lang: "en" }]);
+  return { dir: { input: "src" } };
+};
+"#;
+
+fn paginated(before: &str) -> String {
+    format!(
+        "---js\n{{\n  pagination: {{ data: \"rows\", size: 10, alias: \"out\", before: function (list) {{\n{before}\n  }} }},\n  permalink: \"call.txt\",\n}}\n---\n{{% for f in out %}}{{{{ f | safe }}}}\n{{% endfor %}}"
+    )
+}
+
+fn with_config(page: &str) -> (tempfile::TempDir, Output) {
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", THIS_CONFIG),
+        ("src/call.njk", page),
+    ]);
+    let o = build(t.path(), &[]);
+    (t, o)
+}
+
+/// Probed on 11ty 3.1.8 and 2.0.1: `this` holds the filters and shortcodes every
+/// language has, with no `page`, `eleventy` or `ctx`.
+#[test]
+fn this_in_before_is_11tys_javascript_functions() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = with_config(&paginated(
+        r#"let failed = "no";
+      try { this.keepLang(list); } catch (e) { failed = e.constructor.name; }
+      return [
+        this.keepLang(list, "en").map((e) => e.n).join(""),
+        failed,
+        this.seeThis(),
+        this.greet("x"),
+        this.wrap("body", "b"),
+        this.url("/a/"),
+        this.slugify("A b"),
+        ["page", "eleventy", "ctx", "keepLang", "greet", "wrap", "njkOnly", "liquidOnly", "later", "url", "slug", "slugify", "log", "get", "getAll", "getPreviousCollectionItem"].map((k) => k + ":" + typeof this[k]).join(" "),
+        typeof this.later("v").then,
+      ];"#,
+    ));
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/call.txt")).unwrap(),
+        "ac\nTypeError\npage=undefined eleventy=undefined ctx=undefined sibling=function\nhi x\n<b>body</b>\n/a/\na-b\npage:undefined eleventy:undefined ctx:undefined keepLang:function greet:function wrap:function njkOnly:undefined liquidOnly:undefined later:function url:function slug:function slugify:function log:function get:undefined getAll:undefined getPreviousCollectionItem:function\nfunction\n"
+    );
+}
+
+/// 11ty's `this` is one object for the whole build (probed: a later template's
+/// `before` sees what an earlier one wrote), so a write is refused.
+#[test]
+fn a_write_to_this_in_before_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for write in [
+        "this.mark = 1;",
+        "delete this.greet;",
+        "Object.defineProperty(this, 'mark', { value: 1 });",
+        "try { this.mark = 1; } catch {}",
+    ] {
+        let (t, o) = with_config(&paginated(&format!("{write}\n      return list;")));
+        assert!(!o.status.success(), "{write}: {}", text(&o));
+        assert!(text(&o).contains("writes"), "{write}: {}", text(&o));
+        assert!(!t.path().join("_site/call.txt").exists(), "{write}");
+    }
+}
