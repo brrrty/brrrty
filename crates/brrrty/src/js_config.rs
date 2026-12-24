@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
-use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, codes};
+use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
 
@@ -1332,15 +1332,17 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
     }
 }
 
-/// A collection callback's result, and the earlier collections it sorted when the worker sent
-/// them with it (see `addCollection` in the worker's config).
+/// A collection callback's result, with the earlier collections it sorted and what it wrote onto
+/// its items when the worker sent them with it (see `addCollection` in the worker's config).
 fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
     let Value::Object(o) = &v else {
         return v.into();
     };
-    let (Some(value), Some(Value::Array(sorted))) =
-        (o.get("brrrty:result"), o.get("brrrty:sorted"))
-    else {
+    let (Some(value), Some(Value::Array(sorted)), Some(Value::Array(writes))) = (
+        o.get("brrrty:result"),
+        o.get("brrrty:sorted"),
+        o.get("brrrty:writes"),
+    ) else {
         return v.into();
     };
     brrrty_core::CollectionOutput {
@@ -1353,6 +1355,27 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                     return None;
                 };
                 Some((name.to_string(), v.clone()))
+            })
+            .collect(),
+        writes: writes
+            .iter()
+            .filter_map(|w| {
+                let Value::Array(w) = w else { return None };
+                let [
+                    Value::Number(page),
+                    Value::Bool(in_data),
+                    Value::String(key),
+                    value,
+                ] = w.as_slice()
+                else {
+                    return None;
+                };
+                Some(brrrty_core::ItemWrite {
+                    page: *page as usize,
+                    in_data: *in_data,
+                    key: key.to_string(),
+                    value: value.clone(),
+                })
             })
             .collect(),
     }
@@ -1381,7 +1404,8 @@ fn transform(
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.display().to_string());
     let n = name.clone();
-    let run = std::sync::Arc::new(move |content: &str, page: &Value, buffer: bool| {
+    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
+        let page = on.page;
         let fail = |why: String| {
             format!(
                 "{}the transform `{n}` (from {shown}) failed: {why}",
@@ -1392,7 +1416,7 @@ fn transform(
             return Err(fail("Node isn't running".to_string()));
         };
         let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
-        let (input, output, url) = (field("inputPath"), field("outputPath"), field("url"));
+        let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
         let mut o = indexmap::IndexMap::new();
         o.insert("inputPath".to_string(), input);
         o.insert("outputPath".to_string(), output.clone());
@@ -1433,7 +1457,8 @@ fn posthtml_run(
 ) -> brrrty_core::PosthtmlFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |html: &str, page: &Value, picked: &[usize]| {
+    std::sync::Arc::new(move |html: &str, on: &TransformPage, picked: &[usize]| {
+        let page = on.page;
         let fail = |why: String| {
             format!(
                 "{}a posthtml plugin (from {shown}) failed: {why}",
@@ -1446,7 +1471,7 @@ fn posthtml_run(
         let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
         let mut o = indexmap::IndexMap::new();
         o.insert("inputPath".to_string(), field("inputPath"));
-        o.insert("outputPath".to_string(), field("outputPath"));
+        o.insert("outputPath".to_string(), on.output_path.clone());
         o.insert("url".to_string(), field("url"));
         o.insert("page".to_string(), page.clone());
         o.insert("baseHref".to_string(), Value::Undefined);

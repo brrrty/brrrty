@@ -770,6 +770,15 @@ impl std::fmt::Debug for JsConfigShortcode {
     }
 }
 
+/// The page a transform or the HTML pass runs on.
+pub struct TransformPage<'a> {
+    /// `this.page`.
+    pub page: &'a brrrty_js::Value,
+    /// `this.outputPath`, and a transform's second argument. It isn't always `page.outputPath`:
+    /// see `EleventyVersion::transforms_get_the_items_output_path`.
+    pub output_path: brrrty_js::Value,
+}
+
 /// A transform the JS config added (`addTransform`): `run(content, page)` calls it in Node with
 /// 11ty's `this` built from the page's `page` data, and gives the text it returns.
 #[derive(Clone)]
@@ -784,7 +793,7 @@ pub struct JsConfigTransform {
 /// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
 /// content as a Buffer (a page's render that resolved to one, for the page's first transform).
 pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value, bool) -> Result<String, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&str, &TransformPage<'_>, bool) -> Result<String, String> + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -965,7 +974,7 @@ pub struct JsPosthtmlPlugin {
 
 /// `(html, page, plugin indexes) -> html`.
 pub type PosthtmlFn = std::sync::Arc<
-    dyn Fn(&str, &brrrty_js::Value, &[usize]) -> Result<String, String> + Send + Sync,
+    dyn Fn(&str, &TransformPage<'_>, &[usize]) -> Result<String, String> + Send + Sync,
 >;
 
 impl std::fmt::Debug for JsPosthtml {
@@ -1071,6 +1080,20 @@ pub struct CollectionOutput {
     /// sorted in place, with their value now: 11ty hands every reader the
     /// same lists, so what is computed or rendered from here on sees these.
     pub sorted: Vec<(String, brrrty_js::Value)>,
+    /// What it wrote onto the pages it was given. 11ty hands it the live
+    /// pages, so the page is written with these.
+    pub writes: Vec<ItemWrite>,
+}
+
+/// A key a config collection's function set on one of its items.
+#[derive(Debug, Clone)]
+pub struct ItemWrite {
+    /// Index into [`CollectionInput::pages`].
+    pub page: usize,
+    /// Set on the item's `data` rather than on the item itself.
+    pub in_data: bool,
+    pub key: String,
+    pub value: brrrty_js::Value,
 }
 
 impl From<brrrty_js::Value> for CollectionOutput {
@@ -1078,6 +1101,7 @@ impl From<brrrty_js::Value> for CollectionOutput {
         CollectionOutput {
             value,
             sorted: Vec::new(),
+            writes: Vec::new(),
         }
     }
 }
