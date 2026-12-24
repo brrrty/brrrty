@@ -440,6 +440,30 @@ fn i18n_filters(
     ]
 }
 
+/// The syntax highlighting plugin's `highlight` JavaScript function, when it adds one.
+fn highlight_js_function(
+    plugin: Option<&crate::plugins::syntaxhighlight::SyntaxHighlight>,
+) -> Option<(String, brrrty_liquid::ArgsFilterFn)> {
+    use crate::plugins::syntaxhighlight::Error;
+    let plugin = Arc::new(plugin.filter(|p| p.has_js_function())?.clone());
+    let run: brrrty_liquid::ArgsFilterFn = Arc::new(move |input, args, _| {
+        let all: Vec<Value> = std::iter::once(input.clone())
+            .chain(args.iter().cloned())
+            .collect();
+        plugin
+            .js_function(&all)
+            .map(|html| Value::String(html.into()))
+            .map_err(|e| match e {
+                Error::Unsupported(why) => format!(
+                    "{}can't highlight this the way 11ty does: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                ),
+                Error::Thrown(why) => why,
+            })
+    });
+    Some(("highlight".to_string(), run))
+}
+
 /// Brrrty's filters by name, as a JavaScript template calls them on `this`:
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
@@ -3652,6 +3676,8 @@ fn build_once(
     }
     let initial = js_object(&initial);
     let i18n_own = i18n_filters(opts.config.i18n.as_ref(), &i18n_map);
+    let highlight_own = highlight_js_function(highlight.as_ref());
+    let has_highlight_function = highlight_own.is_some();
     let js_names: Vec<String> = {
         let mut names: Vec<String> = ELEVENTY_JS_FUNCTIONS
             .iter()
@@ -3673,7 +3699,8 @@ fn build_once(
         // The names come from the same list the table is built from, so a
         // filter in the table is always on `this`.
         let i18n = i18n_own.iter().map(|(n, _)| n.clone());
-        for n in i18n.chain(config).chain(plugin) {
+        let highlight = highlight_own.iter().map(|(n, _)| n.clone());
+        for n in i18n.chain(config).chain(plugin).chain(highlight) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -3687,7 +3714,7 @@ fn build_once(
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
-        i18n_own,
+        i18n_own.into_iter().chain(highlight_own).collect(),
         bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
@@ -3707,6 +3734,8 @@ fn build_once(
     for (name, handle) in &opts.config.js_this {
         if opts.config.filters.iter().any(|c| &c.name == name)
             || plugin_names.contains(&name.as_str())
+            // 11ty runs plugins after the config, so the highlighter's function wins.
+            || (has_highlight_function && name == "highlight")
         {
             continue;
         }

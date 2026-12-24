@@ -124,9 +124,23 @@ fn loads_diff(language: &str) -> bool {
     normalize(language.strip_prefix("diff-").unwrap_or(language)) == "diff"
 }
 
+/// When the plugin gives JavaScript templates its `highlight` function
+/// (`addJavaScriptFunction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsFunction {
+    /// 5.0 and later.
+    Always,
+    /// 4.2: only when `templateFormats` has `11ty.js`.
+    WithFormat,
+    /// 3.2.
+    Never,
+}
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// When JavaScript templates get `this.highlight`. Set by the version.
+    pub js_function: JsFunction,
     /// When Prism's diff plugin loads. Set by the version, like the next two.
     pub diff_plugin: DiffPlugin,
     /// 5.0.1 gives a `diff-` language an empty grammar: the code is only escaped.
@@ -159,6 +173,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            js_function: JsFunction::Always,
             diff_plugin: DiffPlugin::Always,
             empty_diff_grammar: false,
             drops_last_line: false,
@@ -185,12 +200,14 @@ impl Options {
         let latest = Self::default();
         Some(match version {
             "3.2.2" => Self {
+                js_function: JsFunction::Never,
                 merges_class: false,
                 nunjucks_aliases: false,
                 keeps_carriage_returns: true,
                 ..Self::for_version("4.2.0")?
             },
             "4.2.0" => Self {
+                js_function: JsFunction::WithFormat,
                 diff_plugin: DiffPlugin::UnlessDiffLoaded,
                 drops_last_line: true,
                 line_separator: "<br>".into(),
@@ -325,6 +342,34 @@ impl SyntaxHighlight {
         let language = split.next().unwrap_or("");
         let numbers: Vec<&str> = split.collect();
         self.page().paired(body, language, &numbers.join(" "))
+    }
+
+    /// Whether JavaScript templates get `this.highlight`.
+    pub fn has_js_function(&self) -> bool {
+        match self.options.js_function {
+            JsFunction::Always => true,
+            JsFunction::WithFormat => self.options.has_format("11ty.js"),
+            JsFunction::Never => false,
+        }
+    }
+
+    /// The JavaScript function `highlight(language, content, lines1, lines2)`: the lines
+    /// that are truthy, joined by a space.
+    pub fn js_function(&self, args: &[Value]) -> Result<String, Error> {
+        let arg = |i: usize| args.get(i).unwrap_or(&Value::Undefined);
+        let thrown = |what: &str| Err(Error::Thrown(format!("TypeError: {what}")));
+        let Value::String(content) = arg(1) else {
+            return thrown("the code to highlight is not a string");
+        };
+        let Value::String(language) = arg(0) else {
+            return thrown("the language is not a string");
+        };
+        let numbers: Vec<String> = [arg(2), arg(3)]
+            .into_iter()
+            .filter(|v| v.js_truthy())
+            .map(|v| v.to_js_string().to_string())
+            .collect();
+        self.page().paired(content, language, &numbers.join(" "))
     }
 
     /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
