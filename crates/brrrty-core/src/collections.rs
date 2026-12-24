@@ -773,7 +773,7 @@ impl ItemWrites {
     }
 
     /// A function failed, and the worker may have dropped its copies of the items with what was
-    /// written onto them: give the next ones the items as they are now.
+    /// written onto them: give the next ones the newest items, which have the earlier writes.
     fn resend(&mut self, added: &mut [Page]) {
         self.settle(added);
         for (i, versions) in &self.versions {
