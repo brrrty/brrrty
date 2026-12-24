@@ -8319,11 +8319,15 @@ fn a_feeds_draft_does_not_run_the_sites_posthtml_plugins() {
     }
     let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
     let mut files = rss_stub("3.1.0", throws);
-    files.extend(
-        with_stub(&[])
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string())),
-    );
+    // In strict mode: a sloppy one makes Brrrty run the build a second time.
+    files.extend(with_stub(&[]).iter().map(|(name, body)| {
+        let strict = if name.ends_with("posthtml/index.js") {
+            "\"use strict\";\n"
+        } else {
+            ""
+        };
+        (name.to_string(), format!("{strict}{body}"))
+    }));
     files.push((
         "eleventy.config.mjs".into(),
         format!(
