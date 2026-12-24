@@ -30,7 +30,7 @@ use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines};
-use crate::order::{OrderLayout, OrderTemplate};
+use crate::order::{OrderEngine, OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
@@ -1910,16 +1910,33 @@ fn load_page_inner(
                         .strip_prefix(&includes)
                         .unwrap_or(&layout.shown),
                 ),
-                language: layout
-                    .real
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default(),
+                engine: engine_of(shared, &layout.shown),
                 parent: parent.clone(),
             },
         ));
         name = parent;
     }
+    // A page a plain config extension compiles is read like any other file, so
+    // 11ty adds it at a known step. A `.11ty.js` template waits on `import()`,
+    // and other extensions' data reads weren't measured, for the page or for a
+    // layout in its chain: their place is unknown.
+    let engine = engine_of(shared, rel);
+    let unplaced = match &engine {
+        OrderEngine::Extension(_) if virt.is_none() => None,
+        OrderEngine::Extension(name) | OrderEngine::Unmeasured(name) if js.is_some() => {
+            Some(format!("a page a config extension compiles (`.{name}`)"))
+        }
+        _ if js.is_some() => Some(JS_TEMPLATE.to_string()),
+        _ => None,
+    }
+    .or_else(|| {
+        order_layouts.iter().find_map(|(_, l)| match &l.engine {
+            OrderEngine::Unmeasured(name) => Some(format!(
+                "a page whose layout a config extension compiles (`.{name}`)"
+            )),
+            _ => None,
+        })
+    });
     let order_template = OrderTemplate {
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
@@ -1927,13 +1944,14 @@ fn load_page_inner(
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
         dated: virt.is_some()
-            || js.is_none()
+            || unplaced.is_none()
                 && reads_no_file_date(
                     data.get("date"),
                     &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
                 ),
         added_last: virt.is_some(),
-        js: js.is_some(),
+        unplaced,
+        engine,
     };
     let templ = |pages: Pages| {
         let raw = membership.exclude == Some(collections::Exclude::All);
@@ -3946,7 +3964,10 @@ fn build_once(
         opts.config.data.as_ref(),
         &initial,
         &mut js,
-        &opts.config.data_extensions,
+        crate::data::ConfigFormats {
+            data: &opts.config.data_extensions,
+            templates: &opts.config.custom_extensions,
+        },
     );
     report.problems.extend(dir_data.notes.iter().cloned());
     report.problems.extend(dir_data.warnings.iter().cloned());
@@ -4245,14 +4266,25 @@ fn build_once(
     let order_inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
     let js_data_clash = js_data_clash(&templates);
     let js_data_unrun = templates.iter().filter(|t| t.js_data_unrun).count();
-    let js_pages = templates.iter().filter(|t| t.order.js).count();
     // 11ty adds a template whose data waits on `import()` (a JavaScript
     // template, or local JavaScript data) when the file has loaded: its
     // place in the template map, and so whatever follows that order, is
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
-    let order_unknown: Option<String> = if js_pages > 0 {
-        Some("whose order 11ty decides by file-read timing on this site: it adds a JavaScript template (.11ty.js) to its template map when the file has loaded".to_string())
+    // Name what the site has: a `.11ty.js` template, or else the extension
+    // whose pages Brrrty can't place.
+    let unplaced: Vec<&str> = templates
+        .iter()
+        .filter_map(|t| t.order.unplaced.as_deref())
+        .collect();
+    let unplaced = unplaced
+        .iter()
+        .find(|what| **what == JS_TEMPLATE)
+        .or(unplaced.first());
+    let order_unknown: Option<String> = if let Some(what) = unplaced {
+        Some(format!(
+            "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
+        ))
     } else if let Some((a, b)) = &js_data_clash {
         Some(format!(
             "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"
@@ -5820,6 +5852,15 @@ fn rel_has_extension(rel: &Path, ext: &str) -> bool {
             .to_lowercase()
             .ends_with(&format!(".{ext}"))
     })
+}
+
+/// How a refusal names a JavaScript template 11ty adds when it has loaded.
+const JS_TEMPLATE: &str = "a JavaScript template (.11ty.js)";
+
+/// The engine 11ty loads for the template or layout file at `path`.
+fn engine_of(shared: &Shared<'_>, path: &Path) -> OrderEngine {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    OrderEngine::of(&name, shared.custom_extensions)
 }
 
 /// Whether `rel` is a JavaScript template (`.11ty.js`, `.cjs`, `.mjs`).

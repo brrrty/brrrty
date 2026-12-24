@@ -12,8 +12,8 @@ use super::js::{JsLoad, JsSession, first_inexact};
 use super::jskeys::{export_keys, module_kind};
 use super::rhai;
 use super::{
-    BUILD_KEYS, OVERRIDE_PREFIX, RESERVED, json_text, local_data_files_custom, merge, port_of,
-    reserved_keys, reserved_problem,
+    BUILD_KEYS, ConfigFormats, OVERRIDE_PREFIX, RESERVED, json_text, local_data_files_custom,
+    merge, port_of, reserved_keys, reserved_problem,
 };
 use crate::frontmatter::Data;
 use crate::options::DataRunner;
@@ -89,7 +89,7 @@ impl DirDataIndex {
         runner: Option<&DataRunner>,
         global: &Data,
         js: &mut JsSession<'_>,
-        custom: &[String],
+        formats: ConfigFormats<'_>,
     ) -> DirDataIndex {
         let mut index = DirDataIndex::default();
         // Each JavaScript file's result for each template, in template order.
@@ -100,7 +100,7 @@ impl DirDataIndex {
             // (`posts/posts.md` names `posts/posts.json` twice), then
             // reverses the list.
             let mut paths: Vec<PathBuf> = Vec::new();
-            for p in local_data_files_custom(input, input_rel, rel, custom) {
+            for p in local_data_files_custom(input, input_rel, rel, formats) {
                 if !paths.contains(&p) {
                     paths.push(p);
                 }
@@ -121,7 +121,7 @@ impl DirDataIndex {
             paths.retain(|p| !ported.contains(p));
             for shown in &paths {
                 let full = input.join(shown.strip_prefix(input_rel).unwrap_or(shown));
-                if is_custom(shown, custom) {
+                if is_custom(shown, formats.data) {
                     if js.on() {
                         let r = js.load(&full, shown, true);
                         let template = input_rel.join(rel);
@@ -670,7 +670,7 @@ mod tests {
             None,
             &Data::new(),
             &mut session(&o, t),
-            &[],
+            ConfigFormats::default(),
         );
         index.local(Path::new(rel)).unwrap()
     }
@@ -742,7 +742,7 @@ mod tests {
             None,
             &Data::new(),
             &mut session(&o, &t),
-            &[],
+            ConfigFormats::default(),
         );
         let a = index.local(&rels[0]).unwrap_err();
         assert_eq!(a.code, codes::DATA_JS_UNSUPPORTED);

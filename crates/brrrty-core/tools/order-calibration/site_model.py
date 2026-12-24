@@ -16,6 +16,18 @@ def front(path):
     return out
 
 
+def engine(site, name):
+    """The extension whose engine 11ty uses for a file, as its
+    `EleventyExtensionMap.getExtensionEntry` finds it: the first that ends the
+    name, built-in ones first, then the config's in the order it added them."""
+    config = os.path.join(site, "eleventy.config.js")
+    added = re.findall(r'addExtension\("([^"]+)"', open(config).read()) if os.path.exists(config) else []
+    for ext in ["md", "html", "njk", "liquid"] + added:
+        if name.lower().endswith("." + ext):
+            return ext
+    raise ValueError(f"no engine for {name}")
+
+
 def parse(site, ticks_rows, share=True):
     def inst(spelled):
         return spelled.split(".")[0] if share else spelled
@@ -23,7 +35,7 @@ def parse(site, ticks_rows, share=True):
     inc = os.path.join(site, "_includes")
     if os.path.isdir(inc):
         for f in os.listdir(inc):
-            name, ext = f.split(".", 1)
+            name, ext = f.split(".", 1)[0], engine(site, f)
             par = front(os.path.join(inc, f)).get("layout")
             layouts[f] = (f, ext, par)
             layouts.setdefault(name, (f, ext, par))
@@ -31,8 +43,7 @@ def parse(site, ticks_rows, share=True):
     for gen, a, start, path in ticks_rows:
         rel = path[2:]
         d, base = os.path.split(rel)
-        stem = base.split(".")[0]
-        ext = base.rsplit(".", 1)[1].lower()
+        ext = engine(site, base)
         lay = front(os.path.join(site, rel)).get("layout")
         parts = d.split("/") if d else []
         if lay is None:
@@ -44,6 +55,8 @@ def parse(site, ticks_rows, share=True):
                         v = json.load(open(p)).get("layout")
                         if v and lay is None:
                             lay = v
+        if ext == "scss":
+            lay = None  # gen_site's `useLayouts: false`
         templates.append({"path": path, "ext": ext, "A": a, "start": start,
                           "layout": lay, "dated": dated(front(os.path.join(site, rel)), path)})
     return templates, layouts
@@ -52,7 +65,7 @@ def parse(site, ticks_rows, share=True):
 def data_files(site, rel):
     """The JSON template and directory data files 11ty reads for `rel`."""
     d, base = os.path.split(rel)
-    stem = base.split(".")[0]
+    stem = base[: -len(engine(site, base)) - 1]
     n = sum(os.path.exists(os.path.join(site, d, stem + sfx)) for sfx in (".11tydata.json", ".json"))
     parts = d.split("/") if d else []
     for k in range(1, len(parts) + 1):
