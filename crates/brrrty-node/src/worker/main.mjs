@@ -1291,6 +1291,12 @@ function plainSetter() {
 // The functions a look at a stand-in's properties would find, where the value has none.
 const plainAccessors = new WeakSet([itemData, plainSetter]);
 
+// The only way a stand-in gets a getter. Freezing doesn't stop a setter, so it must always be the
+// one that notes the write: another (a trap's own, say) would let a change through unseen.
+function standInAccessor(p, k, get) {
+  defineProperty(p, k, { get, set: plainSetter, enumerable: true });
+}
+
 // Only what the wire makes has a stand-in: no symbol, nothing hidden, no key of a list beyond its
 // elements.
 function plainKeys(v, extra) {
@@ -1324,7 +1330,7 @@ function plainOf(v) {
     // A trap stays one: read here, it would refuse a call that never reads the element, and leave
     // this list half filled for the next.
     const d = trapped ? reflectOwnDescriptor(v, i) : undefined;
-    if (d !== undefined && d.get) defineProperty(p, i, d);
+    if (d !== undefined && d.get) standInAccessor(p, i, d.get);
     else p[i] = plainDate(watch(v[i]));
   }
   return sealStandIn(p);
@@ -1341,7 +1347,8 @@ function plainObject(v, handler) {
     const d = reflectOwnDescriptor(v, k);
     const fixed = "value" in d && (d.value === null || typeof d.value !== "object" || isDateValue(d.value));
     const get = k === "data" && handler === membrane ? itemData : plainGetter(k);
-    defineProperty(p, k, fixed ? { value: plainDate(d.value), enumerable: true } : { get, set: plainSetter, enumerable: true });
+    if (fixed) defineProperty(p, k, { value: plainDate(d.value), enumerable: true });
+    else standInAccessor(p, k, get);
   }
   return sealStandIn(p);
 }
