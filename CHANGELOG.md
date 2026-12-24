@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.181 - 2026-12-23
+
+- `@11ty/eleventy-plugin-syntaxhighlight` 4.2.0 and 5.0.0 are now highlighted by Brrrty's own version of the plugin, each as that version writes it. Before, every page was refused at `addLiquidTag`. Versions 3.x, 4.0 and 4.1 still run as JavaScript (#573, #960).
+- With 4.2.0 and 5.0.0, a `diff` block whose output depends on the order 11ty renders pages in is refused, naming the other file (#960).
+- With plugin 5.0.1, `diff-` code blocks (such as `diff-js`) are written without highlighting, as 11ty does. Before, Brrrty highlighted them (#960).
+- An option the installed version of the plugin doesn't read, such as `languages` before 5.0.1, is ignored, as in 11ty (#960).
+
 ## 0.2.180 - 2026-12-23
 
 - When JavaScript config collections share a `getFilteredByGlob` list and a later one sorts or reverses it in place, the earlier collections now show the new order, as in 11ty, including lists inside a returned object. Before, this was refused, or a list inside an object silently kept its old order. Any other change to a shared list, such as a splice, is still refused, naming both collections (#637, #962).
