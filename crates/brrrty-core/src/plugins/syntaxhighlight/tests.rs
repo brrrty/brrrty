@@ -24,7 +24,10 @@ fn aliases_normalize_as_the_plugin_does() {
 #[test]
 fn attributes_follow_javascript_key_order() {
     let none: Attributes = None;
-    assert_eq!(attributes(&none, "js", true).unwrap(), r#" class="language-js""#);
+    assert_eq!(
+        attributes(&none, "js", true).unwrap(),
+        r#" class="language-js""#
+    );
     assert_eq!(attributes(&none, "", true).unwrap(), "");
     assert_eq!(attributes(&Some(vec![]), "", true).unwrap(), "");
     let attrs = Some(vec![
@@ -38,7 +41,10 @@ fn attributes_follow_javascript_key_order() {
         r#" 2="1.5" 10="ten" class="language-js" tabindex="0" data-x="a & b""#
     );
     let class = Some(vec![("id".into(), s("x")), ("class".into(), s("c"))]);
-    assert_eq!(attributes(&class, "js", true).unwrap(), r#" id="x" class="c""#);
+    assert_eq!(
+        attributes(&class, "js", true).unwrap(),
+        r#" id="x" class="c""#
+    );
     let bad = Some(vec![("x".into(), Value::Bool(true))]);
     assert_eq!(
         attributes(&bad, "js", true),
