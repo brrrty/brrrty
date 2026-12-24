@@ -4256,6 +4256,44 @@ fn loading_vm_without_using_it_doesnt_load_the_config_again() {
     }
 }
 
+/// lightningcss's addon (a Sass or CSS plugin loads it with the config) only computes on what
+/// it is handed, so it doesn't make the config load a second time; another addon does. The
+/// files here aren't real addons: `dlopen` is asked for them and throws.
+#[test]
+fn loading_lightningcsss_addon_doesnt_load_the_config_again() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for (path, vouched) in [
+        (
+            "lightningcss-linux-x64-gnu/lightningcss.linux-x64-gnu.node",
+            true,
+        ),
+        (
+            "lightningcss-win32-x64-msvc/lightningcss.win32-x64-msvc.node",
+            true,
+        ),
+        ("lightningcss/lightningcss.darwin-arm64.node", true),
+        ("lightningcss-linux-x64-gnu/other.node", false),
+        ("not-lightningcss/lightningcss.linux-x64-gnu.node", false),
+    ] {
+        let code = format!("try {{ require('./node_modules/{path}'); }} catch {{}}");
+        let t = config_after_sloppy_file(&code);
+        let addon = t.path().join("node_modules").join(path);
+        std::fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        std::fs::write(addon, "not an addon").unwrap();
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{path}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{path}: {out}"
+        );
+        assert_eq!(!out.contains("sent back"), vouched, "{path}: {out}");
+    }
+}
+
 /// Using it does: code the worker never saw may tell that a file runs as strict.
 #[test]
 fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
