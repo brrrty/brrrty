@@ -163,8 +163,17 @@ fn js_options(
                 // start again, once for each time the build may be sent back.
                 let mut tries_left = 2;
                 let w = loop {
-                    let mut w = brrrty_node::Worker::start_with(&info, &root, mode, order_check)
-                        .map_err(|e| e.to_string())?;
+                    let mut w = match config_file.as_ref().filter(|_| started.is_some()) {
+                        Some(file) => brrrty_node::Worker::start_for_config(
+                            &info,
+                            &root,
+                            mode,
+                            order_check,
+                            &root.join(file),
+                        ),
+                        None => brrrty_node::Worker::start_with(&info, &root, mode, order_check),
+                    }
+                    .map_err(|e| e.to_string())?;
                     // The build runs again (the worker asked for it): the config's functions
                     // are named by the numbers the first worker gave them, and loading the
                     // same config in a new worker gives the same ones.

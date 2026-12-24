@@ -610,7 +610,9 @@ module.exports = (c) => {
 };
 "#;
     let t = site(&[("eleventy.config.js", cfg)]);
-    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let file = t.path().join("eleventy.config.js");
+    let mut w =
+        Worker::start_for_config(&node, t.path(), RunMode::Build, true, &file).expect("starts");
     let d = match w.load_config(&t.path().join("eleventy.config.js")) {
         JsResult::Ok(d) => d,
         other => panic!("{other:?}"),
