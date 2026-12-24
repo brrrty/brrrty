@@ -1,0 +1,21 @@
+---js
+const pagination = {
+  data: "collections",
+  size: 1,
+  alias: "tag",
+  filter: ["all"],
+  before: function (names, data) {
+    return names.filter((name) => (data.collections[name] || []).some((item) => item.url) && name !== "hidden");
+  },
+};
+const layout = "base.njk";
+const eleventyExcludeFromCollections = true;
+const eleventyComputed = {
+  title: "Tagged {{ tag }}",
+  permalink: function (data) {
+    return `/tags/${this.slugify(data.tag)}/`;
+  },
+};
+---
+<h1>{{ title }}, one of {{ pagination.pages.length }}</h1>
+{% for p in collections[tag] %}{{ p.url }} {% endfor %}

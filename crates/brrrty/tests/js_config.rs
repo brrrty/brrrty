@@ -8285,6 +8285,117 @@ fn async_shortcodes_overlap_across_pages() {
     );
 }
 
+/// A page's quick calls get their replies while another page's slow call still waits: here the
+/// slow one ends only once the other page has made three calls, one after the other. Neither the
+/// replies nor the question whether a function is pure (asked at its first call) may wait for it.
+#[test]
+fn a_pages_calls_do_not_wait_for_another_pages_slow_call() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", "{\"type\":\"module\"}"),
+        (
+            "eleventy.config.js",
+            r#"let begin;
+const begun = new Promise((r) => {
+  begin = r;
+  setTimeout(r, 4000).unref();
+});
+let calls = 0;
+export default function (cfg) {
+  cfg.addAsyncShortcode("slow", async () => {
+    begin();
+    const until = Date.now() + 4000;
+    while (calls < 3 && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+    return calls < 3 ? `gave up after ${calls}` : "saw all three";
+  });
+  cfg.addAsyncShortcode("quick", async (n) => {
+    await begun;
+    calls++;
+    return "q" + n;
+  });
+  return { dir: { input: "src" } };
+}
+"#,
+        ),
+        ("src/a.njk", "{% slow %}"),
+        ("src/b.njk", "{% quick 1 %}{% quick 2 %}{% quick 3 %}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src", "--js-config", "node"])
+        .args(["--js-data", "node", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        // Two pages at once, however few cores the machine has.
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let page =
+        |n: &str| fs::read_to_string(t.path().join(format!("_site/{n}/index.html"))).unwrap();
+    assert_eq!(page("b"), "q1q2q3");
+    assert_eq!(page("a"), "saw all three");
+}
+
+/// A feed that renders before its posts' content is ready renders again. The site's transforms
+/// run on its entries once, when all of them are there, not on the draft too: a plugin that
+/// encodes images would do all of its work twice.
+#[test]
+fn a_feeds_draft_does_not_run_the_sites_posthtml_plugins() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    // In strict mode: a sloppy one makes Brrrty run the build a second time.
+    files.extend(with_stub(&[]).iter().map(|(name, body)| {
+        let strict = if name.ends_with("posthtml/index.js") {
+            "\"use strict\";\n"
+        } else {
+            ""
+        };
+        (name.to_string(), format!("{strict}{body}"))
+    }));
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            r#"import {{ feedPlugin }} from "@11ty/eleventy-plugin-rss";
+export default (c) => {{
+  c.addPlugin(feedPlugin, {FEED_OPTIONS});
+  c.addAsyncShortcode("later", async () => {{
+    await new Promise((r) => setTimeout(r, 400));
+    return "later";
+  }});
+  c.htmlTransformer.addPosthtmlPlugin("html", (ctx) => (tree) => {{
+    process.stderr.write(`RAN ${{ctx.page.url}}\n`);
+    return tree;
+  }});
+}};
+"#
+        ),
+    ));
+    files.push((
+        "old.njk".into(),
+        "---\ntags: posts\ntitle: Old\ndate: 2024-01-02\n---\n<p>{% later %}</p>".into(),
+    ));
+    files.push((
+        "new.njk".into(),
+        "---\ntags: posts\ntitle: New\ndate: 2024-01-03\n---\n<p>now</p>".into(),
+    ));
+    let (t, o) = build_files(&files, &["--no-order-check"]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(feed.contains("&lt;p&gt;later&lt;/p&gt;"), "{feed}");
+    assert!(feed.contains("&lt;p&gt;now&lt;/p&gt;"), "{feed}");
+    // Once for the page, once for the feed's entry.
+    for url in ["/old/", "/new/"] {
+        let ran = s.lines().filter(|l| *l == format!("RAN {url}")).count();
+        assert_eq!(ran, 2, "the plugin ran {ran} times for {url}\n{s}");
+    }
+}
+
 /// 11ty puts the universal shortcodes (`addShortcode`, `addAsyncShortcode`, `addPairedShortcode`)
 /// on `this` in a function-style JavaScript template, as it does the filters; the engine-only
 /// ones stay off it. A shortcode registered in a loop from a required module is no different.
@@ -10560,6 +10671,8 @@ fn build_highlight_4(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir
     build_highlight("4.2.0", config, files)
 }
 
+const PRISM_PACKAGE: &str = "node_modules/prismjs/package.json";
+
 fn build_highlight(
     version: &str,
     config: &str,
@@ -10576,6 +10689,12 @@ fn build_highlight(
         (package_json.as_str(), manifest.as_str()),
         (main.as_str(), HIGHLIGHT_4_STUB),
     ];
+    if !files.iter().any(|(path, _)| *path == PRISM_PACKAGE) {
+        all.push((
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0" }"#,
+        ));
+    }
     all.extend_from_slice(files);
     build_with(&all, &[])
 }
@@ -10675,6 +10794,194 @@ fn syntaxhighlight_diff_blocks_match_the_installed_version() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Plugin 3.x writes the language's class first whatever the attributes say, splits a tag's
+/// lines on `\n` only, and loads the diff plugin as 4.2 does. The expected files are real 11ty
+/// 2.0.1 with plugin 3.2.2 on these sources.
+#[test]
+fn syntaxhighlight_3_is_highlighted_as_plugin_3_does() {
+    if !has_node() {
+        return;
+    }
+    macro_rules! page {
+        ($dir:literal, $name:literal, $ext:literal) => {
+            (
+                $name,
+                concat!("src/", $name, ".", $ext),
+                include_str!(concat!("data/", $dir, "/", $name, ".", $ext)),
+                include_str!(concat!("data/", $dir, "/", $name, ".html")),
+            )
+        };
+    }
+    macro_rules! site {
+        ($dir:literal) => {
+            vec![page!($dir, "md", "md"), page!($dir, "njk", "njk")]
+        };
+        ($dir:literal, liquid) => {
+            vec![
+                page!($dir, "md", "md"),
+                page!($dir, "njk", "njk"),
+                page!($dir, "liquid", "liquid"),
+            ]
+        };
+    }
+    let options = r#"{ alwaysWrapLineHighlights: true, lineSeparator: "\n", preAttributes: { tabindex: 0, class: "mine", "data-a": "b" }, codeAttributes: { "data-lang": "x" }, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut wrong = Vec::new();
+    for (site, config, pages) in [
+        (
+            "base",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3", liquid),
+        ),
+        (
+            "edges",
+            highlight_config(options),
+            site!("syntaxhighlight-3-edges", liquid),
+        ),
+        (
+            "diff",
+            HIGHLIGHT_4_CONFIG.to_string(),
+            site!("syntaxhighlight-3-diff"),
+        ),
+    ] {
+        let files: Vec<_> = pages.iter().map(|p| (p.1, p.2)).collect();
+        let (t, o) = build_highlight("3.2.2", &config, &files);
+        for (name, _, _, expected) in pages {
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 3.x has no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_3_throws_on_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["njk", "nunjucks", "diff-njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("3.2.2", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// 3.x allows Prism from 1.26, whose grammars aren't Brrrty's: such a site's plugin isn't
+/// Brrrty's to run.
+#[test]
+fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "3.2.2",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.26.0" }"#,
+            ),
+            ("src/md.md", "```js\nx\n```\n"),
+        ],
+    );
+    assert!(text(&o).contains("Prism 1.26.0"), "{}", text(&o));
+}
+
+/// 2.x reads only `templateFormats`, wraps every line, gives Prism no language name in a tag
+/// (so templating languages are highlighted without their markup), and its Liquid tag writes an
+/// empty block, as liquidjs 9 and later give its tokens no `raw`. The expected files are real
+/// 11ty 3.1.8 with plugin 2.0.3 on these sources.
+#[test]
+fn syntaxhighlight_2_is_highlighted_as_plugin_2_does() {
+    if !has_node() {
+        return;
+    }
+    let options = r#"{ alwaysWrapLineHighlights: false, lineSeparator: "\n", preAttributes: { tabindex: 0 }, codeAttributes: { "data-lang": "x" }, trim: false, errorOnInvalidLanguage: false, languages: ["no-such-language"] }"#;
+    let mut sites = vec![
+        ("syntaxhighlight-2", HIGHLIGHT_4_CONFIG.to_string()),
+        ("syntaxhighlight-2-edges", highlight_config(options)),
+        ("syntaxhighlight-2-crlf", HIGHLIGHT_4_CONFIG.to_string()),
+    ];
+    for language in ["diff", "django", "html", "jsx", "liquid", "markdown", "php"] {
+        let dir = format!("syntaxhighlight-2-lang/{language}");
+        sites.push((dir.leak(), HIGHLIGHT_4_CONFIG.to_string()));
+    }
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut wrong = Vec::new();
+    for (site, config) in sites {
+        let read = |file: String| fs::read_to_string(data.join(site).join(file)).unwrap();
+        let pages: Vec<_> = ["md.md", "njk.njk", "liquid.liquid"]
+            .iter()
+            .map(|file| (format!("src/{file}"), read(file.to_string())))
+            .collect();
+        let files: Vec<_> = pages.iter().map(|(p, s)| (&**p, &**s)).collect();
+        let (t, o) = build_highlight("2.0.3", &config, &files);
+        for name in ["md", "njk", "liquid"] {
+            let expected = read(format!("{name}.html"));
+            let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")))
+                .unwrap_or_else(|_| text(&o));
+            if got != expected {
+                wrong.push(format!("{site} {name}:\n{got}\nexpected:\n{expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// 2.x has no `diff-` languages and no `njk` alias, so real 11ty fails on one.
+#[test]
+fn syntaxhighlight_2_throws_on_diff_prefixes_and_njk() {
+    if !has_node() {
+        return;
+    }
+    for language in ["diff-js", "njk"] {
+        let page = format!("```{language}\nx\n```\n");
+        let (_t, o) = build_highlight("2.0.3", HIGHLIGHT_4_CONFIG, &[("src/md.md", &page)]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("is not a valid Prism.js language"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+/// With 11ty 0.x, the Liquid tag of 2.x writes its code (liquidjs 6 tokens have `raw`), and
+/// with a Prism before 1.29 the grammars differ: such a site's plugin isn't Brrrty's to run.
+#[test]
+fn syntaxhighlight_2_needs_the_prism_and_11ty_brrrty_has() {
+    if !has_node() {
+        return;
+    }
+    for (file, package, said) in [
+        (
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.23.0" }"#,
+            "Prism 1.23.0",
+        ),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{ "name": "@11ty/eleventy", "version": "0.12.1" }"#,
+            "11ty 0.12.1",
+        ),
+    ] {
+        let (_t, o) = build_highlight(
+            "2.0.3",
+            HIGHLIGHT_4_CONFIG,
+            &[(file, package), ("src/md.md", "```js\nx\n```\n")],
+        );
+        assert!(text(&o).contains(said), "{}", text(&o));
+    }
 }
 
 /// A markdown-it stand-in that highlights each fence with the plugin's highlighter.
@@ -10879,4 +11186,154 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
         &[("src/md.md", "```js\na\n```\n")],
     );
     assert!(text(&o).contains("5.0.3"), "{}", text(&o));
+}
+
+/// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as
+/// `brrrty init` ports it, plus `files`.
+fn build_ported_highlight(files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let mut all = vec![(
+        "brrrty.config.rhai",
+        "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+    )];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+/// The installed or locked plugin version picks what the Rhai highlighter writes.
+#[test]
+fn a_ported_syntaxhighlight_plugin_highlights_as_the_installed_version_does() {
+    for (path, json) in [
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "version": "4.2.0" }"#,
+        ),
+        (
+            "package-lock.json",
+            r#"{ "packages": { "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "4.2.0" } } }"#,
+        ),
+        (
+            "package.json",
+            r#"{ "devDependencies": { "@11ty/eleventy-plugin-syntaxhighlight": "^4.2.0" } }"#,
+        ),
+    ] {
+        let (t, o) = build_ported_highlight(&[
+            (path, json),
+            ("src/md.md", include_str!("data/syntaxhighlight-4/md.md")),
+        ]);
+        assert!(o.status.success(), "{path}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-4/md.html"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_ported_syntaxhighlight_plugin_of_a_version_brrrty_lacks_is_an_error() {
+    for version in ["3.0.0", "4.0.0"] {
+        let manifest = format!(r#"{{ "version": "{version}" }}"#);
+        let (_t, o) = build_ported_highlight(&[
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                manifest.as_str(),
+            ),
+            ("src/md.md", "```js\nvar a;\n```\n"),
+        ]);
+        let s = text(&o);
+        assert!(!o.status.success(), "{version}: {s}");
+        assert!(
+            s.contains("eleventy-plugin-syntaxhighlight") && s.contains(version),
+            "{version}: {s}"
+        );
+    }
+}
+
+/// A layout that fails because a collection it reads couldn't be built names
+/// that collection, not the error the missing value caused in a filter.
+#[test]
+fn a_layout_reading_a_failed_collection_names_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addFilter("urls", function (list) { return list.filter((e) => e.url).join(); });
+  c.addCollection("broken", () => { throw new Error("boom in broken"); });
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/l.njk",
+            "{% set name = \"broken\" %}{{ collections[name] | urls }}{{ content | safe }}",
+        ),
+        ("src/a.md", "---\nlayout: l.njk\n---\nhi\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("reads `collections.broken`, which failed"),
+        "{said}"
+    );
+    assert!(!said.contains("TypeError"), "{said}");
+}
+
+/// brrrty#308: `htmlTemplateEngine: "webc"` with `.webc`, `.html` and `.md` pages in a `.webc`
+/// layout named by a layout alias. The expected bytes are what 11ty 3.1.8 with
+/// `@11ty/eleventy-plugin-webc` 0.11.2 writes for these files (brrrty/corpus
+/// `probes/webc-alias-layout`).
+#[test]
+fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.mjs",
+            "export default function (config) {\n  config.addLayoutAlias(\"default\", \"layouts/default.webc\");\n  return { dir: { input: \"src\" }, htmlTemplateEngine: \"webc\" };\n}\n",
+        ),
+        (
+            "src/_includes/layouts/default.webc",
+            "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main @html=\"content\"></main></body></html>\n",
+        ),
+        (
+            "src/page.webc",
+            "---\nlayout: default\n---\n<p>Hello <b>webc</b></p>\n",
+        ),
+        (
+            "src/index.html",
+            "---\nlayout: default\nname: there\n---\n<p @text=\"name\"></p>\n<p>{{ not liquid }}</p>\n",
+        ),
+        (
+            "src/post.md",
+            "---\nlayout: default\n---\n# Markdown\n\nA paragraph.\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, body) in [
+        ("index.html", "<p>there</p>\n<p>{{ not liquid }}</p>\n"),
+        ("page/index.html", "<p>Hello <b>webc</b></p>\n"),
+        (
+            "post/index.html",
+            "<h1>Markdown</h1>\n<p>A paragraph.</p>\n",
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>{body}</main>\n</body>\n</html>"
+            ),
+            "{out}"
+        );
+    }
 }

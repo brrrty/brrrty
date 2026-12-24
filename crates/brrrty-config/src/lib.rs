@@ -430,6 +430,10 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
     let reads = brrrty_core::FileReads::default();
     let engine = api::engine(clock, root, reads.clone());
     let (config, state) = api::Config::new();
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .syntax_highlight_version = rss_version::installed_package(root, highlight::PACKAGE);
     let mut scope = rhai::Scope::new();
     scope.push("config", config);
     // With strict variables, a variable that isn't in scope is a syntax

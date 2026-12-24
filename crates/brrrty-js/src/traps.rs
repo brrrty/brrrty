@@ -477,6 +477,17 @@ pub fn take_item_reads() -> Vec<(usize, Outcome)> {
     ITEM_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
 }
 
+/// Whether an item content read on this thread since [`install`] gave
+/// nothing yet. What renders now is then a draft: it is thrown away, and the
+/// page renders again once the content is there.
+pub fn is_draft() -> bool {
+    ITEM_READS.with(|r| {
+        r.borrow()
+            .iter()
+            .any(|(_, o)| matches!(o, Outcome::Pending))
+    })
+}
+
 /// Whether a content source is installed on this thread.
 pub fn has_source() -> bool {
     SOURCE.with(|s| s.borrow().is_some())

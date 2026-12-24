@@ -392,7 +392,15 @@ pub fn apply(
             let tested = text(get(p, "tested")).unwrap_or_default();
             let option = text(get(p, "option"));
             let filters = text(get(p, "kind")).as_deref() == Some("filters");
-            let message = if let Some(o) = &option {
+            let message = if let Some(prism) = text(get(p, "prism")) {
+                format!(
+                    "{name} {version} is installed with Prism {prism}, and Brrrty's own version of it highlights as Prism 1.29 and 1.30 do, so the plugin runs as JavaScript instead"
+                )
+            } else if let Some(eleventy) = text(get(p, "eleventy")) {
+                format!(
+                    "{name} {version} is installed with 11ty {eleventy}, and Brrrty's own version of it writes what it writes with 11ty 1.0 and later, so the plugin runs as JavaScript instead"
+                )
+            } else if let Some(o) = &option {
                 format!(
                     "{name}: the option `{o}` is not one Brrrty's own version of the plugin reads, so the plugin runs as JavaScript instead"
                 )
@@ -453,6 +461,7 @@ pub fn apply(
                     output: text(get(e, "output"))?,
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
+                    plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
                 })
             })
             .collect(),
@@ -1746,7 +1755,7 @@ fn date_parsing_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             match get(&out, "changed") {
                 Some(Value::Bool(true)) => Ok(get(&out, "value").cloned()),
                 _ => Ok(None),
@@ -1800,7 +1809,7 @@ fn preprocess_run(
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
             stats.record(started.elapsed());
-            let out = called.map_err(&fail)?;
+            let out = called.map_err(fail)?;
             let (Some(Value::Bool(skipped)), Some(Value::String(content)), Some(Value::Object(d))) = (
                 get(&out, "skipped"),
                 get(&out, "content"),
