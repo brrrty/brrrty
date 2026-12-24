@@ -3657,6 +3657,173 @@ fn a_function_changing_the_plain_part_of_a_too_large_root_is_refused() {
     assert!(!t.path().join("_site/b/index.html").exists(), "{out}");
 }
 
+/// A module outside the data folder whose root is too large to record, with
+/// functions that read and change what is inside its instances.
+const BIG_LIB: &str = "class N { constructor() { this.v = 'orig'; this.all = null; } }\n\
+    const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+    for (const x of n) x.all = n.slice();\n\
+    const get = () => n[0].v; const bump = () => { n[0].v = 'bumped'; return ''; };\n\
+    module.exports = { title: 'Hi', nodes: n, api: { get, bump }, get, bump };";
+
+/// Build a site whose data files `files` share `BIG_LIB`: every page in
+/// `refused` must be refused as too large, and every page in `written` hold its text.
+fn shared_too_large_root(
+    files: &[(&str, &str)],
+    refused: &[(&str, &str)],
+    written: &[(&str, &str, &str)],
+) {
+    let mut all = vec![("brrrty.config.rhai", ON), ("lib/big.js", BIG_LIB)];
+    all.extend_from_slice(files);
+    let pages: Vec<(String, &str)> = refused
+        .iter()
+        .map(|(n, b)| (format!("src/{n}.njk"), *b))
+        .chain(written.iter().map(|(n, b, _)| (format!("src/{n}.njk"), *b)))
+        .collect();
+    all.extend(pages.iter().map(|(p, b)| (p.as_str(), *b)));
+    let t = site(&all);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(out.contains("too large to check"), "{out}");
+    for (name, _) in refused {
+        let page = t.path().join(format!("_site/{name}/index.html"));
+        assert!(!page.exists(), "{name} is written: {out}");
+    }
+    for (name, _, want) in written {
+        let got = fs::read_to_string(t.path().join(format!("_site/{name}/index.html")));
+        assert_eq!(got.unwrap_or_default(), *want, "{name}: {out}");
+    }
+}
+
+#[test]
+fn a_too_large_root_two_data_files_share_is_refused_the_same_through_both() {
+    if !has_node() {
+        return;
+    }
+    // Two files `require` one module, a data function returns it, and
+    // another wraps it: the root's functions are refused through each.
+    let lib = "module.exports = require('../../lib/big');";
+    shared_too_large_root(
+        &[
+            ("src/_data/a.js", lib),
+            ("src/_data/b.js", lib),
+            (
+                "src/_data/c.js",
+                "module.exports = async () => require('../../lib/big');",
+            ),
+            (
+                "src/_data/d.js",
+                "module.exports = { in: require('../../lib/big') };",
+            ),
+        ],
+        &[
+            ("a1", "{{ b.bump() }}"),
+            ("a2", "{{ a.get() }}"),
+            ("b2", "{{ b.get() }}"),
+            ("c2", "{{ c.get() }}"),
+            ("d2", "{{ d.in.get() }}"),
+        ],
+        &[
+            ("at", "{{ a.title }}", "Hi"),
+            ("bt", "{{ b.title }}", "Hi"),
+            ("ct", "{{ c.title }}", "Hi"),
+            ("dt", "{{ d.in.title }}", "Hi"),
+        ],
+    );
+}
+
+#[test]
+fn a_function_of_a_too_large_root_is_refused_through_a_small_root_too() {
+    if !has_node() {
+        return;
+    }
+    // `m.js` is the too-large root; `a.js` and `z.js` give only its functions,
+    // one loading before it and one after.
+    let api = "module.exports = require('../../lib/big').api;";
+    shared_too_large_root(
+        &[
+            ("src/_data/a.js", api),
+            (
+                "src/_data/m.js",
+                "module.exports = require('../../lib/big');",
+            ),
+            ("src/_data/z.js", api),
+        ],
+        &[
+            ("a1", "{{ a.bump() }}"),
+            ("a2", "{{ a.get() }}"),
+            ("z2", "{{ z.get() }}"),
+        ],
+        &[("mt", "{{ m.title }}", "Hi")],
+    );
+}
+
+#[test]
+fn a_function_of_a_too_large_root_a_page_loads_later_is_refused_through_a_global_one() {
+    if !has_node() {
+        return;
+    }
+    // The too-large root is a directory data file's, which loads after the
+    // global data has crossed.
+    shared_too_large_root(
+        &[
+            (
+                "src/_data/a.js",
+                "module.exports = require('../../lib/big').api;",
+            ),
+            (
+                "src/sub/sub.11tydata.js",
+                "module.exports = { big: require('../../lib/big') };",
+            ),
+        ],
+        &[("a1", "{{ a.bump() }}"), ("sub/get", "{{ big.get() }}")],
+        &[],
+    );
+}
+
+#[test]
+fn a_change_to_a_map_a_data_file_gives_is_seen() {
+    if !has_node() {
+        return;
+    }
+    // A Map's entries aren't properties. `a.js` is recorded whole, then only
+    // by its surface; a change at load shows, one from a page is refused.
+    let list = "{% for k, v in a.m %}{{ k }}={{ v }}{% endfor %}";
+    let small = "module.exports = { m: new Map([['k', 'orig']]) };";
+    let big = BIG_ROOT.replace("title: 'Hi'", "m: new Map([['k', 'orig']])");
+    for a in [small, big.as_str()] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/a.js", a),
+            (
+                "src/_data/z.js",
+                "require('./a').m.set('k', 'changed'); module.exports = {};",
+            ),
+            ("src/b.njk", list),
+        ]);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/b/index.html")).unwrap_or_default(),
+            "k=changed",
+            "{}",
+            text(&o)
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/a.js", a),
+            (
+                "src/_data/z.js",
+                "module.exports = { set() { require('./a').m.set('k', 'changed'); return ''; } };",
+            ),
+            ("src/a.njk", "{{ z.set() }}"),
+            ("src/b.njk", list),
+        ]);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+        let out = text(&o);
+        assert!(out.contains("js-data-impure"), "{out}");
+        assert!(!t.path().join("_site/b/index.html").exists(), "{out}");
+    }
+}
+
 #[test]
 fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
     if !has_node() {
