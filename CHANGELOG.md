@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.189 - 2026-12-24
+
+- `addPassthroughCopy(path, { filter })` now copies only what the filter's globs match, as 11ty 3.1 does. Before, the filter was ignored with a warning, so Brrrty wrote files 11ty doesn't. A filter Brrrty can't read (a function, a regular expression and some glob forms) is now an error (#977, #997).
+- A plugin that wraps `Eleventy.prototype.write`, such as `eleventy-plugin-tailwindcss` 0.3, now has its wrapper run when 11ty would run it. Before, the files it writes were missing with no error. Where 11ty may or may not run it, or Brrrty can't tell, the site is refused (#980, #1001).
+- A collection callback can now move pages by writing to an item's `outputPath`, and set values on its `data`. Before, Brrrty refused such sites (#291, #1003).
+- Pages that read only the plain parts of a global data file that also holds class instances now build, however large the file. A change to a Map that a data file gives is now seen: before, the old value could be written with no error (#820, #892).
+- `@11ty/eleventy-plugin-syntaxhighlight` 2.0.3 with Prism 1.23.0 is now highlighted by Brrrty's own version of the plugin, for JavaScript, JSON, shell, HTML/XML, CSS, C-like languages and YAML. Other languages are refused (#573, #1037).
+- `.11ty.js` templates now have the syntaxhighlight plugin's `this.highlight()`. Before, such a page failed with `this.highlight is not a function`. Front matter highlighted where it isn't known whether 11ty has loaded YAML yet is refused (#963, #1015).
+- Sites that make an `@11ty/eleventy-navigation` menu from a large collection on every page build much faster. What a filter logs from a collection now shows its values instead of `[Getter/Setter]` (#735, #1016).
+- JavaScript configs that only load `node:vm` are no longer loaded twice, and the order check of some other builds is faster. Pages are unchanged (#699, #1039).
+
 ## 0.2.188 - 2026-12-24
 
 - Pages of an extension the config adds with `addExtension` (`.js` or `.scss` assets, say) now take their place in the collections in 11ty's order. Before, a site with such pages could be refused for `.11ty.js` file-read timing although it had no `.11ty.js` template. A page whose layout uses an extension whose order isn't known is still refused, and the error names the extension (#919, #920).

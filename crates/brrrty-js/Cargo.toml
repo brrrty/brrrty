@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-js"
-version = "0.2.188"
+version = "0.2.189"
 description = "JavaScript-semantics values shared by Brrrty's template engines, for an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true

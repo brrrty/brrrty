@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use brrrty_js::functions::{Caller, Settle, This};
+use brrrty_js::functions::{Caller, ChainStop, Settle, This};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
@@ -503,6 +503,8 @@ pub(crate) struct JsCalls {
 struct PureMemo {
     /// Whether each function asked about is pure.
     known: HashMap<FnHandle, bool>,
+    /// Whether the order check leaves each transform asked about out.
+    skipped: HashMap<FnHandle, bool>,
     results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
 }
 
@@ -1202,6 +1204,18 @@ impl Caller for NoCalls {
     fn call(&self, _: FnHandle, _: This<'_>, _: &[Value], _: Settle) -> Result<Value, String> {
         Err("this page calls a function from JavaScript data, which isn't running".into())
     }
+
+    fn call_chain(
+        &self,
+        _: &[FnHandle],
+        _: This<'_>,
+        _: &[Value],
+    ) -> Result<Value, (usize, ChainStop)> {
+        Err((
+            0,
+            ChainStop::Failed("this page runs a transform where Node isn't running".into()),
+        ))
+    }
 }
 
 /// What a page's template can't use of a value a function returned.
@@ -1263,21 +1277,95 @@ impl Caller for JsCalls {
         let r = results
             .pop()
             .unwrap_or_else(|| JsResult::Failed(gone("a data function gave no reply")));
+        let d = self.called(r)?;
+        if d.safe {
+            brrrty_js::functions::mark_safe_result();
+        }
+        if pure
+            && plain_result(&d)
+            && let Some(key) = key
+        {
+            lock(&self.pure).results.insert(key, d.clone());
+        }
+        Ok(d.value)
+    }
+
+    fn call_chain(
+        &self,
+        fns: &[FnHandle],
+        this: This<'_>,
+        args: &[Value],
+    ) -> Result<Value, (usize, ChainStop)> {
+        let mut args = args.to_vec();
+        let mut from = 0;
+        // Rendering one page at a time, a call whose result follows the order is refused by its
+        // function's name: each goes alone, so the check can tell which it is.
+        let alone = brrrty_js::functions::times_each_function()
+            || brrrty_js::serial::requested(
+                &self
+                    .root
+                    .canonicalize()
+                    .unwrap_or_else(|_| self.root.clone()),
+            );
+        while from < fns.len() {
+            // One the order check leaves out goes alone: among others it would be run again.
+            let run = if alone || self.skips_check(fns[from]) {
+                1
+            } else {
+                1 + fns[from + 1..]
+                    .iter()
+                    .take_while(|f| !self.skips_check(**f))
+                    .count()
+            };
+            let (mut results, _) = if run == 1 {
+                self.run(Op::Call {
+                    f: fns[from],
+                    this,
+                    args: &args,
+                    settle: Settle::Await,
+                })
+            } else {
+                self.run(Op::Chain {
+                    fns: &fns[from..from + run],
+                    this,
+                    args: &args,
+                })
+            };
+            let at = from + results.len().saturating_sub(1);
+            let r = results
+                .pop()
+                .unwrap_or_else(|| JsResult::Failed(gone("a transform gave no reply")));
+            match self.called(r) {
+                Ok(d) if matches!(d.value, Value::String(_)) => args[0] = d.value,
+                Ok(d) => return Err((at, ChainStop::NotText(d.value))),
+                Err(why) => return Err((at, ChainStop::Failed(why))),
+            }
+            args.truncate(2);
+            from += run;
+        }
+        Ok(args.swap_remove(0))
+    }
+}
+
+impl JsCalls {
+    /// See [`JsRuntime::skips_check`].
+    fn skips_check(&self, f: FnHandle) -> bool {
+        if let Some(known) = lock(&self.pure).skipped.get(&f) {
+            return *known;
+        }
+        let skips = lock(&self.runtime)
+            .as_mut()
+            .is_some_and(|r| r.skips_check(f));
+        lock(&self.pure).skipped.insert(f, skips);
+        skips
+    }
+
+    /// What a page can use of a call's result, or why it can't.
+    fn called(&self, r: JsResult<Decoded>) -> Result<Decoded, String> {
         match r {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
-                None => {
-                    if d.safe {
-                        brrrty_js::functions::mark_safe_result();
-                    }
-                    if pure
-                        && plain_result(&d)
-                        && let Some(key) = key
-                    {
-                        lock(&self.pure).results.insert(key, d.clone());
-                    }
-                    Ok(d.value)
-                }
+                None => Ok(d),
             },
             JsResult::Thrown(e) => {
                 let place = match (&e.file, e.line) {
