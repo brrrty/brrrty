@@ -10994,3 +10994,55 @@ fn a_layout_reading_a_failed_collection_names_it() {
     );
     assert!(!said.contains("TypeError"), "{said}");
 }
+
+/// brrrty#308: `htmlTemplateEngine: "webc"` with `.webc`, `.html` and `.md` pages in a `.webc`
+/// layout named by a layout alias. The expected bytes are what 11ty 3.1.8 with
+/// `@11ty/eleventy-plugin-webc` 0.11.2 writes for these files (brrrty/corpus
+/// `probes/webc-alias-layout`).
+#[test]
+fn html_template_engine_webc_with_an_aliased_webc_layout_matches_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.mjs",
+            "export default function (config) {\n  config.addLayoutAlias(\"default\", \"layouts/default.webc\");\n  return { dir: { input: \"src\" }, htmlTemplateEngine: \"webc\" };\n}\n",
+        ),
+        (
+            "src/_includes/layouts/default.webc",
+            "<!doctype html>\n<html lang=\"en\"><head><title>T</title></head><body><main @html=\"content\"></main></body></html>\n",
+        ),
+        (
+            "src/page.webc",
+            "---\nlayout: default\n---\n<p>Hello <b>webc</b></p>\n",
+        ),
+        (
+            "src/index.html",
+            "---\nlayout: default\nname: there\n---\n<p @text=\"name\"></p>\n<p>{{ not liquid }}</p>\n",
+        ),
+        (
+            "src/post.md",
+            "---\nlayout: default\n---\n# Markdown\n\nA paragraph.\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, body) in [
+        ("index.html", "<p>there</p>\n<p>{{ not liquid }}</p>\n"),
+        ("page/index.html", "<p>Hello <b>webc</b></p>\n"),
+        (
+            "post/index.html",
+            "<h1>Markdown</h1>\n<p>A paragraph.</p>\n",
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head><title>T</title></head><body><main>{body}</main>\n</body>\n</html>"
+            ),
+            "{out}"
+        );
+    }
+}
