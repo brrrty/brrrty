@@ -347,22 +347,65 @@ thread_local! {
     static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A value with at least this many lists and objects inside it has its answer kept.
+const LARGE: usize = 64;
+
+/// A list or object [`holds_map`] looked through. Weak, so a page's own values are freed as they
+/// would be, while the address can't become another value's as long as the entry is here. A value
+/// changed in place (`Arc::make_mut`) moves to a new address, as something still points here.
+enum Looked {
+    Array(std::sync::Weak<Vec<Value>>),
+    Object(std::sync::Weak<indexmap::IndexMap<String, Value>>),
+}
+
+impl Looked {
+    fn is_gone(&self) -> bool {
+        match self {
+            Looked::Array(a) => a.strong_count() == 0,
+            Looked::Object(o) => o.strong_count() == 0,
+        }
+    }
+}
+
+/// What [`holds_map`] said of the large values this thread was given, by address: a layout hands a
+/// filter the same collection on every page.
+#[derive(Default)]
+struct MapAnswers {
+    known: std::collections::HashMap<usize, (Looked, bool)>,
+    /// How many entries to have before looking for ones whose value is gone.
+    sweep_at: usize,
+}
+
+thread_local! {
+    static MAP_ANSWERS: RefCell<MapAnswers> = RefCell::default();
+}
+
+impl MapAnswers {
+    fn keep(&mut self, at: usize, value: Looked, holds: bool) {
+        if self.known.len() >= self.sweep_at {
+            self.known.retain(|_, (v, _)| !v.is_gone());
+            self.sweep_at = (self.known.len() * 2).max(256);
+        }
+        self.known.insert(at, (value, holds));
+    }
+}
+
 /// Whether `v` is a Map or holds one anywhere inside it: a filter reads
 /// the items of an array, so a nested Map reaches it as well.
 fn holds_map(v: &Value) -> bool {
     // Data can share parts (an array holding the same array ten times, nine
     // levels deep), so each allocation is looked at once.
-    fn walk(v: &Value, seen: &mut std::collections::HashSet<usize>) -> bool {
+    fn walk(
+        v: &Value,
+        seen: &mut std::collections::HashSet<usize>,
+        answers: &mut MapAnswers,
+    ) -> bool {
         #[cfg(test)]
         VISITS.with(|n| n.set(n.get() + 1));
-        match v {
-            Value::Map(_) => true,
-            Value::Array(a) => {
-                seen.insert(std::sync::Arc::as_ptr(a) as usize) && a.iter().any(|x| walk(x, seen))
-            }
-            Value::Object(o) => {
-                seen.insert(std::sync::Arc::as_ptr(o) as usize) && o.values().any(|x| walk(x, seen))
-            }
+        let at = match v {
+            Value::Map(_) => return true,
+            Value::Array(a) => Arc::as_ptr(a) as usize,
+            Value::Object(o) => Arc::as_ptr(o) as usize,
             Value::Undefined
             | Value::Null
             | Value::Bool(_)
@@ -372,10 +415,32 @@ fn holds_map(v: &Value) -> bool {
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_)
-            | Value::Refused(_) => false,
+            | Value::Refused(_) => return false,
+        };
+        if let Some((_, holds)) = answers.known.get(&at) {
+            return *holds;
         }
+        if !seen.insert(at) {
+            return false;
+        }
+        let before = seen.len();
+        let (holds, looked) = match v {
+            Value::Array(a) => (
+                a.iter().any(|x| walk(x, seen, answers)),
+                Looked::Array(Arc::downgrade(a)),
+            ),
+            Value::Object(o) => (
+                o.values().any(|x| walk(x, seen, answers)),
+                Looked::Object(Arc::downgrade(o)),
+            ),
+            _ => return false,
+        };
+        if seen.len() - before >= LARGE {
+            answers.keep(at, looked, holds);
+        }
+        holds
     }
-    walk(v, &mut Default::default())
+    MAP_ANSWERS.with(|m| walk(v, &mut Default::default(), &mut m.borrow_mut()))
 }
 
 /// Filters that give a Map's result as 11ty does, in every engine.
