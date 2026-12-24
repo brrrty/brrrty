@@ -3276,6 +3276,8 @@ mod tests {
             "netlify dev -c \"eleventy --input=src\"",
             "ntl dev --command='eleventy --input=src --serve'",
             "A=1 npx netlify dev --offline --command \"npx @11ty/eleventy --input=src\"",
+            "netlify dev -p 8888 --target-port=8080 --no-open -c \"eleventy --input=src\" # dev; it's",
+            "netlify dev -c \"eleventy --input=src > log.txt 2>&1\" && echo done",
         ] {
             let c = find(&json!({ "scripts": { "start": start } }), t.path())
                 .unwrap_or_else(|| panic!("{start}: silent"));
@@ -3288,15 +3290,47 @@ mod tests {
             "netlify dev -c \"eleventy\" -c \"eleventy --input=src\"",
             "netlify dev -c \"eleventy --input=$SRC\"",
             "netlify dev -c \"node -e 'require(\\\"@11ty/eleventy\\\")'\"",
+            // Options that move the run, and arguments that aren't options.
+            "netlify dev --cwd=site -c \"eleventy\"",
+            "netlify dev --cwd site -c eleventy",
+            "netlify --cwd site dev -c eleventy",
+            "netlify dev --filter x -c eleventy",
+            "netlify dev -c eleventy -- --output=out",
+            "netlify dev -c eleventy out",
+            "netlify dev --dir=out -c eleventy",
+            "netlify dev --offline=no -c eleventy",
+            "netlify dev -c eleventy --port",
+            // More than one command inside the quotes.
+            "netlify dev -c \"cd site && eleventy\"",
+            "netlify --cwd site dev -c \"cd site && eleventy\"",
+            "npx netlify dev -c 'cd site; eleventy'",
+            "netlify dev -c \"export TZ=Asia/Tokyo; eleventy\"",
+            "sass a b && netlify dev -c \"cd site && eleventy\"",
+            "netlify dev -c \"eleventy & sass -w\"",
+            "netlify dev -c \"eleventy &\"",
+            "netlify dev -c eleventy & sass -w",
         ] {
             let c = find(&json!({ "scripts": { "start": start } }), t.path())
                 .unwrap_or_else(|| panic!("{start}: silent"));
+            let whys = whys(&c);
             assert!(
-                whys(&c)
-                    .iter()
-                    .any(|w| w.contains("couldn't read the flags")),
+                whys.len() == 1 && whys[0].contains("couldn't read the flags"),
+                "{start}: {whys:?}"
+            );
+        }
+        // Nothing to do with 11ty: nothing to mark.
+        for start in [
+            "netlify dev",
+            "netlify dev --cwd site",
+            "netlify dev -c \"cd site && vite\"",
+            "netlify dev -c \"node server.js\"",
+            "netlify dev -c \"vite & sass -w\"",
+        ] {
+            let c = find(&json!({ "scripts": { "start": start } }), t.path());
+            assert!(
+                c.as_ref().is_none_or(|c| c.todos.is_empty()),
                 "{start}: {:?}",
-                c.todos
+                c.map(|c| c.todos)
             );
         }
     }
