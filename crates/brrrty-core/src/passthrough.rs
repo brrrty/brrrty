@@ -256,7 +256,7 @@ pub(crate) fn copy_passthrough_avoiding(
 /// path minus the input folder, as a plain file entry would be; with one, each
 /// goes into the target folder by its file name alone, as 11ty does. A glob
 /// that matches nothing copies nothing. Matching ignores case and includes
-/// dotfiles.
+/// dotfiles; `filter` then reads each file as an entry of its own.
 fn collect_glob(
     entry: &Path,
     to: Option<&str>,

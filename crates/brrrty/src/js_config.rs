@@ -1837,10 +1837,12 @@ fn passthrough_filter(filter: Option<&Value>) -> Result<Option<Vec<String>>, ()>
             .iter()
             .map(|v| match v {
                 Value::String(s) => Ok(s.to_string()),
+                // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
                 _ => Err(()),
             })
             .collect::<Result<_, _>>()
             .map(Some),
+        // value-wildcard-ok: whatever isn't a glob is refused, a new kind of value too
         Some(_) => Err(()),
     }
 }
