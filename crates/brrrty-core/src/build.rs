@@ -3892,7 +3892,10 @@ fn build_once(
         opts.config.data.as_ref(),
         &initial,
         &mut js,
-        &opts.config.data_extensions,
+        crate::data::ConfigFormats {
+            data: &opts.config.data_extensions,
+            templates: &opts.config.custom_extensions,
+        },
     );
     report.problems.extend(dir_data.notes.iter().cloned());
     report.problems.extend(dir_data.warnings.iter().cloned());
