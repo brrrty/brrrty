@@ -1056,8 +1056,27 @@ impl std::fmt::Debug for ConfigCollection {
 /// Runs a config collection over the pages added so far, as 11ty calls
 /// the function with its `TemplateCollection`.
 pub type CollectionFn = std::sync::Arc<
-    dyn Fn(&CollectionInput) -> Result<brrrty_js::Value, CollectionError> + Send + Sync,
+    dyn Fn(&CollectionInput) -> Result<CollectionOutput, CollectionError> + Send + Sync,
 >;
+
+/// What a config collection's function gave.
+#[derive(Debug, Clone)]
+pub struct CollectionOutput {
+    pub value: brrrty_js::Value,
+    /// Collections computed before it whose lists it (or one between them)
+    /// sorted in place, with their value now: 11ty hands every reader the
+    /// same lists, so what is computed or rendered from here on sees these.
+    pub sorted: Vec<(String, brrrty_js::Value)>,
+}
+
+impl From<brrrty_js::Value> for CollectionOutput {
+    fn from(value: brrrty_js::Value) -> CollectionOutput {
+        CollectionOutput {
+            value,
+            sorted: Vec::new(),
+        }
+    }
+}
 
 /// The pages 11ty's `TemplateCollection` holds when it computes a config
 /// collection.
