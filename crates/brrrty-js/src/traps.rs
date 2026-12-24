@@ -23,6 +23,12 @@
 //! registered with, and a listing of its properties: a collection item's
 //! `data`, which lacks the keys whose value Brrrty can't supply (see
 //! [`withhold`]).
+//!
+//! A linked object is a collection item's `data` whose value under some keys
+//! holds other items (`nextPost`), and through them itself. A [`Value`] is a
+//! tree, so the object holds `undefined` there and the values are kept beside
+//! it (see [`link`]): a read gives them, so an item is one object however it
+//! is reached.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -96,6 +102,15 @@ static WITHHELD: LazyLock<RwLock<HashMap<usize, Arc<[String]>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 /// How many objects are withholding, so a read can skip the lock when none.
 static WITHHELD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The linked objects, by [`object_id`], with the value of each linked key.
+static LINKS: LazyLock<RwLock<HashMap<usize, Links>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+/// How many objects are linked, so a read can skip the lock when none.
+static LINKS_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The values of a linked object's keys that hold collection items.
+pub type Links = Arc<IndexMap<String, Value>>;
 
 /// What a [`ContentSource`] has for an item.
 #[derive(Debug, Clone)]
@@ -389,6 +404,41 @@ pub fn release(id: usize) {
     }
 }
 
+/// Register what an object that holds `undefined` under the keys of `links` has there, in place of
+/// what was registered before. `id` is [`object_id`] of the object, which must stay alive until
+/// [`unlink`].
+pub fn link(id: usize, links: Links) {
+    if let Ok(mut m) = LINKS.write()
+        && m.insert(id, links).is_none()
+    {
+        LINKS_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub fn unlink(id: usize) {
+    // Dropped after the lock is free: it may hold the last of many values.
+    let gone = LINKS.write().ok().and_then(|mut m| m.remove(&id));
+    if gone.is_some() {
+        LINKS_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What `o` was registered with by [`link`], if it was.
+pub fn links(o: &IndexMap<String, Value>) -> Option<Links> {
+    if LINKS_COUNT.load(Ordering::SeqCst) == 0 {
+        return None;
+    }
+    LINKS.read().ok()?.get(&object_id(o)).cloned()
+}
+
+/// The value `o` links to under `key`, where it holds `found`.
+fn linked(o: &IndexMap<String, Value>, key: &str, found: Option<&Value>) -> Option<Value> {
+    if !matches!(found, Some(Value::Undefined)) {
+        return None;
+    }
+    links(o)?.get(key).cloned()
+}
+
 /// The keys `o` was registered as lacking with [`withhold`], if it was.
 pub fn withheld_keys(o: &IndexMap<String, Value>) -> Option<Arc<[String]>> {
     withheld(o)
@@ -545,6 +595,9 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
 /// and missing properties of an open object are recorded as traps.
 pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Option<Value> {
     touch(o, Some(key));
+    if let Some(v) = linked(o, key, found.as_ref()) {
+        return Some(v);
+    }
     match &found {
         Some(Value::Undefined) if CONTENT_KEYS.contains(&key) => match item_content(o) {
             Some(Content::Ready(v)) => Some(v),
@@ -651,10 +704,12 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
 
 /// A top-level read of `key` from `data`, the data of a sub-evaluation
 /// (`where: "templateContent"` reads the item as its variables): the item's
-/// content when `key` holds it, else `found`.
+/// content when `key` holds it, what its `data` links to, else `found`.
 pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> {
     match (data, &found) {
-        (Value::Object(o), Some(Value::Undefined)) => item_member(o, key).or(found),
+        (Value::Object(o), Some(Value::Undefined)) => linked(o, key, found.as_ref())
+            .or_else(|| item_member(o, key))
+            .or(found),
         _ => found,
     }
 }
@@ -769,6 +824,33 @@ mod tests {
         o.insert("content".to_string(), Value::Undefined);
         o.insert("template".to_string(), Value::Undefined);
         o
+    }
+
+    #[test]
+    fn a_linked_object_reads_as_what_it_links_to_and_may_lead_back_to_itself() {
+        let data = Arc::new(IndexMap::from([("next".to_string(), Value::Undefined)]));
+        let item = Value::Object(Arc::new(IndexMap::from([(
+            "data".to_string(),
+            Value::Object(data.clone()),
+        )])));
+        let id = object_id(&data);
+        link(
+            id,
+            Arc::new(IndexMap::from([("next".to_string(), item.clone())])),
+        );
+        clear();
+        for found in [
+            read(&data, "next", data.get("next").cloned()),
+            read_top(&Value::Object(data.clone()), "next", Some(Value::Undefined)),
+        ] {
+            assert!(found.is_some_and(|v| v.strict_equals(&item)));
+        }
+        assert!(take().is_empty());
+        unlink(id);
+        assert_eq!(
+            read(&data, "next", Some(Value::Undefined)),
+            Some(Value::Undefined)
+        );
     }
 
     #[test]

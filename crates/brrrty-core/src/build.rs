@@ -27,6 +27,7 @@ use crate::data::{
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
+use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
@@ -918,9 +919,6 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
-    /// A config collection's function linked its items to each other with it, and this is the
-    /// item [`collections::LINK_DEPTH`] links away.
-    LinkLimit,
 }
 
 impl Withheld {
@@ -940,12 +938,6 @@ impl Withheld {
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
             ),
-            Withheld::LinkLimit => {
-                format!(
-                    "reads `{key}` of a page more than {} links deep",
-                    collections::LINK_DEPTH
-                )
-            }
         }
     }
 }
@@ -981,7 +973,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections | Withheld::LinkLimit => continue,
+                Withheld::AfterCollections => continue,
             });
         }
         Ok(())
@@ -2965,27 +2957,12 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
-    let mut too_deep: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
-            Withheld::LinkLimit => too_deep.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
-    }
-    if !too_deep.is_empty() {
-        return Some(
-            Problem::error(
-                codes::DATA_UNSUPPORTED,
-                format!(
-                    "this page follows {} from page to page more than {} links deep: a collection function of your config links its pages to each other, and Brrrty follows those links that far",
-                    names(&too_deep),
-                    collections::LINK_DEPTH
-                ),
-            )
-            .with_help("Read the pages from the collection itself instead of from one page to the next."),
-        );
     }
     if failed.is_empty() {
         return Some(
@@ -4445,6 +4422,8 @@ fn build_once(
     // Each template's collection items, in page order: a page's content is
     // what its item's `templateContent` reads.
     let mut slot_items: Vec<Vec<Value>> = Vec::new();
+    // The items whose data changed after they were made, for as long as a page may read them.
+    let mut remade = Remade::default();
     // Every template's input path: 11ty's content map has them all, pages or not.
     let mut template_inputs: Vec<String> = Vec::new();
     for t in templates {
@@ -4590,8 +4569,7 @@ fn build_once(
         // What the config's collections wrote onto their items is on the pages too, and every
         // holder of an item has it as it is now.
         if !built.written.is_empty() {
-            let mut seen = collections::SwapMemo::default();
-            let swaps = &built.writes.swaps;
+            remade = built.remade;
             let hands_moved =
                 brrrty_js::eleventy_version(&root).transforms_get_the_items_output_path();
             for ((slot, made), items) in slots.iter_mut().zip(&mut made).zip(&mut slot_items) {
@@ -4601,52 +4579,37 @@ fn build_once(
                     (Slot::Deferred(_), None) => continue,
                 };
                 for (p, item) in pages.iter_mut().zip(items) {
-                    let mut id = None;
-                    if let Value::Object(first) = &*item {
-                        id = Some(traps::object_id(first));
-                    }
-                    let written = id.and_then(|id| built.written.get(&id));
+                    let written = match &*item {
+                        Value::Object(first) => built.written.get(&traps::object_id(first)),
+                        _ => None,
+                    };
                     if let Some(written) = written {
                         p.data.extend(written.data.clone());
                     }
                     for v in p.data.values_mut() {
-                        if let Some(new) = collections::swap_items(v, swaps, &mut seen) {
-                            *v = new;
-                        }
+                        remade.update(v);
                     }
-                    if let Some(written) = written {
-                        // A page that isn't written (`permalink: false`) stays so.
-                        if let Some(path) = &written.output_path
-                            && p.output_rel.is_some()
-                        {
-                            match moved_to(
-                                &p.source.shown,
-                                &shared.output_shown,
-                                path,
-                                allows_missing_extension(&p.data),
-                            ) {
-                                Ok(to) => {
-                                    p.moved = p.output_rel.replace(to).map(|from| Moved {
-                                        from,
-                                        handed: hands_moved.then(|| path.clone()),
-                                    });
-                                }
-                                Err(problem) => misplaced.push(problem),
+                    remade.update(item);
+                    // A page that isn't written (`permalink: false`) stays so.
+                    if let Some(path) = written.and_then(|w| w.output_path.as_ref())
+                        && p.output_rel.is_some()
+                    {
+                        match moved_to(
+                            &p.source.shown,
+                            &shared.output_shown,
+                            path,
+                            allows_missing_extension(&p.data),
+                        ) {
+                            Ok(to) => {
+                                p.moved = p.output_rel.replace(to).map(|from| Moved {
+                                    from,
+                                    handed: hands_moved.then(|| path.clone()),
+                                });
                             }
+                            Err(problem) => misplaced.push(problem),
                         }
-                    }
-                    if let Some(new) = id.and_then(|id| swaps.get(&id)) {
-                        *item = new.clone();
                     }
                 }
-            }
-            let mut items = lock(&shared.items_withheld);
-            items.held.extend(built.writes.withheld.iter().cloned());
-            for k in &built.writes.link_keys {
-                items
-                    .reasons
-                    .entry(k.clone())
-                    .or_insert(Withheld::LinkLimit);
             }
         }
         let clean = !built.incomplete;
@@ -4943,45 +4906,43 @@ fn build_once(
             }
         }
         if let Some(old) = &collections_value {
-            let mut swaps: HashMap<usize, Value> = HashMap::new();
-            for &i in &late {
-                if let Some(Value::Object(item)) = &page_items[i] {
-                    swaps.insert(
-                        traps::object_id(item),
-                        collections::with_data(item, &prepared[i].data),
-                    );
-                }
-            }
-            let mut seen = collections::SwapMemo::default();
-            let rebuilt: IndexMap<String, Value> = old
+            let old_items: Vec<OldItem> = page_items
                 .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        collections::swap_items(v, &swaps, &mut seen).unwrap_or_else(|| v.clone()),
-                    )
+                .zip(&prepared)
+                .enumerate()
+                .map(|(i, (item, p))| {
+                    let late = late.binary_search(&i).is_ok();
+                    OldItem {
+                        versions: item.iter().cloned().collect(),
+                        data: late.then(|| {
+                            let mut data = p.data.clone();
+                            // Left out, as `Page::new` does.
+                            data.insert("collections".to_string(), Value::Undefined);
+                            data
+                        }),
+                        output_path: None,
+                        lacks: late
+                            .then(|| p.source.withheld.iter().map(|(k, _)| k.clone()).collect()),
+                    }
                 })
                 .collect();
-            let rebuilt = Arc::new(rebuilt);
-            for &i in &late {
-                if let Some(Value::Object(item)) = &page_items[i]
-                    && let Some(new) = swaps.get(&traps::object_id(item))
-                {
-                    {
-                        lock(&shared.items_withheld).add_item(new, &prepared[i].source.withheld);
-                        page_item[i] = match new {
-                            Value::Object(o) => Some(traps::object_id(o)),
-                            _ => None,
-                        };
-                    }
+            for (i, new) in remade.remake(&old_items).into_iter().enumerate() {
+                if let Some(Value::Object(o)) = &new {
+                    page_item[i] = Some(traps::object_id(o));
+                    page_items[i] = new;
                 }
             }
+            let mut rebuilt = old.as_ref().clone();
+            for v in rebuilt.values_mut() {
+                remade.update(v);
+            }
+            let rebuilt = Arc::new(rebuilt);
             for p in &mut prepared {
                 // Every other holder of an item (`pagination.items`, data
                 // copied from them) takes the late one too.
-                for v in p.data.values_mut() {
-                    if let Some(new) = collections::swap_items(v, &swaps, &mut seen) {
-                        *v = new;
+                for (k, v) in &mut p.data {
+                    if k != "collections" {
+                        remade.update(v);
                     }
                 }
                 p.data
@@ -5804,10 +5765,7 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. }
-            | Withheld::Failed
-            | Withheld::AfterCollections
-            | Withheld::LinkLimit => None,
+            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
         })
         .collect();
     let mut report = finish(report, strict, start);

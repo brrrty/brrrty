@@ -1367,21 +1367,24 @@ function configRecorder() {
       return places;
     };
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
-    // `page` on its own can't cross as the live object it is.
-    const followable = (v, inside = new Set()) => {
+    // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
+    // to be so already, as one list may be written onto every page.
+    const followable = (v, known, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
       const at = placesOf().get(v);
       if (at !== undefined) return !at.data;
+      if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
       if (!Array.isArray(v) && !isPlainObject11ty(v)) return false;
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && followable(d.value, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, known, inside);
       });
       inside.delete(v);
+      if (ok) known.add(v);
       return ok;
     };
     // The text of a followable value, an item in it by its name.
@@ -1391,11 +1394,14 @@ function configRecorder() {
       if (!itemNames.has(raw)) itemNames.set(raw, ++itemsNamed);
       return { "brrrty:item": itemNames.get(raw) };
     });
+    // What was followable when written: `done` looks at all of it again.
+    const checked = new WeakSet();
     const add = (at, key, value) => {
       const id = `${at.i} ${at.data} ${key}`;
       written.delete(id);
       written.set(id, [at.i, at.data, key, value]);
-      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: textOf(value) });
+      // No text yet: `done` sends it, as it is by then.
+      if (isObject(value)) writtenObjects.set(id, { at, key, value, text: null });
       else writtenObjects.delete(id);
     };
     return {
@@ -1408,15 +1414,24 @@ function configRecorder() {
       follows(target, key, value) {
         const at = placesOf().get(target);
         if (at === undefined || typeof key !== "string") return false;
-        if (at.data ? REREAD.has(key) || !followable(value) : key !== "outputPath" || typeof value !== "string") return false;
+        if (at.data ? REREAD.has(key) || !followable(value, checked) : key !== "outputPath" || typeof value !== "string") return false;
         add(at, key, value);
         return true;
       },
       // Every write of the call, and the earlier values it changed where they are.
       done() {
-        for (const { at, key, value, text } of [...writtenObjects.values()]) {
-          if (!followable(value)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-          if (textOf(value) !== text) add(at, key, value);
+        const known = new WeakSet();
+        const texts = new Map();
+        for (const [id, was] of writtenObjects) {
+          const { at, key, value } = was;
+          let text = texts.get(value);
+          if (text === undefined) {
+            if (!followable(value, known)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+            texts.set(value, (text = textOf(value)));
+          }
+          if (text === was.text) continue;
+          was.text = text;
+          written.set(id, [at.i, at.data, key, value]);
         }
         return [...written.values()];
       },
@@ -1509,7 +1524,13 @@ function configRecorder() {
       const check = (value) => {
         if (orderAsked) failed(orderAsked);
         itemWrites = null;
-        const writes = follower.done();
+        let writes;
+        try {
+          writes = follower.done();
+        } catch (e) {
+          noteWrite();
+          failed(e);
+        }
         if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
         const sorted = followed(String(name), trial);
         returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });

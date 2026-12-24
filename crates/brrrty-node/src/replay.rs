@@ -823,6 +823,9 @@ impl State<'_> {
             if let Some(d) = self.calls.dynamic.get(root) {
                 let line = self.rewrite(&parse(&d.line), false).to_string();
                 w.write_line(&line).map_err(Failure::Runtime)?;
+                for link in &d.links {
+                    w.write_line(link).map_err(Failure::Runtime)?;
+                }
                 self.defined.insert(*root);
             }
         }

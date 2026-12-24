@@ -15,6 +15,11 @@
 //! value inside a definition can be referred to later (`pagination.items`
 //! holding an item of the list it pages over) and is the same object.
 //!
+//! A collection item's `data` may link to other items, and they back to it
+//! ([`brrrty_js::traps::link`]). Its definition holds `undefined` under
+//! those keys, and a line after the definitions sets them
+//! (`{"op":"link","id":n,"v":[[key, value], ...]}`).
+//!
 //! A list or object nothing else holds (one a template made for a call)
 //! goes in the request itself and is forgotten.
 //!
@@ -69,6 +74,9 @@ const OPEN_MISSING: &str = "reads `collections.{key}`, which Brrrty doesn't have
 /// Why a JavaScript template can't list an open `collections` object.
 const OPEN_LIST: &str = "lists the names in `collections`, and the site's 11ty config may add collections Brrrty can't see";
 
+/// Why a link to an item can't be read in a function: the replay check can't make the item.
+const LINK_DYNAMIC: &str = "reads a page another page links to, whose data holds a function that a call made, which Brrrty can't check";
+
 const WHOLE_COLLECTIONS: &str = "passes the whole `collections` object to a function, which Brrrty doesn't do yet; pass one collection, like `collections.post`";
 
 /// Why a property Brrrty marks as unknown can't be handed to a function.
@@ -110,6 +118,8 @@ pub(crate) struct DynamicDef {
     pub line: Arc<str>,
     /// The definitions like it that it refers to, by root.
     pub needs: Vec<u32>,
+    /// The lines that set the links of the values in it, to send after it.
+    pub links: Vec<Arc<str>>,
 }
 
 #[cfg(test)]
@@ -159,6 +169,8 @@ pub(crate) struct Table {
     /// Items defined since the last send: their content may be ready
     /// already.
     fresh: Vec<usize>,
+    /// The linked objects defined since the last send, by id: their links are not set yet.
+    linked: Vec<(u32, brrrty_js::traps::Links)>,
     /// How many ready items the content source has reported.
     reported: usize,
     /// A function read the content of an item: from now on, a request that
@@ -230,6 +242,7 @@ impl Table {
             Value::Object(o) => w.object(o, Place::Request, out, guard).map(|_| ()),
             other => w.value(other, Place::Request, out).map(|_| ()),
         };
+        self.send_links(r.is_ok(), added);
         self.send_content(added);
         r
     }
@@ -251,8 +264,58 @@ impl Table {
             numbered: Vec::new(),
         };
         let r = w.value(v, Place::Request, out).map(|_| ());
+        self.send_links(r.is_ok(), added);
         self.send_content(added);
         r
+    }
+
+    /// Add, before the request, the links of the objects it defined. `written`: the request was.
+    fn send_links(&mut self, written: bool, added: &mut Added) {
+        if !written {
+            // Its definitions aren't sent, or not whole.
+            if !self.linked.is_empty() {
+                self.linked.clear();
+                self.forget();
+            }
+            return;
+        }
+        // Setting one may define more: a chain of links is followed here, not by recursion.
+        while let Some((id, links)) = self.linked.pop() {
+            let mut line = String::with_capacity(64);
+            let _ = write!(line, "{{\"op\":\"link\",\"id\":{id},\"v\":[");
+            for (i, (k, v)) in links.iter().enumerate() {
+                line.push_str(if i > 0 { ",[" } else { "[" });
+                string(&mut line, k);
+                line.push(',');
+                let mut text = String::new();
+                let mut w = Writer {
+                    table: self,
+                    added,
+                    guard: false,
+                    root: None,
+                    needs: Vec::new(),
+                    numbered: Vec::new(),
+                };
+                match w.value(v, Place::Request, &mut text) {
+                    Ok(flags) if flags & DYNAMIC == 0 => line.push_str(&text),
+                    Ok(_) => trap(&mut line, LINK_DYNAMIC),
+                    Err(why) => trap(&mut line, &why),
+                }
+                line.push(']');
+            }
+            line.push_str("]}");
+            let line: Arc<str> = Arc::from(line);
+            let root = self.roots[id as usize];
+            let dynamic = match self.dynamic.get_mut(&root) {
+                Some(d) => {
+                    d.links.push(line.clone());
+                    true
+                }
+                None => false,
+            };
+            self.lines.push((line.clone(), dynamic));
+            added.lines.push((line, dynamic));
+        }
     }
 
     /// Add, before the request, the content of the items that pages have
@@ -495,6 +558,7 @@ impl Writer<'_> {
                 DynamicDef {
                     line: line.clone(),
                     needs,
+                    links: Vec::new(),
                 },
             );
             self.need(id);
@@ -555,6 +619,13 @@ impl Writer<'_> {
             self.table.items.insert(ptr, id);
             self.table.fresh.push(ptr);
         }
+        let links = brrrty_js::traps::links(o);
+        if place == Place::Definition
+            && let Some(links) = &links
+        {
+            let id = (self.table.flags.len() - 1) as u32;
+            self.table.linked.push((id, links.clone()));
+        }
         let guard = guard_of(o);
         if guard.is_some() && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
@@ -582,7 +653,9 @@ impl Writer<'_> {
                 continue;
             }
             entry(out, k);
-            if let (true, "template", Some(Value::String(raw))) = (
+            if links.as_ref().is_some_and(|l| l.contains_key(k)) {
+                scalar(out, &Value::Undefined);
+            } else if let (true, "template", Some(Value::String(raw))) = (
                 matches!(x, Value::Undefined),
                 k.as_str(),
                 o.get(brrrty_js::traps::UNPREPROCESSED)
@@ -756,6 +829,50 @@ mod tests {
         t.argument(&inner, false, &mut out, &mut added).unwrap();
         assert_eq!(out, r#"{"$R":1}"#);
         assert!(added.lines.is_empty());
+    }
+
+    #[test]
+    fn linked_objects_are_defined_once_and_a_long_chain_does_not_recurse() {
+        use brrrty_js::traps;
+        let n = 50_000;
+        let datas: Vec<Value> = (0..n)
+            .map(|i| value(json!({"n": i, "next": null, "list": null})))
+            .map(|v| {
+                let Value::Object(o) = v else { panic!() };
+                let mut o = o.as_ref().clone();
+                o.insert("next".into(), Value::Undefined);
+                Value::Object(Arc::new(o))
+            })
+            .collect();
+        let id = |v: &Value| match v {
+            Value::Object(o) => traps::object_id(o),
+            _ => panic!(),
+        };
+        for (i, d) in datas.iter().enumerate() {
+            let next = datas[(i + 1) % n].clone();
+            traps::link(id(d), Arc::new([("next".to_string(), next)].into()));
+        }
+        let mut t = Table::default();
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(&datas[0], false, &mut out, &mut added).unwrap();
+        for d in &datas {
+            traps::unlink(id(d));
+        }
+        assert_eq!(out, r#"{"$R":0}"#);
+        assert_eq!(t.len() as usize, n);
+        assert_eq!(added.lines.len(), 2 * n);
+        assert_eq!(
+            &*added.lines[0].0,
+            r#"{"op":"def","id":0,"v":{"n":0,"next":{"$u":1},"list":null},"n":1}"#
+        );
+        // The last leads back to the first.
+        assert_eq!(
+            &*added.lines[2 * n - 1].0,
+            format!(
+                r#"{{"op":"link","id":{},"v":[["next",{{"$R":0}}]]}}"#,
+                n - 1
+            )
+        );
     }
 
     #[test]

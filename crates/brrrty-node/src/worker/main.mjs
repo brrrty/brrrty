@@ -1526,6 +1526,9 @@ const ownHandler = {
       return v;
     }
     if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
+    // A collection item is the live page, put there after 11ty's merge (a config collection linked
+    // the page to it, a computed function returned it): no page has its own copy.
+    if (isItem(v)) return watch(v);
     if (this.root) {
       if (k === "page") return pageObject(v);
       if (k === "eleventy" || k === "pkg") iceReserved(v);
@@ -3375,6 +3378,22 @@ function define(req) {
       return;
     }
     defProblem = `definition ${req.id}: ${e && e.message}`;
+  }
+}
+
+// The values under the keys of a defined object that link it to others, which may link back: set
+// once all of them are defined.
+function setLinks(req) {
+  if (defProblem !== null) return;
+  const o = objects[req.id];
+  if (o === undefined) return;
+  try {
+    for (const [k, w] of req.v) place(o, k, decodeWire(w, false));
+  } catch (e) {
+    // It leads to a value this worker forgot since Brrrty wrote this: without its links the object
+    // would read wrong, so it and what holds it are forgotten too, and Brrrty sends them again.
+    if (e instanceof Stale) dropPersistent();
+    else defProblem = `the links of ${req.id}: ${e && e.message}`;
   }
 }
 
@@ -5431,7 +5450,7 @@ let queued = 0;
 // The requests of one ticket run one after another, so their replies are in order.
 const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
-const LIGHT = new Set(["def", "content"]);
+const LIGHT = new Set(["def", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
@@ -5520,6 +5539,10 @@ async function handleRequest(line, after) {
     }
     if (req.op === "def") {
       define(req);
+      return;
+    }
+    if (req.op === "link") {
+      setLinks(req);
       return;
     }
     if (req.op === "content") {
