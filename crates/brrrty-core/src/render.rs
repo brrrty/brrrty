@@ -708,6 +708,11 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
+            if let Some(plugin) = self.highlight {
+                plugin
+                    .library_markdown(source, file)
+                    .map_err(|(language, e)| highlight_problem(e, &language, file, None))?;
+            }
             return (js.run)(source, data).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)

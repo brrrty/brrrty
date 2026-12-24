@@ -18,4 +18,5 @@ pub mod stringify;
 pub mod tokenize;
 
 pub use highlight::{AllLoaded, Languages, highlight};
+pub use stringify::encode_text as encode;
 pub use tokenize::{Refusal, tokenize};

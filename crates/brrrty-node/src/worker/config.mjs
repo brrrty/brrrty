@@ -166,12 +166,30 @@ function nativePlugin(fn) {
   return null;
 }
 
+const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
+// The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
+// `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
+// diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
+const HIGHLIGHT_VERSIONS = {
+  "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
+  "5.0.0": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage"], lazyDiffPlugin: true },
+  "5.0.1": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+  "5.0.2": { reads: [...HIGHLIGHT_KEYS, "errorOnInvalidLanguage", "languages"], lazyDiffPlugin: false },
+};
+
+// `options` without the ones the installed version of `pkg` ignores (a later version reads them).
+function optionsRead(pkg, options) {
+  const version = pkg.versions && Object.hasOwn(pkg.versions, pkg.version) ? pkg.versions[pkg.version] : null;
+  if (!version || !options || typeof options !== "object" || Array.isArray(options)) return options;
+  return Object.fromEntries(Object.entries(options).filter(([k]) => version.reads.includes(k) || !pkg.keys.includes(k)));
+}
+
 // Brrrty's own versions of two npm plugins, and the versions each is byte-identical for.
 // `addPlugin(fn, options)` is told apart by comparing `fn` with the package's exports, found
 // from the config's folder up (the package the config imported), not by its source.
 const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
-  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "5.0", ok: (v) => /^5\.0\./.test(v), keys: ["lineSeparator", "errorOnInvalidLanguage", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "languages", "templateFormats"] },
+  "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
   "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
@@ -381,7 +399,8 @@ function packageOf(fn) {
     if (info.native === "rss") {
       if (mod.feedPlugin === fn || (def && def.feedPlugin === fn)) kind = "feed";
       else if (def === fn || mod.rssPlugin === fn || mod.default === fn) kind = "filters";
-    } else if (def === fn || mod === fn) {
+    } else if (def === fn || mod === fn || (typeof def?.configFunction === "function" && def.configFunction === fn)) {
+      // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
     if (kind) return { name, version: f.version, kind, ...info };
@@ -426,11 +445,19 @@ async function runPosthtml(html, context, entries) {
   return result.html;
 }
 
+// Whether a fence in `source` names the language `name` (before any `/` and line numbers).
+function fenceNames(source, name) {
+  for (const [, word] of source.matchAll(/(?:`{3,}|~{3,})[ \t]*([^\s`]+)/g)) {
+    if (word.split("/")[0] === name) return true;
+  }
+  return false;
+}
+
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
-function markdownRunner(library, amendments, findHighlighter) {
+function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
   const make = () => {
     if (library === undefined) {
@@ -501,6 +528,7 @@ function markdownRunner(library, amendments, findHighlighter) {
     const names = (set) => [...set].map((k) => `env.${k}`).join(", ");
     let html;
     try {
+      rendering.source = source;
       html = lib.render(source, env);
     } catch (e) {
       if (unread.size === 0) throw e;
@@ -829,9 +857,10 @@ function configRecorder() {
     // and the rss filters' options are not).
     const pkg = native ? null : packageOf(fn);
     if (pkg) {
-      const plain = options === undefined || options === null || (typeof options === "object" && !Array.isArray(options) && !holdsFunction(options) && !("init" in options));
+      const given = optionsRead(pkg, options);
+      const plain = given === undefined || given === null || (typeof given === "object" && !Array.isArray(given) && !holdsFunction(given) && !("init" in options));
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-      const unknown = plain && pkg.kind !== "filters" && options ? Object.keys(options).find((k) => !pkg.keys.includes(k)) : undefined;
+      const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       if (!pkg.ok(pkg.version)) {
         (values.untestedPlugins ||= []).push({ name: pkg.name, version: pkg.version, tested: pkg.tested, kind: pkg.kind });
@@ -846,8 +875,11 @@ function configRecorder() {
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
-        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: options ?? {} });
-        if (pkg.native === "syntaxhighlight") highlighterSource = (stub) => fn(stub, options);
+        (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, options: given ?? {} });
+        if (pkg.native === "syntaxhighlight") {
+          highlighterSource = (stub) => fn(stub, options);
+          lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
+        }
         return;
       }
     }
@@ -943,11 +975,16 @@ function configRecorder() {
   // site's own markdown-it needs the plugin's own `highlight(str, lang)`, which this finds by
   // running the installed plugin against a config that keeps only `addMarkdownHighlighter`.
   let highlighterSource;
+  // The installed plugin loads Prism's diff plugin only at some `diff-` block, so `diff` code
+  // depends on page order. Brrrty checks the fences of the Markdown (`library_markdown`); `diff`
+  // code a library highlights from anywhere else is refused.
+  let lazyDiffPlugin = false;
   // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
   let markdownHighlighter;
   methods.addMarkdownHighlighter = (fn) => {
     markdownHighlighter = fn;
   };
+  const rendering = { source: "" };
   const findHighlighter = () => {
     if (markdownHighlighter) return markdownHighlighter;
     if (!highlighterSource) return undefined;
@@ -956,7 +993,14 @@ function configRecorder() {
       get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
     });
     highlighterSource(stub);
-    return found;
+    if (!found || !lazyDiffPlugin) return found;
+    return (code, language, ...rest) => {
+      const name = String(language ?? "").split("/")[0];
+      if (/^diff(?:-|$)/.test(name) && !fenceNames(rendering.source, name)) {
+        throw new Error(`the library highlights code in \`${name}\` that no fence names, and with this version of the syntaxhighlight plugin what 11ty writes for it depends on the order it renders pages in`);
+      }
+      return found(code, language, ...rest);
+    };
   };
   // `setLibrary("njk", env)`: the site's own Nunjucks environment renders every Nunjucks template,
   // in Node (see `njkRunner`).
@@ -1663,7 +1707,7 @@ function configRecorder() {
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
-        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter) });
+        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering) });
       }
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
