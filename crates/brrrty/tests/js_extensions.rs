@@ -1235,3 +1235,198 @@ fn get_all_order_is_refused_beside_an_unmeasured_extension_and_names_it() {
         assert!(!out.contains(".11ty.js"), "{entry}: {out}");
     }
 }
+
+/// Builds `files` with `extensions` (config lines) and returns `getAll()`'s input paths, or
+/// the build's output when it fails. Every page is given a date, so none reads the disk for it.
+fn added_order(extensions: &str, files: &[(&str, &str)]) -> Result<String, String> {
+    let config = format!(
+        r#"module.exports = function (c) {{
+{extensions}
+  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = vec![
+        ("eleventy.config.js", config.as_str()),
+        (
+            "src/list.liquid",
+            "---\ndate: 2020-01-01\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\n{% for p in collections.inputs %}{{ p }};{% endfor %}",
+        ),
+    ];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = build(t.path());
+    if !o.status.success() {
+        return Err(text(&o));
+    }
+    Ok(fs::read_to_string(t.path().join("_site/list.txt")).unwrap())
+}
+
+const DATED: &str = "---\ndate: 2020-01-01\n---\nT\n";
+
+/// A layout in a config extension waits for the engine the extension's pages already loaded.
+/// Expected order from 11ty 3.1.8 on Node 24.
+#[test]
+fn a_layout_shares_the_engine_of_its_custom_extension() {
+    if !has_node() {
+        return;
+    }
+    let order = added_order(
+        r#"  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { outputFileExtension: "html", compile: (s) => (data) => s.replace("CONTENT", data.content) });"#,
+        &[
+            ("src/_includes/ext.txt2", "<x>CONTENT</x>"),
+            ("src/_includes/liq.liquid", "<l>{{ content }}</l>"),
+            ("src/x.txt2", DATED),
+            ("src/d.md", DATED),
+            (
+                "src/a.liquid",
+                "---\ndate: 2020-01-01\nlayout: ext.txt2\n---\nT\n",
+            ),
+            (
+                "src/c.md",
+                "---\ndate: 2020-01-01\nlayout: liq.liquid\n---\nT\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        order.as_deref(),
+        Ok("./src/x.txt2;./src/d.md;./src/a.liquid;./src/c.md;")
+    );
+}
+
+/// `mod.css` and `css` are two extensions with an engine each, and a file uses the first one
+/// added that ends its name. Expected orders from 11ty 3.1.8 on Node 24.
+#[test]
+fn extensions_that_end_alike_have_an_engine_each() {
+    if !has_node() {
+        return;
+    }
+    let add = |names: [&str; 2]| {
+        let mut s = "  c.addTemplateFormats(\"mod.css,css\");\n".to_string();
+        for n in names {
+            s += &format!(
+                "  c.addExtension(\"{n}\", {{ outputFileExtension: \"css\", compile: (s) => () => s }});\n"
+            );
+        }
+        s
+    };
+    let files = [
+        ("src/a.mod.css", DATED),
+        ("src/b.css", DATED),
+        ("src/c.mod.css", DATED),
+        ("src/d.css", DATED),
+    ];
+    assert_eq!(
+        added_order(&add(["mod.css", "css"]), &files).as_deref(),
+        Ok("./src/a.mod.css;./src/c.mod.css;./src/b.css;./src/d.css;")
+    );
+    assert_eq!(
+        added_order(&add(["css", "mod.css"]), &files).as_deref(),
+        Ok("./src/a.mod.css;./src/b.css;./src/c.mod.css;./src/d.css;")
+    );
+}
+
+/// All config extensions share one engine class, so an extension only a layout uses loads
+/// faster when another's pages loaded the class first. Expected order from 11ty 3.1.8 on
+/// Node 24.
+#[test]
+fn a_second_custom_extension_reuses_the_loaded_engine_class() {
+    if !has_node() {
+        return;
+    }
+    let order = added_order(
+        r#"  c.addTemplateFormats("txt2,css");
+  c.addExtension("txt2", { outputFileExtension: "txt", compile: (s) => () => s });
+  c.addExtension("css", { outputFileExtension: "css", compile: (s) => (data) => s.replace("CONTENT", data.content) });"#,
+        &[
+            ("src/_includes/e.css", "<x>CONTENT</x>"),
+            ("src/_includes/h.html", "<l>{{ content }}</l>"),
+            ("src/a.txt2", DATED),
+            (
+                "src/b.liquid",
+                "---\ndate: 2020-01-01\nlayout: h.html\n---\nT\n",
+            ),
+            (
+                "src/c.liquid",
+                "---\ndate: 2020-01-01\nlayout: e.css\n---\nT\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        order.as_deref(),
+        Ok("./src/a.txt2;./src/c.liquid;./src/b.liquid;")
+    );
+}
+
+/// The WebC plugin adds `.webc` with `addExtension`, so its pages load the custom engine: after
+/// HTML and before Markdown. Expected order from 11ty 3.1.8 with eleventy-plugin-webc 0.11.2 on
+/// Node 24.
+#[test]
+fn webc_pages_take_a_custom_extension_place() {
+    if !has_node() {
+        return;
+    }
+    let order = added_order(
+        r#"  c.addTemplateFormats("webc");"#,
+        &[
+            ("src/a.md", DATED),
+            ("src/b.webc", DATED),
+            ("src/c.html", DATED),
+            ("src/d.liquid", DATED),
+        ],
+    );
+    assert_eq!(
+        order.as_deref(),
+        Ok("./src/d.liquid;./src/c.html;./src/b.webc;./src/a.md;")
+    );
+}
+
+/// A layout of an extension Brrrty has no measurement for leaves the order unknown, as a page
+/// of one does; the refusal names the layout's extension.
+#[test]
+fn get_all_order_is_refused_behind_a_layout_of_an_unmeasured_extension() {
+    if !has_node() {
+        return;
+    }
+    let out = added_order(
+        r#"  c.addTemplateFormats("txt2");
+  c.addExtension("txt2", { outputFileExtension: "html", getData: () => ({}), compile: (s) => (data) => s.replace("CONTENT", data.content) });"#,
+        &[
+            ("src/_includes/ext.txt2", "<x>CONTENT</x>"),
+            ("src/a.md", DATED),
+            (
+                "src/b.md",
+                "---\ndate: 2020-01-01\nlayout: ext.txt2\n---\nT\n",
+            ),
+        ],
+    )
+    .expect_err("the order is unknown");
+    assert!(
+        out.contains("a page whose layout a config extension compiles (`.txt2`)"),
+        "{out}"
+    );
+    assert!(!out.contains(".11ty.js"), "{out}");
+}
+
+/// An alias of `11ty.js` loads its pages with `import()`, so their place stays unknown.
+#[test]
+fn get_all_order_is_refused_beside_an_alias_of_11ty_js() {
+    if !has_node() {
+        return;
+    }
+    let out = added_order(
+        r#"  c.addTemplateFormats("x.mjs");
+  c.addExtension("x.mjs", { key: "11ty.js" });"#,
+        &[
+            ("src/a.md", DATED),
+            ("src/p.x.mjs", "export default () => \"X\";\n"),
+        ],
+    )
+    .expect_err("the order is unknown");
+    assert!(
+        out.contains("a page a config extension compiles (`.x.mjs`)"),
+        "{out}"
+    );
+}
