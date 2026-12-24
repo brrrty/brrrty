@@ -12485,6 +12485,90 @@ module.exports = (c) => {{
     }
 }
 
+/// Nothing is written onto the items here, but their data is completed after the callback ran, by a
+/// computed key that adds to it (B) or replaces the page's own (A). In strict code, whose items are
+/// frozen, and in sloppy code.
+#[test]
+fn js_collection_items_kept_until_their_data_is_complete_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    for strict in ["", "\"use strict\";\n"] {
+        let config = format!(
+            r#"{strict}let memo;
+module.exports = (c) => {{
+  c.addCollection("posts", (col) => {{ memo = col.getFilteredByGlob("src/p/*.md"); return memo.filter((p) => p.data.title); }});
+  c.addFilter("known", (p) => String(memo ? memo.indexOf(p) + memo[memo.indexOf(p)].data.count : "none"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let data = format!(
+            "{strict}module.exports = {{ eleventyComputed: {{ count: (d) => `c${{d.collections.posts.length}}` }} }};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/p.11tydata.js", &data),
+                (
+                    "src/p/a.md",
+                    "---\ndate: 2024-01-01\ntitle: A\ncount: 9\nlast: z\n---\na\n",
+                ),
+                ("src/p/b.md", "---\ndate: 2024-01-02\ntitle: B\n---\nb\n"),
+                (
+                    "src/index.njk",
+                    "{% for p in collections.posts %}{{ p | known }},{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{strict}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "0c2,1c2,",
+            "{strict}"
+        );
+    }
+}
+
+/// A list a callback wrote onto its items stays the callback's own, also when a page paginates the
+/// collection before a later callback sorts it.
+#[test]
+fn js_collection_changing_a_list_it_wrote_after_a_page_paginates_reaches_the_pages() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let list;
+module.exports = (c) => {
+  c.addCollection("posts", (col) => { const l = col.getFilteredByGlob("src/p/*.md"); list = [...l]; l.forEach((p) => { p.data.siblings = list; }); return l; });
+  c.addCollection("later", () => { list.reverse(); return []; });
+  c.addFilter("first", (p) => p.data.siblings[0].data.title);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2024-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2024-01-02\ntitle: B\n---\nb\n"),
+            (
+                "src/paged.njk",
+                "---\npagination:\n  data: collections.posts\n  size: 1\npermalink: /g/{{ pagination.pageNumber }}.txt\n---\nx",
+            ),
+            (
+                "src/index.njk",
+                "{% for s in collections.posts[0].data.siblings %}{{ s.data.title }}{% endfor %}{{ collections.posts[0] | first }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "BAB"
+    );
+}
+
 const LINKING_CONFIG: &str = r#"module.exports = function (c) {
   c.addCollection("snips", (col) => {
     const post = col.getFilteredByGlob("src/snippets/*.njk");
