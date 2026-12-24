@@ -36,6 +36,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/twins.mjs"),
     "\n",
+    include_str!("worker/pure.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -98,7 +100,7 @@ const AGAIN: usize = 16;
 fn logged(op: &str) -> bool {
     !matches!(
         op,
-        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe"
+        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe" | "isPure"
     )
 }
 
@@ -1474,14 +1476,15 @@ impl Worker {
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
                 text.push(']');
-                let link = brrrty_js::functions::take_link();
+                let context = brrrty_js::functions::take_context();
+                let link = context.link;
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
-                let safe = brrrty_js::functions::take_safe_args();
+                let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");
                     for (i, p) in safe.iter().enumerate() {
@@ -1661,7 +1664,10 @@ impl Worker {
 
     /// Run an operation and wait for it here.
     fn now(&mut self, op: Op<'_>, filters: &mut FilterCall<'_>) -> Vec<JsResult<Decoded>> {
+        // Building the request takes the call's context: a request built again needs it back.
+        let context = brrrty_js::functions::peek_context();
         for _ in 0..AGAIN {
+            brrrty_js::functions::restore_context(&context);
             let finished = match self.begin(op, filters) {
                 Begun::Done(f) => f,
                 Begun::Sent(pending) => {
@@ -2369,6 +2375,16 @@ impl JsRuntime for Worker {
         )
     }
 
+    fn is_pure(&mut self, f: FnHandle) -> bool {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{}", f.0);
+        });
+        match self.request(Request::new("isPure", text), "a function's purity") {
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            _ => false,
+        }
+    }
+
     fn call(
         &mut self,
         f: FnHandle,
@@ -2569,6 +2585,7 @@ impl JsRuntime for Worker {
                         .filter_map(|(at, w)| under(at).map(|a| (a, w.clone())))
                         .collect(),
                     safe: false,
+                    buffer: false,
                 },
             ));
         }
@@ -2627,7 +2644,11 @@ impl JsRuntime for Worker {
         // Template and directory data files and templates load in an order
         // of 11ty's own: with any, the check runs even when no page calls
         // a function, so it starts now.
-        if self.load_log.len() > self.global_end {
+        // (The config's own setup requests are in the log too: they're not loads of those.)
+        if self.load_log[self.global_end.min(self.load_log.len())..]
+            .iter()
+            .any(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
+        {
             self.start_replays();
         }
         JsResult::Ok(())
@@ -3291,13 +3312,18 @@ pub fn encode(v: &Value) -> Json {
         Value::Object(o) => {
             json!({"$o": o.iter().map(|(k, v)| json!([k, encode(v)])).collect::<Vec<_>>()})
         }
-        Value::Date(d) => json!({"$d": d.timestamp_millis()}),
+        Value::Date(d) => match d.time() {
+            Some(t) => json!({"$d": t.timestamp_millis()}),
+            None => json!({"$D": 1}),
+        },
         Value::Map(m) => {
             json!({"$m": m.iter().map(|(k, v)| json!([encode(k), encode(v)])).collect::<Vec<_>>()})
         }
-        Value::Function(h) => json!({"$f": h.0}),
+        Value::Function(h) | Value::Printable(brrrty_js::Printable { handle: h, .. }) => {
+            json!({"$f": h.0})
+        }
         // Never handed to the worker: `wire::Writer` refuses it.
-        Value::Url(_) | Value::Printable(_) => json!({"$u": 1}),
+        Value::Url(_) | Value::Refused(_) => json!({"$u": 1}),
     }
 }
 
@@ -3486,7 +3512,7 @@ mod guard_once {
         let mut text = |this: This<'_>| {
             let (reqs, ..) = w
                 .op_requests(Op::Call {
-                    f: FnHandle(0),
+                    f: FnHandle(0, true),
                     this,
                     args: &[Value::String("a".into())],
                     settle: Settle::AsIs,

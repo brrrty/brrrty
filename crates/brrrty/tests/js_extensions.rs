@@ -855,3 +855,254 @@ fn use_layouts_false_builds_a_page_whose_computed_layout_does_not_exist() {
         "ABC"
     );
 }
+
+/// `renderFile` of a file whose extension the config registered with `addExtension` renders it
+/// with that extension's `compile`, as 11ty's RenderPlugin does.
+fn render_file_site(index: &str) -> tempfile::TempDir {
+    site(&[
+        (
+            "eleventy.config.js",
+            r#"const { EleventyRenderPlugin } = require("@11ty/eleventy");
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addPlugin(EleventyRenderPlugin);
+  eleventyConfig.addTemplateFormats("css2");
+  eleventyConfig.addExtension("css2", {
+    outputFileExtension: "css",
+    useLayouts: false,
+    compile: function (inputContent) {
+      if (!inputContent.trim()) return;
+      return async (data) => inputContent.toUpperCase() + (data.tone ? "/" + data.tone : "");
+    },
+  });
+  return { dir: { input: "src", output: "_site" } };
+};
+"#,
+        ),
+        ("src/style.css2", "body { color: red }"),
+        ("src/empty.css2", ""),
+        ("src/index.njk", index),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.2","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "module.exports = { EleventyRenderPlugin: function EleventyRenderPlugin() {} };\n",
+        ),
+    ])
+}
+
+#[test]
+fn render_file_renders_a_custom_extension_file_through_its_compile() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site(
+        r#"<style>{% renderFile "src/style.css2" %}</style>{% renderFile "src/style.css2", { tone: "dark" } %}"#,
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>BODY { COLOR: RED }</style>BODY { COLOR: RED }/dark"
+    );
+}
+
+#[test]
+fn render_file_of_an_empty_custom_extension_file_prints_undefined_in_nunjucks() {
+    if !has_node() {
+        return;
+    }
+    // Real 11ty (corpus probe render-empty-ext, 3.1.5): Nunjucks wraps a shortcode's result in
+    // a `SafeString`, so `undefined` prints as the text "undefined".
+    let t = render_file_site(r#"<style>{% renderFile "src/empty.css2" %}</style>"#);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>undefined</style>"
+    );
+}
+
+#[test]
+fn render_file_of_an_empty_custom_extension_file_fills_a_bundle_with_undefined() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site(
+        r#"<link href="{% getBundleFileUrl 'css', 'a' %}">{% css "a" %}{% renderFile "src/empty.css2" %}{% endcss %}"#,
+    );
+    let cfg = t.path().join("eleventy.config.js");
+    let c = fs::read_to_string(&cfg).unwrap().replace(
+        "eleventyConfig.addPlugin(EleventyRenderPlugin);",
+        "eleventyConfig.addPlugin(EleventyRenderPlugin);\n  eleventyConfig.addBundle(\"css\", { toFileDirectory: \"bundle\" });",
+    );
+    fs::write(&cfg, c).unwrap();
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    // sha256("undefined"), as in the 11ty probe.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        r#"<link href="/bundle/6wRdeNJzEH.css">"#
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/bundle/6wRdeNJzEH.css")).unwrap(),
+        "undefined"
+    );
+}
+
+#[test]
+fn this_config_javascript_functions_holds_the_filters_by_name() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("shout", (s) => String(s).toUpperCase());
+  eleventyConfig.addTemplateFormats("hello");
+  eleventyConfig.addExtension("hello", {
+    outputFileExtension: "html",
+    compile(str, inputPath) {
+      const self = this;
+      return (data) => str.trim() + " shout=" + Object.keys(self.config.javascriptFunctions).includes("shout");
+    },
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/index.hello", "hi")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi shout=true"
+    );
+}
+
+/// eleventy-plugin-webc hands a render's CSS to the bundle with
+/// `this.config.javascriptFunctions.css(code, bucket, url)`; 11ty's bundle plugin makes `css`,
+/// `js` and `html` paired shortcodes, so they are in `javascriptFunctions` too.
+#[test]
+fn this_config_javascript_functions_adds_code_to_a_bundle() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addBundle("css");
+  eleventyConfig.addTemplateFormats("hello");
+  eleventyConfig.addExtension("hello", {
+    outputFileExtension: "html",
+    compile(str, inputPath) {
+      const fns = this.config.javascriptFunctions;
+      return (data) => {
+        fns.css("a{b:c}", "default", data.page.url);
+        return str.trim() + " " + fns.getBundle("css");
+      };
+    },
+  });
+};
+"#;
+    let t = site(&[("eleventy.config.js", config), ("src/index.hello", "hi")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "hi a{b:c}"
+    );
+}
+
+#[test]
+fn passthrough_file_stays_when_compile_returns_nothing_for_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addPassthroughCopy("src/pt");
+  c.addTemplateFormats("css");
+  c.addExtension("css", {
+    outputFileExtension: "css",
+    compile: async (content, path) => {
+      if (!path.endsWith("keep.css")) return;
+      return async () => content.toUpperCase();
+    },
+  });
+};
+"#,
+        ),
+        ("src/pt/keep.css", "a{b:c}"),
+        ("src/pt/skip.css", "d{e:f}"),
+        ("src/index.md", "hi"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("skip.css is not copied"), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("pt/skip.css")).unwrap(),
+        "d{e:f}"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("pt/keep.css")).unwrap(),
+        "A{B:C}"
+    );
+}
+
+/// `addTemplate(path, content, data)`: a virtual template, rendered from its path's extension,
+/// with the data object as front matter.
+#[test]
+fn add_template_builds_a_virtual_template() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplate("virt/hello.md", "# Hello {{ n }}", { permalink: "/hello/", n: 1 });
+};
+"##;
+    let t = site(&[("eleventy.config.js", config), ("src/index.md", "hi\n")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("addTemplate"), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("hello/index.html")).unwrap(),
+        "<h1>Hello 1</h1>\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<p>hi</p>\n"
+    );
+}
+
+/// A virtual `.njk` template takes a `layout` from its data, and can be made in a loop.
+#[test]
+fn add_template_takes_a_layout_from_its_data() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  for (const n of ["a", "b"]) {
+    c.addTemplate(`pages/${n}.njk`, "<p>{{ title }}</p>", { layout: "base.njk", title: n, permalink: `/${n}/` });
+  }
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/_includes/base.njk",
+            "<main>{{ content | safe }}</main>",
+        ),
+        ("src/index.md", "hi\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("a/index.html")).unwrap(),
+        "<main><p>a</p></main>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("b/index.html")).unwrap(),
+        "<main><p>b</p></main>"
+    );
+}

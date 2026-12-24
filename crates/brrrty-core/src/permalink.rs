@@ -109,11 +109,13 @@ fn kind(v: &Value) -> &'static str {
         Value::Array(_) => "a list",
         Value::Object(_) => "a map",
         Value::Undefined => "undefined",
+        Value::Date(d) if d.time().is_none() => "an Invalid Date",
         Value::Date(_) => "a date",
         Value::Map(_) => "a Map",
         Value::Function(_) => "a function",
         Value::Url(_) => "a URL",
         Value::Printable(_) => "an object",
+        Value::Refused(_) => "a value that can't cross",
     }
 }
 
@@ -296,6 +298,10 @@ pub(crate) struct Locator<'a> {
     /// The page's source file, when its extension's `compileOptions.permalink` is a function:
     /// the permalink renders the way that function says.
     pub hook: Option<PathBuf>,
+    /// The custom extension a Markdown or HTML page runs through first
+    /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
+    /// permalink string.
+    pub pre: Option<(String, PathBuf)>,
 }
 
 impl Locator<'_> {
@@ -320,13 +326,27 @@ impl Locator<'_> {
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
     ) -> Result<Located, Problem> {
-        self.locate_inner(data, undefined, page).map_err(|mut p| {
-            p.path = Some(self.shown.to_path_buf());
-            if p.line.is_none() && self.from.is_none() {
-                p.line = self.line;
-            }
-            p
-        })
+        self.locate_placed(data, undefined, page, None)
+    }
+
+    /// [`Locator::locate_in`], where `computed_permalink` says the `permalink` in `data` is the
+    /// result of an `eleventyComputed` function or template string, over the page's own `permalink`
+    /// (inner option).
+    pub fn locate_placed(
+        &self,
+        data: &Data,
+        undefined: &mut BTreeSet<String>,
+        page: Option<&mut crate::data::JsPage<'_>>,
+        computed_permalink: Option<Option<&Value>>,
+    ) -> Result<Located, Problem> {
+        self.locate_inner(data, undefined, page, computed_permalink)
+            .map_err(|mut p| {
+                p.path = Some(self.shown.to_path_buf());
+                if p.line.is_none() && self.from.is_none() {
+                    p.line = self.line;
+                }
+                p
+            })
     }
 
     fn locate_inner(
@@ -334,6 +354,7 @@ impl Locator<'_> {
         data: &Data,
         undefined: &mut BTreeSet<String>,
         page: Option<&mut crate::data::JsPage<'_>>,
+        computed_permalink: Option<Option<&Value>>,
     ) -> Result<Located, Problem> {
         if data
             .get("permalinkBypassOutputDir")
@@ -347,10 +368,24 @@ impl Locator<'_> {
         }
         // 11ty reads `permalink ?? eleventyComputed.permalink`.
         let value = match data.get("permalink") {
+            // `Some(raw)`: the page's own `permalink` (`raw`), before a computed function or
+            // template string had its say. It is kept when that returned `undefined`, else the
+            // hook gets `undefined`.
+            Some(Value::Null | Value::Undefined) | None
+                if computed_permalink.is_some() && self.hook.is_some() =>
+            {
+                computed_permalink.flatten()
+            }
+            Some(_) if computed_permalink.is_some() && self.hook.is_some() => None,
             None | Some(Value::Null | Value::Undefined) => match data.get("eleventyComputed") {
                 Some(Value::Object(c)) => c.get("permalink"),
                 _ => None,
             },
+            // What a computed function (or template string) gives is not in the data 11ty's
+            // `_getLink` reads when it places a page of an extension with a
+            // `compileOptions.permalink` function: the function gets `undefined`, whatever the
+            // computed entry returned (probed: corpus `probes/ext-hook-false`, `ext-hook-computed`).
+            // A literal computed value is in that data.
             v => v,
         };
         // `dynamicPermalink: false` writes the permalink as it is.
@@ -364,6 +399,9 @@ impl Locator<'_> {
             }
             if self.hook.is_some() {
                 return self.render_hook(s, data).map(Some);
+            }
+            if let Some((ext, file)) = &self.pre {
+                return self.render_pre(ext, file, s, data).map(Some);
             }
             if self.data_engine.compiles(s, self.computed)? {
                 return self.render(s, data, undefined).map(Some);
@@ -532,11 +570,43 @@ impl Locator<'_> {
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
-            | Value::Printable(_)) => Err(Problem::error(
+            | Value::Printable(_)
+            | Value::Refused(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink returned {}", kind(&other)),
             )
             .with_help("Return a string, `false` to write nothing, or `undefined` for the default permalink.")),
+        }
+    }
+
+    /// A permalink string rendered by the `compile` of the custom extension the page runs
+    /// through first.
+    fn render_pre(
+        &self,
+        ext: &str,
+        file: &Path,
+        template: &str,
+        data: &Data,
+    ) -> Result<String, Problem> {
+        let calls = crate::data::js_calls().ok_or_else(|| {
+            Problem::error(
+                codes::JS_DATA_FUNCTION,
+                "this page's permalink is rendered by the custom template engine's `compile`, and JavaScript data isn't running",
+            )
+            .with_path(self.shown)
+        })?;
+        let scope = Value::Object(Arc::new(data.clone()));
+        match calls.render_string(ext, file, template, &scope, self.traps, self.shown)? {
+            Value::String(s) => Ok(s.to_string()),
+            // value-wildcard-ok: any value that is not a string is the same error
+            other => Err(Problem::error(
+                codes::PERMALINK_INVALID,
+                format!(
+                    "the custom template engine's permalink rendered {}",
+                    kind(&other)
+                ),
+            )
+            .with_help("11ty needs a string here.")),
         }
     }
 
@@ -564,7 +634,8 @@ impl Locator<'_> {
             | Value::Map(_)
             | Value::Function(_)
             | Value::Url(_)
-            | Value::Printable(_)) => Err(Problem::error(
+            | Value::Printable(_)
+            | Value::Refused(_)) => Err(Problem::error(
                 codes::PERMALINK_INVALID,
                 format!("the extension's permalink rendered {}", kind(&other)),
             )

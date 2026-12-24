@@ -35,9 +35,11 @@ impl Loader for NoIncludes {
 
 fn value(v: &serde_json::Value) -> Value {
     match v {
-        serde_json::Value::String(s) if s.starts_with("__DATE__") => {
-            Value::Date(chrono::DateTime::parse_from_rfc3339(&s[8..]).expect("a probe date"))
-        }
+        serde_json::Value::String(s) if s.starts_with("__DATE__") => Value::Date(
+            chrono::DateTime::parse_from_rfc3339(&s[8..])
+                .expect("a probe date")
+                .into(),
+        ),
         serde_json::Value::Array(a) => Value::Array(Arc::new(a.iter().map(value).collect())),
         serde_json::Value::Object(o) => Value::Object(Arc::new(
             o.iter().map(|(k, v)| (k.clone(), value(v))).collect(),

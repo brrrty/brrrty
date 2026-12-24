@@ -208,7 +208,7 @@ fn js_render(
     first: Option<&Value>,
     traps: &[(String, String)],
     shown: &Path,
-) -> Result<Value, Problem> {
+) -> Result<(Value, bool), Problem> {
     let Some(calls) = crate::data::js_calls() else {
         return Err(Problem::error(
             codes::JS_WORKER_FAILED,
@@ -432,6 +432,8 @@ pub(crate) struct Output {
     /// page, an include, a parent template or a macro), so its layouts see
     /// the new order. Only a content render sets it.
     pub reversed: bool,
+    /// The page's own render resolved to a Buffer. Only a content render sets it.
+    pub buffer: bool,
 }
 
 pub(crate) struct Pipeline<'a> {
@@ -465,20 +467,10 @@ fn highlight_problem(
     file: &Path,
     line: Option<usize>,
 ) -> Problem {
-    use crate::plugins::syntaxhighlight::Error;
-    let p = match e {
-        Error::Unsupported(why) => Problem::error(
-            codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-            format!("the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {why}"),
-        )
-        .with_help(HIGHLIGHT_HELP),
-        Error::Thrown(why) => Problem::error(
-            codes::SYNTAX_HIGHLIGHT_FAILED,
-            format!("the syntax highlighting plugin fails on the fenced code block in `{language}`: {why}"),
-        )
-        .with_help(HIGHLIGHT_THROWN_HELP),
-    }
-    .with_path(file);
+    let (code, message, help) = e.parts(&format!("the fenced code block in `{language}`"));
+    let p = Problem::error(code, message)
+        .with_help(help)
+        .with_path(file);
     match line {
         Some(l) => p.at(l, 1),
         None => p,
@@ -535,29 +527,33 @@ impl Pipeline<'_> {
                 undefined: r.undefined,
                 js: None,
                 reversed: false,
+                buffer: false,
             });
         }
         let html = match job.engines {
             Engines::Js(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                return match js_render(id, &data, job.first, &js_traps(job), job.shown)? {
+                let (made, buffer) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                return match made {
                     Value::String(s) => Ok(Output {
                         html: s.to_string(),
                         undefined: std::mem::take(undefined),
                         js: None,
                         reversed: false,
+                        buffer,
                     }),
                     other => Ok(Output {
                         html: String::new(),
                         undefined: std::mem::take(undefined),
                         js: Some(other),
                         reversed: false,
+                        buffer: false,
                     }),
                 };
             }
             Engines::MarkdownJs(id) | Engines::HtmlJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                let made = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let (made, _) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
                 let Value::String(s) = &made else {
                     return Err(Problem::error(
                         codes::JS_TEMPLATE_INVALID,
@@ -597,6 +593,7 @@ impl Pipeline<'_> {
             undefined: std::mem::take(undefined),
             js: None,
             reversed: reversed.get(),
+            buffer: false,
         })
     }
 
@@ -657,7 +654,9 @@ impl Pipeline<'_> {
                     text(self.render_markdown(&out, &layout.shown, None, Some(job.data))?)
                 }
                 Kind::Raw => text(layout.body.clone()),
-                Kind::Js(id) => js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?,
+                Kind::Js(id) => {
+                    js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?.0
+                }
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
@@ -668,12 +667,14 @@ impl Pipeline<'_> {
                 undefined,
                 js: None,
                 reversed: false,
+                buffer: false,
             },
             other => Output {
                 html: String::new(),
                 undefined,
                 js: Some(other),
                 reversed: false,
+                buffer: false,
             },
         })
     }
@@ -707,10 +708,7 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
-            let keys: Vec<&str> = data
-                .map(|d| d.keys().map(String::as_str).collect())
-                .unwrap_or_default();
-            return (js.run)(source, data.and_then(|d| d.get("page")), &keys).map_err(|why| {
+            return (js.run)(source, data).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
                     .unwrap_or(&why)

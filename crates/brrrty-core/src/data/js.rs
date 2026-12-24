@@ -3,6 +3,7 @@
 //! data argument once, then asked for each file in build order.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -438,6 +439,7 @@ impl<'a> JsSession<'a> {
             filters: Mutex::new(None),
             again: self.again.clone(),
             next_page: Default::default(),
+            pure: Default::default(),
         }))
     }
 
@@ -491,6 +493,70 @@ pub(crate) struct JsCalls {
     again: Arc<std::sync::atomic::AtomicBool>,
     /// The next page id for [`JsCalls::open_page`].
     next_page: std::sync::atomic::AtomicU64,
+    /// What pure functions returned for plain arguments (see [`PureMemo`]).
+    pure: Mutex<PureMemo>,
+}
+
+/// Results of functions the runtime proved pure, by function and plain arguments: the same
+/// call gives the same result and changes nothing, so it isn't sent to the runtime again.
+#[derive(Default)]
+struct PureMemo {
+    /// Whether each function asked about is pure.
+    known: HashMap<FnHandle, bool>,
+    results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
+}
+
+/// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
+#[derive(Hash, PartialEq, Eq)]
+enum PlainArg {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(u64),
+    String(Arc<str>),
+    /// An array of plain values, in order.
+    Array(Vec<PlainArg>),
+    /// An object of plain values, in key order.
+    Object(Vec<(Arc<str>, PlainArg)>),
+}
+
+fn plain_arg(a: &Value) -> Option<PlainArg> {
+    match a {
+        Value::Undefined => Some(PlainArg::Undefined),
+        Value::Null => Some(PlainArg::Null),
+        Value::Bool(b) => Some(PlainArg::Bool(*b)),
+        Value::Number(n) => Some(PlainArg::Number(n.to_bits())),
+        Value::String(s) => Some(PlainArg::String(s.clone())),
+        Value::Array(items) => items
+            .iter()
+            .map(plain_arg)
+            .collect::<Option<Vec<_>>>()
+            .map(PlainArg::Array),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(PlainArg::Object),
+        Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => None,
+    }
+}
+
+fn plain_args(args: &[Value]) -> Option<Vec<PlainArg>> {
+    args.iter().map(plain_arg).collect()
+}
+
+/// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
+fn plain_result(d: &Decoded) -> bool {
+    d.is_exact()
+        && !d.safe
+        && !d.buffer
+        && !matches!(d.value, Value::Undefined)
+        && plain_arg(&d.value).is_some()
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -796,7 +862,10 @@ impl JsCalls {
         };
         // The runtime asks for an operation again when it lost the values
         // it referred to before running it; that ends.
+        // Building a request takes the call's context: one built again needs it back.
+        let context = brrrty_js::functions::peek_context();
         for _ in 0..32 {
+            brrrty_js::functions::restore_context(&context);
             let begun = {
                 let mut rt = self.take_turn();
                 match rt.as_mut() {
@@ -870,7 +939,7 @@ impl JsCalls {
 
     /// Render the JavaScript template `t` with `data` (see
     /// [`JsRuntime::render`]) for the page `shown`: what its `render` gave,
-    /// or why the page is refused.
+    /// (and whether that was a Buffer's text), or why the page is refused.
     pub fn render(
         &self,
         t: TemplateId,
@@ -878,7 +947,7 @@ impl JsCalls {
         first: Option<&Value>,
         traps: &[(String, String)],
         shown: &Path,
-    ) -> Result<Value, Problem> {
+    ) -> Result<(Value, bool), Problem> {
         self.finish_render(
             Op::Render {
                 template: t,
@@ -963,9 +1032,10 @@ impl JsCalls {
             },
             shown,
         )
+        .map(|(value, _)| value)
     }
 
-    fn finish_render(&self, op: Op<'_>, shown: &Path) -> Result<Value, Problem> {
+    fn finish_render(&self, op: Op<'_>, shown: &Path) -> Result<(Value, bool), Problem> {
         let (mut results, _) = self.run(op);
         let r = results
             .pop()
@@ -1017,7 +1087,7 @@ impl JsCalls {
             .with_path(shown)
             .with_help("Return a string."));
         }
-        Ok(d.value)
+        Ok((d.value, d.buffer))
     }
 }
 
@@ -1160,6 +1230,30 @@ impl Caller for JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String> {
+        // A pure function called with plain arguments gives the same result every time.
+        // Not when the call is one end of a link to another call, or hands a `SafeString` over:
+        // the request carries that, and a call skipped would leave the link broken.
+        let context = brrrty_js::functions::peek_context();
+        let plain = context.link == Default::default() && context.safe_args.is_empty();
+        let key = plain
+            .then(|| plain_args(args))
+            .flatten()
+            .map(|a| (f, settle == Settle::Await, a));
+        let mut pure = false;
+        if let Some(key) = &key {
+            let known = lock(&self.pure).known.get(&f).copied();
+            pure = match known {
+                Some(p) => p,
+                None => {
+                    let p = lock(&self.runtime).as_mut().is_some_and(|r| r.is_pure(f));
+                    lock(&self.pure).known.insert(f, p);
+                    p
+                }
+            };
+            if pure && let Some(d) = lock(&self.pure).results.get(key) {
+                return Ok(d.value.clone());
+            }
+        }
         let (mut results, _) = self.run(Op::Call {
             f,
             this,
@@ -1175,6 +1269,12 @@ impl Caller for JsCalls {
                 None => {
                     if d.safe {
                         brrrty_js::functions::mark_safe_result();
+                    }
+                    if pure
+                        && plain_result(&d)
+                        && let Some(key) = key
+                    {
+                        lock(&self.pure).results.insert(key, d.clone());
                     }
                     Ok(d.value)
                 }
@@ -1358,9 +1458,7 @@ pub(crate) fn first_difference(
                 || (x == y && x.is_sign_negative() == y.is_sign_negative());
             (!same).then(|| (at.clone(), "value"))
         }
-        (Value::Date(x), Value::Date(y)) => {
-            (x.timestamp_millis() != y.timestamp_millis()).then(|| (at.clone(), "value"))
-        }
+        (Value::Date(x), Value::Date(y)) => (x != y).then(|| (at.clone(), "value")),
         (x, y) => (x != y).then(|| (at.clone(), "value")),
     }
 }
@@ -1487,20 +1585,42 @@ pub(crate) fn value_problem(keys: &str, file: &Path, at: &[PathPart], what: &str
 /// `permalink`, and anywhere outside the keys that change how a page is
 /// built, where templates call them.
 pub(crate) fn first_unusable(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
-    first_unusable_in(d, &[])
+    first_unusable_in(d, &[], false)
 }
 
-/// [`first_unusable`] for a global data file whose key is `file_key`. The
+/// [`first_unusable`] for a global data file whose key is `file_key`; with `lazy`, a refused part
+/// that doesn't change how pages are built is left to the pages that read it. The
 /// file `eleventyDataSchema` has its schema function at the root, and every
 /// function in `eleventyComputed` is allowed, wherever its file puts it
 /// (`eleventyComputed.js` exporting `date` is the key `eleventyComputed.date`).
 pub(crate) fn first_unusable_in(
     d: &Decoded,
     file_key: &[String],
+    lazy: bool,
 ) -> Option<(Vec<PathPart>, String)> {
     let whole = file_key == ["eleventyDataSchema"];
     let computed = file_key.first().map(String::as_str) == Some("eleventyComputed");
-    let refused = d.refused.first().cloned();
+    // A refused part of a global data file is an opaque value a page can still avoid: only the
+    // ones that change how pages are built (the file's own key, or a key like `layout` or `tags`
+    // inside it) stop every page.
+    let file_builds = file_key.first().is_some_and(|k| {
+        super::BUILD_KEYS.contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k))
+    });
+    let refused = d
+        .refused
+        .iter()
+        .find(|(p, _)| {
+            !lazy
+                || file_builds
+                || p.iter().any(|x| matches!(x, PathPart::Entry(_)))
+                || match p.first() {
+                    None => true,
+                    Some(PathPart::Key(k)) => super::BUILD_KEYS
+                        .contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k)),
+                    Some(_) => false,
+                }
+        })
+        .cloned();
     let function = d
         .functions
         .iter()
@@ -1510,6 +1630,36 @@ pub(crate) fn first_unusable_in(
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),
         (r, f) => r.or(f),
     }
+}
+
+/// A global data file's value with each refused part (which [`first_unusable_in`] let through,
+/// with `lazy`) as an opaque [`Value::Refused`]: a page that never touches it builds, and one that
+/// does is refused. `None` when a path can't be followed, so the caller refuses as before.
+pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
+    fn put(v: &mut Value, path: &[PathPart], with: Value) -> bool {
+        match (path.split_first(), v) {
+            (None, v) => {
+                *v = with;
+                true
+            }
+            (Some((PathPart::Key(k), rest)), Value::Object(o)) => Arc::make_mut(o)
+                .get_mut(k)
+                .is_some_and(|x| put(x, rest, with)),
+            (Some((PathPart::Index(i), rest)), Value::Array(a)) => Arc::make_mut(a)
+                .get_mut(*i)
+                .is_some_and(|x| put(x, rest, with)),
+            // value-wildcard-ok: a path that doesn't lead into the value there can't be followed
+            _ => false,
+        }
+    }
+    let mut value = d.value.clone();
+    for (path, what) in &d.refused {
+        let text = format!("{} (from {}) is {what}", path_text(path), file.display());
+        if !put(&mut value, path, Value::Refused(text.into())) {
+            return None;
+        }
+    }
+    Some(value)
 }
 
 /// Whether a function at `path` of a data file's value is one a build can

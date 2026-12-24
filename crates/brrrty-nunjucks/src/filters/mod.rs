@@ -132,7 +132,7 @@ pub(crate) fn run(
     args: &[Val],
     scope: &Rc<Scope>,
 ) -> R<Val> {
-    brrrty_js::functions::check_filter_args_with(
+    brrrty_js::functions::check_filter_args_live(
         name,
         args.iter().filter_map(|a| {
             // `safe` writes `String(x)` unescaped, which is the printed text.
@@ -147,6 +147,7 @@ pub(crate) fn run(
         // Checked against nunjucks 3.2.4: an empty Map's `first`, `list`
         // and `join` give what `runtime.fromIterator` makes of it.
         &["first", "list", "join"],
+        matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name),
     );
     match filter {
         Filter::Builtin(n) => builtin::run(r, n, args),
@@ -213,7 +214,11 @@ fn run_user(
     let rest = values.get(1..).unwrap_or(&[]);
     let out = f(&input, rest, &env).map_err(|m| {
         // Eleventy wraps what a filter throws.
-        if m.starts_with(brrrty_js::REFUSAL_PREFIX) {
+        if let Some(why) = m.strip_prefix(crate::error::HIGHLIGHT_UNSUPPORTED_PREFIX) {
+            RenderErr::new(ErrorKind::HighlightUnsupported, why)
+        } else if let Some(why) = m.strip_prefix(crate::error::HIGHLIGHT_FAILED_PREFIX) {
+            RenderErr::new(ErrorKind::HighlightFailed, why)
+        } else if m.starts_with(brrrty_js::REFUSAL_PREFIX) {
             RenderErr::new(ErrorKind::Unsupported, m)
         } else if shortcode.is_some() {
             let kind = if paired {

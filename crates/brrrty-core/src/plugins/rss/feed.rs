@@ -266,7 +266,7 @@ fn or(a: Value, b: Value) -> Value {
 
 fn date_ms(v: &Value, what: &str) -> Result<f64, String> {
     match v {
-        Value::Date(d) => Ok(d.timestamp_millis() as f64),
+        Value::Date(d) => Ok(d.millis()),
         other => Err(format!(
             "{what} is {}, not a date",
             crate::data::json_text(other)
@@ -387,7 +387,7 @@ pub(crate) fn newest_date(items: &[Value]) -> Result<f64, String> {
     let mut max = f64::NEG_INFINITY;
     for item in items {
         let ms = match member(item, "date") {
-            Value::Date(d) => d.timestamp_millis() as f64,
+            Value::Date(d) => d.millis(),
             other => other.to_js_number(),
         };
         if ms.is_nan() {
@@ -429,7 +429,14 @@ fn sort_by_date(items: &mut [Value], ascending: bool) -> Result<(), String> {
     let mut keyed = Vec::with_capacity(items.len());
     for item in items.iter() {
         let ms = match member(item, "date") {
-            Value::Date(d) => d.timestamp_millis() as f64,
+            // `a.date - b.date` is `NaN` with an Invalid Date, which no sort order follows.
+            Value::Date(d) if d.time().is_none() => {
+                return Err(format!(
+                    "{}can't sort by `eleventyFeedSortByDate` with an Invalid Date",
+                    brrrty_js::REFUSAL_PREFIX
+                ));
+            }
+            Value::Date(d) => d.millis(),
             _ => return Err("eleventyFeedSortByDate needs every item to have a date".into()),
         };
         keyed.push((ms, item.clone()));

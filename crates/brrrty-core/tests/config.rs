@@ -198,6 +198,64 @@ fn passthrough_globs_with_a_target_copy_matches_by_file_name() {
 }
 
 #[test]
+fn passthrough_globs_read_extglob_negation() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "src/index.md", "hi");
+    write(root, "src/art/x/i.md", "# x");
+    write(root, "src/art/x/d.yml", "a: 1");
+    write(root, "src/art/x/c.png", "c");
+    write(root, "src/art/c2.PNG", "c");
+    write(root, "src/skip/404/a.txt", "n");
+    write(root, "src/skip/ok/b.txt", "o");
+    let config = ConfigOptions {
+        passthrough: vec![
+            entry("src/art/**/*.!(md|yml)", None),
+            entry("src/skip/!(404)/*.txt", None),
+        ],
+        ..Default::default()
+    };
+    let r = build(&opts(root, config), &MarkdownIt::new());
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert_eq!(
+        files(&root.join("_site")),
+        [
+            "art/c2.PNG",
+            "art/x/c.png",
+            "art/x/i/index.html",
+            "index.html",
+            "skip/ok/b.txt"
+        ]
+    );
+}
+
+#[test]
+fn passthrough_globs_refuse_extglobs_they_cannot_read() {
+    for glob in [
+        "src/art/@(a|b).png",
+        "src/art/!(a*).png",
+        "src/art/+(a).png",
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "src/index.md", "hi");
+        write(root, "src/art/a.png", "c");
+        let config = ConfigOptions {
+            passthrough: vec![entry(glob, None)],
+            ..Default::default()
+        };
+        let r = build(&opts(root, config), &MarkdownIt::new());
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.code == codes::PASSTHROUGH_UNSUPPORTED),
+            "{glob}: {:?}",
+            r.problems
+        );
+    }
+}
+
+#[test]
 fn ignores_are_read_from_the_project_root() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();

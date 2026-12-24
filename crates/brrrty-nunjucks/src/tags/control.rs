@@ -127,6 +127,10 @@ impl Renderer<'_> {
                 brrrty_js::functions::used_printable("loops over");
                 Ok(Val::arr(Vec::new()))
             }
+            Val::V(Value::Refused(what)) => {
+                brrrty_js::functions::used_refused(what, "loops over");
+                Ok(Val::arr(Vec::new()))
+            }
             Val::Func(_) => Err(jsops::unsupported("Brrrty doesn't loop over a function")),
             Val::Re(_) => Err(jsops::unsupported(
                 "Brrrty doesn't loop over a regular expression",

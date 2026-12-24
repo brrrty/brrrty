@@ -360,6 +360,10 @@ fn json_value(
             brrrty_js::functions::used_printable("serializes");
             Ok(false)
         }
+        Val::V(Value::Refused(what)) => {
+            brrrty_js::functions::used_refused(what, "serializes");
+            Ok(false)
+        }
         // No own enumerable properties: `lastIndex` isn't enumerable.
         Val::Re(_) => {
             out.push_str("{}");

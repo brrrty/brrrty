@@ -1,0 +1,5 @@
+<my-c></my-c>
+<style @text="css"></style>
+<script @html="js"></script>
+<style @raw="cmp" webc:keep></style>
+<style @raw="raw"></style>

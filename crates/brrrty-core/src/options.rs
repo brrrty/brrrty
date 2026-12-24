@@ -39,6 +39,55 @@ pub struct FrontMatterExcerpt {
     pub alias: Option<String>,
 }
 
+/// gray-matter's `delimiters` option as `setFrontMatterParsingOptions` sets it: the lines that
+/// fence front matter. The default is `---` for both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrontMatterDelimiters {
+    pub open: String,
+    pub close: String,
+    /// Keep the blanks before a line break in a quoted YAML scalar, as 11ty
+    /// before 3.0.0 does. Set from the site's 11ty version when a build starts.
+    pub keep_fold_blanks: bool,
+}
+
+impl Default for FrontMatterDelimiters {
+    fn default() -> Self {
+        FrontMatterDelimiters {
+            open: "---".into(),
+            close: "---".into(),
+            keep_fold_blanks: false,
+        }
+    }
+}
+
+impl FrontMatterDelimiters {
+    /// Whether the config changed them.
+    pub fn is_custom(&self) -> bool {
+        self.open != "---" || self.close != "---"
+    }
+
+    /// A line that is the closing fence: the delimiter, then only whitespace.
+    pub fn is_close(&self, line: &str) -> bool {
+        line.strip_prefix(self.close.as_str())
+            .is_some_and(|tail| tail.chars().all(char::is_whitespace))
+    }
+
+    /// A line that is the plain opening fence.
+    pub fn is_open(&self, line: &str) -> bool {
+        line.strip_prefix(self.open.as_str())
+            .is_some_and(|tail| tail.chars().all(char::is_whitespace))
+    }
+
+    /// The language named on an opening line such as `---js`.
+    pub fn language_opener<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let lang = line.strip_prefix(self.open.as_str())?.trim();
+        let mut chars = lang.chars();
+        (chars.next()?.is_ascii_alphabetic()
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then_some(lang)
+    }
+}
+
 /// Whether a site's JavaScript data files run (`config.set_js_data`,
 /// `--js-data`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -159,6 +208,17 @@ impl RunMode {
     }
 }
 
+/// One `addTemplate(inputPath, content, data)` call: a template that has no file.
+#[derive(Debug, Clone)]
+pub struct VirtualTemplate {
+    /// The path in the input folder; its extension picks the template language.
+    pub input_path: String,
+    /// The template text (its own front matter, if any, comes first).
+    pub content: String,
+    /// The data object: it is merged over the front matter.
+    pub data: crate::frontmatter::Data,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -192,6 +252,9 @@ pub struct ConfigOptions {
     /// The feeds `feedPlugin` (`@11ty/eleventy-plugin-rss`) adds, in the
     /// order they were added: each is a virtual template.
     pub feeds: Vec<crate::plugins::rss::FeedOptions>,
+    /// `eleventyConfig.addTemplate(path, content, data)` calls, in order: each is a virtual
+    /// template, added after every file (and before the feeds' plugin templates).
+    pub virtual_templates: Vec<VirtualTemplate>,
     /// The RSS plugin's filters without a feed (its default export,
     /// `rssPlugin`). A feed adds them too.
     pub rss_filters: bool,
@@ -213,6 +276,8 @@ pub struct ConfigOptions {
     pub render_plugin: bool,
     /// `setFrontMatterParsingOptions` with `excerpt` on, when the config set it.
     pub front_matter_excerpt: Option<FrontMatterExcerpt>,
+    /// `setFrontMatterParsingOptions({ delimiters })`; the default is `---`.
+    pub front_matter_delimiters: FrontMatterDelimiters,
     /// `dir.includes`, relative to the input folder; `None` is `_includes`.
     pub includes: Option<String>,
     /// `dir.layouts`, relative to the input folder; `None` is the includes folder.
@@ -237,6 +302,9 @@ pub struct ConfigOptions {
     /// `setLiquidOptions({ timezoneOffset })` as a number: minutes west of UTC the Liquid date
     /// filters use when a call names no zone.
     pub liquid_timezone_offset: Option<f64>,
+    /// `setDateTimeZone(zone)`: the IANA zone front matter date strings with no offset are read in
+    /// (UTC when `None`).
+    pub date_time_zone: Option<String>,
     /// `template_formats` was set, not just added to.
     pub template_formats_set: bool,
     /// `add_template_formats` names, in order.
@@ -322,6 +390,15 @@ pub struct CustomExtension {
     pub use_layouts: bool,
 }
 
+impl CustomExtension {
+    /// Whether a file name (any case) is a file of this extension: it ends in `.<name>` with
+    /// something before the dot.
+    pub fn matches(&self, file_name: &str) -> bool {
+        let lower = file_name.to_lowercase();
+        lower.len() > self.name.len() + 1 && lower.ends_with(&format!(".{}", self.name))
+    }
+}
+
 impl ConfigOptions {
     /// Whether `.gitignore` ignores files (11ty's default is yes).
     pub fn uses_gitignore(&self) -> bool {
@@ -333,7 +410,7 @@ impl ConfigOptions {
         let name = rel.file_name()?.to_string_lossy().to_lowercase();
         self.custom_extensions
             .iter()
-            .find(|c| name.len() > c.name.len() + 1 && name.ends_with(&format!(".{}", c.name)))
+            .find(|c| c.matches(&name))
             .filter(|c| self.has_format(&c.name))
     }
 
@@ -700,9 +777,10 @@ pub struct JsConfigTransform {
     pub run: TransformFn,
 }
 
-/// `(content, page) -> transformed content`.
+/// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
+/// content as a Buffer (a page's render that resolved to one, for the page's first transform).
 pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value) -> Result<String, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&str, &brrrty_js::Value, bool) -> Result<String, String> + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -823,9 +901,12 @@ pub struct JsMarkdown {
     pub rhai_highlight_unused: bool,
 }
 
-/// `(markdown source, the page's `page` object, the names of the page's data keys) -> html`.
+/// `(markdown source, the page's data) -> html`: the library's `render(source, env)`, `env` being
+/// the page's data (the values the library reads are passed, plain ones only).
 pub type MarkdownFn = std::sync::Arc<
-    dyn Fn(&str, Option<&brrrty_js::Value>, &[&str]) -> Result<String, String> + Send + Sync,
+    dyn Fn(&str, Option<&indexmap::IndexMap<String, brrrty_js::Value>>) -> Result<String, String>
+        + Send
+        + Sync,
 >;
 
 /// The Nunjucks environment the JS config gave with `setLibrary("njk", ...)`.
@@ -903,6 +984,13 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
+    /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
+    /// it a selector's swap comes after the posthtml pass but before the transforms.
+    pub delayed: bool,
+    /// The bundle comes from eleventy-plugin-bundle 1.x, which never registers a bundle manager
+    /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets
+    /// no posthtml pass of the bundles'.
+    pub v1: bool,
 }
 
 impl JsBundle {
@@ -913,6 +1001,8 @@ impl JsBundle {
             extension: None,
             selector: None,
             hoist: true,
+            delayed: false,
+            v1: false,
         }
     }
 }

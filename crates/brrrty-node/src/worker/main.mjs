@@ -1423,7 +1423,12 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
   return v;
 }
 
-const nowMs = () => ambient("now", () => originalNow.call(OriginalDate));
+// A clock frozen at `SOURCE_DATE_EPOCH` (whole seconds) needs
+// `BRRRTY_JS_FREEZE_CLOCK=1` as well: the epoch alone leaves JavaScript's clock
+// live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
+// it, instead of preloading a shim that would send the worker to the walk.
+const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : originalNow.call(OriginalDate)));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
@@ -2100,6 +2105,43 @@ function sameList(a, b) {
 // through a getter by its shape only, since a getter may build it anew),
 // prototype, and every own key with its kind, attributes and value; a
 // getter is read, and what it gives is recorded too.
+// How many entries a record may hold: a value past this is refused, as an
+// array of more than V8 can hold (about 134 million) would crash the worker.
+const RECORD_LIMIT = Number(process.env.BRRRTY_JS_RECORD_LIMIT) || 100_000_000;
+class RecordTooLarge extends Error {
+  constructor() {
+    super("a value too large to check for changes (class instances that link to each other many times over)");
+  }
+}
+const TOO_LARGE_TEXT = new RecordTooLarge().message;
+
+// The one place a loaded root is recorded, so a change to it can be seen
+// later. Gives false (and records nothing) where the root is too large: the
+// caller must then refuse every read of it, as no function can be checked.
+function recordRoot(root, file) {
+  try {
+    const record = completeRecord(root, false);
+    loadedRoots.set(root, file);
+    loadRecords.set(root, record);
+    return true;
+  } catch (e) {
+    if (!(e instanceof RecordTooLarge)) throw e;
+    return false;
+  }
+}
+
+// A root's record again, for comparing with the one taken at load. A root
+// that has grown past the limit since is never the same: a fresh list that
+// matches nothing, so it is reported as changed.
+function recheckRecord(v, mark = false, byShape = false) {
+  try {
+    return completeRecord(v, mark, byShape);
+  } catch (e) {
+    if (!(e instanceof RecordTooLarge)) throw e;
+    return [{}];
+  }
+}
+
 function completeRecord(v, mark, byShape = false) {
   const out = [];
   const seen = new Map();
@@ -2119,6 +2161,7 @@ function completeRecord(v, mark, byShape = false) {
       continue;
     }
     seen.set(x, -1 - seen.size);
+    if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
     if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
@@ -2255,7 +2298,7 @@ function quickSame(rec) {
         const was = vals[i];
         if (gi < getters.length && getters[gi] === i) {
           gi++;
-          if (!sameList(completeRecord(readGetter(x, keys[i]), false, true), was)) return false;
+          if (!sameList(recheckRecord(readGetter(x, keys[i]), false, true), was)) return false;
           continue;
         }
         const now = x[keys[i]];
@@ -2329,7 +2372,7 @@ function checkAfterCall(labelOf) {
   unwalked = [];
   unwalkedMore = false;
   for (const [v, rec] of quickRecords) {
-    const changed = complete ? !sameList(completeRecord(v, false), loadRecords.get(v)) : !quickSame(rec);
+    const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
       const names = [...new Set(named.map((f) => f()))];
       const label = names.length === 1 && !more ? names[0] : `a function from the data (one of ${names.join(", ")}${more ? ", ..." : ""})`;
@@ -2674,8 +2717,9 @@ function register(fn) {
 }
 
 class Trap {
-  constructor(why) {
+  constructor(why, onUse = 0) {
     this.why = why;
+    this.onUse = onUse;
   }
 }
 
@@ -2724,7 +2768,7 @@ function fromWire(w, def = false) {
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
     const v = fromWire(x, def);
-    if (v instanceof Trap) trapKey(w, k, v.why);
+    if (v instanceof Trap) (v.onUse ? trapOnUse : trapKey)(w, k, v.why);
     else if (v !== x) w[k] = v;
   }
   return w;
@@ -2743,13 +2787,16 @@ function fromMarker(w, tag, def) {
       return Number(w.$n);
     case "$d":
       return new Date(w.$d);
+    case "$D":
+      return new Date(NaN);
     case "$m":
       return new Map(w.$m.map(([k, x]) => [fromWire(k, def), fromWire(x, def)]));
     case "$f":
-      if (typeof handles[w.$f] !== "function") throw new Error(`no function ${w.$f}`);
+      // A function, or a live class instance the worker handed Brrrty as a `$printable`.
+      if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
-      return new Trap(w.$t);
+      return new Trap(w.$t, w.u === undefined ? 0 : w.u);
     case "$hole":
       return HOLE;
     case "$tpl": {
@@ -2781,7 +2828,7 @@ function fromMarker(w, tag, def) {
       for (const [k, x] of w.$o) {
         const v = fromWire(x, def);
         if (v instanceof Trap) {
-          trapKey(o, k, v.why);
+          (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
         } else {
           // A key named `__proto__` is an own property, as in parsed JSON.
           defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
@@ -3047,10 +3094,9 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    loadedRoots.set(root, req.path);
-    loadRecords.set(root, completeRecord(root, false));
+    const ok = recordRoot(root, req.path);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-    return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+    return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
   }
   const early = preloaded.get(req.path);
   if (early) {
@@ -3062,10 +3108,9 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  loadedRoots.set(root, req.path);
-  loadRecords.set(root, completeRecord(root, false));
+  const ok = recordRoot(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(encodeValue(root, register)) };
+  return { template: templates.length - 1, okText: JSON.stringify(ok ? encodeValue(root, register) : { $x: TOO_LARGE_TEXT }) };
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -3079,6 +3124,8 @@ function customThisConfig() {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
       if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
+      // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
+      if (key === "javascriptFunctions") return withBundleShortcodes(filterFunctions());
       throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
     },
   });
@@ -3165,9 +3212,15 @@ function customInstance(ext, inputPath, content, layout = false) {
   let compiled;
   let inner;
   let innerTrapped = false;
+  let userFn;
   return {
     get aliasedRender() {
       return inner?.render;
+    },
+    // What a refusal names: the extension's own `compile` and the function it returned, not this wrapper.
+    get describedRender() {
+      const place = userFn ? fnPlace(userFn) : "";
+      return `the \`${String(ext).toLowerCase()}\` extension's compiled render function${place ? ` (${place})` : ""}`;
     },
     async render(data) {
       if (!compiled) {
@@ -3195,6 +3248,7 @@ function customInstance(ext, inputPath, content, layout = false) {
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
+          userFn = fn;
           return fn.bind({ defaultRenderer });
         });
       }
@@ -3224,11 +3278,21 @@ async function renderPermalinkValue(ext, file, value, data) {
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
   }
-  return customInstance(ext, inputPath, made).render(data);
+  const inst = customInstance(ext, inputPath, made);
+  if (made !== undefined) lastCustomRender = inst;
+  return inst.render(data);
 }
 
+// The instance the latest permalink string was rendered by, for the refusal's wording.
+let lastCustomRender = null;
+
 function customPermalinkInstance(ext, file, permalink) {
-  return { render: (data) => renderPermalinkValue(ext, file, permalink, data) };
+  return {
+    get describedRender() {
+      return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
+    },
+    render: (data) => renderPermalinkValue(ext, file, permalink, data),
+  };
 }
 
 // Templates and data files the replay check imported ahead of their
@@ -3369,6 +3433,20 @@ function filterFunctions(inst) {
   return out;
 }
 
+// The bundle plugin's `getBundle` and `getBundleFileUrl` are in `filterNames` too, and their
+// filter wrapper would refuse; the config's own (placeholder-returning) shortcodes replace it.
+function withBundleShortcodes(fns) {
+  const shortcodes = customConfig?.getShortcodes?.() ?? {};
+  for (const name of ["getBundle", "getBundleFileUrl"]) {
+    if (typeof shortcodes[name] === "function" && name in fns) fns[name] = shortcodes[name];
+  }
+  // A bundle's paired shortcode (`css(code, bucket, url)`) adds the code to the page's bundle.
+  for (const name of Object.keys(customConfig?.getBundleManagers?.() ?? {})) {
+    fns[name] = (...args) => askFilter(`bundle:${name}`, args);
+  }
+  return fns;
+}
+
 function collectionItemFilter(modifier, inst) {
   return function (collection, page) {
     const ctx = this || {};
@@ -3416,6 +3494,7 @@ async function renderTemplate(t, data, first) {
   const before = S().liveRoot;
   S().liveRoot = { key: dataKeyOf(data), view: wdata };
   let value;
+  let isBuffer = false;
   try {
     if (t.layout) {
       if (!t.pageSet) {
@@ -3431,12 +3510,16 @@ async function renderTemplate(t, data, first) {
       if (eleventy) inst.eleventy = eleventy;
     }
     Object.assign(inst, filterFunctions(inst));
+    addExportsToBundles(inst, wdata.page?.url);
     value = inst.render.call(inst, wdata);
     if (Buffer.isBuffer(value)) value = value.toString();
     if (value && typeof value.then === "function") {
       value = await value;
       if (Buffer.isBuffer(value)) {
-        throw refuse("returns a promise of a Buffer, which 11ty keeps as a Buffer");
+        // 11ty hands the page's first transform this Buffer as it is (when no layout wraps it): the
+        // reply says so, and Brrrty passes it on with the page.
+        value = utf8Text(value);
+        isBuffer = true;
       }
     }
   } catch (e) {
@@ -3450,7 +3533,8 @@ async function renderTemplate(t, data, first) {
   if (failed) return failed;
   let text;
   try {
-    text = JSON.stringify(encodeValue(unwrapProxy(value), register));
+    const encoded = encodeValue(unwrapProxy(value), register);
+    text = JSON.stringify(isBuffer ? { $b: encoded } : encoded);
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeRender(inst)} returns something that ${e.brrrtyRefusal}` };
     throw e;
@@ -3458,7 +3542,31 @@ async function renderTemplate(t, data, first) {
   return { okText: text };
 }
 
+// 11ty's `addExportsToBundles` (src/Engines/JavaScript.js): the template's `bundle` export (the
+// key is each bundle's `bundleExportKey`) is a string for every bundle, or an object by bundle
+// name whose value is a string (the default bucket) or an object by bucket.
+function addExportsToBundles(inst, url) {
+  const managers = customConfig?.getBundleManagers?.() ?? {};
+  for (const name of Object.keys(managers)) {
+    const key = managers[name].getBundleExportKey?.();
+    if (!key || !inst[key]) continue;
+    const value = inst[key];
+    const add = (code, bucket) => askFilter(`bundle:${name}`, [code, bucket, url]);
+    if (typeof value === "string") {
+      add(value, undefined);
+    } else if (typeof value === "object") {
+      const own = value[name];
+      if (typeof own === "string") {
+        add(own, undefined);
+      } else if (own && typeof own === "object") {
+        for (const bucket of Object.keys(own)) add(own[bucket], bucket);
+      }
+    }
+  }
+}
+
 function describeRender(inst) {
+  if (inst.aliasedRender === undefined && typeof inst.describedRender === "string") return inst.describedRender;
   // A custom extension's instance describes the aliased file's render, not its own wrapper.
   const render = inst.aliasedRender ?? inst.render;
   return typeof render === "function" ? describeFn(render) : "the template's render";
@@ -3592,6 +3700,7 @@ function fillContent(req) {
   }
 }
 
+const trapWhys = new WeakMap();
 function trapKey(o, k, why) {
   const get = () => {
     if (CONTENT_KEY_NAMES.has(k)) {
@@ -3601,6 +3710,7 @@ function trapKey(o, k, why) {
     throw refuse(why);
   };
   trapGetters.add(get);
+  trapWhys.set(get, why);
   Object.defineProperty(o, k, {
     get,
     set(v) {
@@ -3609,6 +3719,26 @@ function trapKey(o, k, why) {
     enumerable: true,
     configurable: true,
   });
+}
+
+// A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
+// a plain object with no `apply`/`construct` traps, so `typeof` and `Array.isArray` match the `{}`
+// 11ty hands a custom engine's permalink render by construction.
+function trapOnUse(o, k, why) {
+  const fail = () => {
+    throw refuse(why);
+  };
+  const placeholder = new Proxy({}, {
+    get: fail,
+    set: fail,
+    has: fail,
+    deleteProperty: fail,
+    defineProperty: fail,
+    getOwnPropertyDescriptor: fail,
+    ownKeys: fail,
+    getPrototypeOf: fail,
+  });
+  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
 }
 
 // `this` for a call where 11ty passes something Brrrty doesn't model.
@@ -3945,7 +4075,7 @@ function callRefusal(fn) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
     return {
-      refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead`,
+      refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
       dropShared: true,
     };
   }
@@ -4235,14 +4365,14 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      if (root !== null && typeof root === "object" && !loadedRoots.has(root)) {
-        loadedRoots.set(root, req.path);
-        loadRecords.set(root, completeRecord(root, false));
-      }
+      // Brrrty can't tell whether a function changes a too large root later, so no page may read it.
+      const tooLarge = root !== null && typeof root === "object" && !loadedRoots.has(root) && !recordRoot(root, req.path);
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(encodeValue(root, register));
+      const text = JSON.stringify(
+        tooLarge ? { $x: TOO_LARGE_TEXT } : encodeValue(root, register),
+      );
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
@@ -4334,6 +4464,10 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
+      // The plugin's helpers: the config's filters and shortcodes (and the bundle plugin's
+      // `getBundle`), callable by name and as `webc.helpers.<name>`.
+      const helpers = withBundleShortcodes(filterFunctions());
+      if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
       // injected (the `webc:for` item, in `under`).
       const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
@@ -4344,14 +4478,15 @@ async function handle(req) {
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || k in helpers || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
           if (k in setup) return setup[k];
           if (k in under) return under[k];
           if (k === "$data") return page;
-          return fromPage(k) ? page[k] : undefined;
+          if (fromPage(k)) return page[k];
+          return k in helpers ? helpers[k] : undefined;
         },
       });
       let value;
@@ -4448,7 +4583,7 @@ async function handle(req) {
       let protos = false;
       if (!replaying) {
         for (const [v, file] of loadedRoots) {
-          if (!sameList(completeRecord(v, false), loadRecords.get(v))) changed.push(relFile(file));
+          if (!sameList(recheckRecord(v), loadRecords.get(v))) changed.push(relFile(file));
         }
         protos = !sameList(protosRecord(), startProtos);
         // Freeze where the worker can vouch for every function, and a
@@ -4465,7 +4600,7 @@ async function handle(req) {
             loadRecords.delete(v);
             continue;
           }
-          loadRecords.set(v, completeRecord(v, true));
+          loadRecords.set(v, recheckRecord(v, true));
         }
         if (!freezing) quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v)]));
       }
@@ -4485,7 +4620,7 @@ async function handle(req) {
       // will see them, where one file changed another's.
       const out = [];
       for (const [v, file] of loadedRoots) {
-        const now = completeRecord(v, false);
+        const now = recheckRecord(v);
         if (!sameList(now, loadRecords.get(v))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
@@ -4527,7 +4662,7 @@ async function handle(req) {
       if (quickRecords === null) return { ok: null };
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
-        if (!sameList(completeRecord(v, false), loadRecords.get(v))) {
+        if (!sameList(recheckRecord(v), loadRecords.get(v))) {
           return {
             refused: `a function from the data changes the data ${relFile(file)} gives (a property it defines, or one with a symbol key), which 11ty's templates then show changed; Brrrty's templates show the data as it loaded, so the pages would differ`,
             impure: true,
@@ -4539,6 +4674,8 @@ async function handle(req) {
       }
       return { ok: null };
     }
+    case "isPure":
+      return { ok: isPureFunction(getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
     case "feedCalls": {
@@ -4688,6 +4825,10 @@ async function handle(req) {
       }
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
+      // A copy of the data (`{ ...d }`) reads every key and never looks inside, so
+      // `collections` refuses on use, not on the key read.
+      const held = Object.getOwnPropertyDescriptor(data, "collections");
+      if (held && held.get && trapWhys.has(held.get)) trapOnUse(data, "collections", trapWhys.get(held.get));
       return renderTemplate(t, data, undefined);
     }
     case "resetDefs":
@@ -4851,7 +4992,7 @@ async function handleRequest(line, prior, after) {
     }
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
-    if (req.op === "load" || req.op === "templateLoad" || req.op === "preload") await watching;
+    if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
     let reply;
     // A call's clock and random reads, recorded, or handed back on a replay.
     const calling = clockPhase === "calls";

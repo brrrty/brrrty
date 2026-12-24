@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use brrrty_js::Value;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 
-use crate::plugins::syntaxhighlight::{Record, Recording, YAML_ORDER};
+use crate::plugins::syntaxhighlight::{Record, Recording};
 use crate::problem::{Problem, codes};
-use crate::render::{Engines, HIGHLIGHT_HELP, Job, Output, Pipeline};
+use crate::render::{Engines, Job, Output, Pipeline};
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -57,6 +57,9 @@ enum State {
         /// Its render reversed the page's `pagination.items` in place, so
         /// its layouts must see the new order.
         reversed: bool,
+        /// Its render resolved to a Buffer (an `addExtension` render function or an async
+        /// `11ty.js` `render`).
+        buffer: bool,
         /// The pages whose content it read, in the order it read them.
         reads: Vec<usize>,
         /// What its syntax highlighting needs from the pages 11ty renders
@@ -166,6 +169,8 @@ struct Run<'a, 'p> {
     live: Arc<Live>,
     waits: Mutex<Waits>,
     states: Vec<Mutex<Option<State>>>,
+    /// The pages 11ty renders with no YAML loaded before them.
+    no_yaml: &'a [bool],
     /// The pages each waiting page waits for, for a page left blocked.
     pending: Vec<Mutex<Vec<usize>>>,
 }
@@ -181,7 +186,7 @@ impl Run<'_, '_> {
             format!("content {}", self.pages[i].label()),
         );
         let guard = traps::install(self.live.clone());
-        let recording = Recording::start();
+        let recording = Recording::start(self.no_yaml[i]);
         let own = brrrty_js::functions::OwnPageGuard::enter(self.pages[i].job.data);
         let result = self.pipeline.content(&self.pages[i].job);
         drop(own);
@@ -296,6 +301,7 @@ impl Run<'_, '_> {
                     undefined,
                     js,
                     reversed,
+                    buffer,
                 }),
             ) => match (self.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
@@ -303,6 +309,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
+                    buffer,
                     reads: ready,
                     highlight,
                     drawn,
@@ -346,7 +353,46 @@ pub(crate) fn render_all(
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
+    // Markdown's front matter is highlighted as YAML only when a page 11ty
+    // renders before it loaded YAML. Which pages those are is known only
+    // once the pages are rendered, so the pages with none are rendered again
+    // with it as text.
+    let mut no_yaml = vec![false; pages.len()];
+    // The previous pass and the pages it renders again: only the pages whose
+    // flag flipped, and the pages that read their content, can render
+    // differently. The rest keep their first render.
+    let mut before: Option<(Contents, Vec<usize>)> = None;
+    loop {
+        let mut contents = render_pass(pipeline, pages, check, &no_yaml, before.take());
+        let order = contents.replay(pages);
+        let unmet = contents.yaml_unmet(&order);
+        let flipped: Vec<usize> = unmet
+            .into_iter()
+            .filter(|&i| !std::mem::replace(&mut no_yaml[i], true))
+            .collect();
+        if flipped.is_empty() {
+            return contents;
+        }
+        before = Some((contents, flipped));
+    }
+}
+
+fn render_pass(
+    pipeline: &Pipeline<'_>,
+    pages: &[ContentPage<'_>],
+    check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
+    no_yaml: &[bool],
+    before: Option<(Contents, Vec<usize>)>,
+) -> Contents {
     let n = pages.len();
+    // The pages to render, and the states of the others from the pass before.
+    let (redo, mut kept) = match before {
+        Some((b, flipped)) => {
+            let redo = b.affected(&flipped);
+            (redo, b.states.into_iter().map(Some).collect())
+        }
+        None => (vec![true; n], (0..n).map(|_| None).collect::<Vec<_>>()),
+    };
     let ids: HashMap<usize, usize> = pages
         .iter()
         .enumerate()
@@ -360,6 +406,17 @@ pub(crate) fn render_all(
         items: pages.iter().map(|p| p.item.unwrap_or(0)).collect(),
         ready: Mutex::new(Vec::new()),
     });
+    let mut states: Vec<Mutex<Option<State>>> = Vec::with_capacity(n);
+    for (i, slot) in kept.iter_mut().enumerate() {
+        let state = if redo[i] { None } else { slot.take() };
+        if let Some(State::Done { content, .. }) = &state {
+            let _ = live.cells[i].set(Final::Done(content.clone()));
+            if live.items[i] != 0 {
+                lock(&live.ready).push(live.items[i]);
+            }
+        }
+        states.push(Mutex::new(state));
+    }
     let run = Run {
         pipeline,
         pages,
@@ -369,12 +426,13 @@ pub(crate) fn render_all(
             waiters: HashMap::new(),
             count: vec![0; n],
         }),
-        states: (0..n).map(|_| Mutex::new(None)).collect(),
+        states,
+        no_yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
     rayon::scope(|s| {
         for (i, p) in pages.iter().enumerate() {
-            if p.renderable {
+            if p.renderable && redo[i] {
                 let run = &run;
                 s.spawn(move |s| run.render(i, s));
             }
@@ -398,7 +456,7 @@ pub(crate) fn render_all(
             }
         })
         .collect();
-    let mut contents = Contents {
+    Contents {
         ids,
         labels: pages.iter().map(ContentPage::label).collect(),
         shown: pages.iter().map(|p| p.job.shown.to_path_buf()).collect(),
@@ -407,24 +465,7 @@ pub(crate) fn render_all(
         states,
         settled: vec![false; n],
         late: (0..n).map(|_| None).collect(),
-    };
-    // A page whose highlighting needs YAML loaded by an earlier page is
-    // refused when no page 11ty renders before it loads YAML, and so is
-    // every page that read its content; then the passes are replayed again.
-    loop {
-        let order = contents.replay(pages);
-        let unmet = contents.yaml_unmet(&order);
-        if unmet.is_empty() {
-            break;
-        }
-        for (i, p) in unmet {
-            contents.states[i] = State::Failed(p);
-        }
-        contents.refuse_readers();
-        contents.settled = vec![false; n];
-        contents.late = (0..n).map(|_| None).collect();
     }
-    contents
 }
 
 impl Contents {
@@ -437,62 +478,54 @@ impl Contents {
         }
     }
 
+    /// The pages that render again when the pages `flipped` do: those, the
+    /// pages with no content, and the pages that read the content of any of
+    /// them, as far as that goes.
+    fn affected(&self, flipped: &[usize]) -> Vec<bool> {
+        let mut redo: Vec<bool> = self
+            .states
+            .iter()
+            .map(|s| match s {
+                State::Done { drawn, .. } => drawn.reads.all,
+                State::Unrendered => false,
+                _ => true,
+            })
+            .collect();
+        for &i in flipped {
+            redo[i] = true;
+        }
+        loop {
+            let mut grew = false;
+            for (i, s) in self.states.iter().enumerate() {
+                if let State::Done { reads, .. } = s
+                    && !redo[i]
+                    && reads.iter().any(|&r| redo[r])
+                {
+                    redo[i] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                return redo;
+            }
+        }
+    }
+
     /// The pages that need YAML loaded by a page 11ty renders before them
-    /// (in `order`) when none does, with their problems.
-    fn yaml_unmet(&self, order: &[usize]) -> Vec<(usize, Problem)> {
+    /// (in `order`) when none does.
+    fn yaml_unmet(&self, order: &[usize]) -> Vec<usize> {
         let mut loaded = false;
         let mut unmet = Vec::new();
         for &i in order {
             let State::Done { highlight, .. } = &self.states[i] else {
                 continue;
             };
-            if let Some((at, language)) = &highlight.needs_yaml
-                && !loaded
-            {
-                let p = Problem::error(
-                    codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-                    match language {
-                        Some(language) => format!(
-                            "the fenced code block in `{language}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
-                        ),
-                        None => format!(
-                            "this `{{% highlight %}}` can't be highlighted the way 11ty highlights it: {YAML_ORDER}, and no page 11ty renders before this one does"
-                        ),
-                    },
-                )
-                .with_help(HIGHLIGHT_HELP);
-                let p = match at {
-                    Some((file, line)) => p.with_path(file).at(*line, 1),
-                    None => p.with_path(&self.shown[i]),
-                };
-                unmet.push((i, p));
+            if highlight.needs_yaml.is_some() && !loaded {
+                unmet.push(i);
             }
             loaded |= highlight.loaded_yaml;
         }
         unmet
-    }
-
-    /// A page that read the content of a page that has none reads nothing
-    /// that 11ty gives it either.
-    fn refuse_readers(&mut self) {
-        loop {
-            let mut changed = false;
-            for i in 0..self.states.len() {
-                let State::Done { reads, .. } = &self.states[i] else {
-                    continue;
-                };
-                if let Some(&r) = reads
-                    .iter()
-                    .find(|&&r| !matches!(self.states[r], State::Done { .. }))
-                {
-                    self.states[i] = State::Needs(r);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
     }
 
     /// 11ty's two passes, replayed from what each page read. Gives the
@@ -572,6 +605,11 @@ impl Contents {
     /// The page an item is, by its [`traps::object_id`].
     pub fn page_of(&self, item: usize) -> Option<usize> {
         self.ids.get(&item).copied()
+    }
+
+    /// Whether page `i`'s own render resolved to a Buffer.
+    pub fn buffered(&self, i: usize) -> bool {
+        matches!(self.states[i], State::Done { buffer: true, .. })
     }
 
     /// Whether page `i`'s render reversed its chunk in place.

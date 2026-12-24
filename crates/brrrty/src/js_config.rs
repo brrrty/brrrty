@@ -92,45 +92,55 @@ pub fn apply(
         return Ok(());
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-    let mut worker =
-        brrrty_node::Worker::start_with(node, root, run_mode, order_check).map_err(|e| {
-            vec![problem(
-                format!(
-                    "Brrrty could not start Node to load {}: {e}",
-                    shown.display()
-                ),
-                None,
-                None,
-            )]
-        })?;
-    worker.set_cli_dirs(cli_dirs.0, cli_dirs.1);
-    let loaded = match worker.load_config(&file) {
-        JsResult::Ok(d) => d,
-        JsResult::Thrown(e) => {
-            return Err(vec![problem(
-                format!("{} threw: {}", shown.display(), e.message),
-                e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
-                e.line,
-            )]);
-        }
-        JsResult::Refused(r) => {
-            return Err(vec![problem(
-                format!("{} could not be loaded: {}", shown.display(), r.why),
-                Some(&shown),
-                None,
-            )]);
-        }
-        JsResult::Failed(f) => {
-            return Err(vec![problem(
-                format!(
-                    "Node stopped while loading {}: {}",
-                    shown.display(),
-                    f.message
-                ),
-                Some(&shown),
-                None,
-            )]);
-        }
+    let mut attempt = 0;
+    let (mut worker, loaded) = loop {
+        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
+            .map_err(|e| {
+                vec![problem(
+                    format!(
+                        "Brrrty could not start Node to load {}: {e}",
+                        shown.display()
+                    ),
+                    None,
+                    None,
+                )]
+            })?;
+        worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+        let loaded = match worker.load_config(&file) {
+            JsResult::Ok(d) => d,
+            // The config ran as strict code and then did something that can tell
+            // that from sloppy: the folder is now marked, and a new Node walks.
+            JsResult::Failed(f) if f.again && attempt == 0 => {
+                attempt += 1;
+                continue;
+            }
+            JsResult::Thrown(e) => {
+                return Err(vec![problem(
+                    format!("{} threw: {}", shown.display(), e.message),
+                    e.file.as_deref().map(|f| f.strip_prefix(root).unwrap_or(f)),
+                    e.line,
+                )]);
+            }
+            JsResult::Refused(r) => {
+                return Err(vec![problem(
+                    format!("{} could not be loaded: {}", shown.display(), r.why),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+            JsResult::Failed(f) => {
+                return Err(vec![problem(
+                    format!(
+                        "Node stopped while loading {}: {}",
+                        shown.display(),
+                        f.message
+                    ),
+                    Some(&shown),
+                    None,
+                )]);
+            }
+        };
+        break (worker, loaded);
     };
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
@@ -228,6 +238,14 @@ pub fn apply(
                 Some(Value::Bool(b)) => bundle.hoist = *b,
                 Some(_) => return Err(bad("hoist", "Brrrty reads true or false")),
             }
+            // 11ty: `Boolean(delayed)`, whatever it is.
+            bundle.delayed = match get(o, "dl") {
+                None | Some(Value::Undefined) | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(Value::String(s)) => !s.is_empty(),
+                Some(Value::Number(n)) => *n != 0.0 && !n.is_nan(),
+                Some(_) => true,
+            };
             match get(o, "s") {
                 Some(Value::String(selector)) if !selector.is_empty() => {
                     brrrty_core::plugins::bundle::parse_selector(selector)
@@ -244,6 +262,9 @@ pub fn apply(
                 }
             }
         }
+        bundle.v1 = bundle_options
+            .and_then(|o| get(o, &name))
+            .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
         config.js_bundles.push(bundle);
     }
 
@@ -258,12 +279,16 @@ pub fn apply(
     }
 
     if let Some(i) = val("i18n") {
+        // `i18n.rs` emulates 11ty 3.1.8, and 2.0.1's different `getLocaleUrlsMap` when the
+        // plugin is 11ty 2's.
+        let eleventy_2 = matches!(get(i, "eleventy"), Some(Value::Number(n)) if *n == 2.0);
         let get_text = |k: &str| text(get(i, k)).unwrap_or_default();
         config.i18n = Some(brrrty_core::plugins::i18n::Options {
             default_language: get_text("defaultLanguage"),
             url_filter: get_text("url"),
             links_filter: get_text("links"),
             error_mode: get_text("errorMode"),
+            eleventy_2,
         });
     }
 
@@ -416,6 +441,15 @@ pub fn apply(
         _ => Vec::new(),
     };
     config.front_matter_yaml_js = matches!(val("frontMatterYaml"), Some(Value::Bool(true)));
+    if let Some(Value::Array(pair)) = val("frontMatterDelimiters")
+        && let [Some(open), Some(close)] = [text(pair.first()), text(pair.get(1))]
+    {
+        config.front_matter_delimiters = brrrty_core::FrontMatterDelimiters {
+            open,
+            close,
+            ..Default::default()
+        };
+    }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
         lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),
@@ -427,6 +461,15 @@ pub fn apply(
     config.liquid_timezone_offset = match val("liquidTimezoneOffset") {
         Some(Value::Number(n)) => Some(*n),
         _ => None,
+    };
+    config.date_time_zone = match val("dateTimeZone").map(|v| text(Some(v)).unwrap_or_default()) {
+        Some(z) if brrrty_js::tz::Zone::named(&z).is_some() => Some(z),
+        Some(z) => {
+            return Err(fmt_err(format!(
+                "Invalid time zone passed to setDateTimeZone: {z}"
+            )));
+        }
+        None => None,
     };
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
@@ -440,6 +483,19 @@ pub fn apply(
             },
         };
         let mut added = Vec::new();
+        if let Some(Value::Array(a)) = val("virtualTemplates") {
+            for t in a.iter() {
+                let mut data = brrrty_core::frontmatter::Data::default();
+                if let Some(Value::Object(o)) = get(t, "data") {
+                    data = (**o).clone();
+                }
+                config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                    content: text(get(t, "content")).unwrap_or_default(),
+                    data,
+                });
+            }
+        }
         if let Some(Value::Array(a)) = val("templateFormatsAdded") {
             for x in a.iter() {
                 added.extend(normalize("`addTemplateFormats`", x)?);
@@ -603,6 +659,7 @@ pub fn apply(
             dir.layouts = theirs.layouts;
         }
     }
+    brrrty_config::normalize_folders(dir)?;
     config.includes = dir.includes.clone();
     config.layouts = dir.layouts.clone();
     config.data_folder = dir.data.clone();
@@ -656,9 +713,13 @@ pub fn apply(
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            if let (Some("markdownRunner"), Some(Value::Function(h))) =
-                (text(get(f, "kind")).as_deref(), get(f, "fn"))
-            {
+            let exempt = match text(get(f, "kind")).as_deref() {
+                Some("markdownRunner") => true,
+                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
+                _ => false,
+            };
+            if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
         }
@@ -717,9 +778,10 @@ fn add_filters(
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
     };
+    let version = brrrty_js::eleventy_version(root);
     let eleventy = Value::from_json(&serde_json::json!({
-        "version": "3.1.8",
-        "generator": "Eleventy v3.1.8",
+        "version": version.coerced(),
+        "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
     let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
@@ -1267,7 +1329,7 @@ fn transform(
     use brrrty_js::functions::{Settle, This};
     let (name, shown) = (name.to_string(), shown.display().to_string());
     let n = name.clone();
-    let run = std::sync::Arc::new(move |content: &str, page: &Value| {
+    let run = std::sync::Arc::new(move |content: &str, page: &Value, buffer: bool| {
         let fail = |why: String| {
             format!(
                 "{}the transform `{n}` (from {shown}) failed: {why}",
@@ -1286,7 +1348,11 @@ fn transform(
         o.insert("page".to_string(), page.clone());
         o.insert("baseHref".to_string(), Value::Undefined);
         let this = Value::Object(std::sync::Arc::new(o));
-        let args = [Value::String(content.into()), output];
+        let mut args = vec![Value::String(content.into()), output];
+        // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
+        if buffer {
+            args.push(Value::Bool(true));
+        }
         let started = std::time::Instant::now();
         let called = caller.call(h, This::Value(&this), &args, Settle::Await);
         stats.record(started.elapsed());
@@ -1371,35 +1437,111 @@ fn markdown_run(
 ) -> brrrty_core::MarkdownFn {
     use brrrty_js::functions::{Settle, This};
     let shown = shown.display().to_string();
-    std::sync::Arc::new(move |source: &str, page: Option<&Value>, keys: &[&str]| {
-        let fail = |why: String| {
-            format!(
-                "{}{why} (markdown-it from {shown})",
-                brrrty_js::REFUSAL_PREFIX
-            )
+    let plain = PlainCache::default();
+    std::sync::Arc::new(
+        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
+            let fail = |why: String| {
+                format!(
+                    "{}{why} (markdown-it from {shown})",
+                    brrrty_js::REFUSAL_PREFIX
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(fail("Node isn't running".to_string()));
+            };
+            // One render with every plain top-level key of the page's data except `collections`
+            // (costly); the keys left out are named so a read of one refuses the page.
+            let keys = Value::Array(std::sync::Arc::new(
+                data.into_iter()
+                    .flat_map(|d| d.keys())
+                    .map(|k| Value::String(k.as_str().into()))
+                    .collect(),
+            ));
+            let values: indexmap::IndexMap<String, Value> = data
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| k.as_str() != "collections" && plain.is_plain(v))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let args = [
+                Value::String(source.into()),
+                keys,
+                Value::Object(std::sync::Arc::new(values)),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            match called {
+                Ok(Value::String(s)) => Ok(s.to_string()),
+                Ok(other) => Err(fail(format!(
+                    "render() gave {}, not text",
+                    other.to_js_string()
+                ))),
+                Err(why) => Err(why),
+            }
+        },
+    )
+}
+
+/// [`is_plain`] answers for the lists and objects the pages share (a global data file), by
+/// identity, so a big shared value is walked once per build, not once per page. The value is held
+/// so its address can't be reused for another.
+#[derive(Default)]
+struct PlainCache {
+    seen: std::sync::Mutex<std::collections::HashMap<usize, (Value, bool)>>,
+    walks: std::sync::atomic::AtomicUsize,
+}
+
+impl PlainCache {
+    fn is_plain(&self, v: &Value) -> bool {
+        let (ptr, shared) = match v {
+            Value::Array(a) => (
+                std::sync::Arc::as_ptr(a) as usize,
+                std::sync::Arc::strong_count(a) > 1,
+            ),
+            Value::Object(o) => (
+                std::sync::Arc::as_ptr(o) as usize,
+                std::sync::Arc::strong_count(o) > 1,
+            ),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => return is_plain(v),
         };
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let args = [
-            Value::String(source.into()),
-            page.cloned().unwrap_or(Value::Undefined),
-            Value::Array(std::sync::Arc::new(
-                keys.iter().map(|k| Value::String((*k).into())).collect(),
-            )),
-        ];
-        let started = std::time::Instant::now();
-        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
-        stats.record(started.elapsed());
-        match called {
-            Ok(Value::String(s)) => Ok(s.to_string()),
-            Ok(other) => Err(fail(format!(
-                "render() gave {}, not text",
-                other.to_js_string()
-            ))),
-            Err(why) => Err(why),
+        if !shared {
+            return is_plain(v);
         }
-    })
+        if let Some((_, plain)) = self.seen.lock().unwrap().get(&ptr) {
+            return *plain;
+        }
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plain = is_plain(v);
+        self.seen.lock().unwrap().insert(ptr, (v.clone(), plain));
+        plain
+    }
+}
+
+/// Data that crosses into Node as itself: no function, URL, class instance or refused part
+/// anywhere inside it.
+fn is_plain(v: &Value) -> bool {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            true
+        }
+        Value::Date(_) => true,
+        Value::Array(a) => a.iter().all(is_plain),
+        Value::Object(o) => o.values().all(is_plain),
+        Value::Map(m) => m.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
+        Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => false,
+    }
 }
 
 /// The site's Nunjucks environment, called in Node for each template (see `njkRunner` in the
@@ -1471,6 +1613,8 @@ fn events_run(
             let reply = match started {
                 Some(started) => {
                     let mut slot = started.0.lock().unwrap_or_else(|e| e.into_inner());
+                    // The build starts a rerun's worker into the slot before the handlers
+                    // run, so an empty slot here is a lost runtime, never a rerun.
                     let Some(rt) = slot.as_mut() else {
                         return Err(fail("Node isn't running".to_string()));
                     };
@@ -1647,4 +1791,28 @@ pub fn function_signature(d: &brrrty_js::runtime::Decoded) -> Vec<String> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod plain_cache_tests {
+    use super::*;
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn a_shared_value_is_walked_once_however_many_pages_hold_it() {
+        let cache = PlainCache::default();
+        let big = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let held = big.clone();
+        for _ in 0..50 {
+            assert!(cache.is_plain(&held));
+        }
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 1);
+        let bad = Value::Array(Arc::new(vec![Value::Refused("x".into())]));
+        let held = bad.clone();
+        assert!(!cache.is_plain(&held));
+        assert!(!cache.is_plain(&held));
+        assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
 }

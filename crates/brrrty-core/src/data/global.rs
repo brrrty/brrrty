@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use brrrty_js::Value;
 
-use super::js::{JsLoad, JsSession, first_unusable_in};
+use super::js::{JsLoad, JsSession, first_unusable_in, lazy_value};
 use super::rhai;
 use super::{js_object, merged_item, reserved_keys, reserved_problem};
 use crate::discover::{broken_link_warning, loop_warning};
@@ -198,7 +198,15 @@ pub(crate) fn load_global(
                             path.clone(),
                             shown.clone(),
                         ));
-                        if let Some((at, what)) = first_unusable_in(&d, &path) {
+                        let mut value = d.value.clone();
+                        let mut unusable = first_unusable_in(&d, &path, true);
+                        if unusable.is_none() && !d.refused.is_empty() {
+                            match lazy_value(&d, &shown) {
+                                Some(v) => value = v,
+                                None => unusable = first_unusable_in(&d, &path, false),
+                            }
+                        }
+                        if let Some((at, what)) = unusable {
                             out.js_values.push(JsValueRef {
                                 key_path: path.clone(),
                                 file: shown.clone(),
@@ -207,7 +215,7 @@ pub(crate) fn load_global(
                             });
                             out.unavailable.insert(root_key.clone());
                         }
-                        Ok(d.value)
+                        Ok(value)
                     }
                     JsLoad::Thrown(p) => Err(p),
                     JsLoad::Unavailable => {
@@ -298,7 +306,15 @@ pub(crate) fn load_global(
             out.unavailable.insert(root_key);
             continue;
         }
-        if let Some((at, what)) = first_unusable_in(&d, path) {
+        let mut value = d.value.clone();
+        let mut unusable = first_unusable_in(&d, path, true);
+        if unusable.is_none() && !d.refused.is_empty() {
+            match lazy_value(&d, shown) {
+                Some(v) => value = v,
+                None => unusable = first_unusable_in(&d, path, false),
+            }
+        }
+        if let Some((at, what)) = unusable {
             out.js_values.push(JsValueRef {
                 key_path: path.clone(),
                 file: shown.clone(),
@@ -307,7 +323,7 @@ pub(crate) fn load_global(
             });
             out.unavailable.insert(root_key.clone());
         }
-        let _ = set_path(&mut data, path, d.value);
+        let _ = set_path(&mut data, path, value);
     }
 
     for (file, shown, path) in ported_files {

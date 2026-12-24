@@ -68,6 +68,7 @@ const JS_RUNS: &[&str] = &[
     "setTemplateFormats",
     "setUseGitIgnore",
     "addTemplateFormats",
+    "addTemplate",
     "addPlugin",
     "on",
     "once",
@@ -88,8 +89,10 @@ const JS_HARMLESS: &[&str] = &[
     "setServerOptions",
     "setServerPassthroughCopyBehavior",
     "setBrowserSyncConfig",
+    "browserSyncConfig",
     "setQuietMode",
     "setFreezeReservedData",
+    "setUseTemplateCache",
     "addLinter",
 ];
 
@@ -2224,6 +2227,28 @@ impl<'o, 'l> Reader<'o, 'l> {
                 return ported;
             }
         }
+        // `config.browserSyncConfig = value`: only 11ty's dev server reads it.
+        if b > start + 4
+            && t[start]
+                .ident()
+                .is_some_and(|n| matches!(scope.vars.get(n), Some(Val::Config)))
+            && t[start + 1].is(".")
+            && t[start + 2].is_ident("browserSyncConfig")
+            && t[start + 3].is("=")
+            && !self.mentions_config(scope, start + 4, b)
+        {
+            if js::literal(t, start + 4, b).is_some() {
+                self.left_out(
+                    a,
+                    b,
+                    "this is for 11ty's watcher and dev server and doesn't change the files 11ty writes, and Brrrty's `serve` has no setting for it",
+                    "https://brrrty.com/docs/serve/",
+                );
+            } else {
+                self.todo(a, b, "port this code", PORTING);
+            }
+            return true;
+        }
         if self.mentions_config(scope, start, b) {
             if let Some(r) = self.for_each(scope, start, b, kind) {
                 return r;
@@ -3628,6 +3653,27 @@ impl<'o, 'l> Reader<'o, 'l> {
                 }
                 false
             }
+            "setUseTemplateCache" => {
+                if args
+                    .iter()
+                    .all(|&arg| js::literal(&self.m.toks, arg.0, arg.1).is_some())
+                {
+                    self.left_out(
+                        a,
+                        b,
+                        "this only toggles 11ty's in-memory template compile cache and doesn't change the files 11ty writes",
+                        DOCS,
+                    );
+                } else {
+                    self.todo(
+                        a,
+                        b,
+                        "this only toggles 11ty's template cache, but its argument runs code when 11ty loads the config; port what it does if it changes files 11ty reads, or delete this line",
+                        PORTING,
+                    );
+                }
+                false
+            }
             "setQuietMode"
             | "setWatchThrottleWaitTime"
             | "setServerOptions"
@@ -4560,9 +4606,13 @@ impl Out<'_> {
     }
 }
 
-/// A glob Brrrty's passthrough copy expands: no negation, no extglob groups.
+/// A glob Brrrty's passthrough copy expands: no negated paths (`!src/x`), and
+/// of the extglob groups only `!(a|b)` with literal alternatives.
 fn copyable_glob(path: &str) -> bool {
-    !path.starts_with('!') && !path.contains(['(', ')'])
+    if path.contains(['(', ')']) {
+        return path.contains("!(") && brrrty_core::glob::Glob::new(path).is_ok();
+    }
+    !path.starts_with('!')
 }
 
 /// A path 11ty would read as a glob.
@@ -5388,6 +5438,35 @@ module.exports = function (eleventyConfig) {
     }
 
     #[test]
+    fn browser_sync_config_assignment_is_left_out_not_unportable() {
+        let src = "module.exports = function (c) {\n  c.browserSyncConfig = { https: true };\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, ".eleventy.js");
+        let t = &p.text;
+        assert!(!t.contains("could change any setting"), "{t}");
+        assert!(t.contains("// Left out: this is for 11ty's watcher"), "{t}");
+        assert!(t.contains("c.browserSyncConfig"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_literal_arg_is_left_out_without_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(false);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("// Left out:"), "{t}");
+        assert!(t.contains("in-memory template compile cache"), "{t}");
+        assert!(!t.contains("TODO"), "{t}");
+    }
+
+    #[test]
+    fn use_template_cache_non_literal_arg_is_a_todo() {
+        let src = "module.exports = function (c) {\n  c.setUseTemplateCache(process.env.X);\n  return { dir: { input: \"src\" } };\n};\n";
+        let p = port(src, "eleventy.config.js");
+        let t = &p.text;
+        assert!(t.contains("TODO"), "{t}");
+        assert!(t.contains("its argument runs code"), "{t}");
+    }
+
+    #[test]
     fn code_after_return_is_a_todo() {
         let src = "module.exports = function (c) {\n  return { dir: { output: \"out\" } };\n  c.addPassthroughCopy(\"secret\");\n};\n";
         let p = port(src, "eleventy.config.js");
@@ -6019,6 +6098,21 @@ module.exports = function (eleventyConfig) {
         );
         assert_eq!(todos(&p).len(), 1, "{}", p.text);
         assert!(todos(&p)[0].contains("not globs"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_negation_extglob_is_ported_and_the_others_keep_the_todo() {
+        let p = port_js(
+            "module.exports = function (c) {\n  c.addFilter(\"f\", (s) => s);\n  c.addPassthroughCopy(\"src/art/**/*.!(md|yml)\");\n  c.addPassthroughCopy(\"src/art/!(a*).png\");\n};\n",
+            &[],
+        );
+        assert!(
+            p.text
+                .contains("config.add_passthrough_copy(\"src/art/**/*.!(md|yml)\");"),
+            "{}",
+            p.text
+        );
+        assert_eq!(todos(&p).len(), 1, "{}", p.text);
     }
 
     #[test]

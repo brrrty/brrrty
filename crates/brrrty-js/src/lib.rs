@@ -10,6 +10,7 @@ pub mod locale;
 mod number;
 pub mod runtime;
 pub mod serial;
+pub mod timsort;
 pub mod traps;
 pub mod tz;
 mod value;
@@ -26,7 +27,7 @@ pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
 };
 pub use tz::Tz;
-pub use value::{FnHandle, Value, array_index};
+pub use value::{FnHandle, JsDate, Printable, Value, array_index};
 
 /// The 11ty version whose output Brrrty reproduces, reported when the site
 /// has no 11ty installed.
@@ -119,6 +120,28 @@ impl EleventyVersion {
             2 => &["layoutContent"],
             _ => &[],
         }
+    }
+
+    /// `eleventy.generator`: `Eleventy v<version>`, or from 4.0.0-alpha.8
+    /// (read at the 11ty tags) `Eleventy (Build Awesome) v<version>`.
+    pub fn generator(&self) -> String {
+        let long = match self.major() {
+            0..=3 => false,
+            4 => match self.raw.split_once('-').map(|(_, p)| p) {
+                Some(pre) => match pre.strip_prefix("alpha.") {
+                    Some(n) => n.parse::<u64>().map_or(true, |n| n >= 8),
+                    None => true,
+                },
+                None => true,
+            },
+            _ => true,
+        };
+        let name = if long {
+            "Eleventy (Build Awesome)"
+        } else {
+            "Eleventy"
+        };
+        format!("{name} v{}", self.coerced)
     }
 
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.

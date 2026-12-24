@@ -47,7 +47,18 @@ pub struct Rendered {
 impl Rendered {
     /// Whether the render hoisted any CSS or JS out of the HTML.
     pub fn has_assets(&self) -> bool {
-        !self.css.is_empty() || !self.js.is_empty() || self.buckets.values().any(|b| !b.is_empty())
+        !self.hoisted_types().is_empty()
+    }
+
+    /// The bundle types (`css`, `js`) the render hoisted code for, in the plugin's order.
+    pub fn hoisted_types(&self) -> Vec<&'static str> {
+        [("css", &self.css), ("js", &self.js)]
+            .into_iter()
+            .filter(|(name, default)| {
+                !default.is_empty() || self.buckets.get(*name).is_some_and(|b| !b.is_empty())
+            })
+            .map(|(name, _)| name)
+            .collect()
     }
 }
 
@@ -755,6 +766,18 @@ fn camel_case(name: &str) -> String {
 
 // ---- the renderer -----------------------------------------------------------
 
+/// The text of `@html`/`@text`/`@raw` on a bundled tag: a trailing child
+/// with no parent, so it is escaped once more unless in raw mode.
+fn push_prop_child(text: Option<String>, opts: &Options, out: &mut String) {
+    if let Some(text) = text {
+        if opts.raw_mode {
+            out.push_str(&text);
+        } else {
+            out.push_str(&escape_text(&text));
+        }
+    }
+}
+
 impl Renderer<'_> {
     fn location(&self, key: &str) -> String {
         if key == FAKE_FS_PATH {
@@ -1207,14 +1230,14 @@ impl Renderer<'_> {
         // the content of any other element.
         let mut definition_has_content: Option<bool> = None;
         let mut default_from_prop = None;
+        let mut asset_prop = None;
         if let Some(text) = self.prop_content(el, slots, &mut opts)? {
             if !opts.raw_mode && component.is_some() {
                 default_from_prop = Some(text);
             } else if self.asset_type(tag, el, &opts).is_some() {
-                return Err(self.unsupported(
-                    &format!("`@html`/`@text`/`@raw` on <{tag}>, which is bundled"),
-                    &opts.closest_parent,
-                ));
+                // webc makes the prop one more child of the tag, after the
+                // real ones, whatever `webc:keep` or `webc:raw` say.
+                asset_prop = Some(text);
             } else {
                 definition_has_content = Some(!js_trim(&text).is_empty());
                 out.push_str(&text);
@@ -1261,16 +1284,22 @@ impl Renderer<'_> {
                 } else {
                     self.compile_children(content, slots, &opts, true, out)?;
                 }
-            } else if !el.children.is_empty() || asset_source(tag, el).is_some() {
+            } else if !el.children.is_empty()
+                || asset_source(tag, el).is_some()
+                || asset_prop.is_some()
+            {
                 if definition_has_content == Some(false) {
                     opts.is_slottable_content = true;
                 }
                 let unescaped = unescaped_parent(tag);
                 match self.asset_type(tag, el, &opts) {
                     Some(kind) if !opts.raw_mode && !el.has_attr("webc:keep") => {
-                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs)?;
+                        self.bundle_asset(kind, tag, el, slots, &opts, &attrs, asset_prop)?;
                     }
-                    _ => self.compile_children(&el.children, slots, &opts, unescaped, out)?,
+                    _ => {
+                        self.compile_children(&el.children, slots, &opts, unescaped, out)?;
+                        push_prop_child(asset_prop, &opts, out);
+                    }
                 }
             }
         }
@@ -1572,7 +1601,8 @@ impl Renderer<'_> {
                 | Value::Map(_)
                 | Value::Function(_)
                 | Value::Url(_)
-                | Value::Printable(_) => {
+                | Value::Printable(_)
+                | Value::Refused(_) => {
                     return Err(WebcError::Invalid(format!(
                         "`@attributes=\"{code}\"` must be an object of attributes{}",
                         self.location(&opts.closest_parent)
@@ -1625,6 +1655,7 @@ impl Renderer<'_> {
 
     /// The `getExternalSource` code, or the tag's own text, saved in the
     /// buckets of the component it is written in.
+    #[allow(clippy::too_many_arguments)]
     fn bundle_asset(
         &self,
         kind: &str,
@@ -1633,12 +1664,15 @@ impl Renderer<'_> {
         slots: &Rc<Slots>,
         opts: &Options,
         attrs: &[FinalAttr],
+        prop_content: Option<String>,
     ) -> Result<(), WebcError> {
+        // An external `src` makes webc ignore every child, the prop included.
         let content = match asset_source(tag, el) {
             Some(source) => self.read_asset(source, &opts.closest_parent)?,
             None => {
                 let mut text = String::new();
                 self.compile_children(&el.children, slots, opts, true, &mut text)?;
+                push_prop_child(prop_content, opts, &mut text);
                 text
             }
         };

@@ -89,6 +89,11 @@ pub(crate) enum Stmt {
         targets: Vec<(String, VarRef)>,
         value: SetValue,
     },
+    SetAsync {
+        span: Span,
+        name: E,
+        body: Vec<Stmt>,
+    },
     Block {
         span: Span,
         name: String,
@@ -404,6 +409,10 @@ fn collect_node<'a>(n: &'a Node, inside: bool, out: &mut Vec<(&'a ast::Block, bo
             }
             collect_blocks(&m.body, inside, out);
         }
+        Node::SetAsync(s) => {
+            collect_expr(&s.name, inside, out);
+            collect_blocks(&s.body.body, inside, out);
+        }
         Node::Switch(s) => {
             collect_expr(&s.expr, inside, out);
             for c in &s.cases {
@@ -541,6 +550,7 @@ fn node_has_super(n: &Node) -> bool {
         }
         Node::Import(i) => expr_has(&i.template),
         Node::FromImport(f) => expr_has(&f.template),
+        Node::SetAsync(s) => expr_has(&s.name) || nodes_have(&s.body.body),
         Node::Switch(s) => {
             expr_has(&s.expr)
                 || s.cases
@@ -904,6 +914,11 @@ impl Compiler {
             }
             Node::For(f) => Stmt::For(Box::new(self.for_loop(f)?)),
             Node::Set(s) => self.set(s)?,
+            Node::SetAsync(s) => Stmt::SetAsync {
+                span: s.span,
+                name: self.expr(&s.name)?,
+                body: self.capture(&s.body.body)?,
+            },
             Node::Block(b) => {
                 let s = Stmt::Block {
                     span: b.span,

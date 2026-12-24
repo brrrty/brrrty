@@ -81,6 +81,10 @@ fn empty_equals(other: &Val) -> bool {
             brrrty_js::functions::used_printable("compares");
             false
         }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(&what, "compares");
+            false
+        }
         _ => false,
     }
 }
@@ -125,7 +129,7 @@ fn js_less(a: &Value, b: &Value, tz: Tz) -> Option<bool> {
 fn to_primitive_number(v: &Value, tz: Tz) -> Value {
     match v {
         Value::Array(_) | Value::Object(_) => Value::String(to_js_string(v, tz).into()),
-        Value::Date(d) => Value::Number(d.timestamp_millis() as f64),
+        Value::Date(d) => Value::Number(d.millis()),
         other => other.clone(),
     }
 }
@@ -232,6 +236,10 @@ pub(crate) fn to_enumerable(v: &Val) -> Vec<Value> {
             brrrty_js::functions::used_printable("loops over");
             Vec::new()
         }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(&what, "loops over");
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -245,6 +253,10 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
         Value::Map(m) => m.len(),
         Value::Printable(_) => {
             brrrty_js::functions::used_printable("loops over");
+            0
+        }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(&what, "loops over");
             0
         }
         _ => 0,
@@ -336,6 +348,10 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
         }
         Value::Printable(_) => {
             brrrty_js::functions::used_printable("reads a property of");
+            None
+        }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(what, "reads a property of");
             None
         }
         _ => None,

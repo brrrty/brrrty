@@ -287,7 +287,11 @@ fn free_parse_skips_the_filter_check() {
 
 #[test]
 fn dates_print_in_the_engine_time_zone() {
-    let d = Value::Date(chrono::DateTime::parse_from_rfc3339("2020-05-04T08:02:01+05:00").unwrap());
+    let d = Value::Date(
+        chrono::DateTime::parse_from_rfc3339("2020-05-04T08:02:01+05:00")
+            .unwrap()
+            .into(),
+    );
     let mut o = indexmap::IndexMap::new();
     o.insert("d".to_string(), d);
     let data = Value::Object(Arc::new(o));

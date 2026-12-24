@@ -30,9 +30,6 @@ pub(crate) struct Langs<'a> {
     pub nunjucks: &'a brrrty_nunjucks::Engine,
     /// `_includes`, then the project folder.
     pub nunjucks_loader: &'a FsLoader,
-    /// The config added 11ty's syntax highlighting plugin for Nunjucks,
-    /// whose paired `{% highlight %}` shortcode is refused.
-    pub nunjucks_highlight: bool,
     /// The site's own Nunjucks environment, in Node, which renders every Nunjucks template
     /// instead of `nunjucks`.
     pub js_njk: Option<&'a crate::options::JsNjk>,
@@ -41,6 +38,8 @@ pub(crate) struct Langs<'a> {
     /// What to tell a page whose WebC expressions can't run: how to get a
     /// JavaScript runtime (data is off), or why there is none (no Node).
     pub webc_runtime_help: String,
+    /// The bundles the config added: a WebC page's `<style>` and `<script>` go into them.
+    pub bundles: Option<&'a crate::plugins::bundle::Bundles>,
 }
 
 /// Runs a WebC component's expressions in the build's JavaScript runtime.
@@ -294,25 +293,52 @@ impl Langs<'_> {
                     self.webc.render(&w.source, w.path.as_deref(), page)
                 });
                 match r {
-                    Ok(Ok(r)) if r.has_assets() => Err(TplError::Webc {
-                        // 11ty puts these in the page's bundles; Brrrty doesn't yet,
-                        // and dropping them would write a page without its CSS/JS.
-                        error: brrrty_webc::WebcError::Unsupported {
-                            construct: "`<style>`/`<script>` bundling into page bundles"
-                                .to_string(),
-                            location: if r.asset_sources.is_empty() {
-                                format!(" in {}", w.name)
-                            } else {
-                                format!(" in {} (from {})", w.name, r.asset_sources.join(", "))
-                            },
-                        },
-                        template: w.name.clone(),
-                    }),
-                    Ok(Ok(r)) => Ok(Rendered {
-                        output: r.html,
-                        undefined: Vec::new(),
-                        reversed: false,
-                    }),
+                    Ok(Ok(r)) => {
+                        let mut url = String::new();
+                        if let Value::String(u) = data.get("page").get("url") {
+                            url = u.to_string();
+                        }
+                        // One decision: with no bundle plugin, or no bundle of a hoisted type,
+                        // 11ty gives the code nowhere to go either (its plugin throws);
+                        // dropping it would write a page without its CSS/JS.
+                        let placed = match self.bundles {
+                            Some(b) => b.add_webc(&url, &r),
+                            None => r
+                                .hoisted_types()
+                                .is_empty()
+                                .then_some(())
+                                .ok_or_else(|| r.hoisted_types()),
+                        };
+                        if let Err(missing) = placed {
+                            let names = missing
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(TplError::Webc {
+                                error: brrrty_webc::WebcError::Unsupported {
+                                    construct: format!(
+                                        "`<style>`/`<script>` bundling into page bundles with no {names} bundle (`addBundle`)"
+                                    ),
+                                    location: if r.asset_sources.is_empty() {
+                                        format!(" in {}", w.name)
+                                    } else {
+                                        format!(
+                                            " in {} (from {})",
+                                            w.name,
+                                            r.asset_sources.join(", ")
+                                        )
+                                    },
+                                },
+                                template: w.name.clone(),
+                            });
+                        }
+                        Ok(Rendered {
+                            output: r.html,
+                            undefined: Vec::new(),
+                            reversed: false,
+                        })
+                    }
                     Ok(Err(error)) => Err(TplError::Webc {
                         error,
                         template: w.name.clone(),
@@ -420,14 +446,13 @@ impl Langs<'_> {
         offset: usize,
         page: Option<&Path>,
     ) -> Problem {
-        let p = match e {
+        match e {
             TplError::Liquid(e) => crate::render::liquid_problem(e, path, offset, page),
             TplError::Nunjucks(e) => nunjucks_problem(e, path, offset, page),
             TplError::Webc { error, .. } => {
                 webc_problem(error, path, page, &self.webc_runtime_help)
             }
-        };
-        highlight_tag_problem(p, self.nunjucks_highlight)
+        }
     }
 }
 
@@ -468,6 +493,8 @@ pub(crate) fn nunjucks_problem(
         ErrorKind::Syntax | ErrorKind::TooDeep => codes::NUNJUCKS_SYNTAX,
         ErrorKind::Unsupported => codes::NUNJUCKS_UNSUPPORTED,
         ErrorKind::Limit => codes::NUNJUCKS_LIMIT,
+        ErrorKind::HighlightUnsupported => codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+        ErrorKind::HighlightFailed => codes::SYNTAX_HIGHLIGHT_FAILED,
         _ => codes::NUNJUCKS_RENDER,
     };
     let message = match page {
@@ -482,33 +509,12 @@ pub(crate) fn nunjucks_problem(
     }
     if let Some(help) = &e.help {
         p = p.with_help(help.clone());
+    } else {
+        match e.kind {
+            ErrorKind::HighlightUnsupported => p = p.with_help(crate::render::HIGHLIGHT_HELP),
+            ErrorKind::HighlightFailed => p = p.with_help(crate::render::HIGHLIGHT_THROWN_HELP),
+            _ => {}
+        }
     }
     p
-}
-
-/// A `{% highlight %}` in a Nunjucks template, in a site whose syntax
-/// highlighting plugin adds that paired shortcode to Nunjucks: said as
-/// such, not as an unknown tag. Liquid's tag, and Markdown's fences, are
-/// highlighted.
-pub(crate) fn highlight_tag_problem(p: Problem, nunjucks_highlight: bool) -> Problem {
-    if nunjucks_highlight
-        && p.code == codes::NUNJUCKS_SYNTAX
-        && p.message
-            .strip_prefix("unknown block tag: highlight")
-            .is_some_and(|rest| {
-                !rest.starts_with(|c: char| c == '_' || c == '$' || c.is_alphanumeric())
-            })
-    {
-        Problem {
-            code: codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
-            message: "this page uses `{% highlight %}` in Nunjucks, the syntax highlighting plugin's paired shortcode, which Brrrty doesn't run yet".to_string(),
-            help: Some(format!(
-                "Brrrty highlights Markdown code fences and Liquid's `{{% highlight %}}`. {}",
-                crate::render::HIGHLIGHT_HELP
-            )),
-            ..p
-        }
-    } else {
-        p
-    }
 }

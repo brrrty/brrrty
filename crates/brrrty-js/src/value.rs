@@ -18,7 +18,7 @@ pub enum Value {
     String(Arc<str>),
     Array(Arc<Vec<Value>>),
     Object(Arc<IndexMap<String, Value>>),
-    Date(DateTime<FixedOffset>),
+    Date(JsDate),
     /// A JavaScript `Map` from data, as its entries in insertion order.
     /// Keys are compared as `SameValueZero` does.
     Map(Arc<Vec<(Value, Value)>>),
@@ -34,13 +34,56 @@ pub enum Value {
     /// Printing it (and joining it) writes the text, as 11ty does; every other use (a property, a
     /// loop, a filter, a comparison) is a trap, because the instance's own keys don't cross. It
     /// is not a `Url`: a URL has no keys of its own, an instance does.
-    Printable(Arc<str>),
+    Printable(Printable),
+    /// A part of a JavaScript data file that can't cross exactly (a class instance with no
+    /// `toString()`, a Set, a far-off Date), as where it is and what it is: `data.nodes[0] is a
+    /// Node object`. A page that never touches it builds; any use of it (printing, a property, a
+    /// loop, a test, a filter, a comparison) is a trap, and the build refuses the page.
+    Refused(Arc<str>),
+}
+
+/// A JavaScript `Date`: a moment, or an Invalid Date (`new Date(NaN)`), whose time is `NaN`. An
+/// Invalid Date is still a Date object (it has `getTime`, is not `empty`, and so on); only code
+/// that reads the time has to handle it, and it can't without going through [`JsDate::time`] or
+/// [`JsDate::millis`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsDate(Option<DateTime<FixedOffset>>);
+
+impl JsDate {
+    /// The Invalid Date.
+    pub const INVALID: JsDate = JsDate(None);
+
+    /// The moment, or `None` for an Invalid Date.
+    pub fn time(&self) -> Option<&DateTime<FixedOffset>> {
+        self.0.as_ref()
+    }
+
+    /// `getTime()`: milliseconds since the epoch, `NaN` for an Invalid Date.
+    pub fn millis(&self) -> f64 {
+        self.0.map_or(f64::NAN, |d| d.timestamp_millis() as f64)
+    }
+}
+
+impl From<DateTime<FixedOffset>> for JsDate {
+    fn from(d: DateTime<FixedOffset>) -> Self {
+        JsDate(Some(d))
+    }
+}
+
+/// An instance of a class of the site's own: its `toString()` text, and the handle of the live
+/// object in the JavaScript runtime, so a JavaScript function handed it gets the object itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Printable {
+    pub text: Arc<str>,
+    pub handle: FnHandle,
 }
 
 /// A function value that stayed in the JavaScript runtime, to be called
-/// later.
+/// later. The `bool` says whether it converts to a primitive the default way (to its source text):
+/// false for one with its own `valueOf`, `toString` or `Symbol.toPrimitive`, which can still be
+/// called but whose conversion can't be reproduced, so a conversion of it refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FnHandle(pub u32);
+pub struct FnHandle(pub u32, pub bool);
 
 impl Value {
     /// JavaScript's `===`, the one place object identity is decided.
@@ -58,12 +101,17 @@ impl Value {
             (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
             (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => Arc::ptr_eq(a, b),
-            (Value::Date(a), Value::Date(b)) => a == b,
+            // An Invalid Date's time is NaN, which equals nothing.
+            (Value::Date(a), Value::Date(b)) => a.time().is_some() && a == b,
             (Value::Function(a), Value::Function(b)) => a == b,
             // One JavaScript object: the same allocation. Two instances with equal text are two
             // objects.
-            (Value::Url(a), Value::Url(b)) | (Value::Printable(a), Value::Printable(b)) => {
-                Arc::ptr_eq(a, b)
+            (Value::Url(a), Value::Url(b)) => Arc::ptr_eq(a, b),
+            (Value::Printable(a), Value::Printable(b)) => a.handle == b.handle,
+            (Value::Refused(a), Value::Refused(b)) => {
+                crate::functions::used_refused(a, "compares");
+                crate::functions::used_refused(b, "compares");
+                false
             }
             (
                 Value::Undefined
@@ -77,7 +125,8 @@ impl Value {
                 | Value::Date(_)
                 | Value::Function(_)
                 | Value::Url(_)
-                | Value::Printable(_),
+                | Value::Printable(_)
+                | Value::Refused(_),
                 _,
             ) => false,
         }
@@ -103,6 +152,9 @@ impl Value {
 
     /// Liquid truthiness: only `false`, `null` and `undefined` are falsy.
     pub fn liquid_truthy(&self) -> bool {
+        if let Value::Refused(what) = self {
+            crate::functions::used_refused(what, "tests");
+        }
         !matches!(self, Value::Undefined | Value::Null | Value::Bool(false))
     }
 
@@ -120,6 +172,10 @@ impl Value {
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_) => true,
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "tests");
+                true
+            }
         }
     }
 
@@ -150,14 +206,20 @@ impl Value {
                 .join(","),
             Value::Object(_) => "[object Object]".into(),
             Value::Map(_) => "[object Map]".into(),
-            Value::Date(d) => crate::tz::date_to_string(tz, d.timestamp_millis() as f64),
+            Value::Date(d) if d.time().is_none() => "Invalid Date".into(),
+            Value::Date(d) => crate::tz::date_to_string(tz, d.millis()),
             // JavaScript prints the function's source text.
             Value::Function(_) => {
                 crate::functions::used_as_value("prints");
                 String::new()
             }
             // `String(url)` is its `href`: the one use of a URL that crosses exactly.
-            Value::Url(href) | Value::Printable(href) => href.to_string(),
+            Value::Url(href) => href.to_string(),
+            Value::Printable(p) => p.text.to_string(),
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "prints");
+                String::new()
+            }
         }
     }
 
@@ -174,7 +236,7 @@ impl Value {
             Value::Array(_) | Value::Object(_) | Value::Map(_) => {
                 js_string_to_number(&self.to_js_string())
             }
-            Value::Date(d) => d.timestamp_millis() as f64,
+            Value::Date(d) => d.millis(),
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a number from");
                 f64::NAN
@@ -185,6 +247,10 @@ impl Value {
             }
             Value::Printable(_) => {
                 crate::functions::used_printable("reads a number from");
+                f64::NAN
+            }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a number from");
                 f64::NAN
             }
         }
@@ -242,6 +308,10 @@ impl Value {
                 crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a property of");
+                Value::Undefined
+            }
             _ => Value::Undefined,
         }
     }
@@ -261,6 +331,10 @@ impl Value {
             crate::functions::used_printable("uses as a key");
             return Value::Undefined;
         }
+        if let Value::Refused(what) = i {
+            crate::functions::used_refused(what, "uses as a key");
+            return Value::Undefined;
+        }
         match self {
             Value::Function(_) => {
                 crate::functions::used_as_value("reads a property of");
@@ -272,6 +346,10 @@ impl Value {
             }
             Value::Printable(_) => {
                 crate::functions::used_printable("reads a property of");
+                Value::Undefined
+            }
+            Value::Refused(what) => {
+                crate::functions::used_refused(what, "reads a property of");
                 Value::Undefined
             }
             Value::Array(a) => match i {
@@ -335,7 +413,11 @@ mod tests {
         ))
     }
     fn date() -> Value {
-        Value::Date(DateTime::parse_from_rfc3339("1970-01-01T00:00:00+00:00").unwrap())
+        Value::Date(
+            DateTime::parse_from_rfc3339("1970-01-01T00:00:00+00:00")
+                .unwrap()
+                .into(),
+        )
     }
 
     #[test]
@@ -350,15 +432,24 @@ mod tests {
             obj(&[]),
             date(),
             Value::Map(Arc::new(vec![])),
-            Value::Function(FnHandle(1)),
+            Value::Function(FnHandle(1, true)),
             Value::Url("https://x/".into()),
-            Value::Printable("t".into()),
+            Value::Printable(Printable {
+                text: "t".into(),
+                handle: FnHandle(1, true),
+            }),
         ];
         for v in &all {
             assert!(v.strict_equals(&v.clone()), "{v:?} is not equal to itself");
         }
         // Two instances with the same text are still two objects.
-        assert!(!Value::Printable("t".into()).strict_equals(&Value::Printable("t".into())));
+        let one = |h| {
+            Value::Printable(Printable {
+                text: "t".into(),
+                handle: FnHandle(h, true),
+            })
+        };
+        assert!(!one(1).strict_equals(&one(2)));
     }
 
     #[test]

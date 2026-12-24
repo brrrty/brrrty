@@ -175,19 +175,55 @@ fn a_value_that_cannot_cross_refuses_the_pages_that_read_it() {
             "module.exports = { posts: [{ title: \"a\" }, { when: new Set() }] };",
         ),
         ("src/_data/fine.js", "module.exports = { ok: 1 };"),
-        ("src/reads.njk", "{{ stuff.posts[0].title }}"),
+        ("src/reads.njk", "{{ stuff.posts[1].when }}"),
         ("src/other.njk", "{{ fine.ok }}"),
+        ("src/plain.njk", "{{ stuff.posts[0].title }}"),
     ]);
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(out.contains("js-data-value"), "{out}");
-    assert!(out.contains("data.posts[1].when is a Set object"), "{out}");
+    assert!(
+        out.contains("data.posts[1].when (from src/_data/stuff.js) is a Set object"),
+        "{out}"
+    );
     assert!(!t.path().join("_site/reads/index.html").exists());
     assert_eq!(
         fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
         "1"
     );
+    // The page that reads only the plain part builds.
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/plain/index.html")).unwrap(),
+        "a"
+    );
+}
+
+#[test]
+fn a_message_about_a_value_that_cannot_cross_refuses_it_instead_of_calling_it_null() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "module.exports = { title: \"Hello\", set: new Set([1, 2]) };",
+        ),
+        (
+            "src/c.njk",
+            "---\npagination:\n  data: computed.set\n  size: 1\npermalink: \"set/{{ pagination.pageNumber }}/\"\n---\n{{ pagination.items | length }}\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(
+        out.contains("data.set (from src/_data/computed.js) is a Set object"),
+        "{out}"
+    );
+    assert!(!out.contains("found null"), "{out}");
 }
 
 #[test]
@@ -392,6 +428,8 @@ fn a_process_a_data_file_leaves_running_does_not_keep_the_build_open() {
 /// a pagination alias and a permalink over the items.
 fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
     let config = if on { ON } else { "" };
+    // With Node the data file runs, and only a read of the part that can't cross is refused.
+    let k = if on { "m" } else { "t" };
     let t = site(&[
         ("brrrty.config.rhai", config),
         (
@@ -400,16 +438,22 @@ fn reads_through_items(on: bool) -> (Output, tempfile::TempDir) {
         ),
         (
             "src/index.njk",
-            "---\ntags: post\n---\n{% for p in collections.post %}[{{ p.data.v.t }}]{% endfor %}",
+            &format!(
+                "---\ntags: post\n---\n{{% for p in collections.post %}}[{{{{ p.data.v.{k} }}}}]{{% endfor %}}"
+            ),
         ),
         ("src/other.md", "---\ntags: post\nlayout: false\n---\nhi"),
         (
             "src/pg.njk",
-            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"pg/{{ pagination.pageNumber }}/\"\n---\n[{{ it.data.v.t }}]",
+            &format!(
+                "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"pg/{{{{ pagination.pageNumber }}}}/\"\n---\n[{{{{ it.data.v.{k} }}}}]"
+            ),
         ),
         (
             "src/link.njk",
-            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"link/{{ it.data.v.t }}{{ pagination.pageNumber }}/\"\n---\nlink",
+            &format!(
+                "---\npagination:\n  data: collections.post\n  size: 1\n  alias: it\npermalink: \"link/{{{{ it.data.v.{k} }}}}{{{{ pagination.pageNumber }}}}/\"\n---\nlink"
+            ),
         ),
         (
             "src/fine.njk",
@@ -869,7 +913,7 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
         ("src/_data/odd.js", "module.exports = { m: new Set() };"),
         (
             "src/_data/f.js",
-            "module.exports = { size: (d) => { try { return typeof d.odd; } catch { return 'caught'; } } };",
+            "module.exports = { size: (d) => { try { return typeof d.odd.m; } catch { return 'caught'; } } };",
         ),
         (
             "src/p/p.11tydata.js",
@@ -877,16 +921,65 @@ fn a_function_that_reads_a_withheld_key_is_refused() {
         ),
         (
             "src/p/helper.js",
-            "module.exports = (d) => { try { return Object.keys(d.odd).length; } catch { return -1; } };",
+            "module.exports = (d) => { try { return Object.keys(d.odd.m).length; } catch { return -1; } };",
         ),
         ("src/p/page.njk", "{{ s }}"),
     ]);
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = text(&o);
-    assert!(out.contains("reads `odd`"), "{out}");
+    assert!(out.contains("reads a value whose data.m"), "{out}");
     assert!(out.contains("a Set object"), "{out}");
     assert_eq!(written(&t, "p/page/index.html"), None);
+}
+
+#[test]
+fn a_value_that_cannot_cross_nested_deep_does_not_refuse_functions_that_never_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "class Node{constructor(n){this.name=n}} module.exports = { title: \"Hello\", deep: [[new Node(\"a\")]] };",
+        ),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { greeting: () => \"hi\" };",
+        ),
+        ("src/index.njk", "<p>{{ greeting }}</p>"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<p>hi</p>"));
+}
+
+#[test]
+fn pagination_over_a_value_that_cannot_cross_builds_beside_a_function_reading_a_plain_key() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/computed.js",
+            "class Node{constructor(n){this.name=n}} module.exports = { title: \"Hello\", nodes: [new Node(\"a\"), new Node(\"b\"), new Node(\"c\")] };",
+        ),
+        (
+            "src/_data/eleventyComputed.js",
+            "module.exports = { greeting: (data) => \"hi \" + data.computed.title };",
+        ),
+        (
+            "src/pg.njk",
+            "---\npagination:\n  data: computed.nodes\n  size: 1\npermalink: \"pg/{{ pagination.pageNumber }}/\"\n---\nx\n",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for i in 0..3 {
+        assert!(written(&t, &format!("pg/{i}/index.html")).is_some());
+    }
 }
 
 #[test]
@@ -2923,6 +3016,103 @@ fn a_computed_function_reads_the_collections_after_they_are_built() {
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
 }
 
+/// A refused build: exit 1, no page, and the refusal text names `want`.
+fn refused_computed(body: &str, want: &str) {
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/eleventyComputed.js",
+            &format!(
+                "module.exports = {{ graph: async (data) => JSON.stringify(data.collections.note.map(v => {body})) }};"
+            ),
+        ),
+        ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
+        ("src/b.njk", "---\ntags: note\n---\n{{ graph }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{body}: {}", text(&o));
+    assert_eq!(written(&t, "a/index.html"), None, "{body}: {}", text(&o));
+    assert!(text(&o).contains(want), "{body}: {}", text(&o));
+}
+
+/// Items without a late key (the computed key is on one page only): their
+/// `data.collections` is an object in 11ty too, so copying or listing it is
+/// fine and using it is refused with the `collections` text.
+#[test]
+fn a_computed_function_using_a_listed_items_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (body, ok) in [
+        ("Object.entries(v.data).length > 0", true),
+        ("Object.keys({ ...v.data }).length > 0", true),
+        (
+            "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1]",
+            false,
+        ),
+        (
+            "Object.entries(v.data).filter(e => e[0] === 'collections')[0][1].note",
+            false,
+        ),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            (
+                "src/_data/eleventyComputed.js",
+                &format!(
+                    "module.exports = {{ graph: async (data) => data.page.fileSlug === 'a' ? JSON.stringify(data.collections.note.map(v => {body})) : undefined }};"
+                ),
+            ),
+            ("src/a.njk", "---\n---\n{{ graph }}"),
+            ("src/b.njk", "---\ntags: note\n---\nb"),
+        ]);
+        let o = build(t.path(), &[], &[]);
+        if ok {
+            assert_eq!(o.status.code(), Some(0), "{body}: {}", text(&o));
+            assert_eq!(
+                written(&t, "a/index.html").as_deref(),
+                Some("[true]"),
+                "{body}"
+            );
+        } else {
+            assert_eq!(o.status.code(), Some(1), "{body}: {}", text(&o));
+            assert!(
+                text(&o).contains("reads `collections`"),
+                "{body}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_computed_function_copying_or_reading_a_late_key_of_an_items_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // A late key's value is one Brrrty doesn't have: reading, copying or
+    // listing it refuses, as before.
+    let late = "reads `graph` of another page's `data`";
+    for body in [
+        "!!v.data.graph",
+        "typeof v.data.graph",
+        "v.data.graph === undefined",
+        "v.data.graph ?? 1",
+        "Object.entries(v.data).length > 0",
+        "Object.keys({ ...v.data }).length > 0",
+        "Object.values(v.data).length > 0",
+        "Object.entries(v.data).filter(e => e[1]).length",
+        "Object.entries(v.data).map(e => !!e[1])",
+        "!!({ ...v.data }).graph",
+        "!!Object.assign({}, v.data).graph",
+        "typeof ({ ...v.data }).graph",
+        "(() => { const r = []; for (const k in v.data) if (k === 'graph') r.push(!!v.data[k]); return r; })()",
+        "Object.keys(v.data).filter(k => k === 'graph').map(k => !!v.data[k])",
+    ] {
+        refused_computed(body, late);
+    }
+}
+
 #[test]
 fn collection_items_hold_the_computed_values_pages_get_after_the_collections() {
     if !has_node() {
@@ -3155,7 +3345,7 @@ fn a_class_instance_whose_to_string_changes_between_calls_is_refused() {
 }
 
 #[test]
-fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
+fn a_class_instance_handed_to_a_function_reaches_it_as_the_object() {
     if !has_node() {
         return;
     }
@@ -3173,14 +3363,9 @@ fn a_class_instance_handed_to_a_function_is_refused_in_words_that_fit_it() {
         ("src/index.njk", "{{ t }}"),
     ]);
     let o = build(t.path(), &[], &[]);
-    assert!(!o.status.success(), "{}", text(&o));
-    let out = text(&o);
-    assert!(
-        out.contains("an object from JavaScript data that has a `toString()`"),
-        "{out}"
-    );
-    assert!(!out.contains("Brrrty a URL"), "{out}");
-    assert!(!t.path().join("_site/index.html").exists());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = std::fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+    assert_eq!(page.trim(), "r");
 }
 
 const R_CLASS: &str = "class R { constructor() { this.css = \"a\"; this.n = 2; } toString() { return \"TXT\"; } }\n\
@@ -3374,4 +3559,155 @@ fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
     assert!(!out.contains("js-worker-failed"), "{out}");
     assert!(!out.contains("rendered one at a time"), "{out}");
     assert!(out.contains("All 2 pages will build"), "{out}");
+}
+
+#[test]
+fn a_data_value_too_large_to_check_is_refused_not_a_crash() {
+    if !has_node() {
+        return;
+    }
+    // A graph of class instances that all point at each other: the record
+    // Brrrty keeps to see whether a function changes the data has an entry
+    // for every link. The limit is lowered so the test stays quick.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/big.js",
+            "class N { constructor() { this.all = null; } }\n\
+             const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+             for (const x of n) x.all = n.slice();\n\
+             module.exports = { nodes: n };",
+        ),
+        ("src/_data/fine.js", "module.exports = { ok: 1 };"),
+        ("src/reads.njk", "{{ big.nodes.length }}"),
+        ("src/other.njk", "{{ fine.ok }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(out.contains("too large to check"), "{out}");
+    assert!(!t.path().join("_site/reads/index.html").exists());
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/other/index.html")).unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn a_js_template_whose_data_is_too_large_to_check_is_refused_not_blank() {
+    if !has_node() {
+        return;
+    }
+    // The same graph, but in a JavaScript template's `data`, which loads
+    // through another path than a global data file.
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/big.11ty.js",
+            "class N { constructor() { this.all = null; } }\n\
+             const n = []; for (let i = 0; i < 300; i++) n.push(new N());\n\
+             for (const x of n) x.all = n.slice();\n\
+             module.exports = { data() { return { nodes: n }; }, render(d) { return String(d.nodes.length); } };",
+        ),
+        ("src/other.njk", "1"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RECORD_LIMIT", "100000")]);
+    let out = text(&o);
+    assert!(!out.contains("js-data-error"), "{out}");
+    assert!(!out.contains("js-worker-failed"), "{out}");
+    assert!(out.contains("js-data-value"), "{out}");
+    assert!(out.contains("too large to check"), "{out}");
+}
+
+const NODE_CLASS: &str = "class Node { constructor(n){this.name=n;this.links=[];} }\nmodule.exports = async () => {\n  const nodes = [];\n  for (let i = 0; i < 300; i++) nodes.push(new Node(\"n\" + i));\n  for (const a of nodes) for (const b of nodes) a.links.push(b);\n  return { title: \"Hello\", nodes };\n};\n";
+
+/// A data file that holds class instances (which can't cross) next to plain
+/// values: a page that reads only the plain values builds, as in 11ty.
+#[test]
+fn a_page_reading_only_plain_keys_builds_beside_instances_that_cannot_cross() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_data/computed.js", NODE_CLASS),
+        ("src/index.njk", "<p>{{ computed.title }}</p>"),
+        (
+            "src/second.njk",
+            "{% if computed.title %}<b>{{ computed.title | upper }}</b>{% endif %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>Hello</p>"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/second/index.html")).unwrap(),
+        "<b>HELLO</b>"
+    );
+}
+
+/// A page that prints or loops over an instance that can't cross is still
+/// refused, with the clear `js-data-value` message, and writes nothing.
+#[test]
+fn a_page_touching_an_instance_that_cannot_cross_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    for (name, page) in [
+        ("print", "{{ computed.nodes[0] }}"),
+        ("loop", "{% for n in computed.nodes %}{{ n }}{% endfor %}"),
+        ("whole", "{{ computed.nodes | join(\",\") }}"),
+        ("prop", "{{ computed.nodes[0].name }}"),
+        ("test", "{% if computed.nodes[0] %}y{% endif %}"),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/computed.js", NODE_CLASS),
+            ("src/index.njk", "<p>{{ computed.title }}</p>"),
+            (&format!("src/{name}.njk"), page),
+        ]);
+        let o = build(t.path(), &[], &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains("js-data-value"), "{name}: {out}");
+        assert!(out.contains("a Node object"), "{name}: {out}");
+        assert!(
+            !t.path().join(format!("_site/{name}/index.html")).exists(),
+            "{name}"
+        );
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "<p>Hello</p>",
+            "{name}"
+        );
+    }
+}
+
+/// A sloppy 11ty config that changes nothing loads as strict like a data
+/// file does, even though it is the first file to load: the build stays
+/// frozen instead of walking the values after every call.
+#[test]
+fn a_sloppy_config_that_changes_nothing_keeps_the_build_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "const path = require('path');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('up', function (s) { return String(s).toUpperCase(); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | up }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }

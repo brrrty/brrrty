@@ -1,0 +1,6 @@
+{%- setAsync "cardPath" %}{% card "a" %}{% endsetAsync -%}
+<p>{{ cardPath }}</p>
+{% if true %}{% setAsync "inIf" %}<i>{% endsetAsync %}{% endif -%}
+<p>{{ inIf }}|{{ inIf | safe }}</p>
+{% include "inc.njk" %}
+<p>{{ fromInc }}</p>

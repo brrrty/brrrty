@@ -96,7 +96,9 @@ fn dates_cross_to_the_millisecond() {
         panic!()
     };
     assert_eq!(
-        date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        date.time()
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "2026-02-03T04:05:06.007Z"
     );
 }
@@ -137,10 +139,22 @@ fn strings_cross_whole() {
 }
 
 #[test]
+fn an_invalid_date_crosses() {
+    let Some(d) = through_node(r#"{bad: new Date("x"), ok: new Date(0)}"#) else {
+        return;
+    };
+    assert!(d.refused.is_empty(), "{:?}", d.refused);
+    assert_eq!(
+        get(&d.value, "bad"),
+        &Value::Date(brrrty_js::JsDate::INVALID)
+    );
+    assert!(matches!(get(&d.value, "ok"), Value::Date(_)));
+}
+
+#[test]
 fn values_that_cannot_cross_are_refused_with_their_path() {
     let Some(d) = through_node(
         r#"{
-            bad: new Date("x"),
             m: new Set(),
             foo: new (class Foo {})(),
             big: 10n,
@@ -162,7 +176,6 @@ fn values_that_cannot_cross_are_refused_with_their_path() {
     assert_eq!(
         refused,
         vec![
-            (vec![key("bad")], "an invalid Date"),
             (vec![key("m")], "a Set object"),
             (vec![key("foo")], "a Foo object"),
             (vec![key("big")], "a BigInt"),
@@ -216,12 +229,12 @@ fn functions_are_handles() {
     assert_eq!(
         d.functions,
         vec![
-            (vec![key("f")], FnHandle(0)),
-            (vec![key("nested"), key("g")], FnHandle(1)),
-            (vec![key("c")], FnHandle(2)),
+            (vec![key("f")], FnHandle(0, true)),
+            (vec![key("nested"), key("g")], FnHandle(1, true)),
+            (vec![key("c")], FnHandle(2, true)),
         ]
     );
-    assert_eq!(get(&d.value, "f"), &Value::Function(FnHandle(0)));
+    assert_eq!(get(&d.value, "f"), &Value::Function(FnHandle(0, true)));
 }
 
 #[test]
@@ -229,7 +242,7 @@ fn a_function_at_the_root_is_a_handle_at_the_root() {
     let Some(d) = through_node("function () {}") else {
         return;
     };
-    assert_eq!(d.functions, vec![(vec![], FnHandle(0))]);
+    assert_eq!(d.functions, vec![(vec![], FnHandle(0, true))]);
 }
 
 #[test]

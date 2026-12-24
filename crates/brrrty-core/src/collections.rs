@@ -456,7 +456,8 @@ fn js_key_order(names: &[String]) -> Vec<String> {
 pub(crate) struct Page {
     /// The collection item: what a template reads.
     pub item: Value,
-    date_ms: i64,
+    /// The page's time, or `None` for an Invalid Date (`NaN`).
+    date_ms: Option<i64>,
     input_path: String,
     /// The tag collections the page is in.
     tags: Vec<String>,
@@ -479,8 +480,8 @@ impl Page {
         let field = |k: &str| page.get(k).cloned().unwrap_or(Value::Undefined);
         let date = field("date");
         let date_ms = match &date {
-            Value::Date(d) => d.timestamp_millis(),
-            _ => 0,
+            Value::Date(d) => d.time().map(|t| t.timestamp_millis()),
+            _ => Some(0),
         };
         let input_path = match field("inputPath") {
             Value::String(s) => s.to_string(),
@@ -632,9 +633,33 @@ fn compare_js(a: &str, b: &str) -> Ordering {
 
 /// `Sortable.sortFunctionDateInputPath`.
 fn by_date_input_path(a: &Page, b: &Page) -> Ordering {
-    a.date_ms
-        .cmp(&b.date_ms)
-        .then_with(|| compare_js(&a.input_path, &b.input_path))
+    // `a.date - b.date` is `NaN` with an Invalid Date, which is falsy: the input paths decide.
+    match (a.date_ms, b.date_ms) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
+    .then_with(|| compare_js(&a.input_path, &b.input_path))
+}
+
+/// `Sortable.sortFunctionDate`: `a.date - b.date`, which is `NaN` (not less) with an Invalid Date.
+fn by_date_only(a: &Page, b: &Page) -> Ordering {
+    match (a.date_ms, b.date_ms) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
+}
+
+/// Sorts `order` (indexes into `added`) as V8's `Array.prototype.sort` does with `cmp`. Without an
+/// Invalid Date the comparison is a consistent order and any stable sort gives V8's result; with one
+/// it is not, and the result is whatever V8's TimSort makes of it.
+fn js_sort(added: &[Page], order: &mut [usize], cmp: fn(&Page, &Page) -> Ordering) {
+    if added.iter().any(|p| p.date_ms.is_none()) {
+        let _ = brrrty_js::timsort::sort::<usize, std::convert::Infallible>(order, &mut |a, b| {
+            Ok(cmp(&added[*a], &added[*b]))
+        });
+    } else {
+        order.sort_by(|a, b| cmp(&added[*a], &added[*b]));
+    }
 }
 
 /// A template, as the collections see it.
@@ -661,6 +686,10 @@ pub(crate) struct Built {
     /// failed, and the one that did.
     pub skipped: Vec<usize>,
     pub failed: Vec<(usize, Problem)>,
+    /// A failed or skipped entry would have been in the collections, so
+    /// they are missing its pages. A failed entry that is left out of the
+    /// collections (`eleventyExcludeFromCollections`) adds nothing to them.
+    pub incomplete: bool,
     /// The entries in the order 11ty visits them: the order it renders
     /// their content in.
     pub order: Vec<usize>,
@@ -674,6 +703,10 @@ pub(crate) struct Built {
     /// The config's collections that failed, each with its problem. They
     /// are left out of `collections`; a read of one must be refused.
     pub broken: BTreeMap<String, Problem>,
+    /// The add order of the templates isn't known and a page has an Invalid Date, whose date
+    /// comparison is not a consistent order: the sorted collections depend on the add order, so
+    /// none of them can be given.
+    pub order_blind: bool,
 }
 
 /// The collection a pagination target `t` reads its data from, if it is
@@ -711,7 +744,7 @@ fn collection_input(
         sorted: sorted.clone(),
         by_date: {
             let mut order: Vec<usize> = (0..added.len()).collect();
-            order.sort_by_key(|i| added[*i].date_ms);
+            js_sort(added, &mut order, by_date_only);
             order
         },
         tied_dates: {
@@ -719,11 +752,13 @@ fn collection_input(
             // them doesn't depend on the order templates were added in.
             let mut dates: Vec<(i64, &str)> = added
                 .iter()
-                .map(|p| (p.date_ms, p.input_path.as_str()))
+                .filter_map(|p| Some((p.date_ms?, p.input_path.as_str())))
                 .collect();
             dates.sort_unstable();
             dates.dedup();
-            dates.windows(2).any(|w| w[0].0 == w[1].0)
+            // An Invalid Date ties with every page.
+            added.iter().filter(|p| p.date_ms.is_none()).count() > 0 && added.len() > 1
+                || dates.windows(2).any(|w| w[0].0 == w[1].0)
         },
         undated: undated.to_vec(),
         unordered: None,
@@ -734,7 +769,7 @@ fn collection_input(
 fn sort_added(added: &[Page], sorted: &mut Vec<usize>, dirty: &mut bool) {
     if *dirty {
         let mut order: Vec<usize> = (0..added.len()).collect();
-        order.sort_by(|a, b| by_date_input_path(&added[*a], &added[*b]));
+        js_sort(added, &mut order, by_date_input_path);
         *sorted = order;
         *dirty = false;
     }
@@ -806,6 +841,7 @@ pub(crate) fn build(
     let mut data: IndexMap<String, Value> = IndexMap::new();
     let mut failed: Vec<(usize, Problem)> = Vec::new();
     let mut skipped: Vec<usize> = Vec::new();
+    let mut incomplete = false;
     let mut order: Vec<usize> = Vec::new();
     // Tags (and `all`) that a poisoned entry added so far is in, with the
     // first such entry; and the collections set while poisoned.
@@ -923,7 +959,7 @@ pub(crate) fn build(
             }
             let pages = match entries[i].pages.take() {
                 Some(p) => p,
-                None if !failed.is_empty() => {
+                None if incomplete => {
                     skipped.push(i);
                     continue;
                 }
@@ -933,6 +969,7 @@ pub(crate) fn build(
                         Ok(p) => p,
                         Err(problem) => {
                             failed.push((i, problem));
+                            incomplete |= !entries[i].all_excluded;
                             continue;
                         }
                     }
@@ -948,10 +985,13 @@ pub(crate) fn build(
             }
         }
     }
+    let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
     Built {
+        order_blind,
         collections: Arc::new(js_top(&data)),
         skipped,
         failed,
+        incomplete,
         order,
         poisoned,
         refused,

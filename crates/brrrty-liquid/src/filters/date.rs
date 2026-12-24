@@ -98,10 +98,22 @@ impl LiquidDate {
 /// `parseDate`: `None` when there is no date or it is invalid.
 fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDate>> {
     let tz = r.tz();
+    // `setDateTimeZone`'s zone, used when the call and the options name none;
+    // its offset depends on the instant, so it is resolved once that is known.
+    let mut default_zone = None;
     let fixed = match timezone {
         Val::V(zone) => match zone {
             // `timezoneOffset ?? opts.timezoneOffset`.
-            Value::Undefined | Value::Null => r.engine.timezone_offset.map(Fixed::Offset),
+            Value::Undefined | Value::Null => {
+                match (r.engine.timezone_offset, r.engine.default_zone.as_ref()) {
+                    (Some(n), _) => Some(Fixed::Offset(n)),
+                    // The zone's offset at this instant (the date is read below).
+                    (None, zone) => {
+                        default_zone = zone;
+                        None
+                    }
+                }
+            }
             Value::Number(n) => Some(Fixed::Offset(*n)),
             Value::String(name) => Some(zone_by_name(name)?),
             // Anything else is used as a number of minutes: `true` is one.
@@ -119,7 +131,7 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDat
             time_clip(s.parse::<f64>().unwrap_or(f64::NAN) * 1000.0)
         }
         Value::String(s) => jsdate::parse(s, tz).unwrap_or(f64::NAN),
-        Value::Date(d) => d.timestamp_millis() as f64,
+        Value::Date(d) => d.millis(),
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::Array(_) | Value::Object(_) | Value::Map(_) | Value::Function(_) => {
             jsdate::parse(&crate::ops::to_js_string(v, tz), tz).unwrap_or(f64::NAN)
@@ -132,10 +144,20 @@ fn parse_date(r: &Renderer<'_>, v: &Value, timezone: &Val) -> R<Option<LiquidDat
             brrrty_js::functions::used_printable("reads a date from");
             f64::NAN
         }
+        Value::Refused(what) => {
+            brrrty_js::functions::used_refused(what, "reads a date from");
+            f64::NAN
+        }
     };
     if ms.is_nan() {
         return Ok(None);
     }
+    // LiquidJS gets the zone's name as `timezoneOffset`: a named fixed zone,
+    // spelled as configured.
+    let fixed = fixed.or_else(|| {
+        default_zone
+            .map(|(name, z)| Fixed::Name(-(z.offset_seconds(ms) as f64) / 60.0, name.to_string()))
+    });
     Ok(LiquidDate::new(ms, tz, fixed))
 }
 

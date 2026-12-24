@@ -45,6 +45,26 @@ pub enum Error {
     Thrown(String),
 }
 
+impl Error {
+    /// The problem code, the message about `subject` (what couldn't be highlighted, such as
+    /// "this `{% highlight %}`") and the help. Every place that reports one of these uses it.
+    pub(crate) fn parts(&self, subject: &str) -> (&'static str, String, &'static str) {
+        use crate::problem::codes;
+        match self {
+            Error::Unsupported(why) => (
+                codes::SYNTAX_HIGHLIGHT_UNSUPPORTED,
+                format!("{subject} can't be highlighted the way 11ty highlights it: {why}"),
+                crate::render::HIGHLIGHT_HELP,
+            ),
+            Error::Thrown(why) => (
+                codes::SYNTAX_HIGHLIGHT_FAILED,
+                format!("the syntax highlighting plugin fails on {subject}: {why}"),
+                crate::render::HIGHLIGHT_THROWN_HELP,
+            ),
+        }
+    }
+}
+
 /// HTML attributes for `<pre>` or `<code>` (`preAttributes`,
 /// `codeAttributes`), in JavaScript's key order. `None` is a falsy option:
 /// only the language class.
@@ -171,19 +191,40 @@ impl SyntaxHighlight {
                 keys: self.loaded.clone(),
                 added: HashMap::new(),
                 mutated: self.mutated.clone(),
+                no_yaml: false,
             },
         }
     }
 
-    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The
-    /// arguments are split on single spaces, the first being the language;
-    /// the body is trimmed.
-    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+    /// The plugin's tag arguments, as one string (`js 1,3`) and the body: the language is
+    /// the part before the first single space, the rest the line numbers. Both tags use it.
+    fn tag(&self, args: &str, body: &str) -> Result<String, Error> {
         let mut split = args.split(' ');
         let language = split.next().unwrap_or("");
         let numbers: Vec<&str> = split.collect();
-        let body = js_trim(body);
         self.page().paired(body, language, &numbers.join(" "))
+    }
+
+    /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
+    pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
+        self.tag(args, js_trim(body))
+    }
+
+    /// The plugin's Nunjucks paired shortcode: `(content, args) => args.split(" ")`. Only the
+    /// first argument counts, and `split` throws unless it is a string.
+    pub fn nunjucks_tag(&self, args: &[brrrty_js::Value], body: &str) -> Result<String, Error> {
+        match args.first() {
+            Some(brrrty_js::Value::String(args)) => self.tag(args, body),
+            Some(brrrty_js::Value::Null) => Err(Error::Thrown(
+                "TypeError: Cannot read properties of null (reading 'split')".to_string(),
+            )),
+            Some(brrrty_js::Value::Undefined) | None => Err(Error::Thrown(
+                "TypeError: Cannot read properties of undefined (reading 'split')".to_string(),
+            )),
+            Some(_) => Err(Error::Thrown(
+                "TypeError: args.split is not a function".to_string(),
+            )),
+        }
     }
 }
 
@@ -255,6 +296,8 @@ struct State {
     added: HashMap<String, GrammarId>,
     /// The grammars another page could change.
     mutated: Arc<scan::Mutated>,
+    /// Markdown was loaded before YAML: its front matter is not tokenized.
+    no_yaml: bool,
 }
 
 impl State {
@@ -310,6 +353,14 @@ impl Languages for State {
 
     fn set(&mut self, name: &str, grammar: GrammarId) {
         self.added.insert(name.to_string(), grammar);
+    }
+
+    fn without_inside(&self) -> Option<GrammarId> {
+        if self.no_yaml {
+            grammars().language("yaml")
+        } else {
+            None
+        }
     }
 }
 
@@ -413,8 +464,15 @@ impl Page<'_> {
 
     /// `Prism.highlight(code, grammar, language)`.
     fn prism(&mut self, code: &str, grammar: GrammarId, language: &str) -> Result<String, Error> {
+        // A page 11ty renders with no YAML loaded before it (see `Record`)
+        // gets Markdown's front matter as text.
+        let no_yaml = !self.state.keys.contains("yaml")
+            && RECORD.with(|r| r.borrow().as_ref().is_some_and(|rec| rec.no_yaml));
+        self.state.no_yaml = no_yaml;
         let html = brrrty_prism::highlight(code, grammar, language, &mut self.state)
-            .map_err(|r| Error::Unsupported(r.0))?;
+            .map_err(|r| Error::Unsupported(r.0));
+        self.state.no_yaml = false;
+        let html = html?;
         // prism-markdown is loaded again when YAML is loaded after it, which
         // adds its hooks a second time: a code block in a language then has
         // that class twice. Whether that happened, and whether its front
@@ -428,6 +486,9 @@ impl Page<'_> {
             self.state
                 .unchanged("yaml")
                 .map_err(|r| Error::Unsupported(r.0))?;
+            if no_yaml {
+                return Ok(html);
+            }
             // A fence or a tag: the problem, if no earlier page loaded YAML,
             // names which.
             let what = match (&self.fence, self.tag) {
@@ -565,8 +626,8 @@ thread_local! {
 /// knows (see `content.rs`), and `Prism.languages` keeps what each loaded.
 /// Markdown's front matter in a Markdown fence is highlighted as YAML only
 /// once YAML is loaded. Recorded, such a fence is written as YAML is
-/// highlighted, and the page is kept only if a page 11ty renders before
-/// it loaded YAML.
+/// highlighted; if no page 11ty renders before it loaded YAML, the page is
+/// rendered again with `no_yaml`, which writes the front matter as text.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Record {
     /// The first fence that needs YAML loaded by an earlier page: its file
@@ -575,6 +636,9 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
+    /// No page 11ty renders before this one loads YAML: Markdown's front
+    /// matter is text, until this page loads YAML itself.
+    pub no_yaml: bool,
 }
 
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).
@@ -585,8 +649,13 @@ pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 pub(crate) struct Recording(Option<Record>);
 
 impl Recording {
-    pub fn start() -> Recording {
-        Recording(RECORD.with(|r| r.borrow_mut().replace(Record::default())))
+    pub fn start(no_yaml: bool) -> Recording {
+        Recording(RECORD.with(|r| {
+            r.borrow_mut().replace(Record {
+                no_yaml,
+                ..Record::default()
+            })
+        }))
     }
 
     pub fn finish(mut self) -> Record {
@@ -639,7 +708,8 @@ fn type_of(v: &Value) -> &'static str {
         | Value::Date(_)
         | Value::Map(_)
         | Value::Url(_)
-        | Value::Printable(_) => "object",
+        | Value::Printable(_)
+        | Value::Refused(_) => "object",
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",
         Value::String(_) => "string",

@@ -67,6 +67,9 @@ pub(crate) struct Plan {
     reads: Vec<Option<Vec<String>>>,
     /// The page's `permalink` is computed.
     computed_permalink: bool,
+    /// The page's `permalink` is computed by a function or a template string, not set as a
+    /// literal value.
+    permalink_computed_by_code: bool,
     /// The order, when no entry is a function.
     order: Option<Vec<usize>>,
     /// The page is of a custom extension (`addExtension`), whose `compile` renders every string
@@ -263,6 +266,10 @@ impl Plan {
         let mut leaves = Vec::new();
         collect(computed, &mut Vec::new(), &mut leaves)?;
         let computed_permalink = leaves.iter().any(|l| l.path == ["permalink"]);
+        // 11ty runs a function or a template string, and a literal value is set as it is.
+        let permalink_computed_by_code = leaves.iter().any(|l| {
+            l.path == ["permalink"] && matches!(l.value, Value::Function(_) | Value::String(_))
+        });
         // 11ty adds `page.url` and `page.outputPath` before the keys.
         let own = |path: [&str; 2], entry| Leaf {
             path: path.map(String::from).to_vec(),
@@ -326,6 +333,7 @@ impl Plan {
             leaves,
             reads,
             computed_permalink,
+            permalink_computed_by_code,
             order: None,
             extension,
         };
@@ -560,7 +568,13 @@ impl Plan {
             let value = if let Some(entry) = step.page {
                 // 11ty writes the file `page.outputPath` names, so that
                 // run decides where the page goes.
-                let found = locator.locate_in(&data, undefined, page.as_mut())?;
+                let found = locator.locate_placed(
+                    &data,
+                    undefined,
+                    page.as_mut(),
+                    self.permalink_computed_by_code
+                        .then(|| base.get("permalink")),
+                )?;
                 match entry {
                     PageEntry::Url => found.url,
                     PageEntry::OutputPath => {
