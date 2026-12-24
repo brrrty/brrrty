@@ -10960,3 +10960,127 @@ fn syntaxhighlight_at_an_unchecked_version_is_not_native() {
     );
     assert!(text(&o).contains("5.0.3"), "{}", text(&o));
 }
+
+/// The expected files under `data/syntaxhighlight-jsfn` are real 11ty 3.1.6 with plugin 4.2.0
+/// and 5.0.2 on these sources.
+fn highlight_js_function(
+    version: &str,
+    options: &str,
+    files: &[(&str, &str)],
+) -> tempfile::TempDir {
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addPlugin(highlight{options});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(version, &config, files);
+    assert!(o.status.success(), "{version}: {}", text(&o));
+    t
+}
+
+#[test]
+fn a_javascript_template_calls_the_syntaxhighlight_plugin_s_highlight() {
+    for version in ["4.2.0", "5.0.2"] {
+        let t = highlight_js_function(
+            version,
+            ", { alwaysWrapLineHighlights: true, lineSeparator: \"\\n\", preAttributes: { tabindex: 0 } }",
+            &[(
+                "src/fn.11ty.js",
+                "module.exports = class { render() { return this.highlight(\"js\", \"let a = 1;\\nlet b;\", \"0\"); } };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/fn/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-jsfn/fn.html"),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn the_highlight_function_reads_its_arguments_as_the_plugin_does() {
+    for (version, template, expected) in [
+        (
+            "4.2.0",
+            include_str!("data/syntaxhighlight-jsfn/args-4.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-4.html"),
+        ),
+        (
+            "5.0.2",
+            include_str!("data/syntaxhighlight-jsfn/args-5.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-5.html"),
+        ),
+    ] {
+        let t = highlight_js_function(
+            version,
+            "",
+            &[
+                ("src/args.11ty.js", template),
+                (
+                    "src/computed.11ty.js",
+                    include_str!("data/syntaxhighlight-jsfn/computed.11ty.js"),
+                ),
+            ],
+        );
+        for (page, html) in [
+            ("args", expected),
+            (
+                "computed",
+                include_str!("data/syntaxhighlight-jsfn/computed.html"),
+            ),
+        ] {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert_eq!(got, html, "{version} {page}");
+        }
+    }
+}
+
+/// 11ty runs the plugin after the config, so its `highlight` replaces the site's own.
+#[test]
+fn the_plugin_s_highlight_function_replaces_the_site_s_own() {
+    let mine = "(a, b) => `<mine>${a}|${b}</mine>`";
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addJavaScriptFunction(\"highlight\", {mine});\n  c.addPlugin(highlight);\n  c.addPairedShortcode(\"highlight\", {mine});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(
+        "5.0.2",
+        &config,
+        &[(
+            "src/js.11ty.js",
+            "module.exports = function () { return this.highlight(\"js\", \"let a = 1;\"); };\n",
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(
+        got,
+        "<pre class=\"language-js\"><code class=\"language-js\"><span class=\"token keyword\">let</span> a <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></code></pre>"
+    );
+}
+
+/// 3.2.2 adds no JavaScript function, and 4.2.0 only for the `11ty.js` format.
+#[test]
+fn a_plugin_that_adds_no_highlight_function_leaves_none() {
+    for (version, options) in [("3.2.2", ""), ("4.2.0", ", { templateFormats: [\"md\"] }")] {
+        let t = highlight_js_function(
+            version,
+            options,
+            &[(
+                "src/t.11ty.js",
+                "module.exports = function () { return `${typeof this.highlight}`; };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+        assert_eq!(got, "undefined", "{version}");
+    }
+    let t = highlight_js_function(
+        "5.0.2",
+        ", { templateFormats: [\"md\"] }",
+        &[(
+            "src/t.11ty.js",
+            "module.exports = function () { return `${typeof this.highlight}`; };\n",
+        )],
+    );
+    let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+    assert_eq!(got, "function");
+}
