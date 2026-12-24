@@ -195,6 +195,14 @@ pub enum Op<'a> {
         args: &'a [Value],
         settle: Settle,
     },
+    /// Call each function in turn with `this` and `args`, awaiting it: the first with
+    /// `args[0]`, each one after it with the text the one before gave. The results are one for
+    /// each function that ran, and only the last holds its value.
+    Chain {
+        fns: &'a [FnHandle],
+        this: This<'a>,
+        args: &'a [Value],
+    },
     /// [`JsRuntime::page_once`].
     PageOnce {
         data: &'a Value,
@@ -389,6 +397,11 @@ pub trait JsRuntime: Send {
     fn is_pure(&mut self, _f: FnHandle) -> bool {
         false
     }
+    /// Whether the check that runs calls again in another order leaves this transform's calls
+    /// out, as they provably touch no state other calls share. `false` when there is no check.
+    fn skips_check(&mut self, _f: FnHandle) -> bool {
+        false
+    }
     /// Call a function value from a template with `this` and `args`.
     fn call(
         &mut self,
@@ -431,6 +444,25 @@ pub trait JsRuntime: Send {
                 args,
                 settle,
             } => vec![self.call(f, this, args, settle)],
+            Op::Chain { fns, this, args } => {
+                let mut args = args.to_vec();
+                let mut results = Vec::with_capacity(fns.len());
+                for f in fns {
+                    let r = self.call(*f, this, &args, Settle::Await);
+                    let text = match &r {
+                        JsResult::Ok(d) => match &d.value {
+                            v @ Value::String(_) if d.is_exact() => Some(v.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    results.push(r);
+                    let Some(text) = text else { break };
+                    args[0] = text;
+                    args.truncate(2);
+                }
+                results
+            }
             Op::PageOnce {
                 data,
                 traps,

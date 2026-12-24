@@ -392,6 +392,9 @@ impl Mux {
 enum Shape {
     /// As they are: the list ends with the first that isn't a value.
     List,
+    /// One request that calls several functions in turn: a result for each that ran, only the
+    /// last with its value. The reply says which it was (`at`).
+    Chain,
     /// A page opened, one function called, the page closed: the call's
     /// result.
     Once,
@@ -1271,6 +1274,18 @@ impl Worker {
             let Some(frame) = frame else {
                 continue;
             };
+            if shape == Shape::Chain {
+                let before = frame.head.get("at").and_then(Json::as_u64).unwrap_or(0);
+                results.extend((0..before).map(|_| {
+                    JsResult::Ok(Decoded {
+                        value: Value::Undefined,
+                        functions: Vec::new(),
+                        refused: Vec::new(),
+                        safe: false,
+                        buffer: false,
+                    })
+                }));
+            }
             let frame_dropped = frame.head.get("dropShared").is_some();
             let r = self.interpret(frame, &what);
             if !on_collection.is_empty()
@@ -1317,7 +1332,7 @@ impl Worker {
         // The list ends with the first reply that isn't a value.
         let bad = results.iter().position(|r| !matches!(r, JsResult::Ok(_)));
         match shape {
-            Shape::List => {
+            Shape::List | Shape::Chain => {
                 if let Some(bad) = bad {
                     results.truncate(bad + 1);
                 }
@@ -1523,6 +1538,32 @@ impl Worker {
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
+            }
+            Op::Chain { fns, this, args } => {
+                let mut added = Added::default();
+                let mut text = String::with_capacity(256);
+                text.push_str("{\"op\":\"chain\",\"handles\":[");
+                for (i, f) in fns.iter().enumerate() {
+                    let _ = write!(text, "{}{}", if i > 0 { "," } else { "" }, f.0);
+                }
+                text.push_str("],\"this\":");
+                let This::Value(v) = this else {
+                    return Err("a chain of calls needs a plain `this`".to_string());
+                };
+                self.table.argument(v, false, &mut text, &mut added)?;
+                text.push_str(",\"args\":[");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        text.push(',');
+                    }
+                    self.table.argument(a, true, &mut text, &mut added)?;
+                }
+                text.push_str("]}");
+                let req = Request {
+                    added,
+                    ..Request::new("chain", text)
+                };
+                (vec![req], Shape::Chain, None, "the config's transforms")
             }
             Op::PageOnce {
                 data,
@@ -2369,6 +2410,20 @@ impl JsRuntime for Worker {
             },
             &what,
         )
+    }
+
+    fn skips_check(&mut self, f: FnHandle) -> bool {
+        // Without the check nothing is run again, so nothing is left out of it.
+        if !self.order_check {
+            return false;
+        }
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"transform\":true", f.0);
+        });
+        match self.request(Request::new("isPure", text), "a transform's purity") {
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            _ => false,
+        }
     }
 
     fn is_pure(&mut self, f: FnHandle) -> bool {

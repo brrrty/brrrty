@@ -824,7 +824,7 @@ fn add_filters(
         "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
-    let mut transforms: Vec<(String, brrrty_core::JsConfigTransform)> = Vec::new();
+    let mut transforms: Vec<(String, Transform)> = Vec::new();
     let mut posthtml: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)> = Vec::new();
     let mut posthtml_runner = None;
     let mut preprocessors: Vec<(String, Vec<String>, Value)> = Vec::new();
@@ -940,7 +940,11 @@ fn add_filters(
                 let stats =
                     std::sync::Arc::new(brrrty_core::JsFunctionStats::new("transform", &name));
                 config.js_functions.push(stats.clone());
-                let t = transform(*h, &name, shown, stats);
+                let t = Transform {
+                    h: *h,
+                    name: name.clone(),
+                    stats,
+                };
                 // 11ty keeps transforms in an object: a name added again replaces the
                 // function and keeps its place.
                 match transforms.iter_mut().find(|(n, _)| *n == name) {
@@ -1187,9 +1191,18 @@ fn add_filters(
         });
     }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
-    config
-        .js_transforms
-        .extend(transforms.into_iter().map(|(_, t)| t));
+    // The integer-named ones run before Brrrty's own passes, each with a check of its own; the
+    // rest follow one another with nothing in between, so a page's run goes to Node together.
+    let (early, rest): (Vec<_>, Vec<_>) = transforms
+        .into_iter()
+        .partition(|(n, _)| index(n).is_some());
+    let early = early.into_iter().map(|(_, t)| (true, vec![t]));
+    let rest = (!rest.is_empty()).then(|| (false, rest.into_iter().map(|(_, t)| t).collect()));
+    config.js_transforms.extend(
+        early
+            .chain(rest)
+            .map(|(early, run)| chain(run, early, shown)),
+    );
 }
 
 /// A collection a JS config added: the function runs in Node over the items
@@ -1423,27 +1436,36 @@ fn same_result(a: &Value, b: &Value) -> bool {
     a == b
 }
 
-/// A transform from the JS config, called as 11ty's `TransformsUtil.runAll` does: with
-/// `this = { inputPath, outputPath, url, page }` and `(content, outputPath)`, awaited.
-fn transform(
+/// A transform from the JS config.
+struct Transform {
     h: brrrty_js::FnHandle,
-    name: &str,
-    shown: &Path,
+    name: String,
     stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
-) -> brrrty_core::JsConfigTransform {
-    use brrrty_js::functions::{Settle, This};
-    let (name, shown) = (name.to_string(), shown.display().to_string());
-    let n = name.clone();
+}
+
+/// Transforms from the JS config that follow one another, called as 11ty's
+/// `TransformsUtil.runAll` does: each with `this = { inputPath, outputPath, url, page }` and
+/// `(content, outputPath)`, awaited, and handed what the one before gave.
+fn chain(run: Vec<Transform>, early: bool, shown: &Path) -> brrrty_core::JsConfigTransform {
+    use brrrty_js::functions::{ChainStop, Settle, This, times_each_function};
+    let shown = shown.display().to_string();
+    let name = run
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect::<Vec<_>>()
+        .join("`, `");
+    let handles: Vec<_> = run.iter().map(|t| t.h).collect();
     let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
         let page = on.page;
-        let fail = |why: String| {
+        let fail = |at: usize, why: String| {
             format!(
-                "{}the transform `{n}` (from {shown}) failed: {why}",
-                brrrty_js::REFUSAL_PREFIX
+                "{}the transform `{}` (from {shown}) failed: {why}",
+                brrrty_js::REFUSAL_PREFIX,
+                run[at].name
             )
         };
         let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
+            return Err(fail(0, "Node isn't running".to_string()));
         };
         let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
         let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
@@ -1459,21 +1481,35 @@ fn transform(
         if buffer {
             args.push(Value::Bool(true));
         }
-        let started = std::time::Instant::now();
-        let called = caller.call(h, This::Value(&this), &args, Settle::Await);
-        stats.record(started.elapsed());
-        match called {
-            Ok(Value::String(s)) => Ok(s.to_string()),
-            Ok(other) => Err(fail(format!(
-                "it gave {}, not text, and 11ty can't write that",
-                other.to_js_string()
-            ))),
-            Err(why) => Err(fail(why)),
+        let not_text = |at: usize, other: Value| {
+            fail(
+                at,
+                format!(
+                    "it gave {}, not text, and 11ty can't write that",
+                    other.to_js_string()
+                ),
+            )
+        };
+        if times_each_function() {
+            for (at, t) in run.iter().enumerate() {
+                let started = std::time::Instant::now();
+                let called = caller.call(t.h, This::Value(&this), &args, Settle::Await);
+                t.stats.record(started.elapsed());
+                match called {
+                    Ok(v @ Value::String(_)) => args[0] = v,
+                    Ok(other) => return Err(not_text(at, other)),
+                    Err(why) => return Err(fail(at, why)),
+                }
+                args.truncate(2);
+            }
+            return Ok(args[0].to_js_string());
+        }
+        match caller.call_chain(&handles, This::Value(&this), &args) {
+            Ok(v) => Ok(v.to_js_string()),
+            Err((at, ChainStop::NotText(other))) => Err(not_text(at, other)),
+            Err((at, ChainStop::Failed(why))) => Err(fail(at, why)),
         }
     });
-    let early = name
-        .parse::<u32>()
-        .is_ok_and(|i| i.to_string() == name && i != u32::MAX);
     brrrty_core::JsConfigTransform { name, early, run }
 }
 

@@ -5109,6 +5109,30 @@ async function handle(req) {
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       return { okText: r.okText };
     }
+    case "chain": {
+      // A page's transforms one after another, as 11ty's `TransformsUtil.runAll` awaits them:
+      // each is a call of its own (its `this`, its checks), and only the page's text between
+      // two of them stays here. `at` is the last one that ran.
+      const fns = req.handles.map(getHandle);
+      // Decoded before the first runs: a value that has to be sent again stops them all.
+      const thisArgs = fns.map(() => fromWire(req.this));
+      const given = (req.args || []).map((a) => fromWire(a));
+      for (let at = 0; ; at++) {
+        const fn = fns[at];
+        const last = at === fns.length - 1;
+        let r;
+        try {
+          r = await runOnce(fn, thisArgs[at], given, "await", null, null, null, "refuse");
+        } catch (e) {
+          return { ...failedReply(e), at };
+        }
+        if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
+        if (last || typeof r.value !== "string") return { okText: r.okText, at };
+        checkAfterCall(() => describeFn(fn));
+        given[0] = r.value;
+        given.length = Math.min(given.length, 2);
+      }
+    }
     case "callsBegin": {
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
@@ -5219,7 +5243,8 @@ async function handle(req) {
       return { ok: null };
     }
     case "isPure":
-      return { ok: isPureFunction(getHandle(req.handle)) };
+      // A transform is asked about for the order check, by the function under Brrrty's wrapper.
+      return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
     case "feedCalls": {
@@ -5406,7 +5431,7 @@ let queued = 0;
 // A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
 // it is by its id, and a page waiting for a quick call must not wait for the images of another.
 // The requests of one ticket run one after another, so their replies are in order.
-const OVERLAPS = new Set(["call", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
+const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -5425,11 +5450,11 @@ function handleLine(line) {
   queued += 1;
   queue = queue.then(async () => {
     queued -= 1;
-    let req = null;
+    let req;
     try {
       req = JSON.parse(line);
     } catch {
-      // handleRequest says so.
+      // Left undefined: handleRequest says so.
     }
     const op = req !== null && typeof req === "object" ? req.op : undefined;
     if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
@@ -5438,7 +5463,7 @@ function handleLine(line) {
       // A page's steps do too, whichever ticket they came in.
       const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
       const after = Promise.all(keys.map((k) => tickets.get(k)));
-      const p = handleRequest(line, after)
+      const p = handleRequest(req, after)
         .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
         .finally(() => {
           flying.delete(p);
@@ -5452,7 +5477,7 @@ function handleLine(line) {
     }
     try {
       if (!LIGHT.has(op)) await Promise.all([...flying]);
-      await handleRequest(line);
+      await handleRequest(req);
     } finally {
       flush();
     }
@@ -5478,16 +5503,20 @@ async function settled() {
   }
 }
 
+// The reply of a request whose code threw `e`.
+function failedReply(e) {
+  if (e && e.brrrtyRefusal) return { refused: `a function ${e.brrrtyRefusal}` };
+  if (e && e.brrrtyInvalid) return { invalid: toWellFormed(String(e.message)) };
+  return { thrown: thrown(e) };
+}
+
 // `after`: what a request that runs beside others waits for; left out for one that runs alone.
-async function handleRequest(line, after) {
+async function handleRequest(req, after) {
   const overlapped = after !== undefined;
   if (overlapped) await after;
   if (ownTimers === Infinity) ownTimers = count("Timeout");
   {
-    let req;
-    try {
-      req = JSON.parse(line);
-    } catch {
+    if (req === undefined) {
       frame("r", null, { protocol: "a request that isn't JSON" });
       return;
     }
@@ -5551,13 +5580,7 @@ async function handleRequest(line, after) {
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
-      reply = e instanceof Stale
-        ? { stale: true }
-        : e && e.brrrtyRefusal
-        ? { refused: `a function ${e.brrrtyRefusal}` }
-        : e && e.brrrtyInvalid
-          ? { invalid: toWellFormed(String(e.message)) }
-          : { thrown: thrown(e) };
+      reply = e instanceof Stale ? { stale: true } : failedReply(e);
     }
     if (watcher !== null) checkWatcher();
     checkStackHook();
@@ -5592,6 +5615,7 @@ async function handleRequest(line, after) {
         typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
       );
     }
+    if (calling && req.op === "chain") checkAfterCall(() => describeFn(handles[req.handles[reply.at ?? 0]]));
     if (calling && req.op === "renderString") {
       checkAfterCall(() => "a custom extension's compile");
     }
