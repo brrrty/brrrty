@@ -32,6 +32,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 function freshState() {
   return {
     mentionedMade: false,
+    stateFree: false,
     wrote: false,
     // Each `Date` the data handed out, with its time when first handed out (a map: a filter
     // may read the same few thousand dates on every page).
@@ -141,7 +142,9 @@ function out(text, hold = false) {
 }
 
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
-// function a call made, "q" for a question of the worker's own. The
+// function a call made, "s" for a reply of a call that provably neither
+// read nor changed state other calls share (see `touchesNoState`), "q"
+// for a question of the worker's own. The
 // header carries what differs between two runs of the same request (its
 // id, and the clock and random values it read); the body is the rest, so
 // the replay check compares bodies as text.
@@ -4877,6 +4880,8 @@ async function handle(req) {
         if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
       }
       const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+      // A link keeps the result for a later call, which a replay must find too.
+      S().stateFree = link === null && touchesNoState(fn, args);
       const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
       return { okText: r.okText };
@@ -5320,6 +5325,7 @@ async function handleRequest(line, prior, after) {
     const savedFeed = s.clockFeed;
     if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
     s.mentionedMade = false;
+    s.stateFree = false;
     activeIds.add(req.id);
     try {
       if (defProblem !== null) {
@@ -5359,8 +5365,11 @@ async function handleRequest(line, prior, after) {
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
     }
+    // Only a plain result: what the proof says is about the function's own text, not a throw, a
+    // refusal, or a clock, random value or item the call turned out to read.
+    const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
     await turn();
-    frame(s.mentionedMade ? "f" : "r", req.id, reply, clock);
+    frame(s.mentionedMade ? "f" : stateFree ? "s" : "r", req.id, reply, clock);
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
       checkAfterCall(() =>
