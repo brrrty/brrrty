@@ -1564,7 +1564,7 @@ function configRecorder() {
   const runWrappedWrite = async () => {
     // The replay check repeats the build's calls to compare replies. This one has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
-    if (process.env.BRRRTY_ROLE === "replay") return;
+    if (REPLAY_ROLE) return;
     const { write, version } = wrappedWrite;
     // 11ty 3 has the normalized `./x/` folders; 1.x and 2.x keep them as written.
     const normalized = parseInt(version, 10) >= 3;
