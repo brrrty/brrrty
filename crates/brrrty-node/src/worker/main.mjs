@@ -802,7 +802,9 @@ if (loadHooks) {
     load(url, context, nextLoad) {
       if (url.startsWith("file:")) note(url.split("?")[0]);
       const r = nextLoad(url, context);
-      if (!walkOnly) {
+      // Once there is a reason not to freeze, the data's values are walked, and rewriting
+      // more files as strict would only make them slow to load.
+      if (!walkOnly && unprovable === null) {
         try {
           const format = r && r.format;
           if (!STRICT_FORMATS.has(format)) {
@@ -846,7 +848,7 @@ if (loadHooks) {
     compileStandIn = function (content, ...rest) {
       const written = content;
       // Node compiles an ES module that is required here too, and says so: it is strict.
-      if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
+      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
         if (strict !== null) {
           content = strict;
