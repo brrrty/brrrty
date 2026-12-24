@@ -12274,6 +12274,217 @@ fn js_collection_links_to_paged_and_late_items_keep_their_identity() {
     );
 }
 
+/// Items (and a list) that a config's functions keep from a collection callback, on pages whose
+/// data is only complete after the collections. Corpus probe `item-memo-rich`, the same output
+/// from 11ty 3.1.8 and 2.0.1.
+const KEPT_ITEMS: &[(&str, &str)] = &[
+    (
+        "eleventy.config.js",
+        r#"let memo;
+let siblings;
+const byTitle = new Map();
+module.exports = function (c) {
+  c.addCollection("posts", (col) => {
+    memo = col.getFilteredByGlob("src/p/*.md");
+    siblings = [...memo];
+    memo.forEach((p, i) => {
+      p.data.nextPost = memo[i + 1];
+      p.data.n = i;
+      p.data.siblings = siblings;
+      p.data.info = { place: [i, memo[0]] };
+      byTitle.set(p.data.title, p);
+    });
+    return memo;
+  });
+  c.addCollection("later", (col) => {
+    siblings.reverse();
+    return col.getFilteredByGlob("src/p/*.md").map((p) => `${p.data.siblings[0].data.title}${p.data.nextPost ? memo.indexOf(p.data.nextPost) : "-"}`);
+  });
+  c.addFilter("known", (p) => (memo ? memo.indexOf(p) : "none"));
+  c.addFilter("kept", (p) => (memo ? memo[p.data.n] === p && memo[p.data.n].data === p.data && byTitle.get(p.data.title) === p : "none"));
+  c.addFilter("mine", (title) => byTitle.get(title));
+  c.addFilter("nexts", (list) => list.map((p) => memo[memo.indexOf(p) + 1]).filter(Boolean));
+  c.addFilter("late", (i) => memo[i].data.count);
+  c.addFilter("sibs", (p) => p.data.siblings.map((s) => memo.indexOf(s)).join(""));
+  c.addShortcode("where", function () { return memo.findIndex((p) => p.url === this.page.url); });
+  return { dir: { input: "src" } };
+};
+"#,
+    ),
+    (
+        "src/_includes/l.njk",
+        r#"{{ content | safe }}<{{ nextPost | known }}|{{ self | known }}|{{ info.place[1] | known }}|{{ siblings[0] | known }}>
+"#,
+    ),
+    (
+        "src/p/p.11tydata.js",
+        r#"module.exports = { eleventyComputed: { count: (data) => `c${data.collections.posts.length}${data.title}` } };
+"#,
+    ),
+    (
+        "src/p/a.md",
+        r#"---
+title: A
+date: 2024-01-01
+layout: l.njk
+---
+A {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/p/b.md",
+        r#"---
+title: B
+date: 2024-01-02
+layout: l.njk
+---
+B {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/p/c.md",
+        r#"---
+title: C
+date: 2024-01-03
+layout: l.njk
+---
+C {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/index.njk",
+        r#"---
+permalink: /index.txt
+---
+{% for p in collections.posts %}{{ p | known }}{{ p | kept }}{{ p.data.nextPost | known }}{{ p | sibs }}{{ p.data.info.place[1] | known }},{% endfor %}
+{% for p in collections.all %}{{ p | known }},{% endfor %}
+{% for p in collections.posts %}{% set q = p.data.title | mine %}{{ q.data.n }}{{ q.data.count }}{{ q.data.nextPost.url }}{{ "same" if q == p else "other" }},{% endfor %}
+{% for p in collections.posts | nexts %}{{ p.data.n }}{{ p in collections.posts }}{{ p.templateContent | safe | length > 0 }},{% endfor %}
+{{ 0 | late }}{{ 2 | late }}
+{{ collections.later | join(",") }}
+"#,
+    ),
+    (
+        "src/js.11ty.js",
+        r#"module.exports = { data: { permalink: "/js.txt" }, render({ collections: { posts } }) {
+  return posts.map((p) => [this.known(p), this.kept(p), posts.indexOf(this.mine(p.data.title)), this.mine(p.data.title) === p].join()).join("\n");
+} };
+"#,
+    ),
+    (
+        "src/paged.njk",
+        r#"---
+pagination:
+  data: collections.posts
+  size: 1
+  alias: post
+permalink: /g/{{ post.fileSlug }}.txt
+---
+{{ post | known }}{{ pagination.items[0] | known }}{{ post.data.nextPost | known }}
+"#,
+    ),
+];
+
+/// In 11ty an item is the live page: one a function kept from a collection callback is the one a
+/// page hands it later, with all that was written onto it and computed since.
+#[test]
+fn js_collection_items_a_function_keeps_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(KEPT_ITEMS, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "index.txt",
+            r#"0true12100,1true22100,2true-12100,
+0,1,2,-1,-1,-1,
+0c3A/p/b/same,1c3B/p/c/same,2c3Csame,
+1truetrue,2truetrue,
+c3Ac3C
+C1,C2,C-
+"#,
+        ),
+        (
+            "js.txt",
+            r#"0,true,0,true
+1,true,1,true
+2,true,2,true"#,
+        ),
+        (
+            "g/a.txt", r#"001
+"#,
+        ),
+        (
+            "g/b.txt", r#"112
+"#,
+        ),
+        (
+            "g/c.txt", r#"22-1
+"#,
+        ),
+        (
+            "p/a/index.html",
+            r#"<p>A c3A</p>
+<1|-1|0|2>
+"#,
+        ),
+        (
+            "p/b/index.html",
+            r#"<p>B c3B 1</p>
+<2|-1|0|2>
+"#,
+        ),
+        (
+            "p/c/index.html",
+            r#"<p>C c3C 2</p>
+<-1|-1|0|2>
+"#,
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// The same for a callback that writes links, and one that writes a plain value. Corpus probes
+/// `item-links-memo` and `item-values-memo` (11ty 3.1.8).
+#[test]
+fn js_collection_items_kept_with_one_written_key_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    for write in ["p.data.nextPost = memo[i + 1];", "p.data.n = i;"] {
+        let config = format!(
+            r#"let memo;
+module.exports = (c) => {{
+  c.addCollection("posts", (col) => {{ memo = col.getFilteredByGlob("src/p/*.md"); memo.forEach((p, i) => {{ {write} }}); return memo; }});
+  c.addFilter("known", (p) => String(memo ? memo.indexOf(p) : "none"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                POST_A,
+                POST_B,
+                (
+                    "src/index.njk",
+                    "{% for p in collections.posts %}{{ p | known }},{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{write}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "0,1,",
+            "{write}"
+        );
+    }
+}
+
 const LINKING_CONFIG: &str = r#"module.exports = function (c) {
   c.addCollection("snips", (col) => {
     const post = col.getFilteredByGlob("src/snippets/*.njk");
