@@ -4993,7 +4993,10 @@ fn build_once(
                 }
                 return Err(Refused::Page(problem, Some(j)));
             }
-            let mut rendered = rendered.map_err(|p| {
+            // A read of something Brrrty can't give is why the layouts failed,
+            // not the error the missing value caused.
+            let mut rendered = rendered.map_err(|(p, undefined)| {
+                let p = check(i, &undefined).unwrap_or(p);
                 if let Some(log) = log {
                     log.problem(shown, &p);
                 }

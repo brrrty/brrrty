@@ -134,8 +134,7 @@ impl Spec {
             Value::Array(Arc::new(items)),
             Value::Object(Arc::new(data.clone())),
         ];
-        let this = This::Opaque("`this` in `pagination.before` (11ty's javascriptFunctions)");
-        match calls.call(f, this, &args, Settle::AsIs) {
+        match calls.call(f, This::JavascriptFunctions, &args, Settle::AsIs) {
             Ok(Value::Array(list)) => Ok(list.as_ref().clone()),
             Ok(other) => Err(invalid(format!(
                 "`pagination.before` must return a list, found {}",

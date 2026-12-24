@@ -37,6 +37,10 @@ pub enum This<'a> {
     /// Nunjucks's `this` in a config filter or shortcode: an object as the page sees it, with
     /// `ctx` (the template's variables, read-only) and, for a filter, `getVariables()`.
     Nunjucks(&'a NunjucksThis<'a>),
+    /// 11ty's `config.javascriptFunctions`: the filters and shortcodes by name, as
+    /// `pagination.before` gets them. 11ty's is one object for the whole build, so
+    /// a write to it refuses the page.
+    JavascriptFunctions,
     /// Something Brrrty doesn't model (Nunjucks's render context, 11ty's
     /// filter collection): reading any property of it refuses the page.
     Opaque(&'static str),

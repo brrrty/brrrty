@@ -4013,6 +4013,16 @@ function opaqueThis(what) {
   });
 }
 
+// `config.javascriptFunctions` as `this` of `pagination.before`. 11ty's is one object for the
+// whole build, so a later call sees what this one wrote: Brrrty's is new each time, and refuses
+// the write.
+function sharedThis(functions) {
+  const fail = (_t, k) => {
+    throw refuse(`writes \`this.${String(k)}\`, which 11ty keeps for every later \`pagination.before\``);
+  };
+  return new Proxy(functions, { set: fail, defineProperty: fail, deleteProperty: fail });
+}
+
 // The guard lists calls name: one value each, so its Map and proxy handler are built once.
 const guardSets = new WeakMap();
 function guardFor(list) {
@@ -4790,7 +4800,9 @@ async function handle(req) {
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
-        req.opaque !== undefined
+        req.javascriptFunctions !== undefined
+          ? sharedThis(withBundleShortcodes(filterFunctions()))
+          : req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
             ? nunjucksThis(fromWire(req.this), set, req.njk)
