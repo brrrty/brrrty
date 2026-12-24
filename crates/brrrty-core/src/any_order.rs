@@ -129,16 +129,16 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
 /// its own would hide that where the orders tried happen to keep them
 /// together.
 fn same_group(a: &Data, b: &Data) -> bool {
-    let items = |d: &Data| match d.get("pagination") {
-        Some(Value::Object(p)) => p.get("items").cloned(),
-        _ => None,
-    };
-    match (items(a), items(b)) {
-        (Some(Value::Array(x)), Some(Value::Array(y))) => {
-            x.len() < 2 && y.len() < 2 || same(&Value::Array(x), &Value::Array(y))
+    fn items(d: &Data) -> &[Value] {
+        if let Some(Value::Object(p)) = d.get("pagination")
+            && let Some(Value::Array(items)) = p.get("items")
+        {
+            return items;
         }
-        _ => true,
+        &[]
     }
+    let (x, y) = (items(a), items(b));
+    x.len() < 2 && y.len() < 2 || x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q))
 }
 
 /// Whether the template's first page is another one in another order.
