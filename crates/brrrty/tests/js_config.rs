@@ -10550,7 +10550,10 @@ fn build_highlight(
         (main.as_str(), HIGHLIGHT_4_STUB),
     ];
     if !files.iter().any(|(path, _)| *path == PRISM_PACKAGE) {
-        all.push((PRISM_PACKAGE, r#"{ "name": "prismjs", "version": "1.30.0" }"#));
+        all.push((
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0" }"#,
+        ));
     }
     all.extend_from_slice(files);
     build_with(&all, &[])
@@ -10744,7 +10747,10 @@ fn syntaxhighlight_3_needs_the_prism_brrrty_has() {
         "3.2.2",
         HIGHLIGHT_4_CONFIG,
         &[
-            (PRISM_PACKAGE, r#"{ "name": "prismjs", "version": "1.26.0" }"#),
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.26.0" }"#,
+            ),
             ("src/md.md", "```js\nx\n```\n"),
         ],
     );

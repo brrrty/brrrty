@@ -24,9 +24,9 @@ fn aliases_normalize_as_the_plugin_does() {
 #[test]
 fn attributes_follow_javascript_key_order() {
     let none: Attributes = None;
-    assert_eq!(attributes(&none, "js").unwrap(), r#" class="language-js""#);
-    assert_eq!(attributes(&none, "").unwrap(), "");
-    assert_eq!(attributes(&Some(vec![]), "").unwrap(), "");
+    assert_eq!(attributes(&none, "js", true).unwrap(), r#" class="language-js""#);
+    assert_eq!(attributes(&none, "", true).unwrap(), "");
+    assert_eq!(attributes(&Some(vec![]), "", true).unwrap(), "");
     let attrs = Some(vec![
         ("tabindex".into(), Value::Number(0.0)),
         ("data-x".into(), s("a & b")),
@@ -34,14 +34,14 @@ fn attributes_follow_javascript_key_order() {
         ("2".into(), Value::Number(1.5)),
     ]);
     assert_eq!(
-        attributes(&attrs, "js").unwrap(),
+        attributes(&attrs, "js", true).unwrap(),
         r#" 2="1.5" 10="ten" class="language-js" tabindex="0" data-x="a & b""#
     );
     let class = Some(vec![("id".into(), s("x")), ("class".into(), s("c"))]);
-    assert_eq!(attributes(&class, "js").unwrap(), r#" id="x" class="c""#);
+    assert_eq!(attributes(&class, "js", true).unwrap(), r#" id="x" class="c""#);
     let bad = Some(vec![("x".into(), Value::Bool(true))]);
     assert_eq!(
-        attributes(&bad, "js"),
+        attributes(&bad, "js", true),
         Err(Error::Thrown(
             "Attribute \"x\" must have, or evaluate to, a value of type string or number, not \"boolean\".".into()
         ))
@@ -294,7 +294,7 @@ fn the_diff_plugin_loads_as_each_version_does() {
         "5.0.0-beta.1",
         "5.0.3",
         "5.1.0",
-        "3.2.2",
+        "3.2.1",
     ] {
         assert!(Options::for_version(version).is_none(), "{version}");
     }
