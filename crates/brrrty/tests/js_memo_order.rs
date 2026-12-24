@@ -334,3 +334,44 @@ fn a_transform_handed_a_buffer_is_still_replayed() {
     assert_eq!(note, None, "{all}");
     assert!(!all.contains("js-data-impure"), "{all}");
 }
+
+/// State kept on the function itself or on a built-in is shared by every call, also when it is
+/// reached through another name: the transform is replayed, and the pages are numbered as 11ty
+/// numbers them (#983).
+#[test]
+fn a_transform_that_keeps_state_on_a_function_or_a_built_in_is_still_replayed() {
+    if !has_node() {
+        return;
+    }
+    for transform in [
+        "(content) => { Math.floor.n = (Math.floor.n || 0) + 1; return content + Math.floor.n; }",
+        "(content) => { const m = Math; m.n = (m.n || 0) + 1; return content + m.n; }",
+        "(content) => { const s = String; s.n = (s.n || 0) + 1; return content + s.n; }",
+        "(content) => { content.trim.n = (content.trim.n || 0) + 1; return content + content.trim.n; }",
+        "function stamp(content) { stamp.seen = stamp.seen || []; stamp.seen.push(1); return content + stamp.seen.length; }",
+        "function stamp(content) { const s = stamp; s.n = (s.n || 0) + 1; return content + s.n; }",
+    ] {
+        let config = format!(
+            "export default function (eleventyConfig) {{\n  eleventyConfig.addTransform(\"n\", {transform});\n  return {{ dir: {{ input: \"src\" }} }};\n}}\n"
+        );
+        let t = site(&config, THREE);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build"])
+            .env_remove("BRRRTY_NODE")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        let all = text(&o);
+        assert!(o.status.success(), "{transform}\n{all}");
+        assert!(
+            !all.contains("calls neither read nor changed shared state"),
+            "{transform}\n{all}"
+        );
+        for (page, want) in [("a", "Ax1"), ("b", "Bx2"), ("c", "Cx3")] {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert_eq!(got.trim(), want, "{transform}\n{all}");
+        }
+    }
+}
