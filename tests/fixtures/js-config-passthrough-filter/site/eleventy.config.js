@@ -16,5 +16,18 @@ module.exports = function (eleventyConfig) {
   eleventyConfig.addPassthroughCopy("src/dots", { filter: "**/*.txt" });
   eleventyConfig.addPassthroughCopy("src/neg", { filter: ["!**/x.txt", "**/*.txt"] });
   eleventyConfig.addPassthroughCopy("src/both", { filter: ["[ab].??", "c/**", "lit.txt"] });
+  // Globs match folder by folder: no `*`, `?` or `[...]` sees a `/`.
+  eleventyConfig.addPassthroughCopy("src/seg-class", { filter: "**/*[!0-9]*.jpg" });
+  eleventyConfig.addPassthroughCopy("src/seg-slashes", { filter: "a//*.txt" });
+  eleventyConfig.addPassthroughCopy("src/seg-stars", { filter: "**.txt" });
+  eleventyConfig.addPassthroughCopy("src/seg-below", { filter: ["a/**", "**/b/**/*.txt"] });
+  // They match UTF-16 units: `é` is one, an emoji is two.
+  eleventyConfig.addPassthroughCopy("src/unit-one", { filter: "?.txt" });
+  eleventyConfig.addPassthroughCopy("src/unit-two", { filter: "??.txt" });
+  eleventyConfig.addPassthroughCopy("src/unit-class", { filter: "[!é].txt" });
+  eleventyConfig.addPassthroughCopy("src/unit-range", { filter: "[^a-cà-ê].txt" });
+  // A class has no names like `[:alpha:]`, and a `-` at its end is a `-`.
+  eleventyConfig.addPassthroughCopy("src/class-posix", { filter: "[[:alpha:]].txt" });
+  eleventyConfig.addPassthroughCopy("src/class-dash", { filter: "x[ab-].txt" });
   return { dir: { input: "src" } };
 };
