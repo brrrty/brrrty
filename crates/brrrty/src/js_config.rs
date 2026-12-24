@@ -1248,6 +1248,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 ],
                 Settle::Await,
             )
+            .map(collection_output)
             .map_err(|why| {
                 if let Some(at) = why.find("brrrty-undated:") {
                     let rest = &why[at + "brrrty-undated:".len()..];
@@ -1264,20 +1265,35 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 failed(why)
             })
     };
-    // When the order 11ty added the pages in is unknown, a callback whose result is the
-    // same under two opposite orders (a total sort) doesn't depend on it: run it that way
-    // first, and keep the refusal for a result that differs (ties, no sort).
+    // 11ty calls the callback once, and one that keeps state (a memo, a counter) may answer
+    // another call differently, so the first call is the real one: it is refused only when the
+    // callback asks for the order 11ty added the pages in and that is unknown. A result that is
+    // the same under two opposite orders (a total sort) doesn't depend on it, so then the
+    // callback is tried that way, and the refusal kept for a result that differs (ties, no
+    // sort). Each try is a render of its own in the replay check: what a second call finds the
+    // first one left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
+        let first = run_once(input, false);
+        let asked_order = match (&first, &input.unordered) {
+            (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
+            _ => false,
+        };
+        if !asked_order {
+            return first;
+        }
         // A trial run lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied
         // dates (the worker does that), so only the callback's own result decides.
-        if input.unordered.is_some()
-            && let (Ok(a), Ok(b)) = (run_once(input, true), run_once(&reversed(input), true))
-            && same_result(&a, &b)
+        let trial = |input: &brrrty_core::CollectionInput| {
+            let _own = brrrty_js::functions::UnitGuard::enter("");
+            run_once(input, true)
+        };
+        if let (Ok(a), Ok(b)) = (trial(input), trial(&reversed(input)))
+            && same_result(&a.value, &b.value)
         {
             return Ok(a);
         }
-        run_once(input, false)
+        first
     };
     std::sync::Arc::new(run)
 }
@@ -1303,6 +1319,32 @@ fn reversed(input: &brrrty_core::CollectionInput) -> brrrty_core::CollectionInpu
         sorted: map(&input.sorted),
         by_date: map(&input.by_date),
         ..input.clone()
+    }
+}
+
+/// A collection callback's result, and the earlier collections it sorted when the worker sent
+/// them with it (see `addCollection` in the worker's config).
+fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
+    let Value::Object(o) = &v else {
+        return v.into();
+    };
+    let (Some(value), Some(Value::Array(sorted))) =
+        (o.get("brrrty:result"), o.get("brrrty:sorted"))
+    else {
+        return v.into();
+    };
+    brrrty_core::CollectionOutput {
+        value: value.clone(),
+        sorted: sorted
+            .iter()
+            .filter_map(|e| match e {
+                Value::Array(e) => match e.as_slice() {
+                    [Value::String(name), v] => Some((name.to_string(), v.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
     }
 }
 

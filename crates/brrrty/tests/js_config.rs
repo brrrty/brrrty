@@ -9015,52 +9015,102 @@ module.exports = function (c) {
     }
 }
 
-/// 11ty calls each callback once. Beside a `.11ty.js` page Brrrty doesn't know the add order,
-/// and may call one again to see whether its result follows it: a sort in place must not land
-/// twice (this comparator puts another page first each time).
+/// 11ty calls each callback once, and so must Brrrty beside a `.11ty.js` page, whose add order
+/// it doesn't know: a sort in place must not land twice (this comparator reverses the list each
+/// time). A callback that asks for that order is tried more than once, so one that sorts a
+/// shared list too is refused, not built from what the tries left.
 #[test]
 fn js_collection_in_place_sort_lands_once_when_the_add_order_is_unknown() {
     if !has_node() {
         return;
     }
-    let config = r#"let memo;
+    let build = |c: &str| {
+        let config = format!(
+            r#"let memo;
 const get = (c) => (memo ??= c.getFilteredByGlob("src/p/*.md"));
-module.exports = function (c) {
+module.exports = function (c) {{
   c.addCollection("a", (col) => get(col));
   c.addCollection("b", (col) => get(col).sort(() => -1).slice(0, 2));
-  c.addCollection("c", (col) => {
-    const list = get(col).sort(() => -1);
-    const all = col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date);
-    return [...list, ...all];
-  });
+  c.addCollection("c", (col) => {c});
   c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                ("src/p/C.md", &dated("C", "2024-01-03")),
+                (
+                    "src/x.11ty.js",
+                    "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+                ),
+                (
+                    "src/index.njk",
+                    "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let by_date = "col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date)";
+    let (t, o) = build(by_date);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "a=CBA b=CB c=ABC"
+    );
+    let (t, o) = build(&format!("[...get(col).sort(() => -1), ...{by_date}]"));
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("in the order 11ty added them") || out.contains("in another order"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
+}
+
+/// A callback that catches the refusal of `getAll()` beside a `.11ty.js` page would go on
+/// without the pages, which 11ty gives it: its result is the refusal all the same.
+#[test]
+fn js_collection_catching_the_add_order_refusal_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("a", (col) => {
+    try {
+      return col.getAll().map((p) => p.inputPath);
+    } catch (e) {
+      return ["none"];
+    }
+  });
   return { dir: { input: "src" } };
 };
 "#;
     let (t, o) = build_with(
         &[
             ("eleventy.config.js", config),
-            ("src/p/A.md", &dated("A", "2024-01-01")),
-            ("src/p/B.md", &dated("B", "2024-01-02")),
-            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/A.md", "A\n"),
+            ("src/B.md", "B\n"),
             (
                 "src/x.11ty.js",
                 "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
             ),
             (
                 "src/index.njk",
-                "---\npermalink: /out.txt\n---\na={{ collections.a | t }} b={{ collections.b | t }} c={{ collections.c | t }}",
+                "---\npermalink: /out.txt\n---\n{{ collections.a | join(\",\") }}",
             ),
         ],
         &[],
     );
     let out = text(&o);
-    assert!(o.status.success(), "{out}");
-    // `b` reverses ABC to CBA, `c` back to ABC.
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
-        "a=ABC b=CB c=ABCABC"
-    );
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("in the order 11ty added them"), "{out}");
+    assert!(!t.path().join("_site/out.txt").exists(), "{out}");
 }
 
 /// Only a sort or reverse of a `getFilteredByGlob` list is followed. A splice, or a sort of any

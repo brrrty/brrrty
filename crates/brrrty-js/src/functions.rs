@@ -254,6 +254,17 @@ pub struct Unit {
     pub page: Option<usize>,
 }
 
+impl Unit {
+    /// Calls named `label` that are made in several goes (see [`UnitGuard::resume`]).
+    pub fn new(label: impl Into<Arc<str>>) -> Unit {
+        Unit {
+            id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            label: label.into(),
+            page: None,
+        }
+    }
+}
+
 /// Marks the calls made on this thread, until it drops, as one render
 /// named `label`.
 pub struct UnitGuard(Option<Unit>);
@@ -270,10 +281,16 @@ impl UnitGuard {
         Self::start(label.into(), Some(page))
     }
 
+    /// More calls of `unit`: they keep their order among all of its calls.
+    pub fn resume(unit: &Unit) -> UnitGuard {
+        UnitGuard(UNIT.with(|u| u.borrow_mut().replace(unit.clone())))
+    }
+
     fn start(label: Arc<str>, page: Option<usize>) -> UnitGuard {
-        let id = NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let before = UNIT.with(|u| u.borrow_mut().replace(Unit { id, label, page }));
-        UnitGuard(before)
+        Self::resume(&Unit {
+            page,
+            ..Unit::new(label)
+        })
     }
 }
 

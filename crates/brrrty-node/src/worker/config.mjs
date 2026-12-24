@@ -1021,11 +1021,75 @@ function configRecorder() {
   // were added, `sorted` indexes by date then input path, `tags` of each item). Only
   // the calls whose answer Brrrty can give are modelled; the rest throw a named error.
   const collectionNames = new Set();
-  // The array each collection last returned, with its order then: 11ty hands every reader the
-  // same array, so a later callback that sorts one in place changes the earlier collection too.
-  // Brrrty takes each result when its callback returns, so it refuses that rather than write
-  // the old order.
-  const returnedArrays = new Map();
+  // What each collection last returned, and the lists in it with their order then: 11ty hands
+  // every reader the same lists, so a later callback that sorts one in place changes the earlier
+  // collection too. Brrrty takes each result when its callback returns, so a list sorted since
+  // (a `getFilteredByGlob` one) is sent again with the later result (see `followed`), and any
+  // other change is refused rather than write what the collection held before.
+  const returned = new Map();
+  // The lists `getFilteredByGlob` gave.
+  const globLists = new WeakSet();
+  const sameOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  // Whether `a` holds what `b` does, in any order.
+  const sameMembers = (a, b) => {
+    if (a.length !== b.length) return false;
+    const count = new Map();
+    for (const x of b) count.set(x, (count.get(x) || 0) + 1);
+    for (const x of a) {
+      const n = count.get(x);
+      if (!n) return false;
+      count.set(x, n - 1);
+    }
+    return true;
+  };
+  // The lists in a collection's result: itself, and any inside plain objects and lists of the
+  // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
+  // where they are made.
+  const listsIn = (value) => {
+    const lists = new Map();
+    const seen = new Set();
+    const todo = [value];
+    while (todo.length) {
+      const v = todo.pop();
+      if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
+      seen.add(v);
+      if (Array.isArray(v)) {
+        lists.set(v, v.slice());
+        for (const x of v) todo.push(x);
+      } else if (isPlainObject11ty(v)) {
+        for (const k of Object.keys(v)) {
+          const d = ownDescriptor(v, k);
+          if (d && "value" in d) todo.push(d.value);
+        }
+      }
+    }
+    return lists;
+  };
+  // The earlier collections whose lists were sorted since they were returned, as `[name, value]`.
+  // Once sorted, a collection is sent with every later result: Brrrty may not have been able to
+  // use the one that would have carried it. A `trial` call is one 11ty doesn't make, so it may
+  // sort none (`last` is each list's order when a callback last returned).
+  const followed = (name, trial) => {
+    const out = [];
+    for (const [other, was] of returned) {
+      if (other === name) continue;
+      for (const [list, order] of was.lists) {
+        if (trial) {
+          if (sameOrder(list, was.last.get(list) ?? order)) continue;
+          throw new Error(`this callback sorts in place a list that collection \`${other}\` returned, and its result may follow the order 11ty added the pages in`);
+        }
+        was.last.delete(list);
+        if (sameOrder(list, order)) continue;
+        if (!globLists.has(list) || !sameMembers(list, order)) {
+          throw new Error(`this callback, or one before it, changed in place (a sort, reverse or splice) an array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty only follows a sort or reverse of a \`getFilteredByGlob\` list: change a copy instead (\`[...list]\`)`);
+        }
+        was.sorted = true;
+        was.last.set(list, list.slice());
+      }
+      if (was.sorted && !trial) out.push([other, was.value]);
+    }
+    return out;
+  };
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1046,9 +1110,16 @@ function configRecorder() {
         const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
         if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
       };
+      // The refusal of a call whose answer follows the unknown add order: it is the callback's
+      // result even when the callback catches it, or throws another error for it.
+      let orderAsked = null;
+      const refuseOrder = (why) => {
+        orderAsked ??= new Error(why);
+        throw orderAsked;
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
         checkUndated(keep, keepItem);
-        if (!isSorted && unordered && !trial) throw new Error(`getAll() gives pages in the order 11ty added them, ${unordered}`);
+        if (!isSorted && unordered && !trial) refuseOrder(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
         return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
       };
@@ -1062,14 +1133,16 @@ function configRecorder() {
             if (typeof g !== "string") throw new Error(`getFilteredByGlob takes a glob or an array of globs, not a ${g === null ? "null" : typeof g}`);
             return compileGlob(g);
           });
-          return pick(true, () => true, (item) => list.some((g) => g(item.inputPath)));
+          const picked = pick(true, () => true, (item) => list.some((g) => g(item.inputPath)));
+          globLists.add(picked);
+          return picked;
         },
         getFilteredByGlobs: () => {
           throw new Error("getFilteredByGlobs is not supported by Brrrty yet in a JavaScript config's addCollection");
         },
         getSortedByDate: () => {
           checkUndated(() => true);
-          if (unordered && tiedDates) throw new Error(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
+          if (unordered && tiedDates) refuseOrder(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
           return byDate.map((i) => items[i]);
         },
       };
@@ -1079,20 +1152,22 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
-      const result = fn(api);
-      const check = (value) => {
-        for (const [other, seen] of returnedArrays) {
-          if (other === String(name)) continue;
-          const now = seen.array;
-          if (now.length !== seen.order.length || now.some((x, i) => x !== seen.order[i])) {
-            throw new Error(`this callback changed in place (a sort, reverse or splice) the array that collection \`${other}\` returned; 11ty shows that change in \`${other}\` too, and Brrrty keeps its earlier order`);
-          }
-        }
-        if (Array.isArray(value)) returnedArrays.set(String(name), { array: value, order: value.slice() });
-        else returnedArrays.delete(String(name));
-        return value;
+      const failed = (e) => {
+        throw orderAsked ?? e;
       };
-      return result && typeof result.then === "function" ? result.then(check) : check(result);
+      let result;
+      try {
+        result = fn(api);
+      } catch (e) {
+        failed(e);
+      }
+      const check = (value) => {
+        if (orderAsked) throw orderAsked;
+        const sorted = followed(String(name), trial);
+        returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+        return sorted.length ? { "brrrty:result": value, "brrrty:sorted": sorted } : value;
+      };
+      return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
