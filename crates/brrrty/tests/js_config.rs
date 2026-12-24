@@ -12174,3 +12174,459 @@ export default () => ({ dir: { input: "src" } });
     let note = fs::read_to_string(t.path().join("_site/note.txt")).unwrap_or_default();
     assert_eq!(note, "./src/ ./_site/", "{}", text(&o));
 }
+
+/// The expected files under `data/syntaxhighlight-jsfn` are real 11ty 3.1.6 with plugin 4.2.0
+/// and 5.0.2 on these sources.
+fn highlight_js_function(
+    version: &str,
+    options: &str,
+    files: &[(&str, &str)],
+) -> tempfile::TempDir {
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addPlugin(highlight{options});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(version, &config, files);
+    assert!(o.status.success(), "{version}: {}", text(&o));
+    t
+}
+
+#[test]
+fn a_javascript_template_calls_the_syntaxhighlight_plugin_s_highlight() {
+    for version in ["4.2.0", "5.0.2"] {
+        let t = highlight_js_function(
+            version,
+            ", { alwaysWrapLineHighlights: true, lineSeparator: \"\\n\", preAttributes: { tabindex: 0 } }",
+            &[(
+                "src/fn.11ty.js",
+                "module.exports = class { render() { return this.highlight(\"js\", \"let a = 1;\\nlet b;\", \"0\"); } };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/fn/index.html")).unwrap();
+        assert_eq!(
+            got,
+            include_str!("data/syntaxhighlight-jsfn/fn.html"),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn the_highlight_function_reads_its_arguments_as_the_plugin_does() {
+    for (version, template, expected) in [
+        (
+            "4.2.0",
+            include_str!("data/syntaxhighlight-jsfn/args-4.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-4.html"),
+        ),
+        (
+            "5.0.2",
+            include_str!("data/syntaxhighlight-jsfn/args-5.11ty.js"),
+            include_str!("data/syntaxhighlight-jsfn/args-5.html"),
+        ),
+    ] {
+        let t = highlight_js_function(
+            version,
+            "",
+            &[
+                ("src/args.11ty.js", template),
+                (
+                    "src/computed.11ty.js",
+                    include_str!("data/syntaxhighlight-jsfn/computed.11ty.js"),
+                ),
+            ],
+        );
+        for (page, html) in [
+            ("args", expected),
+            (
+                "computed",
+                include_str!("data/syntaxhighlight-jsfn/computed.html"),
+            ),
+        ] {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert_eq!(got, html, "{version} {page}");
+        }
+    }
+}
+
+/// 11ty runs the plugin after the config, so its `highlight` replaces the site's own.
+#[test]
+fn the_plugin_s_highlight_function_replaces_the_site_s_own() {
+    let mine = "(a, b) => `<mine>${a}|${b}</mine>`";
+    let config = format!(
+        "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{\n  c.addJavaScriptFunction(\"highlight\", {mine});\n  c.addPlugin(highlight);\n  c.addPairedShortcode(\"highlight\", {mine});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let (t, o) = build_highlight(
+        "5.0.2",
+        &config,
+        &[(
+            "src/js.11ty.js",
+            "module.exports = function () { return this.highlight(\"js\", \"let a = 1;\"); };\n",
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(
+        got,
+        "<pre class=\"language-js\"><code class=\"language-js\"><span class=\"token keyword\">let</span> a <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></code></pre>"
+    );
+}
+
+/// 3.2.2 adds no JavaScript function, and 4.2.0 only for the `11ty.js` format.
+#[test]
+fn a_plugin_that_adds_no_highlight_function_leaves_none() {
+    for (version, options) in [("3.2.2", ""), ("4.2.0", ", { templateFormats: [\"md\"] }")] {
+        let t = highlight_js_function(
+            version,
+            options,
+            &[(
+                "src/t.11ty.js",
+                "module.exports = function () { return `${typeof this.highlight}`; };\n",
+            )],
+        );
+        let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+        assert_eq!(got, "undefined", "{version}");
+    }
+    let t = highlight_js_function(
+        "5.0.2",
+        ", { templateFormats: [\"md\"] }",
+        &[(
+            "src/t.11ty.js",
+            "module.exports = function () { return `${typeof this.highlight}`; };\n",
+        )],
+    );
+    let got = fs::read_to_string(t.path().join("_site/t/index.html")).unwrap();
+    assert_eq!(got, "function");
+}
+
+/// Brrrty runs a second `addPlugin` of the highlighter as JavaScript. 11ty keeps the later
+/// registration, so that one's function is the one templates get.
+#[test]
+fn a_second_syntaxhighlight_plugin_s_highlight_function_wins() {
+    let package = "node_modules/@11ty/eleventy-plugin-syntaxhighlight";
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "const hl = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = (c) => { c.addPlugin(hl); c.addPlugin(hl); return { dir: { input: \"src\" } }; };\n",
+            ),
+            (
+                &format!("{package}/package.json"),
+                "{\"name\":\"@11ty/eleventy-plugin-syntaxhighlight\",\"version\":\"5.0.2\",\"main\":\".eleventy.js\"}",
+            ),
+            (
+                &format!("{package}/.eleventy.js"),
+                "module.exports = (c) => { c.addJavaScriptFunction(\"highlight\", () => \"second\"); };\n",
+            ),
+            (
+                "src/js.11ty.js",
+                "module.exports = function () { return this.highlight(\"js\", \"let a;\"); };\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    assert_eq!(got, "second");
+}
+
+/// The output with the lines of its wrapped messages joined.
+fn unwrapped(o: &Output) -> String {
+    let words: Vec<String> = text(o)
+        .split_whitespace()
+        .filter(|w| *w != "│")
+        .map(str::to_string)
+        .collect();
+    words.join(" ")
+}
+
+/// 11ty keeps JavaScript functions in one map, so a `highlight` registered after the plugin's
+/// replaces it, whichever kind it is and wherever the plugin was added. Real 11ty 3.1.8 with
+/// plugin 5.0.2 (corpus probes `1015-later` and `1015-nested`).
+#[test]
+fn a_highlight_function_registered_after_the_plugin_wins() {
+    if !has_node() {
+        return;
+    }
+    let mine = "(a, b) => `<mine>${a}|${b}</mine>`";
+    for (what, body) in [
+        (
+            "later",
+            format!(
+                "c.addPlugin(highlight); c.addPlugin((c) => c.addJavaScriptFunction(\"highlight\", {mine}));"
+            ),
+        ),
+        (
+            "nested",
+            format!(
+                "c.addPlugin((c) => {{ c.addPlugin(highlight); c.addFilter(\"highlight\", {mine}); }});"
+            ),
+        ),
+    ] {
+        let config = format!(
+            "const highlight = require(\"@11ty/eleventy-plugin-syntaxhighlight\");\nmodule.exports = function (c) {{ {body} return {{ dir: {{ input: \"src\" }} }}; }};\n"
+        );
+        let (t, o) = build_highlight(
+            "5.0.2",
+            &config,
+            &[(
+                "src/js.11ty.js",
+                "module.exports = function () { return this.highlight(\"js\", \"let a = 1;\"); };\n",
+            )],
+        );
+        assert!(o.status.success(), "{what}: {}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+        assert_eq!(got, "<mine>js|let a = 1;</mine>", "{what}");
+    }
+}
+
+/// 11ty places a JavaScript template when its `import()` finishes, so whether YAML it loads is
+/// there for another page's Markdown front matter can't be known (real 11ty 3.1.8 rendered
+/// `b` first in the corpus probes `1015-yaml-first` and `1015-yaml-js-js`).
+#[test]
+fn front_matter_that_depends_on_yaml_from_a_javascript_template_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let yaml_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\"); };\n";
+    let yaml_md = "```yaml\na: 1\n```\n";
+    let front_js = "module.exports = function () { return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let front_md = "```markdown\n---\ntitle: x\n---\n# Hi\n```\n";
+    let own_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\") + this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let as_yaml = "<span class=\"token key atrule\">title</span>";
+    let as_text = "language-yaml\">title: x</span>";
+    // The files, and what page `b` has: a refusal naming the page that loads YAML, or HTML.
+    for (files, refused, html) in [
+        (
+            vec![("src/a.11ty.js", yaml_js), ("src/b.md", front_md)],
+            Some("src/a.11ty.js"),
+            "",
+        ),
+        (
+            vec![("src/a.11ty.js", yaml_js), ("src/b.11ty.js", front_js)],
+            Some("src/a.11ty.js"),
+            "",
+        ),
+        (
+            vec![("src/a.md", yaml_md), ("src/b.11ty.js", front_js)],
+            Some("src/a.md"),
+            "",
+        ),
+        // Loaded for sure: by a page 11ty can place, or by the template itself.
+        (
+            vec![
+                ("src/a.md", yaml_md),
+                ("src/b.md", front_md),
+                ("src/z.11ty.js", yaml_js),
+            ],
+            None,
+            as_yaml,
+        ),
+        (vec![("src/b.11ty.js", own_js)], None, as_yaml),
+        // Loaded by no page.
+        (vec![("src/b.11ty.js", front_js)], None, as_text),
+    ] {
+        let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+        let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &files);
+        let out = unwrapped(&o);
+        if let Some(loader) = refused {
+            assert!(!o.status.success(), "{names:?}: {out}");
+            let said = format!("{loader} loads YAML");
+            assert!(out.contains(&said), "{names:?}: {out}");
+            assert!(out.contains("JavaScript templates"), "{names:?}: {out}");
+        } else {
+            assert!(o.status.success(), "{names:?}: {out}");
+            let got = fs::read_to_string(t.path().join("_site/b/index.html")).unwrap();
+            assert!(got.contains(html), "{names:?}: {got}");
+        }
+    }
+}
+
+/// Front matter is text until the page itself loads YAML, and highlighted from there on.
+#[test]
+fn front_matter_is_highlighted_once_the_template_itself_loaded_yaml() {
+    if !has_node() {
+        return;
+    }
+    let page = "const front = \"---\\ntitle: x\\n---\\n\";\nmodule.exports = function () { return [this.highlight(\"markdown\", front), this.highlight(\"yaml\", \"a: 1\"), this.highlight(\"markdown\", front)].join(\"<hr>\"); };\n";
+    let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &[("src/js.11ty.js", page)]);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+    let parts: Vec<&str> = got.split("<hr>").collect();
+    assert!(
+        parts[0].contains("language-yaml\">title: x</span>"),
+        "{got}"
+    );
+    assert!(
+        parts[2].contains("<span class=\"token key atrule\">title</span>"),
+        "{got}"
+    );
+}
+
+/// 11ty computes every page's data before it renders any content, so YAML loaded there is
+/// loaded for every page, wherever 11ty places the one that loads it. A layout runs after
+/// every page's content, so what it loads isn't. Real 11ty 3.1.8 with plugin 5.0.2 (corpus
+/// probes `1015b-computed`, `1015b-permalink`, `1015b-layout` and `963c-*`).
+#[test]
+fn yaml_loaded_while_data_is_computed_is_loaded_for_every_page() {
+    if !has_node() {
+        return;
+    }
+    let front = "```markdown\n---\ntitle: x\n---\n# Hi\n```\n";
+    let front_js = "module.exports = function () { return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\"); };\n";
+    let yaml_js = "module.exports = function () { return this.highlight(\"yaml\", \"a: 1\"); };\n";
+    let data = "data: { eleventyComputed: { shown: function () { return this.highlight(\"yaml\", \"a: 1\"); } } }";
+    let computed = format!("module.exports = {{ {data}, render: (d) => d.shown }};\n");
+    let unread = format!("module.exports = {{ {data}, render: () => \"a\" }};\n");
+    let own = format!(
+        "module.exports = {{ {data}, render: function (d) {{ return this.highlight(\"markdown\", \"---\\ntitle: x\\n---\\n# Hi\") + d.shown; }} }};\n"
+    );
+    let permalink = "module.exports = { data: { permalink: function () { this.highlight(\"yaml\", \"a: 1\"); return \"/a/\"; } }, render: () => \"a\" };\n";
+    let layout_data = format!("module.exports = {{ {data}, render: (d) => d.content }};\n");
+    let layout = "module.exports = function (d) { return this.highlight(\"yaml\", \"a: 1\") + d.content; };\n";
+    let liquid = "---\neleventyComputed:\n  shown: \"{% highlight yaml %}a: 1{% endhighlight %}\"\n---\n{{ shown }}\n";
+    let as_yaml = "<span class=\"token key atrule\">title</span>";
+    let as_text = "language-yaml\">title: x</span>";
+    // The files, the pages with front matter, and how 11ty writes it.
+    for (what, files, pages, html) in [
+        (
+            "computed",
+            vec![("src/a.11ty.js", computed.as_str()), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "computed, not read",
+            vec![("src/a.11ty.js", &unread), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "computed by a later page",
+            vec![("src/a.md", front), ("src/b.11ty.js", &computed)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "computed, and a JavaScript page that loads YAML",
+            vec![
+                ("src/a.11ty.js", &computed),
+                ("src/b.md", front),
+                ("src/c.11ty.js", front_js),
+                ("src/z.11ty.js", yaml_js),
+            ],
+            vec!["b", "c"],
+            as_yaml,
+        ),
+        (
+            "the page's own computed data",
+            vec![("src/a.11ty.js", &own)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "permalink",
+            vec![("src/a.11ty.js", permalink), ("src/b.md", front)],
+            vec!["b"],
+            as_yaml,
+        ),
+        (
+            "a layout's computed data",
+            vec![
+                ("src/_includes/l.11ty.js", &layout_data),
+                ("src/a.md", front),
+                ("src/b.md", "---\nlayout: l.11ty.js\n---\nhi\n"),
+            ],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "Liquid",
+            vec![("src/a.md", front), ("src/b.md", liquid)],
+            vec!["a"],
+            as_yaml,
+        ),
+        (
+            "a layout",
+            vec![
+                ("src/_includes/l.11ty.js", layout),
+                ("src/a.md", "---\nlayout: l.11ty.js\n---\nhi\n"),
+                ("src/b.md", front),
+            ],
+            vec!["b"],
+            as_text,
+        ),
+    ] {
+        let (t, o) = build_highlight("5.0.2", HIGHLIGHT_4_CONFIG, &files);
+        assert!(o.status.success(), "{what}: {}", unwrapped(&o));
+        for page in pages {
+            let got =
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+            assert!(got.contains(html), "{what}, {page}: {got}");
+        }
+    }
+}
+
+/// The page order refusal says a JavaScript template asked for the language.
+#[test]
+fn a_diff_refusal_names_the_javascript_function() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_highlight(
+        "4.2.0",
+        HIGHLIGHT_4_CONFIG,
+        &[
+            (
+                "src/a.11ty.js",
+                "module.exports = function () { return this.highlight(\"diff\", \"+a\\n-b\"); };\n",
+            ),
+            ("src/b.md", "```diff-js\n+let a;\n-let b;\n```\n"),
+        ],
+    );
+    let out = unwrapped(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("`this.highlight()` in a JavaScript template names the language `diff`"),
+        "{out}"
+    );
+    assert!(!out.contains("{% highlight %}"), "{out}");
+}
+
+/// The plugin added in `brrrty.config.rhai` gives the function too, and a `highlight` function
+/// from the 11ty config still replaces it.
+#[test]
+fn a_rhai_syntaxhighlight_plugin_gives_the_function() {
+    if !has_node() {
+        return;
+    }
+    let page = "module.exports = function () { return this.highlight(\"js\", \"a\"); };\n";
+    for (own, expected) in [
+        (
+            "",
+            "<pre class=\"language-js\"><code class=\"language-js\">a</code></pre>",
+        ),
+        (
+            "c.addJavaScriptFunction(\"highlight\", (l, code) => `${l}|${code}`);",
+            "js|a",
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{ {own} return {{ dir: {{ input: \"src\" }} }}; }};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                (
+                    "brrrty.config.rhai",
+                    "config.set_js_config(\"node\");\nconfig.add_plugin(\"syntaxhighlight\");\n",
+                ),
+                ("eleventy.config.js", &config),
+                ("src/js.11ty.js", page),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{}", text(&o));
+        let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
+        assert_eq!(got, expected);
+    }
+}
