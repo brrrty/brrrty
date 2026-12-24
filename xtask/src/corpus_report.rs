@@ -51,7 +51,7 @@ fn ms(v: Option<f64>) -> String {
 /// The speedup of `b` over `a`, as medians.
 fn speedup(a: &[u64], b: &[u64]) -> Option<f64> {
     let (a, b) = (median(a)?, median(b)?);
-    (b > 0.0).then(|| a / b)
+    (b > 0.0).then_some(a / b)
 }
 
 fn spread(xs: &[f64]) -> String {
