@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.183 - 2026-12-24
+
+- A JavaScript config filter that keeps state on itself or on a built-in (`count.n++` inside `function count`, `Math.floor.n++`) is now called for every use, as in 11ty. Before, Brrrty could take it for a pure function and reuse an earlier result, so pages came out wrong with no warning (#988, #983).
+- The check that runs JavaScript calls again in another order now skips calls that provably neither read nor change shared state. Sites with slow, self-contained transforms build faster; a transform that calls a library is still checked as before (#751, #983).
+
 ## 0.2.182 - 2026-12-23
 
 - JavaScript config filters that are given a large collection on every page now build much faster: where Brrrty can check every file of the config, lists and collection items are handed over frozen and read directly, and a large value is no longer searched again on each call. Pages are unchanged. A write to these values is still refused, including one from a timer or a promise nothing waits for (#735, #968).
