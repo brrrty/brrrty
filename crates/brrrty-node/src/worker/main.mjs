@@ -828,7 +828,8 @@ if (loadHooks) {
   const compile = nodeModule.prototype._compile;
   if (typeof compile === "function" && !walkOnly) {
     compileStandIn = function (content, ...rest) {
-      if (typeof content === "string" && !isStrictSource(content)) {
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
         const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
         if (strict !== null) {
           content = strict;
