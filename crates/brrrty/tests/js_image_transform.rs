@@ -503,7 +503,7 @@ fn two_images_that_write_one_output_are_warned_about_from_an_es_module() {
         root,
         &format!("{package}/img.js"),
         r#"import Image from "./src/image.js";
-export default (src) => new Image(src, { outputDir: "_site/img" }).resize(src);
+export default (src) => new Image(src, { outputDir: "_site/img" }).resize();
 "#,
     );
     write(
@@ -512,7 +512,10 @@ export default (src) => new Image(src, { outputDir: "_site/img" }).resize(src);
         r#"import fs from "node:fs";
 export default class Image {
   constructor(src, options) { this.src = src; this.options = options; }
+  get rawInput() { return this.src; }
   async resize(input) {
+    // As version 7 does: called with nothing, it finds its input itself.
+    input ||= await this.rawInput;
     const outputPath = `${this.options.outputDir}/photo-40.jpeg`;
     fs.mkdirSync(this.options.outputDir, { recursive: true });
     fs.copyFileSync(input, outputPath);
