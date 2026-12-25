@@ -13687,3 +13687,102 @@ fn a_rhai_syntaxhighlight_plugin_gives_the_function() {
         assert_eq!(got, expected);
     }
 }
+
+/// 11ty's `getFilters()` holds its own filters from the start, and each plugin's once that
+/// plugin has run, so an engine that copies them (eleventy-plugin-vento) can call them. The
+/// plugin here reads and calls them as eleventy-plugin-vento 7 does; the names and the rendered
+/// text are 11ty 3.1.8's with the real plugin (corpus `probes/builtin-filters-getfilters`).
+#[test]
+fn get_filters_gives_an_extension_elevens_own_and_plugin_filters() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function eleventyI18nPlugin(c) { c.on("eleventy.contentMap", () => {}); /* __locale_page_resolved */ }
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
+"#;
+    let cfg = r#"const { I18nPlugin, HtmlBasePlugin } = require("@11ty/eleventy");
+function engine(c) {
+  const filters = c.getFilters();
+  c.addGlobalData("names", Object.keys(filters).join(" "));
+  c.addTemplateFormats("vto");
+  c.addExtension("vto", {
+    compile: (src) => async (data) => {
+      const { page, eleventy } = data;
+      const out = [];
+      for (const [i, part] of src.split(/\{\{ (.*?) \}\}/).entries()) {
+        if (i % 2 === 0) { out.push(part); continue; }
+        const [first, ...steps] = part.split(" |> ");
+        let value = first.startsWith('"') ? JSON.parse(first) : data[first] ?? page[first.slice(5)];
+        for (const step of steps) {
+          const [name, ...args] = step.split(" ");
+          value = name === "json" ? JSON.stringify(value) : await filters[name].apply({ page, eleventy }, [value, ...args.map((a) => JSON.parse(a))]);
+        }
+        out.push(value);
+      }
+      return out.join("");
+    },
+  });
+}
+module.exports = (c) => {
+  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);
+  return { dir: { input: "src" }, pathPrefix: "/sub/" };
+};
+"#;
+    let about = r#"---
+title: "About Us & Them: FooBar Déjà"
+---
+slugify={{ title |> slugify }}
+slug={{ title |> slug }}
+url={{ "/a/b/" |> url }}
+locale_url={{ "/en/about/" |> locale_url }}
+locale_url_fr={{ "/en/about/" |> locale_url "fr" }}
+locale_links={{ page.url |> locale_links |> json }}
+locale_links_arg={{ "/en/about/" |> locale_links |> json }}
+log={{ "x" |> log }}
+inputpath={{ "./src/en/about.vto" |> inputPathToUrl }}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+        ("src/en/about.vto", about),
+        ("src/fr/about.vto", about),
+        ("src/names.njk", "{{ names }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("names/index.html"),
+        "inputPathToUrl slug slugify url log getCollectionItemIndex getCollectionItem \
+         getPreviousCollectionItem getNextCollectionItem renderTransforms locale_url \
+         locale_links locale_page addPathPrefixToFullUrl htmlBaseUrl transformWithHtmlBase"
+    );
+    let common = "slugify=about-us-and-them-foobar-deja\n\
+                  slug=about-us-and-them:-foobar-deja\n\
+                  url=/sub/a/b/\n";
+    let fr = r#"[{"url":"/fr/about/","lang":"fr","label":"Français"}]"#;
+    let en = r#"[{"url":"/en/about/","lang":"en","label":"English"}]"#;
+    for (lang, own, links) in [("en", "en", fr), ("fr", "fr", en)] {
+        assert_eq!(
+            read(&format!("{lang}/about/index.html")),
+            format!(
+                "{common}locale_url=/{own}/about/\nlocale_url_fr=/fr/about/\n\
+                 locale_links={links}\nlocale_links_arg={fr}\nlog=x\ninputpath=/en/about/\n"
+            )
+        );
+    }
+}
