@@ -665,7 +665,7 @@ function njkRunner(env, functions, values) {
       }
     };
   const hostFilter = (name) => {
-    if (host === null) host = filterFunctions();
+    if (host === null) host = filterFunctions(AS_CALLED);
     const f = host[name];
     if (typeof f !== "function") {
       throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
