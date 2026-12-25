@@ -333,9 +333,21 @@ function blockEnd(tokens, k) {
         const head = tokens[open - 1];
         if (open > 0 && head.t === "id" && head.v === "for") {
           // Without braces, only a body that is an expression is followed.
-          const body = tokens[j + 1];
+          let at = j + 1;
+          // `if (...)` before it: the loop reaches to the end of what that guards, when there is
+          // no `else`.
+          let guarded = false;
+          while (tokens[at] && tokens[at].t === "id" && tokens[at].v === "if" && tokens[at + 1] && tokens[at + 1].v === "(") {
+            const close = pureClose(tokens, at + 1);
+            if (close < 0) return -1;
+            guarded = true;
+            at = close + 1;
+          }
+          const body = tokens[at];
           if (!body || (body.t === "id" && PURE_KEYWORDS.has(body.v))) return -1;
-          return bodyEnd(tokens, j + 1);
+          const end = bodyEnd(tokens, at);
+          if (guarded && end >= 0 && [tokens[end], tokens[end + 1]].some((t) => t && t.t === "id" && t.v === "else")) return -1;
+          return end;
         }
       }
       return j;
@@ -466,11 +478,25 @@ function analyzePure(fn, src = undefined, member = undefined) {
       }
     }
   }
+  // `r = r.concat(...)` for an `r` made as a list right there: `r` is then a new list again, which no
+  // one else has. Not when any object in the function is given a method of that name.
+  const remakesList = (k) => {
+    const [name, same, dot, method] = [tokens[k - 1], tokens[k + 1], tokens[k + 2], tokens[k + 3]];
+    if (!name || name.t !== "id" || isMember(tokens, k - 1) || !same || same.t !== "id" || same.v !== name.v || !dot || dot.v !== "." || !method || method.v !== "concat") return false;
+    const seen = seenAt(name.v, k - 1);
+    if (seen.length === 0 || !seen.every((d) => d.kind === "made" && tokens[d.from + 3].v === "[")) return false;
+    if (tokens.some((t, i) => t.v === "concat" && !(isMember(tokens, i) && tokens[i + 1] && tokens[i + 1].v === "("))) return false;
+    if (!tokens[k + 4] || tokens[k + 4].v !== "(") return false;
+    const close = pureClose(tokens, k + 4);
+    const after = tokens[close + 1];
+    return close > 0 && after !== undefined && after.t === "p" && (after.v === ";" || after.v === "}");
+  };
   // The locals given a new value after their declaration: no longer surely the object made there.
   const reassigned = new Set();
   tokens.forEach((t, k) => {
     if (t.t !== "p" || !ASSIGN_OPS.has(t.v)) return;
     const before = tokens[k - 2];
+    if (t.v === "=" && remakesList(k)) return;
     if (!(before && before.t === "id" && ["const", "let", "var"].includes(before.v))) reassigned.add(tokens[k - 1] && tokens[k - 1].v);
     if (t.v === "++" || t.v === "--") reassigned.add(tokens[k + 1] && tokens[k + 1].v);
   });
@@ -514,6 +540,10 @@ function analyzePure(fn, src = undefined, member = undefined) {
         // Only a number, or one local (a loop index), is followed; a local key may hold any
         // string, so its result is never indexed or called straight away.
         const close = pureClose(tokens, k);
+        // `made[p.data.lang] = ...`: only a write, to an object made here. The key is read as any
+        // other member is.
+        const written = tokens[close + 1];
+        if (close > k + 2 && isMade(k - 1) && written && written.t === "p" && written.v === "=" && next.t === "id" && isDeclared(next.v, k + 1) && tokens.slice(k + 2, close).every((u, i) => (i % 2 === 0 ? u.t === "p" && (u.v === "." || u.v === "?.") : u.t === "id")) && tokens[close - 1].t === "id") continue;
         if (close !== k + 2) return false;
         const numeric = next.t === "x" && next.v === "n";
         if (!numeric && !(next.t === "id" && isDeclared(next.v, k))) return false;
@@ -695,7 +725,9 @@ function repeatable(fn) {
     if (codeKeys.size > 0) {
       const tokens = pureTokens(src);
       if (tokens === null || tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
-      if (tokens.some((t, k) => t.t === "p" && t.v === "[" && k > 0 && (tokens[k - 1].t === "x" || (tokens[k - 1].t === "id" && !PURE_KEYWORDS.has(tokens[k - 1].v)) || (tokens[k - 1].t === "p" && (isClose(tokens[k - 1]) || tokens[k - 1].v === "?."))))) return null;
+      // (`made[key] = value` only writes.)
+      const writes = (k) => { const after = tokens[pureClose(tokens, k) + 1]; return after !== undefined && after.t === "p" && after.v === "="; };
+      if (tokens.some((t, k) => t.t === "p" && t.v === "[" && k > 0 && !writes(k) && (tokens[k - 1].t === "x" || (tokens[k - 1].t === "id" && !PURE_KEYWORDS.has(tokens[k - 1].v)) || (tokens[k - 1].t === "p" && (isClose(tokens[k - 1]) || tokens[k - 1].v === "?."))))) return null;
     }
     return analyzePure(fn, src, harmlessMember) ? names : null;
   } catch {

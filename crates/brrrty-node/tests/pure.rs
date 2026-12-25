@@ -594,6 +594,23 @@ const REPEATABLE: &[(&str, &str)] = &[
         "(all) => { const out = {}; out[all.next()] = 1; return out; }",
         "null",
     ),
+    (
+        "(all) => { let n = 0; for (const p of all) if (p.key) if (p.url) n = 1; return n; }",
+        "[]",
+    ),
+    // Past the loop, `p` is another one.
+    (
+        "(all) => { for (const p of all) if (p.key) p.url; return p.url; }",
+        "null",
+    ),
+    (
+        "(all) => { const p = {}; for (const p of all) if (p.key) p.url; else p.seen = 1; return p; }",
+        "null",
+    ),
+    (
+        "(all) => { const p = {}; for (const p of all) if (p.key) { p.url; } else p.seen = 1; return p; }",
+        "null",
+    ),
     // A list it made, made again from itself.
     (
         "function flat(items) { let r = []; for (let i of items) { r.push(i); if (i.children) { r = r.concat(flat(i.children)); } } return r; }",
