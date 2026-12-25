@@ -565,6 +565,60 @@ const REPEATABLE: &[(&str, &str)] = &[
     ("(p) => p.run()", "null"),
     // Reads more of its `this`.
     ("function (list) { return this.ctx.title; }", "null"),
+    // Writes to an object it made, under a key the page holds.
+    (
+        "(all, page) => { const out = {}; for (const p of all ?? []) if (p.data.key === page.data.key) out[p.data.lang] = p.url; return out; }",
+        "[]",
+    ),
+    (
+        "(all) => { for (const p of all) p[p.data.lang] = 1; return all; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.key](1); return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; return out[all.key].x; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.key].x = 1; return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[shared.key] = 1; return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.next()] = 1; return out; }",
+        "null",
+    ),
+    // A list it made, made again from itself.
+    (
+        "function flat(items) { let r = []; for (let i of items) { r.push(i); if (i.children) { r = r.concat(flat(i.children)); } } return r; }",
+        "[]",
+    ),
+    (
+        "(items) => { let r = []; r = items.concat([]); r = items; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r = r.concat(items)[0]; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r = r.concat(items) && items; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r.concat = (x) => x; r = r.concat(items); r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = { concat: (x) => x }; r = r.concat(items); r.push(1); return r; }",
+        "null",
+    ),
 ];
 
 #[test]
