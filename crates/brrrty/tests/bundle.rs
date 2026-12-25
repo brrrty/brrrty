@@ -868,7 +868,10 @@ fn add_plugin_of_the_bundle_package_with_transforms_is_refused_by_name() {
     ] {
         let (ok, out) = added_bundle_package(config);
         assert!(!ok, "{config}: {out}");
-        assert!(out.contains("addBundle (option `transforms`)"), "{config}: {out}");
+        assert!(
+            out.contains("addBundle (option `transforms`)"),
+            "{config}: {out}"
+        );
         assert!(!out.contains("htmlTransformer"), "{config}: {out}");
     }
 }
