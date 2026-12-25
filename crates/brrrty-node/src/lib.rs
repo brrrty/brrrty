@@ -9,6 +9,7 @@ mod client;
 pub mod decode;
 mod find;
 mod replay;
+mod source_file;
 pub mod stack;
 mod wire;
 

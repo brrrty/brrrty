@@ -140,7 +140,7 @@ enum Load {
 }
 
 /// The microtasks between the awaits of one 11ty major, each measured with
-/// `tools/order-calibration` on that major.
+/// `tools/order-calibration` on that major, and for 3.x on a Node major.
 pub(crate) struct Timing {
     /// What each built-in engine takes to load, when a template asks first.
     liquid: usize,
@@ -184,7 +184,19 @@ const ELEVENTY_3: Timing = Timing {
     file_date: None,
 };
 
-/// Measured on Node 24, as 3.x's are (on Node 26 every engine takes 10). Only
+/// 3.x on Node 22 (measured on 3.1.8, `probes/order-*` in brrrty/corpus): every `import()`
+/// an engine loads with takes longer than on Node 24. The other steps are the same.
+/// Before 22.12 or so the imports read the disk, so no order holds there.
+const ELEVENTY_3_NODE_22: Timing = Timing {
+    liquid: 11,
+    html: 27,
+    nunjucks: 24,
+    markdown: 44,
+    custom_class: 25,
+    ..ELEVENTY_3
+};
+
+/// Measured on Node 24, as 3.x's first ones are (on Node 26 every engine takes 10). Only
 /// `to_layout + after_layout` is pinned down: the calibration can't tell the
 /// splits between them apart.
 const ELEVENTY_4: Timing = Timing {
@@ -202,9 +214,24 @@ const ELEVENTY_4: Timing = Timing {
 };
 
 impl Timing {
-    /// The timing of the 11ty of this major version.
+    /// The timing of the 11ty of this major version, on Node 24.
     pub(crate) fn of(major: u64) -> &'static Timing {
         if major >= 4 { &ELEVENTY_4 } else { &ELEVENTY_3 }
+    }
+
+    /// The timing on Node 22, where it is known to differ from [`Timing::of`]. Only 3.x:
+    /// before it, engines load with `require()`, so the order doesn't depend on Node
+    /// (measured on 1.0.2 and 2.0.1), and 4.x is only measured on Node 24.
+    fn on_node_22(major: u64) -> Option<&'static Timing> {
+        (major == 3).then_some(&ELEVENTY_3_NODE_22)
+    }
+
+    /// The timing of the 11ty of this major version on the Node `node_major` finds, which is only
+    /// asked when it matters.
+    pub(crate) fn on_node(major: u64, node_major: impl FnOnce() -> Option<u32>) -> &'static Timing {
+        Timing::on_node_22(major)
+            .filter(|_| node_major() == Some(22))
+            .unwrap_or_else(|| Timing::of(major))
     }
 }
 
@@ -280,6 +307,29 @@ pub(crate) struct OrderLayout {
 /// The glob's order: shallowest first, then by path.
 fn walk_key(rel: &Path) -> (usize, &Path) {
     (rel.components().count(), rel)
+}
+
+/// [`entry_order`] for the 11ty of this major version on the Node `node_major` finds. Node is
+/// only asked (it costs a process) when its major would change the order, which it can only
+/// do on 3.x ([`Timing::on_node_22`]).
+pub(crate) fn entry_order_on_node(
+    templates: &[OrderTemplate],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    eleventy_major: u64,
+    node_major: impl FnOnce() -> Option<u32>,
+) -> Vec<usize> {
+    let order = |timing| entry_order(templates, layouts, input_dir, timing);
+    let usual = order(Timing::of(eleventy_major));
+    let Some(timing_on_22) = Timing::on_node_22(eleventy_major) else {
+        return usual;
+    };
+    let on_22 = order(timing_on_22);
+    if on_22 != usual && node_major() == Some(22) {
+        on_22
+    } else {
+        usual
+    }
 }
 
 /// The indexes of `templates` in the order 11ty adds them to its map.

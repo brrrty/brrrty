@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-js"
-version = "0.2.191"
+version = "0.2.192"
 description = "JavaScript-semantics values shared by Brrrty's template engines, for an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ jiff-tzdb = "=0.1.7"
 tz-rs = "=0.7.3"
 indexmap = "2"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.11.1"
 unicode-normalization = "0.1.26"
 url = "2.5.8"
 

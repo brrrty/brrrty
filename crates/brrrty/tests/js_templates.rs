@@ -1976,3 +1976,36 @@ fn get_all_is_allowed_when_one_paginated_template_has_pages_with_the_same_date()
     let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert_eq!(index, "Home\nPp1\nPp2\nB1\nA1\n", "{out}");
 }
+
+/// A Buffer in a template's `data` stays in Node: only a page that reads it anywhere else is
+/// refused, and the message names the key.
+#[test]
+fn a_buffer_in_data_refuses_only_the_page_that_reads_it_outside_node() {
+    if !has_node() {
+        return;
+    }
+    let page = |layout: &str| {
+        format!(
+            "module.exports = {{ data: {{ layout: '{layout}', css: Buffer.from('p{{}}') }}, render: ({{ css }}) => String(css) }};\n"
+        )
+    };
+    let (quiet, loud) = (page("quiet.njk"), page("loud.njk"));
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        ("src/_includes/quiet.njk", "{{ content | safe }}"),
+        ("src/_includes/loud.njk", "{{ css }}"),
+        ("src/quiet.11ty.js", &quiet),
+    ]);
+    let o = build(t.path(), &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "quiet/index.html"), "p{}");
+
+    fs::write(t.path().join("src/loud.11ty.js"), loud).unwrap();
+    let o = build(t.path(), &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("data.css"), "{said}");
+    assert!(said.contains("Buffer"), "{said}");
+    assert!(said.contains("loud.11ty.js"), "{said}");
+    assert!(!said.contains("quiet.11ty.js"), "{said}");
+}

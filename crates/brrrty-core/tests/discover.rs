@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 fn opts(root: &Path, input: &str, output: &str) -> BuildOptions {
     BuildOptions {
+        node_major: None,
         write_to: None,
         configured_output: None,
         run_mode: Default::default(),

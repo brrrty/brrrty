@@ -8,6 +8,7 @@ pub mod functions;
 mod loader;
 pub mod locale;
 mod number;
+pub mod rerun;
 pub mod runtime;
 pub mod serial;
 pub mod timsort;
@@ -27,7 +28,7 @@ pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
 };
 pub use tz::Tz;
-pub use value::{FnHandle, JsDate, Printable, Value, array_index};
+pub use value::{FnHandle, JsDate, Printable, Refused, Value, array_index};
 
 /// The 11ty version whose output Brrrty reproduces, reported when the site
 /// has no 11ty installed.
@@ -119,6 +120,17 @@ impl EleventyVersion {
             .strip_prefix("2.0.0-canary.")
             .and_then(|n| n.parse::<u64>().ok());
         self.major() >= 2 && canary.is_none_or(|n| n >= 17)
+    }
+
+    /// Whether 11ty turns markdown-it's indented `code` rule off, on its own library and on a
+    /// config's: from 2.0.0-canary.12 (read at the 11ty tags; output probed on 0.11.0, 1.0.2 and
+    /// 2.0.1). Before that a line indented 4 or more starts a code block.
+    pub fn disables_indented_code(&self) -> bool {
+        let canary = self
+            .raw
+            .strip_prefix("2.0.0-canary.")
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 2 && canary.is_none_or(|n| n >= 12)
     }
 
     /// Whether transforms and the HTML pass go by an item's own `outputPath`, which a collection

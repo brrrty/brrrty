@@ -21,10 +21,11 @@ use serde_json::{Value as Json, json};
 
 use crate::decode::decode_with;
 use crate::find::NodeInfo;
+use crate::source_file::SourceFile;
 use crate::wire::{Added, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
-/// protocol. Written to a temporary file Node runs.
+/// protocol. Written to a file Node runs (see [`crate::source_file`]).
 const WORKER_SOURCE: &str = concat!(
     include_str!("worker/encode.mjs"),
     "\n",
@@ -106,7 +107,15 @@ const AGAIN: usize = 16;
 fn logged(op: &str) -> bool {
     !matches!(
         op,
-        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe" | "isPure"
+        "reads"
+            | "info"
+            | "callsBegin"
+            | "missedFiles"
+            | "hideFiles"
+            | "loadsChanged"
+            | "exportsFinal"
+            | "describe"
+            | "isPure"
     )
 }
 
@@ -553,8 +562,8 @@ impl Pending for Ticket {
 /// A running worker. Dropping it closes Node's stdin, waits up to 2 s for
 /// it to exit, then kills it.
 pub struct Worker {
-    /// Holds the file Node runs; removed when the worker is dropped.
-    _source_dir: tempfile::TempDir,
+    /// The file Node runs.
+    _source: SourceFile,
     mux: Arc<Mux>,
     pid: u32,
     /// The replay check's answers, as the first run gave them, in order.
@@ -602,6 +611,8 @@ pub struct Worker {
     calls_begun: bool,
     /// How many function handles the data files' values made.
     load_handles: u64,
+    /// [`Worker::missed_files`] of the loads, for the replay check's workers.
+    load_missed: Json,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
@@ -773,42 +784,31 @@ impl Worker {
             Some(boot) => boot.walk.clone(),
             None => walk_roots().starting(root).or(walk),
         };
-        // Linux takes no single argument of 128 KiB or more, so Node reads
-        // the source from a file in a folder of its own, removed with the
-        // worker.
         let cannot =
             |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
-        let source_dir = tempfile::Builder::new()
-            .prefix("brrrty-worker-")
-            .tempdir()
-            .map_err(cannot)?;
-        let source_file = source_dir.path().join(SOURCE_FILE);
-        std::fs::write(&source_file, worker_source().as_bytes()).map_err(cannot)?;
+        let source =
+            SourceFile::new(&tempfile::env::temp_dir(), &worker_source()).map_err(cannot)?;
         let mut cmd = Command::new(&node.path);
-        cmd.arg(&source_file)
+        cmd.arg(source.path())
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
             .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
             .stdin(Stdio::piped());
+        if brrrty_js::eleventy_version(root).disables_indented_code() {
+            cmd.env_remove("BRRRTY_MARKDOWN_INDENTED_CODE");
+        } else {
+            cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
+        }
         if let Some(why) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
             cmd.env("BRRRTY_JS_WALK_WHY", why);
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        // When the build began: a replay hides files under the project newer than this.
-        let began_ms = match replay {
-            Some(boot) => boot.began_ms,
-            None => std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default(),
-        };
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
-            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -851,7 +851,6 @@ impl Worker {
                 root: root.to_path_buf(),
                 run_mode,
                 walk: walk.clone(),
-                began_ms,
             };
             [
                 crate::replay::Handle::start(boot(), true),
@@ -859,7 +858,7 @@ impl Worker {
             ]
         });
         Ok(Worker {
-            _source_dir: source_dir,
+            _source: source,
             mux,
             pid,
             answers_feed: None,
@@ -886,6 +885,7 @@ impl Worker {
             dropped: false,
             calls_begun: false,
             load_handles: 0,
+            load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
             replays_started: false,
@@ -2046,6 +2046,17 @@ impl Worker {
         }
     }
 
+    /// The files the site's code looked for and didn't find since this was last asked, and that
+    /// are there now: what the replay check's workers must not find either (see the worker's
+    /// `fileMisses`).
+    fn missed_files(&mut self) -> Result<Json, RuntimeFailure> {
+        if self.replays.is_none() {
+            return Ok(Json::Array(Vec::new()));
+        }
+        let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
+        Ok(frame.head["missed"].take())
+    }
+
     /// Start the replay check's two workers: they load the data again, in
     /// their own orders, while this one goes on, and are sent every value
     /// this one defines as it defines it.
@@ -2065,6 +2076,7 @@ impl Worker {
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
+            missed: std::mem::take(&mut self.load_missed),
             plain: self.frozen,
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
@@ -2767,6 +2779,10 @@ impl JsRuntime for Worker {
     }
 
     fn begin_calls(&mut self) -> JsResult<()> {
+        self.load_missed = match self.missed_files() {
+            Ok(m) => m,
+            Err(f) => return JsResult::Failed(f),
+        };
         let frame = match self.exchange(&op_text("callsBegin", |_| {}), None, "the data files") {
             Ok(f) => f,
             Err(f) => return JsResult::Failed(f),
@@ -2937,6 +2953,10 @@ impl JsRuntime for Worker {
         if self.frozen {
             walk_roots().froze(&self.root);
         }
+        let missed = match self.missed_files() {
+            Ok(m) => m,
+            Err(f) => return JsResult::Failed(f),
+        };
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(());
         };
@@ -2951,6 +2971,7 @@ impl JsRuntime for Worker {
             }
         }
         let calls = Arc::new(crate::replay::Calls {
+            missed,
             records: {
                 // The order Node started them in, not the order the render
                 // threads took their replies: the replay check's orders are
@@ -3262,8 +3283,9 @@ fn live(pid: u32, running: bool) {
     }
 }
 
-/// Kill every running worker and what it started, at once: for Ctrl-C,
-/// SIGTERM and a panic. Safe to call from a signal handler thread.
+/// Kill every running worker and what it started, at once, and put back the files a build that
+/// runs again had moved: for Ctrl-C, SIGTERM and a panic. Safe to call from a signal handler
+/// thread.
 pub fn stop_all() {
     STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     let l = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -3271,6 +3293,8 @@ pub fn stop_all() {
     for pid in l.iter() {
         kill_group(*pid);
     }
+    drop(l);
+    brrrty_js::rerun::end_all();
 }
 
 /// Kill the worker with this process id and what it started.
@@ -3588,7 +3612,10 @@ pub fn encode(v: &Value) -> Json {
             json!({"$f": h.0})
         }
         // The function that reads it is refused, as `wire::Writer` does.
-        Value::Refused(what) => json!({"$t": crate::wire::refused_reason(what)}),
+        Value::Refused(what) => match what.kept {
+            Some(h) => json!({"$f": h.0}),
+            None => json!({"$t": crate::wire::refused_reason(what)}),
+        },
         Value::Url(_) => json!({"$u": 1}),
     }
 }

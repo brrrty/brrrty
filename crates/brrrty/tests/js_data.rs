@@ -1515,8 +1515,10 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/d.js",
-            "const fs = require(\"fs\");\nconst again = fs.existsSync(\"marker\");\nfs.writeFileSync(\"marker\", \"1\");\nmodule.exports = async () => { if (again) await new Promise(() => {}); return { f: () => \"x\" }; };\n",
+            "const fs = require(\"fs\");\nconst again = fs.readFileSync(\"marker\", \"utf8\") === \"1\";\nfs.writeFileSync(\"marker\", \"1\");\nmodule.exports = async () => { if (again) await new Promise(() => {}); return { f: () => \"x\" }; };\n",
         ),
+        // There before the build: the order check hides a file the first load made.
+        ("marker", "0"),
         ("src/a.njk", "{{ d.f() }}"),
     ]);
     let started = Instant::now();
@@ -2592,6 +2594,16 @@ fn a_big_data_file_is_not_walked_after_every_call() {
     let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}");
+    let (walked, calls) = walks(&out);
+    assert!(calls >= 400, "{out}");
+    assert!(
+        walked * 2 <= calls,
+        "walked {walked} times for {calls} calls"
+    );
+}
+
+/// How often the values were walked, and for how many calls, from the trace.
+fn walks(out: &str) -> (u64, u64) {
     let line = out
         .lines()
         .find(|l| l.contains("values were walked"))
@@ -2600,12 +2612,100 @@ fn a_big_data_file_is_not_walked_after_every_call() {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|w| w.parse().ok())
         .collect();
-    let (walked, calls) = (n[0], n[1]);
-    assert!(calls >= 400, "{line}");
+    (n[0], n[1])
+}
+
+/// Walking a long list costs little more than comparing its items: listing
+/// its keys, a string for each index, cost many times that (#909). Each call
+/// here takes 5 ms, so the walks' share of the time is 1 ms a call: enough
+/// for a walk after most calls, where listing the keys left one in several.
+#[test]
+fn a_long_list_is_cheap_to_walk() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const nums = Array.from({ length: 100000 }, (_, i) => i * 2);\nmodule.exports = { nums, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 100) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let (walked, calls) = walks(&out);
+    assert!(calls >= 100, "{out}");
     assert!(
-        walked * 2 <= calls,
-        "walked {walked} times for {calls} calls: {line}"
+        walked * 2 >= calls,
+        "walked {walked} times for {calls} calls"
     );
+}
+
+/// A long list with a gap and a key that isn't an index has as many keys as
+/// items. Deleting that key is still a change, though another call puts it
+/// back before the build ends (#909).
+#[test]
+fn a_key_deleted_from_a_long_list_with_a_gap_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const list = Array.from({ length: 16 }, (_, i) => i);\ndelete list[3];\nlist.total = 5;\nmodule.exports = { list, f() { delete list.total; return ''; }, g() { list.total = 5; return ''; }, t() { return String(list.total); } };\n",
+        ),
+        ("src/a.njk", "{{ d.f() }}[{{ d.t() }}]{{ d.g() }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("changes the data"), "{out}");
+}
+
+/// What the walk has to notice besides changed values: in a long list, a key
+/// that isn't an index and a gap where an `undefined` was; in an object, a
+/// key more or less, whatever its value, and the keys in another order.
+#[test]
+fn a_change_of_keys_in_a_walked_value_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    for change in [
+        "list.extra = 1",
+        "list.extra = undefined",
+        "delete list[5]",
+        "item.extra = undefined",
+        "delete item.none",
+        "delete item.a, item.a = 1",
+        "bare.extra = undefined",
+        "delete bare.none",
+    ] {
+        let data = format!(
+            "const list = Array.from({{ length: 40 }}, (_, i) => (i === 5 ? undefined : {{ i }}));\nconst item = {{ a: 1, n: NaN, none: undefined }};\nconst bare = Object.assign(Object.create(null), {{ a: 1, none: undefined }});\nmodule.exports = {{ list, item, bare, f() {{ {change}; return 1; }}, same() {{ return 2; }} }};\n"
+        );
+        for (call, code) in [("same", 0), ("f", 1)] {
+            let page = format!("{{{{ d.{call}() }}}}");
+            let t = site(&[
+                ("brrrty.config.rhai", ON),
+                ("src/_data/d.js", &data),
+                ("src/a.njk", &page),
+            ]);
+            let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+            let out = text(&o);
+            assert_eq!(o.status.code(), Some(code), "{change}, {call}: {out}");
+            assert_eq!(
+                out.contains("changes the data src/_data/d.js gives"),
+                code == 1,
+                "{change}, {call}: {out}"
+            );
+        }
+    }
 }
 
 /// A change the walk was not run for is still found: by a later walk, or at
@@ -4379,4 +4479,44 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
     assert!(out.contains("2 files run as strict (worker)"), "{out}");
     assert!(out.contains("0 files run as strict (replay)"), "{out}");
     assert!(!out.contains("2 files run as strict (replay)"), "{out}");
+}
+
+/// The trace says what each function cost a replay. The worker sends quick
+/// replies together, so the time once went to whichever function's reply came
+/// first in a batch: here to `quick`, on a real site to a filter that reads a
+/// small file rather than to the transforms (#909).
+#[test]
+fn the_trace_gives_a_replays_time_to_the_function_that_took_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "let n = 0;\nmodule.exports = { slow(i) { n++; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); return i; }, quick(i) { n++; return i; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 30) %}{{ d.slow(i) }}{{ d.quick(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    // Both replays give both functions' times, and the 600 ms are `slow`'s.
+    let took: Vec<(&str, f64)> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("note:   replay: 30 call of function #"))
+        .filter_map(|l| l.strip_suffix(" s")?.split_once(", "))
+        .map(|(handle, secs)| (handle, secs.parse().unwrap()))
+        .collect();
+    let of = |handle| -> Vec<f64> {
+        let mine = took.iter().filter(|(h, _)| *h == handle);
+        mine.map(|(_, secs)| *secs).collect()
+    };
+    let (slow, quick) = (of("0"), of("1"));
+    assert_eq!((slow.len(), quick.len()), (2, 2), "{out}");
+    assert!(slow.iter().all(|s| *s >= 0.5), "{took:?}\n{out}");
+    assert!(quick.iter().all(|s| *s < 0.1), "{took:?}\n{out}");
 }

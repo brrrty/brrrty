@@ -27,6 +27,19 @@ pub struct BuildOptions {
     pub run_mode: RunMode,
     /// Whether JavaScript data files run, and in which Node.
     pub js: JsOptions,
+    /// Which Node major 11ty would run on here, for what differs between them; `None`
+    /// when not known, as on Node 24.
+    pub node_major: Option<NodeMajor>,
+}
+
+/// Looks up the Node major when the build needs it.
+#[derive(Clone)]
+pub struct NodeMajor(pub std::sync::Arc<dyn Fn() -> Option<u32> + Send + Sync>);
+
+impl std::fmt::Debug for NodeMajor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeMajor")
+    }
 }
 
 /// gray-matter's excerpt option as `setFrontMatterParsingOptions` sets it: the text before
@@ -1036,7 +1049,32 @@ pub struct JsBundle {
     /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets
     /// no posthtml pass of the bundles'.
     pub v1: bool,
+    /// `transforms`: run over the bundle's code each time it is printed or written to a file.
+    pub transform: Option<BundleTransform>,
 }
+
+/// `(code, page, buckets) -> transformed code`, `this` being 11ty's `{ page, type, buckets }`:
+/// `buckets` is the text of a `getBundle` call's bucket argument, or the list for a file.
+#[derive(Clone)]
+pub struct BundleTransform(pub std::sync::Arc<BundleTransformFn>);
+
+pub type BundleTransformFn = dyn Fn(&str, &brrrty_js::Value, brrrty_js::Value) -> Result<brrrty_js::Value, String>
+    + Send
+    + Sync;
+
+impl std::fmt::Debug for BundleTransform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BundleTransform")
+    }
+}
+
+impl PartialEq for BundleTransform {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for BundleTransform {}
 
 impl JsBundle {
     pub fn new(name: &str) -> JsBundle {
@@ -1048,6 +1086,7 @@ impl JsBundle {
             hoist: true,
             delayed: false,
             v1: false,
+            transform: None,
         }
     }
 }

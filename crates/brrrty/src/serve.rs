@@ -42,7 +42,6 @@ use std::time::{Duration, Instant};
 
 use brrrty_core::ignore_files::IgnoreRules;
 use brrrty_core::{BuildOptions, Problem, RunMode};
-use brrrty_markdown::MarkdownIt;
 use brrrty_serve::{RetiredRoot, RunningServer};
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -737,7 +736,7 @@ impl Session {
         }
         opts.write_to = Some(dir.clone());
         opts.run_mode = RunMode::Serve;
-        let report = brrrty_core::build(&opts, &MarkdownIt::new());
+        let report = brrrty_core::build(&opts, &crate::eleventy_markdown(&opts));
         report::print_build(&report, &self.root, self.settings.quiet, color);
         let ok = !report.has_errors();
         // A build that stopped before writing pages is never served, nor under `--strict` one
@@ -1119,6 +1118,11 @@ impl Session {
     fn counts(&self, p: &Path) -> bool {
         // Writes into the output folder are the build's own.
         if p.starts_with(&self.output) {
+            return false;
+        }
+        // So are the files a build that runs again moves out of the way, in the project or next
+        // to it.
+        if p.iter().any(brrrty_js::rerun::is_folder) {
             return false;
         }
         // So are Node's into the compile cache, which can be in an input folder outside the

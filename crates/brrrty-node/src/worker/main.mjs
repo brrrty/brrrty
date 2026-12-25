@@ -159,6 +159,9 @@ function closeOnExec(fd, flags = fs.constants.O_WRONLY) {
 let held = [];
 let heldSince = 0;
 let heldTimer = null;
+// Brrrty times a replay's calls by when their replies come (`BRRRTY_JS_TRACE`), so there each
+// goes out at once: held ones would all count for the first of them.
+const HOLDS = !(REPLAY_ROLE && process.env.BRRRTY_JS_TRACE);
 // The clock and timers as they are before the worker stands in for them.
 const realNow = Date.now.bind(Date);
 const realSetTimeout = setTimeout;
@@ -224,7 +227,7 @@ function frame(kind, id, obj, clock) {
   // A question goes at once: the worker waits for its answer.
   out(
     `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
-    kind !== "q" && queued > 0,
+    HOLDS && kind !== "q" && queued > 0,
   );
 }
 
@@ -234,72 +237,150 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 
 const root = process.cwd();
 
-// The replay check runs the build's calls again after (or while) the build wrote its output. A
-// function that looks at files there (eleventy-img reuses an image it finds, and then reports
-// the size without its `transform`) must find what the first run found. So in a replay worker the
-// file reads that ask whether something exists, or open it, answer "not there" for a file under
-// the project folder (so the output folder, wherever the config put it) that is newer than the build's start; the working folder, and so every path
-// the code sees, stays the same as the first run's. Hiding starts when the calls do (`callsBegin`), so
-// loading the files is unaffected.
-const hideFiles = { root: null, began: Number(process.env.BRRRTY_BUILD_BEGAN_MS) };
-delete process.env.BRRRTY_BUILD_BEGAN_MS;
-if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
+// The replay check loads the site's files and runs the build's calls again after (or while) the
+// build wrote its output. Code that looks for a file there (eleventy-img reuses an image it finds,
+// and then reports the size without its `transform`) must find what the build found. So the
+// build's worker counts, for each file under the project folder, how often the site's code was told
+// it isn't there; the replay's workers are handed the counts (`hideFiles`) of the files that are
+// there by then, and answer "not there" as often, before they answer from the disk. The loads and
+// the calls after them each have counts of their own (`missedFiles`).
+// Only the answers count, never a file's time: it doesn't say who wrote the file, or whether the
+// build had seen it (a handler's tool may leave a file it made before as it is).
+const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
+{
+  const replay = process.env.BRRRTY_ROLE === "replay";
   const lstat = fs.lstatSync.bind(fs);
-  const hidden = (p) => {
-    if (hideFiles.root === null) return false;
+  const there = (p) => lstat(p, { throwIfNoEntry: false });
+  // The file's path, when it is one whose answers count.
+  const counted = (p) => {
     let abs;
     try {
       abs = path.resolve(typeof p === "string" ? p : p instanceof URL ? fileURLToPath(p) : Buffer.isBuffer(p) ? p.toString() : "");
     } catch {
-      return false;
+      return null;
     }
-    if (abs !== hideFiles.root && !abs.startsWith(hideFiles.root + path.sep)) return false;
+    if (!abs.startsWith(root + path.sep)) return null;
     // A cache a library keeps (eleventy-fetch's `.cache`) is state the replay needs as it is.
-    if (path.relative(hideFiles.root, abs).split(path.sep).includes(".cache")) return false;
+    return path.relative(root, abs).split(path.sep).includes(".cache") ? null : abs;
+  };
+  const missed = (p) => {
+    if (replay || fileMisses.paused) return;
+    const abs = counted(p);
+    if (abs !== null) fileMisses.counts.set(abs, (fileMisses.counts.get(abs) ?? 0) + 1);
+  };
+  // A call that failed for a file that is there (one it may not read) found it.
+  const failed = (p) => {
     try {
-      const st = lstat(abs);
-      return st.isFile() && st.mtimeMs >= hideFiles.began;
+      if (there(p) === undefined) missed(p);
     } catch {
-      return false;
+      // Not a path.
     }
   };
+  const hidden = (p) => {
+    if (fileMisses.hide.size === 0) return false;
+    const abs = counted(p);
+    const left = abs === null ? 0 : (fileMisses.hide.get(abs) ?? 0);
+    if (left > 0) fileMisses.hide.set(abs, left - 1);
+    return left > 0;
+  };
+  // An `open` that creates or truncates is a write, which finds nothing out.
+  const writes = (name, flags) =>
+    name.startsWith("open") && (typeof flags === "string" ? /^[wa]/.test(flags) : typeof flags === "number" && (flags & fs.constants.O_CREAT) !== 0);
   const gone = (p, call) =>
     Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
-  const wrapSync = (name, ifHidden) => {
-    const real = fs[name];
-    fs[name] = function (p, ...rest) {
-      if (hidden(p)) return ifHidden(p, name, rest);
-      return real.call(this, p, ...rest);
-    };
+  const promised = Symbol.for("nodejs.util.promisify.custom");
+  const replace = (obj, name, make) => {
+    const real = obj[name];
+    const made = make(real);
+    // `util.promisify(fs.exists)` gives a function of its own.
+    if (real[promised]) made[promised] = (p) => new Promise((resolve) => made(p, resolve));
+    const { [promised]: _, ...rest } = Object.getOwnPropertyDescriptors(real);
+    obj[name] = Object.defineProperties(made, rest);
   };
-  const throws = (p, name) => { throw gone(p, name.replace(/Sync$/, "")); };
-  wrapSync("existsSync", () => false);
-  for (const n of ["accessSync", "readFileSync", "openSync"]) wrapSync(n, throws);
-  for (const n of ["statSync", "lstatSync"]) {
-    wrapSync(n, (p, name, rest) => (rest[0] && rest[0].throwIfNoEntry === false ? undefined : throws(p, name)));
-  }
-  for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
-    const real = fs[n];
-    fs[n] = function (p, ...rest) {
+  // A replay runs the `eleventy.before` handlers again while the build's pages read what they
+  // wrote. Writing a file empties it first, so one that would only get what it holds already is
+  // left as it is: a page never reads it half written.
+  if (replay) {
+    const read = fs.readFileSync.bind(fs);
+    const holds = (p, data, options) => {
+      const { encoding, flag } = typeof options === "string" ? { encoding: options } : (options ?? {});
+      if ((flag ?? "w") !== "w" || counted(p) === null) return false;
+      try {
+        const bytes = typeof data === "string" ? Buffer.from(data, encoding ?? "utf8")
+          : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
+        const now = bytes && there(p);
+        return !!now && now.isFile() && now.size === bytes.length && read(p).equals(bytes);
+      } catch {
+        // The write itself says what is wrong.
+        return false;
+      }
+    };
+    replace(fs, "writeFileSync", (real) => function (p, data, options) {
+      if (!holds(p, data, options)) return real.call(this, p, data, options);
+    });
+    replace(fs, "writeFile", (real) => function (p, data, ...rest) {
       const cb = rest[rest.length - 1];
-      if (typeof cb === "function" && hidden(p)) return void process.nextTick(cb, gone(p, n));
-      return real.call(this, p, ...rest);
-    };
+      if (typeof cb === "function" && holds(p, data, rest.length > 1 ? rest[0] : undefined)) return void process.nextTick(cb, null);
+      return real.call(this, p, data, ...rest);
+    });
+    replace(fs.promises, "writeFile", (real) => function (p, data, options) {
+      return holds(p, data, options) ? Promise.resolve() : real.call(this, p, data, options);
+    });
   }
-  {
-    const real = fs.exists;
-    fs.exists = function (p, cb) {
-      if (hidden(p)) return void process.nextTick(cb, false);
-      return real.call(this, p, cb);
-    };
+  replace(fs, "existsSync", (real) => function (p) {
+    if (hidden(p)) return false;
+    const found = real.call(this, p);
+    if (!found) missed(p);
+    return found;
+  });
+  for (const n of ["accessSync", "readFileSync", "openSync", "statSync", "lstatSync"]) {
+    replace(fs, n, (real) => function (p, ...rest) {
+      if (writes(n, rest[0])) return real.call(this, p, ...rest);
+      if (hidden(p)) {
+        if (n.endsWith("statSync") && rest[0]?.throwIfNoEntry === false) return undefined;
+        throw gone(p, n === "readFileSync" ? "open" : n.replace(/Sync$/, ""));
+      }
+      // Not a `catch`: throwing again would be one more exception for the watcher to stop at.
+      let done = false;
+      try {
+        const found = real.call(this, p, ...rest);
+        done = true;
+        if (found === undefined && n.endsWith("statSync")) missed(p);
+        return found;
+      } finally {
+        if (!done) failed(p);
+      }
+    });
   }
   for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
-    const real = fs.promises[n];
-    fs.promises[n] = function (p, ...rest) {
-      if (hidden(p)) return Promise.reject(gone(p, n));
+    replace(fs, n, (real) => function (p, ...rest) {
+      const cb = rest[rest.length - 1];
+      if (typeof cb !== "function" || writes(n, rest[0])) return real.call(this, p, ...rest);
+      if (hidden(p)) return void process.nextTick(cb, gone(p, n === "readFile" ? "open" : n));
+      rest[rest.length - 1] = function (e, ...got) {
+        if (e) failed(p);
+        return cb.call(this, e, ...got);
+      };
       return real.call(this, p, ...rest);
-    };
+    });
+    replace(fs.promises, n, (real) => function (p, ...rest) {
+      if (writes(n, rest[0])) return real.call(this, p, ...rest);
+      if (hidden(p)) return Promise.reject(gone(p, n === "readFile" ? "open" : n));
+      // The promise given is the one that fails, so a failure nobody handles is still seen.
+      return real.call(this, p, ...rest).then(undefined, (e) => {
+        failed(p);
+        return Promise.reject(e);
+      });
+    });
   }
+  replace(fs, "exists", (real) => function (p, cb) {
+    if (typeof cb !== "function") return real.call(this, p, cb);
+    if (hidden(p)) return void process.nextTick(cb, false);
+    return real.call(this, p, (found) => {
+      if (!found) missed(p);
+      cb(found);
+    });
+  });
 }
 const reads = new Set();
 
@@ -889,7 +970,7 @@ if (loadHooks) {
     },
     load(url, context, nextLoad) {
       if (url.startsWith("file:")) note(url.split("?")[0]);
-      let r = nextLoad(url, context);
+      let r = watchImageModule(url, nextLoad(url, context));
       if (r && r.format === "module" && r.source && url.startsWith("file:") && NANOID_FILE.test(url)) {
         r = { ...r, source: withoutPool(url, typeof r.source === "string" ? r.source : Buffer.from(r.source).toString("utf8")) };
       }
@@ -1591,12 +1672,27 @@ function pageKeyOf(page) {
   return `${d.value}\0${text("url")}\0${text("outputPath")}\0${text("date")}\0${text("outputFileExtension")}\0${text("templateSyntax")}`;
 }
 
+// What `page` says beyond which page it is: its computed keys. A permalink function placing a
+// paginated page sees it before computed data gave it `lang`, and its renders must not get that one.
+function pageSays(page) {
+  return Object.keys(page)
+    .sort()
+    .map((k) => {
+      const d = ownDescriptor(page, k);
+      const v = d && "value" in d ? d.value : undefined;
+      // The page's whole source is left out: `inputPath` already tells which.
+      return k === "rawInput" || v === null || typeof v === "object" ? k : `${JSON.stringify(k)}:${typeof v}:${String(v)}`;
+    })
+    .join("\0");
+}
+
 function pageObject(v) {
   const known = pageObjectOf.get(v);
   if (known !== undefined) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
-  const key = Array.isArray(v) ? null : pageKeyOf(v);
-  if (key === null) return watch(v);
+  const which = Array.isArray(v) ? null : pageKeyOf(v);
+  if (which === null) return watch(v);
+  const key = `${which}\0${pageSays(v)}`;
   let p = pageObjects.get(key);
   if (!p) {
     p = watch(v);
@@ -2684,8 +2780,8 @@ function recordSurface(root, file) {
 
 // Record `root`, then encode it. Where even its surface is too large to
 // record, every read of it is refused.
-function encodeRoot(root, file) {
-  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register);
+function encodeRoot(root, file, keepBuffers = false) {
+  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register, keepBuffers);
   return { $x: TOO_LARGE_TEXT };
 }
 
@@ -2780,6 +2876,44 @@ function hold(x) {
   return true;
 }
 
+const objectPrototype = Object.prototype;
+// Node's own comparison, as it was before the site's code could replace it.
+const deepSame = util.isDeepStrictEqual;
+// Counting a list's keys makes a string of every index. From this many items
+// on, asking Node to compare the list with its copy costs less.
+const LONG_LIST = 16;
+
+// How many keys the list `x` has, or `ONLY_INDEXES` when they are its indexes,
+// all of them, and nothing else: an index comes before any other key.
+const ONLY_INDEXES = -1;
+function keyCount(x) {
+  const keys = Object.keys(x);
+  return keys.length === x.length && (x.length === 0 || keys[x.length - 1] === String(x.length - 1)) ? ONLY_INDEXES : keys.length;
+}
+
+// Whether the list `x`, whose items are those of `items`, has as many keys as
+// `keyCount` said. Node's comparison sees a gap and a key that isn't an index
+// without listing the indexes, and as the items are the same it doesn't look
+// inside them. `items` can have a gap but no such key, so it stands for a list
+// of indexes only. A no (a class of list of its own) is only a reason to count.
+function sameKeyCount(x, items, count) {
+  if (count === ONLY_INDEXES && items.length >= LONG_LIST && deepSame(x, items)) return true;
+  return keyCount(x) === count;
+}
+
+// Whether going through the keys of the plain object `x` gives `keys`, in
+// order, with the values `vals`. V8 reads a property faster this way than by
+// a name out of a list, and makes no list of the keys. A NaN isn't the same
+// as itself here, so a no is only a reason to look properly.
+function sameByListing(x, keys, vals) {
+  let i = 0;
+  for (const k in x) {
+    if (i === keys.length || k !== keys[i] || x[k] !== vals[i]) return false;
+    i++;
+  }
+  return i === keys.length;
+}
+
 // The quick record of `v`, as `quickSame` checks it. With `freezing`,
 // each object in it is frozen, and only what freezing can't hold still
 // is recorded.
@@ -2798,7 +2932,7 @@ function quickRecord(v, freezing = false) {
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
-      if (!held) out.push(x, proto, 0, x.slice(), Object.keys(x).length);
+      if (!held) out.push(x, proto, 0, x.slice(), keyCount(x));
       // A key this walk doesn't follow (a symbol, one that isn't
       // enumerable) may lead to an object that isn't frozen.
       if (freezing && Reflect.ownKeys(x).length !== Object.keys(x).length + 1) out.soft = true;
@@ -2867,6 +3001,9 @@ function readGetter(x, k) {
 
 // Whether every value still is as `rec` (from `quickRecord`) has it.
 function quickSame(rec) {
+  // `for...in` goes on to the prototype's keys: it can stand in for an
+  // object's own only where the prototype has none to give.
+  const listable = Object.keys(objectPrototype).length === 0;
   for (let j = 0; j < rec.length; j += 5) {
     const x = rec[j];
     if (Object.getPrototypeOf(x) !== rec[j + 1]) return false;
@@ -2879,7 +3016,7 @@ function quickSame(rec) {
         const b = items[i];
         if (a !== b && !(a !== a && b !== b)) return false;
       }
-      if (Object.keys(x).length !== rec[j + 4]) return false;
+      if (!sameKeyCount(x, items, rec[j + 4])) return false;
     } else if (kind === 1) {
       const t = OriginalDate.prototype.getTime.call(x);
       if (t !== rec[j + 3] && !(t !== t && rec[j + 3] !== rec[j + 3])) return false;
@@ -2887,6 +3024,8 @@ function quickSame(rec) {
       if (!sameList(mapItems(x), rec[j + 3])) return false;
     } else {
       const [keys, vals, getters] = rec[j + 3];
+      const proto = rec[j + 1];
+      if (getters.length === 0 && (proto === null || (listable && proto === objectPrototype)) && sameByListing(x, keys, vals)) continue;
       let gi = 0;
       for (let i = 0; i < keys.length; i++) {
         const was = vals[i];
@@ -3872,7 +4011,7 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const wire = encodeRoot(root, req.path);
+    const wire = encodeRoot(root, req.path, true);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
@@ -3886,7 +4025,7 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  const wire = encodeRoot(root, req.path);
+  const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   return { template: templates.length - 1, okText: JSON.stringify(wire) };
 }
@@ -5498,10 +5637,26 @@ async function handle(req) {
         given.length = Math.min(given.length, 2);
       }
     }
+    case "missedFiles": {
+      // The files the site's code was told aren't there since this was last asked, and how
+      // often: those that are there now, as the replays find the others missing by themselves.
+      const missed = [...fileMisses.counts].filter(([p]) => {
+        try {
+          return fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() === true;
+        } catch {
+          return false;
+        }
+      });
+      fileMisses.counts.clear();
+      return { ok: null, missed };
+    }
+    case "hideFiles": {
+      fileMisses.hide = new Map(req.missed);
+      return { ok: null };
+    }
     case "callsBegin": {
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
-      if (Number.isFinite(hideFiles.began)) hideFiles.root = root;
       clockPhase = "calls";
       S().clockFeed = null;
       const changed = [];

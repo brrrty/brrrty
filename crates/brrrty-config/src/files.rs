@@ -284,6 +284,9 @@ impl Files {
             let mut entries: Vec<(String, bool)> = Vec::new();
             for entry in dir.entries().map_err(|e| fail(WHAT, given, io_why(&e)))? {
                 let entry = entry.map_err(|e| fail(WHAT, given, io_why(&e)))?;
+                if brrrty_js::rerun::is_folder(&entry.file_name()) {
+                    continue;
+                }
                 if out.len() + entries.len() >= MAX_DIR_ENTRIES {
                     return Err(fail(
                         WHAT,

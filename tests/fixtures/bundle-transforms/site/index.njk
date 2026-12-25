@@ -1,0 +1,5 @@
+<style>{% getBundle "css" %}</style>
+<style>{% getBundle "css", "other" %}</style>
+<link rel="stylesheet" href="{% getBundleFileUrl "css" %}">
+<script>{% getBundle "js" %}</script>
+{% css %}a { color: red }{% endcss %}

@@ -39,7 +39,38 @@ pub enum Value {
     /// `toString()`, a Set, a far-off Date), as where it is and what it is: `data.nodes[0] is a
     /// Node object`. A page that never touches it builds; any use of it (printing, a property, a
     /// loop, a test, a filter, a comparison) is a trap, and the build refuses the page.
-    Refused(Arc<str>),
+    Refused(Refused),
+}
+
+/// What [`Value::Refused`] holds: why it is refused, and the live object when the runtime kept
+/// it. It reads as its text; JavaScript handed it back gets the object itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub what: Arc<str>,
+    pub kept: Option<FnHandle>,
+}
+
+impl std::ops::Deref for Refused {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.what
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.what)
+    }
+}
+
+impl<T: Into<Arc<str>>> From<T> for Refused {
+    fn from(what: T) -> Self {
+        Refused {
+            what: what.into(),
+            kept: None,
+        }
+    }
 }
 
 /// A JavaScript `Date`: a moment, or an Invalid Date (`new Date(NaN)`), whose time is `NaN`. An

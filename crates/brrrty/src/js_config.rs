@@ -62,6 +62,16 @@ fn problem(message: String, file: Option<&Path>, line: Option<u32>) -> Problem {
     p
 }
 
+/// Puts back, however the config's load ends, what a load that was sent back wrote: a build may
+/// not follow.
+struct ConfigFiles<'a>(&'a Path);
+
+impl Drop for ConfigFiles<'_> {
+    fn drop(&mut self) {
+        brrrty_js::rerun::put_back(self.0);
+    }
+}
+
 /// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
 pub fn apply(
     root: &Path,
@@ -93,6 +103,8 @@ pub fn apply(
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
     let mut attempt = 0;
+    brrrty_js::rerun::begin(root);
+    let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
         let mut worker =
             brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
@@ -114,6 +126,8 @@ pub fn apply(
             // `hasBeforeWork`): the folder is now marked, and a new Node walks.
             JsResult::Failed(f) if f.again && attempt == 0 => {
                 attempt += 1;
+                drop(worker);
+                brrrty_js::rerun::again(root);
                 continue;
             }
             JsResult::Thrown(e) => {
@@ -289,6 +303,7 @@ pub fn apply(
         bundle.v1 = bundle_options
             .and_then(|o| get(o, &name))
             .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
+        bundle.transform = bundle_transform(v, &name, &shown, config);
         config.js_bundles.push(bundle);
     }
 
@@ -761,6 +776,16 @@ pub fn apply(
     config
         .problems
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
+    exempt_from_replay(&mut worker, v);
+    config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
+        std::sync::Mutex::new(Some(Box::new(worker))),
+    )));
+    Ok(())
+}
+
+/// Tell a worker that loaded the config, for the build's first run or a later one, which of its
+/// functions the order check leaves out.
+pub(crate) fn exempt_from_replay(worker: &mut brrrty_node::Worker, v: &Value) {
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
             let exempt = match text(get(f, "kind")).as_deref() {
@@ -774,10 +799,6 @@ pub fn apply(
             }
         }
     }
-    config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
-        std::sync::Mutex::new(Some(Box::new(worker))),
-    )));
-    Ok(())
 }
 
 /// What `this` is inside a config filter: 11ty's `page` (the template's own) and `eleventy`
@@ -1243,6 +1264,62 @@ fn add_filters(
             .chain(rest)
             .map(|(early, run)| chain(run, early, shown)),
     );
+}
+
+/// The `transforms` of the bundle `name`, if the config gave any, called as 11ty's
+/// `CodeManager.runTransforms` does.
+fn bundle_transform(
+    v: &Value,
+    name: &str,
+    shown: &Path,
+    config: &mut ConfigOptions,
+) -> Option<brrrty_core::BundleTransform> {
+    use brrrty_js::functions::{Settle, This};
+    let Some(Value::Array(fns)) = get(v, "functions") else {
+        return None;
+    };
+    let h = fns.iter().find_map(|f| {
+        if text(get(f, "kind")).as_deref() != Some("bundleTransform")
+            || text(get(f, "name")).as_deref() != Some(name)
+        {
+            return None;
+        }
+        if let Some(Value::Function(h)) = get(f, "fn") {
+            Some(*h)
+        } else {
+            None
+        }
+    })?;
+    let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("bundle transform", name));
+    config.js_functions.push(stats.clone());
+    let (name, shown) = (name.to_string(), shown.display().to_string());
+    Some(brrrty_core::BundleTransform(std::sync::Arc::new(
+        move |code: &str, page: &Value, buckets: Value| {
+            let failed = |why: &str| {
+                format!(
+                    "the `{name}` bundle's `transforms` (from {shown}) failed: {}",
+                    why.trim_start_matches(brrrty_js::REFUSAL_PREFIX)
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(failed("Node isn't running"));
+            };
+            let mut this = indexmap::IndexMap::new();
+            this.insert("page".to_string(), page.clone());
+            this.insert("type".to_string(), Value::String(name.as_str().into()));
+            this.insert("buckets".to_string(), buckets);
+            let this = Value::Object(std::sync::Arc::new(this));
+            let started = std::time::Instant::now();
+            let called = caller.call(
+                h,
+                This::Value(&this),
+                &[Value::String(code.into())],
+                Settle::Await,
+            );
+            stats.record(started.elapsed());
+            called.map_err(|why| failed(&why))
+        },
+    )))
 }
 
 /// A collection a JS config added: the function runs in Node over the items
