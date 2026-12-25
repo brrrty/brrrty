@@ -1291,6 +1291,41 @@ function configRecorder() {
   // `addDateParsing(callback)`: 11ty's `Template.getMappedDate` calls each one with `this = { page }`
   // and the page's `date` (undefined if it has none); a truthy return replaces it for the next.
   // `runDateParsing` gives back the value to date the page by, as 11ty reads it next.
+  // 11ty 3.1.8 `UserConfig.addUrlTransform`, run as its `TemplatePermalink.toHref` does:
+  // each gets the page's URL and the `urlStem` of what the ones before it gave, and `undefined`
+  // or `null` keeps that.
+  const urlTransforms = [];
+  methods.addUrlTransform = (callback) => {
+    if (typeof callback !== "function") return notedAt("addUrlTransform (without a function)");
+    urlTransforms.push(callback);
+  };
+  // 11ty's `TemplatePermalink.normalizePathToUrl` and `getUrlStem`.
+  const pathToUrl = (p) => {
+    for (const tail of ["/index.html", "/index/", "/index"]) {
+      if (p.endsWith(tail)) return `${p.slice(0, -tail.length)}/`;
+    }
+    return p;
+  };
+  const urlStem = (p) => pathToUrl(p.endsWith(".html") ? p.slice(0, -".html".length) : p);
+  const runUrlTransforms = (outputPath) => {
+    const url = pathToUrl(outputPath);
+    let current = outputPath;
+    for (const transform of urlTransforms) {
+      const got = transform({ url, urlStem: urlStem(current) }) ?? current;
+      // 11ty stops on these too (`endsWith` is not a function), but for `false` and `0`.
+      if (typeof got !== "string") {
+        const what = typeof got?.then === "function" ? "a Promise" : `a ${typeof got}`;
+        if (typeof got?.then === "function") got.then(undefined, () => {});
+        throw new Error(`it gave ${what} for ${url}, not a URL`);
+      }
+      current = got;
+    }
+    return pathToUrl(current);
+  };
+  // 11ty 3.1.8 `UserConfig`'s no-ops "for backwards compat".
+  for (const name of ["addHandlebarsHelper", "addHandlebarsShortcode", "addPairedHandlebarsShortcode", "setPugOptions", "setEjsOptions"]) {
+    methods[name] = () => {};
+  }
   const dateParsers = [];
   methods.addDateParsing = (callback) => {
     if (typeof callback !== "function") throw new Error("addDateParsing expects a function argument.");
@@ -2328,6 +2363,7 @@ function configRecorder() {
       values.ignores = [...ignores];
       await findWrappedWrite(returned);
       if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
+      if (urlTransforms.length > 0) functions.push({ kind: "urlTransformRunner", name: "urlTransforms", fn: runUrlTransforms });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {

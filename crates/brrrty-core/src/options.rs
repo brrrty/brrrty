@@ -368,6 +368,8 @@ pub struct ConfigOptions {
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
     pub js_date_parsing: Option<JsDateParsing>,
+    /// `addUrlTransform` callbacks from the JS config, run in Node for each page's URL.
+    pub js_url_transforms: Option<JsUrlTransforms>,
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
     /// run in Node around the build.
     pub js_events: Option<JsEvents>,
@@ -840,6 +842,21 @@ pub type DateParsingFn = std::sync::Arc<
 impl std::fmt::Debug for JsDateParsing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsDateParsing").finish_non_exhaustive()
+    }
+}
+
+/// The `addUrlTransform` callbacks of the JS config.
+#[derive(Clone)]
+pub struct JsUrlTransforms {
+    pub run: UrlTransformFn,
+}
+
+/// `(the output path from the output folder, with a leading slash) -> page.url`.
+pub type UrlTransformFn = std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+impl std::fmt::Debug for JsUrlTransforms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsUrlTransforms").finish_non_exhaustive()
     }
 }
 
