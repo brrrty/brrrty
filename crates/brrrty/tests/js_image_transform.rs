@@ -72,6 +72,7 @@ module.exports = () => new PostHTML();
   constructor({ concurrency }) { this.concurrency = concurrency; this.size = 0; this.pending = 0; this.waiting = []; }
   on() {}
   next() {
+    Date.now(); // as version 6 does, though it has no use for it here
     if (this.pending >= this.concurrency || !this.waiting.length) return;
     this.pending++;
     this.waiting.shift()().finally(() => { this.pending--; this.next(); });
