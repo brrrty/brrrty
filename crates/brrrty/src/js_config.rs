@@ -1426,7 +1426,16 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
         templates.into_iter().rev().flatten().collect()
     };
     // A set with all its pages in one step is added whole either way.
-    let step = |&i: &usize| input.pages[i].load_step;
+    // A page is never added before one its set has before it, so it has at least that one's step.
+    let mut steps = vec![0; input.pages.len()];
+    for group in &groups {
+        let mut least = 0;
+        for &i in group {
+            least = least.max(input.pages[i].load_step);
+            steps[i] = least;
+        }
+    }
+    let step = |&i: &usize| steps[i];
     let all_whole = groups
         .iter()
         .all(|g| g.iter().all(|i| step(i) == step(&g[0])));
