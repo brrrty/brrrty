@@ -38,8 +38,29 @@ if (nodeModule.enableCompileCache && !process.env.NODE_COMPILE_CACHE) {
   const cache =
     XDG_CACHE_HOME ||
     (process.platform === "win32" ? LOCALAPPDATA : home && path.join(home, process.platform === "darwin" ? "Library/Caches" : ".cache"));
-  // A relative one would be a folder of the project.
-  if (cache && path.isAbsolute(cache)) nodeModule.enableCompileCache(path.join(cache, "brrrty", "node-compile-cache"));
+  const folder = cache && path.isAbsolute(cache) ? outsideProject(path.join(cache, "brrrty", "node-compile-cache")) : null;
+  if (folder) nodeModule.enableCompileCache(folder);
+}
+
+// `folder` as it resolves, or null where that is in the project (`XDG_CACHE_HOME` or the home
+// folder may be, in a container or in CI): a build writes only its output there. The part of
+// it that isn't made yet has no links to follow.
+function outsideProject(folder) {
+  const missing = [];
+  for (let at = folder; ; at = path.dirname(at)) {
+    let real;
+    try {
+      real = fs.realpathSync.native(at);
+    } catch (e) {
+      if (e.code !== "ENOENT" || at === path.dirname(at)) return null;
+      missing.unshift(path.basename(at));
+      continue;
+    }
+    real = path.join(real, ...missing);
+    const rel = path.relative(fs.realpathSync.native(process.cwd()), real);
+    // Outside: up from the project, or on another drive.
+    return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? real : null;
+  }
 }
 
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
