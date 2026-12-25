@@ -1820,7 +1820,13 @@ function configRecorder() {
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
     name = String(name);
-    if ((values.bundles ||= []).includes(name)) return;
+    if ((values.bundles ||= []).includes(name)) {
+      // Bundle 1.x keeps its own lists, so a later bundle 3 call still creates 11ty's bundle of
+      // this name, `transforms` and all.
+      const t = o?.transforms;
+      if (values.bundleOptions[name].v1 && !o?.v1 && t && !(Array.isArray(t) && t.length === 0)) notedAt("addBundle (option `transforms`)");
+      return;
+    }
     values.bundles.push(name);
     const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
