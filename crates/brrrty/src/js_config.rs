@@ -2218,6 +2218,22 @@ mod order_tests {
         }
     }
 
+    /// Pages needn't be in the order of their steps: 11ty adds one that paginates a collection after
+    /// those in it. A set keeps its own order whatever the steps say.
+    #[test]
+    fn the_pages_of_a_set_keep_their_order() {
+        let mut input = input((0..5).flat_map(|set| [set; 4]));
+        for (i, page) in input.pages.iter_mut().enumerate() {
+            page.load_step = [1, 0, 2, 1][i % 4];
+        }
+        for order in other_orders(&input) {
+            for set in 0..5 {
+                let own: Vec<usize> = order.iter().copied().filter(|i| i / 4 == set).collect();
+                assert!(own.is_sorted(), "set {set}: {own:?}");
+            }
+        }
+    }
+
     /// The rest of the cost is per order, so how many there are is known.
     #[test]
     fn the_orders_grow_with_the_sets_and_no_faster() {
