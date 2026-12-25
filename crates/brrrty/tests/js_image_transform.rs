@@ -483,3 +483,72 @@ fn images_that_cannot_differ_are_not_warned_about() {
     assert!(o.status.success(), "{all}");
     assert!(warnings(&all).is_empty(), "{all}");
 }
+
+/// eleventy-img 7 is an ES module, which Node compiles by another road: a stand-in with its
+/// `src/image.js` shape.
+#[test]
+fn two_images_that_write_one_output_are_warned_about_from_an_es_module() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let package = "node_modules/@11ty/eleventy-img";
+    write(
+        root,
+        &format!("{package}/package.json"),
+        r#"{"name":"@11ty/eleventy-img","version":"7.1.1","type":"module","main":"img.js"}"#,
+    );
+    write(
+        root,
+        &format!("{package}/img.js"),
+        r#"import Image from "./src/image.js";
+export default (src) => new Image(src, { outputDir: "_site/img" }).resize(src);
+"#,
+    );
+    write(
+        root,
+        &format!("{package}/src/image.js"),
+        r#"import fs from "node:fs";
+export default class Image {
+  constructor(src, options) { this.src = src; this.options = options; }
+  async resize(input) {
+    const outputPath = `${this.options.outputDir}/photo-40.jpeg`;
+    fs.mkdirSync(this.options.outputDir, { recursive: true });
+    fs.copyFileSync(input, outputPath);
+    return { jpeg: [{ outputPath }] };
+  }
+}
+"#,
+    );
+    write(root, "package.json", r#"{"type":"module"}"#);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        r#"import Image from "@11ty/eleventy-img";
+export default (c) => {
+  c.addAsyncShortcode("s", async (src) => { await Image(src); return ""; });
+};
+"#,
+    );
+    write(root, "one/photo.jpeg", "one");
+    write(root, "two/photo.jpeg", "two");
+    write(root, "a.njk", "{% s \"one/photo.jpeg\" %}");
+    write(root, "b.njk", "{% s \"two/photo.jpeg\" %}");
+    for walk in [false, true] {
+        let (o, all) = build(root, walk);
+        assert!(o.status.success(), "{all}");
+        let found = warnings(&all);
+        assert_eq!(found.len(), 1, "walk: {walk}\n{all}");
+        assert!(
+            found[0].contains("one/photo.jpeg") && found[0].contains("two/photo.jpeg"),
+            "{}",
+            found[0]
+        );
+    }
+}
