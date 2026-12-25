@@ -242,3 +242,36 @@ fn a_site_brrrty_makes_no_real_config_object_for_says_why() {
         "{said}"
     );
 }
+
+/// The plugin makes its folder in an `eleventy.before` handler, and doctor runs none (they may
+/// write into the site): doctor makes the folder, in its own scratch output.
+#[test]
+fn doctor_makes_the_folder_the_og_image_plugin_writes_to() {
+    let Some(t) = site_with_11ty(
+        r#"c.addPlugin(ogImage, { outputDir: "cards/og", satoriOptions: { width: 60, height: 30, fonts: [{ name: "S", weight: 400, style: "normal", data: fs.readFileSync("node_modules/@fontsource/silkscreen/files/silkscreen-latin-400-normal.woff") }] } });"#,
+        &[
+            ("src/index.njk", r#"{% ogImage "a.og.njk" %}"#),
+            ("src/a.og.njk", "<div>x</div>"),
+        ],
+    ) else {
+        return;
+    };
+    let config = t.path().join("eleventy.config.js");
+    let text = fs::read_to_string(&config).unwrap();
+    let imports =
+        "import fs from \"node:fs\";\nimport ogImage from \"eleventy-plugin-og-image\";\n";
+    fs::write(&config, format!("{imports}{text}")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .arg("doctor")
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{said}");
+    assert!(!said.contains("failed"), "{said}");
+    assert!(!t.path().join("_site").exists(), "{said}");
+}
