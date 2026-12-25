@@ -4476,6 +4476,8 @@ fn build_once(
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
+    // The lists of those that follow the order 11ty adds the pages in.
+    let mut in_orders: BTreeMap<String, any_order::Lists> = BTreeMap::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4672,6 +4674,9 @@ fn build_once(
         poisoned = built.poisoned;
         broken = built.broken;
         only_the_list = built.only_the_list;
+        in_orders = built.in_orders;
+        // Every object answers for these names, so a read of one traps nothing.
+        in_orders.retain(|name, _| !OBJECT_MEMBERS.contains(&name.as_str()));
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -4957,6 +4962,9 @@ fn build_once(
                 remade.update(v);
             }
             let rebuilt = Arc::new(rebuilt);
+            for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
+                remade.update(list);
+            }
             for p in &mut prepared {
                 // Every other holder of an item (`pagination.items`, data
                 // copied from them) takes the late one too.
@@ -5152,12 +5160,34 @@ fn build_once(
     }
     // The orders to try a page in that depends on the order of the names in
     // `collections`, when 11ty's isn't known.
+    let known_lists: BTreeSet<String> = in_orders.keys().cloned().collect();
+    for (name, l) in &in_orders {
+        brrrty_js::traps::add_collection_lists(name, &l.lists);
+    }
+    let tried_guards = Mutex::new(Vec::new());
+    let guard_tried = |c: &Arc<IndexMap<String, Value>>, whole: bool| {
+        // One with every list lacks only what no order gives.
+        let lacks =
+            !whole || !poisoned.is_empty() || broken.keys().any(|n| !known_lists.contains(n));
+        let open = lacks.then(|| open_for(c)).flatten();
+        let unordered = (!whole).then(|| unordered_for(c)).flatten();
+        lock(&tried_guards).push((open, unordered, watched_for(c)));
+    };
     let names = order_unknown
         .as_ref()
         .filter(|_| tries_orders)
         .map(|why| Names {
             why: why.clone(),
             collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+            unsettled: page_collections
+                .as_ref()
+                .filter(|_| !in_orders.is_empty())
+                .map(|c| any_order::Unsettled {
+                    base: c.clone(),
+                    lists: std::mem::take(&mut in_orders),
+                    guard: &guard_tried,
+                    made: Mutex::default(),
+                }),
         });
     let _names_open: Vec<_> = names
         .iter()
@@ -5771,11 +5801,17 @@ fn build_once(
     // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
     // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
     let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
-    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+    let refusals = only_the_list.iter().filter(trapped);
+    for (name, refusal) in refusals.filter_map(|n| Some((n, broken.get(n)?))) {
         for p in &mut report.problems {
             if p.path == refusal.path && p.message == refusal.message {
                 p.severity = Severity::Warning;
-                p.help = Some("only a page that reads this collection is refused".to_string());
+                let which = if known_lists.contains(name) {
+                    "only a page that shows the order of this collection is refused"
+                } else {
+                    "only a page that reads this collection is refused"
+                };
+                p.help = Some(which.to_string());
             }
         }
     }

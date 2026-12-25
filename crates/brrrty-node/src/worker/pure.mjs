@@ -623,29 +623,42 @@ function isPureFunction(fn) {
   return known;
 }
 
-// What `onlyListsPages` lets a callback read of a page: values Brrrty sets, and one key of `data`.
-// Nothing deeper, where the site's own objects are and a read can run a getter.
-const PAGE_VALUES = new Set(["url", "date", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
+// What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
+// Those that are a text (or `false`, or nothing) are told from `date`, an object.
+const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
+// The methods it may call on one of those texts.
+const TEXT_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf"]);
+const LITERALS = new Set(["true", "false", "null", "undefined"]);
+const NOT_NAMES = new Set(["this", "arguments", "super", "import", "class", "await", "async", "yield", "delete", "eval", "let", ...LITERALS]);
 
 // Whether all a collection callback does is return a list of the pages it is given. Those hold the
 // site's own objects, so this proof doesn't look for what is wrong: the whole text has to be
 //   (api) => api.getAll().filter((page) => TEST).slice(1).reverse()
 // with `getAll` or `getSortedByDate`, and any number of the three list methods, which are then known
-// to be called on a new array. TEST is made of literals, `page.url` and the like, `page.data.key`,
-// and operators that never convert a value to text or a number (`==`, `<` and `+` can: that runs
-// an object's `toString`). Nothing in it calls, writes or names anything else.
-function onlyListsPages(fn) {
+// to be called on a new array. A filter may name parts of its test first (`const url = TEST;`). TEST
+// is made of literals, `page.url` and the like, `page.data.key`, and operators that never convert a
+// value to text or a number (`==`, `<` and `+` can: that runs an object's `toString`). It calls
+// nothing but a text's own `startsWith` and the like, and writes nothing.
+//
+// It may also read names from outside (`settings.menu`). They never get a page, nor anything made
+// from one, so no code such a read runs can learn the order the pages are in.
+//
+// `page.data.key.deeper` reads an object of the site's, where a getter would run its code with the
+// page's own object: `held(paths)` says whether each of those paths, on every page, is plain values.
+function onlyListsPages(fn, held = () => false) {
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
   const tokens = pureTokens(Function.prototype.toString.call(fn));
   if (tokens === null) return false;
   let at = 0;
+  const deep = [];
   const is = (v, t = "p") => tokens[at] !== undefined && tokens[at].t === t && tokens[at].v === v;
   const take = (v, t) => is(v, t) && ++at > 0;
   const takeOne = (...vs) => vs.some((v) => take(v));
   const word = () => (tokens[at] && tokens[at].t === "id" ? tokens[at++].v : null);
-  const name = () => (tokens[at] && PURE_KEYWORDS.has(tokens[at].v) ? null : word());
-  // A function of one parameter whose body is one expression, which `body(parameter)` follows.
-  const lambda = (body) => {
+  const name = () => (tokens[at] && (PURE_KEYWORDS.has(tokens[at].v) || NOT_NAMES.has(tokens[at].v)) ? null : word());
+  // A function of one parameter whose body is one expression, which `body(parameter)` follows,
+  // after the statements `before` takes.
+  const lambda = (body, before = () => true) => {
     let param;
     let block = true;
     if (take("function", "id")) {
@@ -657,34 +670,91 @@ function onlyListsPages(fn) {
       block = is("{");
     }
     if (!block) return body(param);
-    if (!take("{") || !take("return", "id") || !body(param)) return false;
+    if (!take("{") || !before(param) || !take("return", "id") || !body(param)) return false;
     take(";");
     return take("}");
   };
+  let api = null;
+  // The `const`s of the filter being followed, and whether each is a primitive for certain.
+  let consts = new Map();
+  // Each of these gives "text" for a value that is a primitive for certain, "any" for another, and
+  // false for what it can't follow.
   const value = (page) => {
-    while (take("!") || take("typeof", "id"));
-    if (take("(")) return test(page) && take(")");
-    if (is("s", "x") || is("n", "x")) return ++at > 0;
-    const w = word();
-    if (["true", "false", "null", "undefined"].includes(w)) return true;
-    if (w !== page || !takeOne(".", "?.")) return false;
-    const member = word();
-    if (member !== "data") return PAGE_VALUES.has(member);
-    return takeOne(".", "?.") && word() !== null;
+    let turned = false;
+    while (take("!") || take("typeof", "id")) turned = true;
+    const kind = operand(page);
+    return kind && (turned ? "text" : kind);
+  };
+  const operand = (page) => {
+    let kind;
+    if (take("(")) {
+      kind = test(page);
+      if (!kind || !take(")")) return false;
+    } else if (is("s", "x") || is("n", "x")) {
+      at++;
+      return "text";
+    } else {
+      const w = word();
+      if (LITERALS.has(w)) return "text";
+      if (w === null || w === api || PURE_KEYWORDS.has(w) || NOT_NAMES.has(w)) return false;
+      if (w === page) {
+        if (!takeOne(".", "?.")) return false;
+        const member = word();
+        if (member === "data") {
+          const path = [];
+          while (takeOne(".", "?.")) path.push(word());
+          if (path.length === 0 || path.includes(null)) return false;
+          if (path.length > 1) deep.push(path);
+          return is("(") ? false : "any";
+        }
+        if (member === "date") return "any";
+        if (!PAGE_TEXTS.has(member)) return false;
+        kind = "text";
+      } else if (consts.has(w)) kind = consts.get(w);
+      else {
+        while (takeOne(".", "?.")) if (word() === null) return false;
+        return is("(") ? false : "any";
+      }
+    }
+    if (!takeOne(".", "?.")) return is("(") ? false : kind;
+    const method = word();
+    if (kind !== "text" || !TEXT_TESTS.has(method) || isPatched(method) || !take("(")) return false;
+    return test(page) === "text" && take(")") && !is(".") && !is("?.") && !is("(") ? "text" : false;
   };
   const test = (page) => {
-    do if (!value(page)) return false;
-    while (takeOne("&&", "||", "??", "===", "!=="));
-    return !take("?") || (test(page) && take(":") && test(page));
+    let kind = "text";
+    do {
+      const next = value(page);
+      if (!next) return false;
+      if (next === "any") kind = "any";
+    } while (takeOne("&&", "||", "??", "===", "!=="));
+    if (!take("?")) return kind;
+    const yes = test(page);
+    const no = yes && take(":") && test(page);
+    return no && (yes === "text" && no === "text" ? "text" : "any");
   };
-  const list = (api) => {
-    if (take("(")) return list(api) && take(")");
+  const constants = (page) => {
+    consts = new Map();
+    while (take("const", "id")) {
+      const called = name();
+      if (called === null || called === page || !take("=")) return false;
+      const kind = test(page);
+      if (!kind) return false;
+      consts.set(called, kind);
+      take(";");
+    }
+    return true;
+  };
+  const list = (param) => {
+    api = param;
+    if (take("(")) return list(param) && take(")");
     if (word() !== api || !take(".") || !["getAll", "getSortedByDate"].includes(word()) || !take("(") || !take(")")) return false;
     while (take(".")) {
       const method = word();
       if (!["filter", "slice", "reverse"].includes(method) || isPatched(method) || !take("(")) return false;
       if (method === "filter") {
-        if (!lambda(test)) return false;
+        consts = new Map();
+        if (!lambda(test, constants)) return false;
         take(",");
       } else if (method === "slice") {
         while (take("-") || take("n", "x") || take(","));
@@ -693,5 +763,5 @@ function onlyListsPages(fn) {
     }
     return true;
   };
-  return lambda(list) && at === tokens.length;
+  return lambda(list) && at === tokens.length && (deep.length === 0 || held(deep));
 }

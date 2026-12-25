@@ -19,6 +19,9 @@ const REFUSED: &str = "getAll() gives pages in the order 11ty added them";
 /// A callback whose list follows the order the pages were added in.
 const LISTS: &str = "(api) => api.getAll().filter((item) => item.url && item.url !== false)";
 
+/// A callback whose list Brrrty can't give in any order: it isn't known to do nothing else.
+const UNPROVEN: &str = "(api) => api.getAll().map((item) => item)";
+
 /// A site whose add order isn't known (two JavaScript data files cover different templates), with
 /// the collection `listed` made by `callback`, `config` run before it is added, and `files`.
 fn site(callback: &str, config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -215,7 +218,7 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
             )],
         ),
     ] {
-        let t = site(LISTS, config, &files);
+        let t = site(UNPROVEN, config, &files);
         assert_error(&t, what);
         assert!(!t.path().join("_site/r/index.html").exists(), "{what}");
     }
@@ -311,7 +314,7 @@ fn a_page_that_does_not_show_the_order_of_a_refused_collection_is_written() {
                 "src/r.njk",
                 "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}{{ collections.every | byUrl | length }}",
             )],
-            "/c/four/ /c/three/ /a/one/ /b/two/ 6",
+            "/c/four/ /c/three/ /a/one/ /b/two/ 5",
         ),
     ];
     std::thread::scope(|s| {
@@ -384,6 +387,94 @@ fn only_the_page_that_shows_the_order_of_a_refused_collection_is_refused() {
     });
 }
 
+/// What a page can tell of a refused collection without its order is what 11ty gives.
+#[test]
+fn a_page_that_asks_only_what_no_order_changes_is_written() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addFilter('count', (all) => all.listed ? all.listed.length : 'none');\n  c.addFilter('own', function () { return this.ctx.collections.listed ? 'some' : 'none'; });\n  c.addShortcode('mine', function () { return this.ctx.collections.listed ? 'some' : 'none'; });\n  c.addFilter('has', (all) => all.hasOwnProperty('listed'));\n  c.addCollection('second', (api) => api.getAll().filter((p) => p.data.from));";
+    let js = |look: &str| {
+        (
+            "src/r.11ty.cjs",
+            format!(
+                "module.exports = (data) => {{ const all = data.collections; return String({look}); }};"
+            ),
+        )
+    };
+    let njk = |body: &str| ("src/r.njk", body.to_string());
+    let shows = "c.addFilter('push', (list) => list.push(1));";
+    let cases = [
+        (
+            njk("{% if collections.listed %}some{% endif %}"),
+            Some("some"),
+        ),
+        (njk("{{ collections | count }}"), Some("4")),
+        (njk("{{ 'x' | own }}"), Some("some")),
+        (njk("{% mine %}"), Some("some")),
+        (njk("{{ collections | has }}"), Some("true")),
+        (js("Object.hasOwn(all, 'listed')"), Some("true")),
+        (js("'listed' in all"), Some("true")),
+        (
+            js("typeof Object.getOwnPropertyDescriptor(all, 'listed')"),
+            Some("object"),
+        ),
+        (js("Object.keys(all).sort()"), Some("all,listed,second")),
+        // The second is asked for only once the first is there.
+        (js("all.listed.length + all.second.length"), Some("6")),
+        // These show an order: of the names, and of the pages.
+        (js("Object.keys({ ...all })"), None),
+        (js("all.listed.length + all.second[0].url"), None),
+        // In 11ty the change stays for the pages after it.
+        (njk("{{ collections.listed | push }}"), None),
+    ];
+    std::thread::scope(|s| {
+        for part in cases.chunks(4) {
+            s.spawn(move || {
+                for ((rel, body), want) in part {
+                    let t = site(
+                        LISTS,
+                        &format!("{config}\n  {shows}"),
+                        &[(*rel, body.as_str())],
+                    );
+                    let build = brrrty(&t, &["build"]);
+                    let out = text(&build);
+                    assert_eq!(
+                        written(&t, "r/index.html").as_deref(),
+                        *want,
+                        "{body}: {out}"
+                    );
+                    assert_eq!(build.status.success(), want.is_some(), "{body}: {out}");
+                }
+            });
+        }
+    });
+}
+
+/// Each set of data files can come first, so there is a list for each: too many to try pages in.
+#[test]
+fn a_collection_with_too_many_orders_stays_refused() {
+    if !has_node() {
+        return;
+    }
+    let sets: Vec<(String, String)> = (0..70)
+        .flat_map(|n| {
+            [
+                (
+                    format!("src/s{n}/s{n}.11tydata.js"),
+                    format!("module.exports = {{ from: {n} }};\n"),
+                ),
+                (format!("src/s{n}/p.njk"), "p".to_string()),
+            ]
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = sets.iter().map(|(a, b)| (&**a, &**b)).collect();
+    files.push(("src/r.njk", "{{ collections.listed | length }}"));
+    let t = site(LISTS, "", &files);
+    assert_error(&t, "70 sets");
+    assert_eq!(written(&t, "r/index.html"), None);
+}
+
 #[test]
 fn a_function_that_looks_for_a_refused_collection_is_an_error() {
     if !has_node() {
@@ -429,7 +520,7 @@ fn a_function_that_looks_for_a_refused_collection_is_an_error() {
         for part in cases.chunks(4) {
             s.spawn(move || {
                 for (rel, body) in part {
-                    let t = site(LISTS, config, &[(*rel, body.as_str())]);
+                    let t = site(UNPROVEN, config, &[(*rel, body.as_str())]);
                     assert_error(&t, body);
                     assert!(!t.path().join("_site/r/index.html").exists(), "{body}");
                 }

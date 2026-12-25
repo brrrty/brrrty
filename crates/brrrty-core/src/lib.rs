@@ -41,6 +41,7 @@ mod templates;
 pub mod trace;
 mod yaml;
 
+pub use any_order::orders as orders_to_try;
 pub use brrrty_nunjucks::LexOptions;
 pub use build::{
     BuildReport, WrittenPage, build, content_hash, locale_message, locale_mismatch, survey,
@@ -59,9 +60,9 @@ pub use options::{
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions,
     JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis, JsUnsupported, LateProblems,
-    MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed,
-    RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage,
-    UndatedPage, VirtualTemplate,
+    ListInOrders, MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn,
+    Preprocessed, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage,
+    TransformPage, UndatedPage, VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

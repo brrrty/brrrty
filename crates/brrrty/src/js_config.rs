@@ -1344,6 +1344,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
+        let only_the_list = |refused: Result<_, CollectionError>, lists| match refused {
+            Err(CollectionError::Failed(p)) => Err(CollectionError::OnlyTheList(p, lists)),
+            other => other,
+        };
         let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
@@ -1364,12 +1368,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             // The callback works in every order and does nothing but return a list that follows
             // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
             Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
-                first.map_err(|e| match e {
-                    CollectionError::Failed(refusal) => CollectionError::OnlyTheList(refusal),
-                    other => other,
-                })
+                only_the_list(first, None)
             }
-            tried => tried.or(first),
+            Ok(tried) => match lists_in_orders(&tried.value) {
+                Some(lists) => only_the_list(first, Some(lists)),
+                None => Ok(tried),
+            },
+            Err(_) => first,
         }
     };
     std::sync::Arc::new(run)
@@ -1383,7 +1388,9 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
 /// overwrites is the last page's, so those can follow a group that is neither first nor last in
 /// both. So each group that moves as one (a load group, see
 /// [`brrrty_core::CollectionPage::load_group`], or a template that can't be placed) is also first in
-/// one order and last in another: every rotation of the groups.
+/// one order and last in another: every rotation of the groups. [`brrrty_core::orders_to_try`] then
+/// moves every page among any others that are kept, and two last orders deal the pages out from
+/// each group in turn, since the pages of a group needn't come one right after the other.
 fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
     fn gather<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<Vec<usize>> {
         let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -1413,7 +1420,61 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
         let (before, from) = groups.split_at(first);
         from.iter().chain(before).flatten().copied().collect()
     });
-    std::iter::once(opposite).chain(rotated).collect()
+    let moved = brrrty_core::orders_to_try(&groups)
+        .into_iter()
+        .map(|order| order.into_iter().flatten().collect());
+    // Dealt by template, as the pages of one stay together.
+    let templates: Vec<Vec<Vec<usize>>> = groups
+        .iter()
+        .map(|g| {
+            let mut own = gather(g.iter().map(|&i| input.pages[i].input_path.as_str()));
+            own.iter_mut().flatten().for_each(|at| *at = g[*at]);
+            own
+        })
+        .collect();
+    let longest = templates.iter().map(Vec::len).max().unwrap_or(0);
+    let dealt = |groups: Vec<&Vec<Vec<usize>>>| -> Vec<usize> {
+        (0..longest)
+            .flat_map(|n| groups.iter().filter_map(move |g| g.get(n)))
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for order in std::iter::once(opposite)
+        .chain(rotated)
+        .chain(moved)
+        .chain([
+            dealt(templates.iter().collect()),
+            dealt(templates.iter().rev().collect()),
+        ])
+    {
+        if seen.insert(order.clone()) {
+            orders.push(order);
+        }
+    }
+    orders
+}
+
+/// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config).
+fn lists_in_orders(v: &Value) -> Option<brrrty_core::ListInOrders> {
+    let numbers = |v: &Value| -> Option<Vec<usize>> {
+        let Value::Array(list) = v else { return None };
+        list.iter()
+            .map(|n| match n {
+                Value::Number(n) => Some(*n as usize),
+                _ => None,
+            })
+            .collect()
+    };
+    let Value::Array(lists) = get(v, "brrrty:lists")? else {
+        return None;
+    };
+    Some(brrrty_core::ListInOrders {
+        lists: lists.iter().map(numbers).collect::<Option<_>>()?,
+        by_order: numbers(get(v, "brrrty:by-order")?)?,
+    })
 }
 
 /// A collection callback's result, with the earlier collections it sorted and what it wrote onto

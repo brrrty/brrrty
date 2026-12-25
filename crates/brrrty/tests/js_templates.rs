@@ -1868,10 +1868,11 @@ fn get_all_tried_in_every_order_reads_the_items_and_records_the_result_once() {
         .lines()
         .find(|l| l.starts_with("note: collection result tried in "))
         .unwrap_or_else(|| panic!("no trial: {out}"));
-    // The three pages and the index; the usual order twice, its opposite, and four rotations.
+    // The three pages and the index; the usual order twice, its opposite, the three other
+    // rotations, and four that pair the sets up in other ways.
     assert_eq!(
         note,
-        "note: collection result tried in 7 orders: 4 items, 4 item reads, 1 results recorded"
+        "note: collection result tried in 10 orders: 4 items, 4 item reads, 1 results recorded"
     );
 }
 

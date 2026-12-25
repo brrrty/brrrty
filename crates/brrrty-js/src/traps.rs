@@ -293,6 +293,19 @@ pub fn set_collection_lists(collections: &IndexMap<String, Value>) {
     }
 }
 
+/// Register more lists that the collection `name` may hold, besides those
+/// of [`set_collection_lists`].
+pub fn add_collection_lists(name: &str, lists: &[Value]) {
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        for list in lists {
+            if let Value::Array(l) = list {
+                v.push((Arc::as_ptr(l) as usize, name.to_string()));
+            }
+        }
+        v.sort_unstable();
+    }
+}
+
 /// The names of the collections whose own list `list` is (not a copy).
 pub fn collections_of(list: &Arc<Vec<Value>>) -> Vec<String> {
     let at = Arc::as_ptr(list) as usize;

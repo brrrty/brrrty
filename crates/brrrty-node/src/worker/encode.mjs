@@ -183,6 +183,9 @@ const forgotten = new WeakSet();
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
 const trapGetters = new WeakSet();
+// The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
+// value it gave, and no longer shows that reading it ran code.
+const getterKeys = new Set();
 const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
 
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
@@ -363,6 +366,7 @@ function encodeValue(value, register) {
           if (desc && desc.get && trapGetters.has(desc.get) && TRAP_KEYS.has(key)) {
             item = { $u: 1 };
           } else if (desc && desc.get) {
+            getterKeys.add(key);
             encodedLive = true;
             // 11ty reads a getter as many times as it copies the data, so
             // one that changes between reads has no single value.

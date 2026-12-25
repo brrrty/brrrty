@@ -19,7 +19,7 @@ use crate::data::clean_tags;
 use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade};
 use crate::options::{
-    CollectionError, CollectionInput, CollectionPage, ConfigCollection, UndatedPage,
+    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -862,6 +862,8 @@ pub(crate) struct Built {
     /// Those of `broken` whose callback did nothing but fail to give its list
     /// ([`CollectionError::OnlyTheList`]).
     pub only_the_list: BTreeSet<String>,
+    /// The lists of those of `only_the_list` whose lists are known.
+    pub in_orders: BTreeMap<String, crate::any_order::Lists>,
     /// The add order of the templates isn't known and a page has an Invalid Date, whose date
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
@@ -1118,6 +1120,7 @@ pub(crate) fn build(
     let mut refused: Vec<(usize, String)> = Vec::new();
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
+    let mut in_orders: BTreeMap<String, ListInOrders> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
@@ -1149,6 +1152,8 @@ pub(crate) fn build(
             // functions share is what it is in 11ty: their calls stay in this order in
             // the replay check.
             let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
+            only_the_list.remove(&key);
+            in_orders.remove(&key);
             match (name.run)(&input) {
                 Ok(out) => {
                     poisoned.remove(&key);
@@ -1175,10 +1180,13 @@ pub(crate) fn build(
                     data.shift_remove(&key);
                     poisoned.insert(key, by);
                 }
-                Err(CollectionError::OnlyTheList(problem)) => {
+                Err(CollectionError::OnlyTheList(problem, lists)) => {
                     writes.resend(&mut added);
                     data.shift_remove(&key);
                     only_the_list.insert(key.clone());
+                    if let Some(lists) = lists {
+                        in_orders.insert(key.clone(), lists);
+                    }
                     broken.insert(key, problem);
                 }
                 Err(CollectionError::Failed(problem)) => {
@@ -1274,6 +1282,24 @@ pub(crate) fn build(
     }
     let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
     let collections = Arc::new(writes.current(&data, &added));
+    let in_orders = in_orders
+        .into_iter()
+        .map(|(name, found)| {
+            let mut lists: Vec<Value> = found
+                .lists
+                .iter()
+                .map(|l| {
+                    let items = l.iter().filter_map(|&i| added.get(i));
+                    Value::Array(Arc::new(items.map(|p| p.item.clone()).collect()))
+                })
+                .collect();
+            for list in &mut lists {
+                writes.remade.update(list);
+            }
+            let by_order = found.by_order;
+            (name, crate::any_order::Lists { lists, by_order })
+        })
+        .collect();
     Built {
         order_blind,
         collections,
@@ -1287,6 +1313,7 @@ pub(crate) fn build(
         refused,
         broken,
         only_the_list,
+        in_orders,
     }
 }
 

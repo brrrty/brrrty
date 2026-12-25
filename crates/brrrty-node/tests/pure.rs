@@ -307,7 +307,64 @@ const COLLECTION_CASES: &[(&str, bool)] = &[
     ),
     // writes, names from outside, and other forms
     ("(api) => api.getAll().filter((p) => (p.data.a = 1))", false),
-    ("(api) => api.getAll().filter((p) => kept)", false),
+    // names from outside are read, and never handed a page
+    (
+        "(api) => api.getAll().filter((p) => p.data.kind === settings.menu.key)",
+        true,
+    ),
+    ("(api) => api.getAll().filter((p) => kept)", true),
+    ("(api) => api.getAll().filter((p) => kept(p))", false),
+    (
+        "(api) => api.getAll().filter((p) => kept.has(p.url))",
+        false,
+    ),
+    ("(api) => api.getAll().filter((p) => kept[p.url])", false),
+    ("(api) => api.getAll().filter((p) => this.kept)", false),
+    // a text's own methods, on what is a text for certain
+    (
+        "(api) => api.getAll().filter((p) => { const url = p.url || ''; const out = p.data.draft === true || url.startsWith('/x'); return url.endsWith(\"/\") && !out; })",
+        true,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.inputPath.includes('/a/'))",
+        true,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.includes(p.data.text))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const t = p.data.text; return t.includes('a'); })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => (p.data.text || '').includes('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.date.includes('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.concat('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.includes('a').valueOf())",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const t = kept(p); return t; })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const undefined = p.data.text; return undefined.includes('a'); })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { let t = p.url; return t; })",
+        false,
+    ),
     ("(api) => api.getAll().filter(kept)", false),
     ("(api) => kept.getAll()", false),
     ("(api) => (kept = api.getAll())", false),
@@ -333,7 +390,7 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     let dir = tempfile::tempdir().unwrap();
     let cases: Vec<&str> = COLLECTION_CASES.iter().map(|(src, _)| *src).collect();
     let script = format!(
-        "{}\nconst out = {}.map((s) => onlyListsPages((0, eval)(\"(\" + s + \")\")));\nArray.prototype.filter = function () {{ return this; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
+        "{}\nconst out = {}.map((s) => onlyListsPages((0, eval)(\"(\" + s + \")\")));\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.data.nav.in), (paths) => paths.join() === \"nav,in\"));\nString.prototype.includes = function () {{ return true; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url.includes(\"a\"))));\nArray.prototype.filter = function () {{ return this; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
         include_str!("../src/worker/pure.mjs"),
         serde_json::to_string(&cases).unwrap()
     );
@@ -344,6 +401,9 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
     // A `filter` the site put in the built-in's place is its own code.
     assert_eq!(got.pop(), Some(false), "a patched `filter`");
+    assert_eq!(got.pop(), Some(false), "a patched `includes`");
+    // A deeper read of a page's data is asked about.
+    assert_eq!(got.pop(), Some(true), "data known to be plain");
     let wrong: Vec<String> = COLLECTION_CASES
         .iter()
         .zip(got)

@@ -169,7 +169,7 @@ struct Waits {
 struct Run<'a, 'p> {
     pipeline: &'a Pipeline<'a>,
     /// The orders to try a page in that depends on the names' order.
-    names: Option<&'a Names>,
+    names: Option<&'a Names<'a>>,
     pages: &'a [ContentPage<'p>],
     check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     live: Arc<Live>,
@@ -365,7 +365,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) fn render_all(
     pipeline: &Pipeline<'_>,
     highlight: Option<&SyntaxHighlight>,
-    names: Option<&Names>,
+    names: Option<&Names<'_>>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
@@ -410,7 +410,7 @@ pub(crate) fn render_all(
 
 fn render_pass(
     pipeline: &Pipeline<'_>,
-    names: Option<&Names>,
+    names: Option<&Names<'_>>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     yaml: &[YamlBefore],

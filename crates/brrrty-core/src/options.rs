@@ -1161,14 +1161,24 @@ pub struct UndatedPage {
     pub tags: Vec<String>,
 }
 
+/// The list a config collection holds in each order 11ty may have added the pages in.
+#[derive(Debug, Clone)]
+pub struct ListInOrders {
+    /// The different lists, as indexes into [`CollectionInput::pages`].
+    pub lists: Vec<Vec<usize>>,
+    /// Which of `lists` each order gives.
+    pub by_order: Vec<usize>,
+}
+
 /// Why a config collection has no value.
 #[derive(Debug, Clone)]
 pub enum CollectionError {
     /// It failed: the problem says where in the config.
     Failed(Problem),
     /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where
-    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`.
-    OnlyTheList(Problem),
+    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`. With
+    /// the list each order gives, a page that reads it can be tried in all of them.
+    OnlyTheList(Problem, Option<ListInOrders>),
     /// Its result would hold this page, which Brrrty can't date.
     Undated(String),
 }
