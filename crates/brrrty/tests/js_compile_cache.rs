@@ -96,7 +96,11 @@ fn nodes_own_compile_cache_variables_are_followed() {
         &[("NODE_DISABLE_COMPILE_CACHE", Path::new("1"))],
     );
     assert_eq!(files(cache.path()), 0);
-    build(t.path(), cache.path(), &[("NODE_COMPILE_CACHE", own.path())]);
+    build(
+        t.path(),
+        cache.path(),
+        &[("NODE_COMPILE_CACHE", own.path())],
+    );
     assert_eq!(files(cache.path()), 0);
     assert!(files(own.path()) > 0);
 }

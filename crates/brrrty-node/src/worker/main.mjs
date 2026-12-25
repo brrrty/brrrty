@@ -15,6 +15,7 @@
 // contributors; see NOTICE.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
@@ -25,6 +26,21 @@ import inspector from "node:inspector";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Keep what V8 compiles of the site's code for the next build: compiling the config and its
+// dependencies is most of what loading them costs. In the user's own cache folder, not Node's
+// default under the system's temporary one, where another user could make the folder first and
+// plant code. Node's own variables (`NODE_COMPILE_CACHE`, `NODE_DISABLE_COMPILE_CACHE`) win.
+// Before any of the site's code loads: only what compiles after this is kept.
+if (nodeModule.enableCompileCache && !process.env.NODE_COMPILE_CACHE) {
+  const { XDG_CACHE_HOME, LOCALAPPDATA } = process.env;
+  const home = os.homedir();
+  const cache =
+    XDG_CACHE_HOME ||
+    (process.platform === "win32" ? LOCALAPPDATA : home && path.join(home, process.platform === "darwin" ? "Library/Caches" : ".cache"));
+  // A relative one would be a folder of the project.
+  if (cache && path.isAbsolute(cache)) nodeModule.enableCompileCache(path.join(cache, "brrrty", "node-compile-cache"));
+}
 
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
