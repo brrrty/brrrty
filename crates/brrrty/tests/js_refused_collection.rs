@@ -1304,3 +1304,189 @@ fn a_refused_page_names_the_collection_in_every_language() {
         );
     }
 }
+
+/// A site whose collection `listed` has the pages in `pages` (path, front matter), each folder with
+/// its data file (`data`). `all` shows the whole list, `only-b` what `b` has of it, `sorted` a sorted copy.
+fn from_folders(pages: &[(&str, &str)], data: &str, more: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (path, front) in pages {
+        let dir = path.split('/').next().unwrap();
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            data.replace("DIR", dir),
+        ));
+        files.push((
+            format!("src/{path}"),
+            format!("---\ndate: 2024-01-01\n{front}---\nx"),
+        ));
+    }
+    let own = "{% if p.data.from == 'b' %}{{ p.url }} {% endif %}";
+    for (name, list, item) in [
+        ("all", "collections.listed", "{{ p.url }} "),
+        ("only-b", "collections.listed", own),
+        (
+            "sorted",
+            "collections.listed | sort(false, false, 'url')",
+            own,
+        ),
+    ] {
+        files.push((
+            format!("src/{name}.njk"),
+            format!("---\ndate: 2024-01-01\n---\n{{% for p in {list} %}}{item}{{% endfor %}}"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, b)| (&**p, &**b))
+        .chain(more.iter().copied())
+        .collect();
+    site(
+        "(api) => api.getAll().filter((p) => p.data.shown)",
+        "",
+        &files,
+    )
+}
+
+const FROM: &str = "module.exports = { from: 'DIR', shown: true };\n";
+
+/// `only-b` shows an order that changes, and `sorted` doesn't.
+fn assert_only_b_is_refused(t: &tempfile::TempDir, what: &str) {
+    let out = text(&brrrty(t, &["build"]));
+    assert_eq!(written(t, "only-b/index.html"), None, "{what}: {out}");
+    assert!(
+        out.contains("this page reads `collections.listed`"),
+        "{what}: {out}"
+    );
+    assert!(written(t, "sorted/index.html").is_some(), "{what}: {out}");
+}
+
+/// A set of data files that loads late finds the engines and layouts loaded, so its pages come in
+/// file order. 11ty 3.1.8 has `b/3 b/2 b/1` with both files fast, and `b/1 b/2 b/3` with that of `b`
+/// slow; the same for `b/2 b/1` and `b/1 b/2` with layouts.
+#[test]
+fn a_page_that_shows_the_order_within_one_set_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let languages = [
+        ("a/1.liquid", ""),
+        ("a/2.html", ""),
+        ("a/3.md", ""),
+        ("b/1.md", ""),
+        ("b/2.html", ""),
+        ("b/3.liquid", ""),
+    ];
+    assert_only_b_is_refused(&from_folders(&languages, FROM, &[]), "languages");
+    let chain = [
+        (
+            "src/_includes/long1.njk",
+            "---\nlayout: long2.njk\n---\n{{ content | safe }}",
+        ),
+        (
+            "src/_includes/long2.njk",
+            "---\nlayout: long3.njk\n---\n{{ content | safe }}",
+        ),
+        (
+            "src/_includes/long3.njk",
+            "---\nlayout: short.njk\n---\n{{ content | safe }}",
+        ),
+        ("src/_includes/short.njk", "{{ content | safe }}"),
+    ];
+    let (long, short) = ("layout: long1.njk\n", "layout: short.njk\n");
+    let layouts = [
+        ("a/1.njk", long),
+        ("a/2.njk", short),
+        ("b/1.njk", long),
+        ("b/2.njk", short),
+    ];
+    assert_only_b_is_refused(&from_folders(&layouts, FROM, &chain), "layouts");
+}
+
+/// The same when the collection itself keeps one set (#1089), and only then: pages of one language
+/// and no layout keep their order.
+#[test]
+fn a_collection_of_one_set_is_written_only_when_its_order_is_known() {
+    if !has_node() {
+        return;
+    }
+    for (other, known) in [("md", true), ("liquid", false)] {
+        let last = format!("src/b/3.{other}");
+        let mut files = vec![
+            ("src/a/1.liquid", "---\ndate: 2024-01-01\n---\nx"),
+            ("src/a/2.md", "---\ndate: 2024-01-01\n---\nx"),
+            ("src/b/1.md", "---\ndate: 2024-01-01\n---\nx"),
+            ("src/b/2.md", "---\ndate: 2024-01-01\n---\nx"),
+            (last.as_str(), "---\ndate: 2024-01-01\n---\nx"),
+            (
+                "src/r.njk",
+                "{% for p in collections.listed %}{{ p.url }} {% endfor %}",
+            ),
+        ];
+        files.push((
+            "src/b/two.njk",
+            "---\npermalink: false\neleventyExcludeFromCollections: true\n---\n",
+        ));
+        let t = site(
+            "(api) => api.getAll().filter((p) => p.data.from === 'b')",
+            "",
+            &files,
+        );
+        let out = text(&brrrty(&t, &["build"]));
+        let want = known.then_some("/b/1/ /b/2/ /b/3/ ");
+        assert_eq!(
+            written(&t, "r/index.html").as_deref(),
+            want,
+            "{other}: {out}"
+        );
+    }
+}
+
+/// 11ty calls a function a data file exports once for each page. One that waits for something lets
+/// each page move on its own: 11ty 3.1.8 gave the pages of `b` in all six orders. One that only
+/// gives a promise does not.
+#[test]
+fn a_data_function_that_waits_lets_each_page_move() {
+    if !has_node() {
+        return;
+    }
+    let pages = [
+        ("a/1.njk", ""),
+        ("a/2.njk", ""),
+        ("b/1.njk", ""),
+        ("b/2.njk", ""),
+        ("b/3.njk", ""),
+    ];
+    let waits = "module.exports = async () => { await new Promise((r) => setTimeout(r, 2)); return { from: 'DIR', shown: true }; };\n";
+    assert_only_b_is_refused(&from_folders(&pages, waits, &[]), "waits");
+    let at_once = "module.exports = async () => ({ from: 'DIR', shown: true });\n";
+    let t = from_folders(&pages, at_once, &[]);
+    let out = text(&brrrty(&t, &["build"]));
+    assert_eq!(
+        written(&t, "only-b/index.html").as_deref(),
+        Some("/b/1/ /b/2/ /b/3/ /b/two/ "),
+        "{out}"
+    );
+}
+
+/// 11ty adds all pages of a tag right after the first of them, so whichever set is first, `b/1` is
+/// beside `a/1`, and never beside `a/2`.
+#[test]
+fn a_tag_brings_pages_of_two_sets_together() {
+    if !has_node() {
+        return;
+    }
+    let (t, out) = neighbours(&[
+        ("a/1.njk", "s\ntags: t"),
+        ("a/2.njk", "own-a"),
+        ("b/1.njk", "s\ntags: t"),
+        ("b/2.njk", "own-b"),
+    ]);
+    for (page, want) in [
+        ("a/1", Some("/b/1/")),
+        ("a/2", Some("")),
+        ("b/1", Some("/a/1/")),
+        ("b/2", Some("")),
+    ] {
+        assert_eq!(shown(&t, page).as_deref(), want, "{page}: {out}");
+    }
+}
