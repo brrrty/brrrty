@@ -32,6 +32,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
+    include_str!("worker/template_config.mjs"),
+    "\n",
     include_str!("worker/twin_tables.mjs"),
     "\n",
     include_str!("worker/twins.mjs"),
