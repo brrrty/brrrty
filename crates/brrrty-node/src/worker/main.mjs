@@ -353,6 +353,17 @@ function sawBuiltin(id) {
   noStrictify = true;
 }
 
+// The config has work to run before the build (an `eleventy.before` handler, a plugin's `write`
+// wrapper). It may do anything, and must happen once: a build sent back after it started would do
+// it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
+// nothing will be frozen; where a file already ran as strict, the config loads again in a worker
+// that walks.
+let beforeWork = false;
+function hasBeforeWork(what) {
+  beforeWork = true;
+  sawStrict(`${what} must run once, so nothing it does may send the build back`);
+}
+
 // What `this` as a value is in a file loaded as strict (see `strictEdits`):
 // itself where it is an object, and an error the watcher sees where sloppy
 // mode would have made it one. It asks nothing a Proxy could notice.
@@ -5187,6 +5198,12 @@ async function handle(req) {
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
+      // Every file runs as written, so the watcher has nothing to see, and its limit on errors
+      // must not send the build back (see `hasBeforeWork`).
+      if (beforeWork && strictified.size === 0) {
+        await watching;
+        stopWatcher();
+      }
       rebaselineProtos();
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));

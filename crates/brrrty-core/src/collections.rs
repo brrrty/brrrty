@@ -672,6 +672,8 @@ pub(crate) struct Entry {
     /// sort by): every collection it publishes to is poisoned from where
     /// 11ty adds it.
     pub poison: bool,
+    /// See [`CollectionPage::load_group`].
+    pub load_group: Option<usize>,
 }
 
 /// What the config's collections wrote onto their items. 11ty's are the live pages, shared by all
@@ -887,6 +889,7 @@ fn collection_input(
     sorted: &mut Vec<usize>,
     dirty: &mut bool,
     undated: &[UndatedPage],
+    load_groups: &HashMap<String, usize>,
 ) -> CollectionInput {
     sort_added(added, sorted, dirty);
     CollectionInput {
@@ -896,6 +899,7 @@ fn collection_input(
                 item: p.item.clone(),
                 input_path: p.input_path.clone(),
                 tags: p.tags.iter().filter(|t| *t != "all").cloned().collect(),
+                load_group: load_groups.get(&p.input_path).copied(),
             })
             .collect(),
         sorted: sorted.clone(),
@@ -1091,6 +1095,11 @@ pub(crate) fn build(
         .map(|(i, e)| (e.input_path.clone(), i))
         .collect();
 
+    let load_groups: HashMap<String, usize> = entries
+        .iter()
+        .filter_map(|e| Some((e.input_path.clone(), e.load_group?)))
+        .collect();
+
     let mut added: Vec<Page> = Vec::new();
     let mut sorted: Vec<usize> = Vec::new();
     let mut dirty = false;
@@ -1129,7 +1138,7 @@ pub(crate) fn build(
     macro_rules! run_config {
         ($name:expr) => {{
             let name: &ConfigCollection = $name;
-            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
+            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated, &load_groups);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
             // The config's collections are computed in 11ty's order, so state their
@@ -1340,6 +1349,7 @@ mod tests {
             all_excluded: false,
             pages: None,
             poison: false,
+            load_group: None,
         }
     }
 
