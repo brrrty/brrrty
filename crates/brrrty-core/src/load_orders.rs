@@ -13,7 +13,7 @@
 //!
 //! 11ty's graph then takes the templates in that order and brings the pages of a tag together, which
 //! `collections` does with each order. That can undo what is covered, so with many sets a list that
-//! follows the order stays refused where the graph moves a page past one of another set.
+//! follows the order stays refused where the graph moves its pages (`OtherOrders::cover`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -55,7 +55,7 @@ pub(crate) struct Orders {
     /// The first is the opposite of another, which tells most results that follow the order at once.
     pub orders: Vec<Vec<usize>>,
     /// These are all there are. If not, what they cover ([`covering_orders`]) holds only as long as
-    /// 11ty's graph moves no page past one of another set.
+    /// 11ty's graph doesn't move the pages.
     pub every: bool,
 }
 

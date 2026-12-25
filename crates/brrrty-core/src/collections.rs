@@ -21,8 +21,7 @@ use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
-    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, PageOrders,
-    UndatedPage,
+    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -739,11 +738,6 @@ impl AddOrders {
 
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
     /// of another set.
-    ///
-    /// If it does in no order of [`load_orders`], it does in none at all. It moves a template for two
-    /// reasons only. One reads a collection the other is in, so it always comes second: some order
-    /// has them the other way round before the graph. Or two are in one collection, and come together:
-    /// some order has any third one between them.
     fn moved(&self, v: &Visits, entries: &[usize]) -> bool {
         // The last place so far, and the last among the templates of the other sets.
         let mut last: Option<(usize, SetOf)> = None;
@@ -822,30 +816,20 @@ impl std::fmt::Debug for OtherOrders {
 impl OtherOrders {
     /// The pages in each order. `None` when it can't be told, as when another order has other pages by
     /// the time the collection is made.
-    pub fn of_pages(&self) -> Option<PageOrders> {
-        let before = |v: &'_ Visits| -> Option<Vec<usize>> {
-            let (name, times) = &self.node;
-            let mut made = v.collections.iter().filter(|(n, _)| n == name);
-            let (_, count) = made.nth(*times)?;
-            Some(v.entries.get(..*count)?.to_vec())
-        };
+    pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
         let mut pages: HashMap<usize, Vec<usize>> = HashMap::new();
         for (page, &of) in self.of.iter().enumerate() {
             pages.entry(of).or_default().push(page);
         }
-        let Found { visits, every } = self.orders.found()?;
-        let (known, others) = visits.split_first()?;
-        let known: HashSet<usize> = before(known)?.into_iter().collect();
+        let (known, others) = self.orders.found()?.visits.split_first()?;
+        let known: HashSet<usize> = self.before(known)?.iter().copied().collect();
         let mut seen = HashSet::new();
         let mut orders = Vec::new();
-        let mut cover_lists = true;
         for other in others {
-            let entries = before(other)?;
+            let entries = self.before(other)?;
             if entries.len() != known.len() || entries.iter().any(|e| !known.contains(e)) {
                 return None;
             }
-            // Of all templates, with pages here or not: one without can still pull others along.
-            cover_lists &= *every || !self.orders.moved(other, &entries);
             let order: Vec<usize> = entries
                 .iter()
                 .filter_map(|e| pages.get(e))
@@ -859,10 +843,45 @@ impl OtherOrders {
                 orders.push(order);
             }
         }
-        Some(PageOrders {
-            orders,
-            cover_lists,
-        })
+        Some(orders)
+    }
+
+    /// The templates `v` visits before the collection is made.
+    fn before<'a>(&self, v: &'a Visits) -> Option<&'a [usize]> {
+        let (name, times) = &self.node;
+        let mut made = v.collections.iter().filter(|(n, _)| n == name);
+        let (_, count) = made.nth(*times)?;
+        v.entries.get(..*count)
+    }
+
+    /// Whether [`OtherOrders::of_pages`] cover what a page can tell of a list of these `pages`. They
+    /// do when they are all there are. When not, [`load_orders`] covers it before 11ty's graph, and so
+    /// they do as long as the graph moves no template past one of another set, or none of the list's
+    /// past each other: the list is then in the order its templates were added in.
+    ///
+    /// If neither happens in any of these orders, it does in none at all. The graph moves a template
+    /// for two reasons only. One reads a collection the other is in, so it always comes second: some
+    /// order has them the other way round before the graph. Or two are in one collection, and come
+    /// together: some order has the first of them before any third one.
+    pub fn cover(&self, pages: &BTreeSet<usize>) -> bool {
+        let Some(found) = self.orders.found() else {
+            return false;
+        };
+        let listed: HashSet<usize> = pages
+            .iter()
+            .filter_map(|p| self.of.get(*p).copied())
+            .collect();
+        let every = |holds: &dyn Fn(&Visits, &[usize]) -> bool| {
+            let others = found.visits.iter().skip(1);
+            let mut all = others.map(|v| self.before(v).is_some_and(|before| holds(v, before)));
+            all.all(|held| held)
+        };
+        found.every
+            || every(&|v, before| !self.orders.moved(v, before))
+            || every(&|v, before| {
+                let own = before.iter().filter(|e| listed.contains(e));
+                own.map(|e| v.places[*e]).is_sorted()
+            })
     }
 }
 
@@ -1623,7 +1642,6 @@ mod tests {
         let tried: BTreeSet<String> = orders
             .of_pages()
             .expect("orders")
-            .orders
             .iter()
             .map(|o| {
                 let names = o.iter().filter_map(|&i| pages[i + 1].0.split_once('.'));
@@ -1713,43 +1731,40 @@ mod tests {
                     .iter()
                     .find(|(n, _)| n.ends_with("listed"))
                     .unwrap();
-                let of: Vec<usize> = made[0].entries[..*count]
-                    .iter()
-                    .copied()
-                    .filter(|_| any(4) >= most)
-                    .collect();
-                let kept = vec![true; of.len()];
+                let of = made[0].entries[..*count].to_vec();
+                let kept: Vec<bool> = of.iter().map(|_| any(4) >= most).collect();
                 let pages = |orders: &Arc<AddOrders>| {
                     let node = (format!("{PREFIX}listed"), 0);
                     let (orders, of) = (orders.clone(), of.clone());
-                    OtherOrders { orders, node, of }.of_pages()
+                    OtherOrders { orders, node, of }
                 };
-                let Some(tried) = pages(&tried) else {
+                let tried = pages(&tried);
+                let list: BTreeSet<usize> = (0..of.len()).filter(|p| kept[*p]).collect();
+                let cover = tried.cover(&list);
+                let Some(tried) = tried.of_pages() else {
                     continue;
                 };
-                let real =
-                    pages(&real).unwrap_or_else(|| panic!("{nth}: other pages in some order"));
-                let cover_lists = tried.cover_lists;
-                let what = |orders: &PageOrders| match cover_lists {
-                    true => told(&orders.orders, &kept),
+                let real = pages(&real)
+                    .of_pages()
+                    .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
+                let what = |orders: &[Vec<usize>]| match cover {
+                    true => told(orders, &kept),
                     // Which of any two comes first.
                     false => {
                         let pairs = |o: &Vec<usize>| -> Vec<Vec<usize>> {
                             let after = |i: usize| o[i + 1..].iter().map(move |b| vec![o[i], *b]);
                             (0..o.len()).flat_map(after).collect()
                         };
-                        orders.orders.iter().flat_map(pairs).collect()
+                        orders.iter().flat_map(pairs).collect()
                     }
                 };
-                *(if cover_lists {
-                    &mut covered
-                } else {
-                    &mut pairs_only
-                }) += 1;
+                *(if cover { &mut covered } else { &mut pairs_only }) += 1;
                 let (real, tried) = (what(&real), what(&tried));
                 let missed: Vec<_> = real.difference(&tried).collect();
                 let shown: Vec<_> = of
                     .iter()
+                    .zip(&kept)
+                    .filter_map(|(t, kept)| kept.then_some(t))
                     .map(|&t| (&all.entries[t].input_path, &all.entries[t].membership.tags))
                     .collect();
                 assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");

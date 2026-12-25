@@ -1470,10 +1470,6 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let Some(orders) = input.other_orders() else {
             return first;
         };
-        let brrrty_core::PageOrders {
-            orders,
-            cover_lists,
-        } = orders;
         match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
@@ -1487,7 +1483,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             }
             Ok(tried) => match lists_in_orders(&tried.value) {
                 // Where the orders may miss one a page could show, no page is tried.
-                Some(lists) => only_the_list(first, cover_lists.then_some(lists)),
+                Some(lists) => {
+                    let pages = lists.lists.iter().flatten().copied().collect();
+                    only_the_list(first, input.orders_cover(&pages).then_some(lists))
+                }
                 None => Ok(tried),
             },
             Err(_) => first,

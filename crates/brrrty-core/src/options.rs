@@ -1204,8 +1204,17 @@ pub struct CollectionInput {
 impl CollectionInput {
     /// The orders 11ty may have added `pages` in, as indexes into them, to tell whether a result
     /// follows the order (see `load_orders`). `None` when they can't be told.
-    pub fn other_orders(&self) -> Option<PageOrders> {
+    ///
+    /// They have any two pages both ways round where 11ty can: enough for a result that is the same
+    /// in all of them (a total sort, a set of names). For a list that differs, see `orders_cover`.
+    pub fn other_orders(&self) -> Option<Vec<Vec<usize>>> {
         self.orders.as_ref()?.of_pages()
+    }
+
+    /// Whether `other_orders` cover what a page can tell of a list of these `pages`, such as which two
+    /// are side by side.
+    pub fn orders_cover(&self, pages: &std::collections::BTreeSet<usize>) -> bool {
+        self.orders.as_ref().is_some_and(|o| o.cover(pages))
     }
 }
 
@@ -1225,17 +1234,6 @@ pub struct CollectionPage {
 pub struct UndatedPage {
     pub input_path: String,
     pub tags: Vec<String>,
-}
-
-/// Orders 11ty may have added the pages in.
-#[derive(Debug, Clone)]
-pub struct PageOrders {
-    /// As indexes into [`CollectionInput::pages`].
-    pub orders: Vec<Vec<usize>>,
-    /// Whether these cover what a page can tell of a list, such as which two pages are side by side.
-    /// If not, they still have any two pages both ways round where 11ty can: enough for a result
-    /// that is the same in all of them (a total sort, a set of names), not for a list that differs.
-    pub cover_lists: bool,
 }
 
 /// The list a config collection holds in each order 11ty may have added the pages in.
