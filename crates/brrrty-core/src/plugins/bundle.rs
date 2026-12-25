@@ -413,6 +413,26 @@ fn base64url_prefix(bytes: &[u8], len: usize) -> String {
     out
 }
 
+thread_local! {
+    static ADDING: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While a page's transforms run on this thread, `addToPage` adds to that page (a feed's entry
+/// runs them inside the feed's own render): see [`adding_to`].
+pub struct AddingTo(Option<Value>);
+
+/// `url`: the `page.url` of the page whose transforms are about to run.
+pub fn adding_to(url: Value) -> AddingTo {
+    AddingTo(ADDING.with(|a| a.borrow_mut().replace(url)))
+}
+
+impl Drop for AddingTo {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        ADDING.with(|a| *a.borrow_mut() = before);
+    }
+}
+
 impl Bundles {
     pub fn new(bundles: &[JsBundle]) -> Arc<Bundles> {
         Arc::new(Bundles {
@@ -585,6 +605,49 @@ impl Bundles {
             ));
         };
         self.add(url.to_string(), name, &bucket, code);
+        Ok(())
+    }
+
+    /// `getBundleManagers()[name].addToPage(url, code, bucket)` called from the site's
+    /// JavaScript; the worker has already made `codes` and `buckets` lists, as 11ty's
+    /// `CodeManager` does. Only for the page being rendered: pages render in parallel, so code
+    /// for another one could arrive after it is written.
+    pub fn add_to_page(&self, name: &str, args: &[Value]) -> Result<(), String> {
+        let [url, Value::Array(codes), Value::Array(buckets)] = args else {
+            return Err(format!(
+                "calls `getBundleManagers().{name}.addToPage()` with arguments Brrrty can't read"
+            ));
+        };
+        // 11ty keeps code for a URL that isn't text (`permalink: false`), and no page reads it.
+        let Value::String(url) = url else {
+            return Ok(());
+        };
+        let current = ADDING
+            .with(|a| a.borrow().clone())
+            .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
+        if !matches!(&current, Some(Value::String(c)) if c == url) {
+            let during = if let Some(Value::String(c)) = &current {
+                format!("while it renders `{c}`")
+            } else {
+                "outside any page's render".to_string()
+            };
+            return Err(format!(
+                "calls `getBundleManagers().{name}.addToPage()` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
+            ));
+        }
+        let mut pages = self.pages.lock().unwrap();
+        let page = pages.entry(url.to_string()).or_default();
+        for bucket in buckets.iter() {
+            let list = page
+                .entry((name.to_string(), bucket.to_js_string()))
+                .or_default();
+            for code in codes.iter() {
+                let code = code.to_js_string();
+                if !code.is_empty() && !list.contains(&code) {
+                    list.push(code);
+                }
+            }
+        }
         Ok(())
     }
 

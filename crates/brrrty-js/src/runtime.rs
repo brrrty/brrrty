@@ -158,6 +158,12 @@ impl Refusal {
 /// `(name, arguments)`. `Err` refuses the render, with why.
 pub type FilterCall<'a> = dyn FnMut(&str, &[Value]) -> Result<Value, String> + 'a;
 
+/// The start of the name under which the worker asks for `getBundleManagers()[..].addToPage()`,
+/// followed by the bundle's name. It writes to the build rather than giving a template a value,
+/// so it is answered by the installed [`Filters`] in every request, whatever filters that
+/// request's caller has.
+pub const ADD_TO_PAGE: &str = "addToPage:";
+
 /// Brrrty's filters by name, shared: see [`JsRuntime::set_filters`].
 pub type Filters = std::sync::Arc<dyn Fn(&str, &[Value]) -> Result<Value, String> + Send + Sync>;
 
