@@ -94,22 +94,24 @@ pub fn apply(
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
     let mut attempt = 0;
     let (mut worker, loaded) = loop {
-        let mut worker = brrrty_node::Worker::start_with(node, root, run_mode, order_check)
-            .map_err(|e| {
-                vec![problem(
-                    format!(
-                        "Brrrty could not start Node to load {}: {e}",
-                        shown.display()
-                    ),
-                    None,
-                    None,
-                )]
-            })?;
+        let mut worker =
+            brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
+                .map_err(|e| {
+                    vec![problem(
+                        format!(
+                            "Brrrty could not start Node to load {}: {e}",
+                            shown.display()
+                        ),
+                        None,
+                        None,
+                    )]
+                })?;
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
             // The config ran as strict code and then did something that can tell
-            // that from sloppy: the folder is now marked, and a new Node walks.
+            // that from sloppy, or registered work that must run once (see the worker's
+            // `hasBeforeWork`): the folder is now marked, and a new Node walks.
             JsResult::Failed(f) if f.again && attempt == 0 => {
                 attempt += 1;
                 continue;

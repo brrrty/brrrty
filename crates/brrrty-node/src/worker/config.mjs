@@ -1850,6 +1850,7 @@ function configRecorder() {
       // `serve` writes into a staging folder of its own and serves from it, not from the output
       // folder the handlers are told: refused by name until the two are one.
       if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
+      if (event === "beforeBuild" || event === "eleventy.before") hasBeforeWork(`the config's \`${event}\` handler`);
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
     } else if (!NEVER_IN_A_BUILD.has(event)) {
@@ -1870,6 +1871,7 @@ function configRecorder() {
     if (found.refused) return notedAt(found.refused);
     if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt("a plugin that wraps Eleventy's `write`, in serve");
     wrappedWrite = found.write;
+    hasBeforeWork("a plugin's wrapper of Eleventy's `write`");
   };
   // The wrapper's call to 11ty's own `write` lands in the stand-in's `executeBuild`, whose promise
   // is held until the pages are written: `startWrappedWrite` returns once the build may start, and
