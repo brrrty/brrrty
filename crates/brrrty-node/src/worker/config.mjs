@@ -2252,7 +2252,8 @@ function configRecorder() {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
-      return { returned, values, functions, unsupported };
+      // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
+      return { returned, values, functions, unsupported, directories: { ...directories } };
     },
   };
 }

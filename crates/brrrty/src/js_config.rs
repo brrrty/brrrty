@@ -821,11 +821,17 @@ fn add_filters(
         return;
     };
     let version = brrrty_js::eleventy_version(root);
-    let eleventy = Value::from_json(&serde_json::json!({
+    let mut eleventy = Value::from_json(&serde_json::json!({
         "version": version.coerced(),
         "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
+    // 11ty 3's `eleventy.directories`, last as 11ty lays it out.
+    if version.major() >= 3
+        && let (Value::Object(o), Some(dirs)) = (&mut eleventy, get(v, "directories"))
+    {
+        std::sync::Arc::make_mut(o).insert("directories".to_string(), dirs.clone());
+    }
     let mut transforms: Vec<(String, Transform)> = Vec::new();
     let mut posthtml: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)> = Vec::new();
     let mut posthtml_runner = None;
