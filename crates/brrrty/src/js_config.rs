@@ -1868,31 +1868,6 @@ fn events_run(
 
 /// The `addDateParsing` callbacks of the config, called in Node as 11ty's `Template.getMappedDate`
 /// does, with `this = { page }` and the page's `date`.
-fn url_transform_run(
-    runner: brrrty_js::FnHandle,
-    shown: &Path,
-    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
-) -> brrrty_core::UrlTransformFn {
-    use brrrty_js::functions::{Settle, This};
-    let shown = shown.display().to_string();
-    std::sync::Arc::new(move |path: &str| {
-        let fail =
-            |why: String| format!("an addUrlTransform function (from {shown}) failed: {why}");
-        let Some(caller) = brrrty_js::functions::installed() else {
-            return Err(fail("Node isn't running".to_string()));
-        };
-        let args = [Value::String(path.into())];
-        let started = std::time::Instant::now();
-        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::AsIs);
-        stats.record(started.elapsed());
-        match called.map_err(fail)? {
-            Value::String(s) => Ok(s.to_string()),
-            // value-wildcard-ok: the runner gives a string or throws.
-            other => Err(fail(format!("it gave {}", other.to_js_string()))),
-        }
-    })
-}
-
 fn date_parsing_run(
     runner: brrrty_js::FnHandle,
     shown: &Path,
@@ -1926,6 +1901,32 @@ fn date_parsing_run(
             }
         },
     )
+}
+
+/// The `addUrlTransform` functions of the config, called in Node with a page's output path.
+fn url_transform_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::UrlTransformFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(move |path: &str| {
+        let fail =
+            |why: String| format!("an addUrlTransform function (from {shown}) failed: {why}");
+        let Some(caller) = brrrty_js::functions::installed() else {
+            return Err(fail("Node isn't running".to_string()));
+        };
+        let args = [Value::String(path.into())];
+        let started = std::time::Instant::now();
+        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::AsIs);
+        stats.record(started.elapsed());
+        match called.map_err(fail)? {
+            Value::String(s) => Ok(s.to_string()),
+            // value-wildcard-ok: the runner gives a string or throws.
+            other => Err(fail(format!("it gave {}", other.to_js_string()))),
+        }
+    })
 }
 
 /// The preprocessors of the config, called in Node as 11ty's `Template.runPreprocessors` does,
