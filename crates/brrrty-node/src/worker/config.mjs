@@ -221,7 +221,7 @@ const NATIVE_PACKAGES = {
   "@11ty/eleventy-plugin-rss": { native: "rss", tested: "3", ok: (v) => /^3\./.test(v) || v === "2.0.4", keys: ["type", "outputPath", "inputPath", "collection", "metadata", "templateData", "stylesheet", "script"] },
   "@11ty/eleventy-plugin-syntaxhighlight": { native: "syntaxhighlight", tested: "2.0.3, 3.2.2, 4.2.0 and 5.0.0 to 5.0.2", ok: (v) => Object.hasOwn(HIGHLIGHT_VERSIONS, v), versions: HIGHLIGHT_VERSIONS, keys: [...new Set(Object.values(HIGHLIGHT_VERSIONS).flatMap((v) => v.reads))] },
   // 11ty core adds this plugin itself with no bundles; a user's own call adds the defaults, which Brrrty runs natively.
-  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor", "transforms"] },
+  "@11ty/eleventy-plugin-bundle": { native: "bundle", tested: "1.0.2+, 3", ok: (v) => bundleMajor(v) !== null, keys: ["hoistDuplicateBundlesFor"] },
 };
 
 // The one decision on which eleventy-plugin-bundle Brrrty emulates: 1 (1.0.2 and later; 1.0.0 and
@@ -1060,11 +1060,14 @@ function configRecorder() {
     const pkg = native ? null : packageOf(fn);
     if (pkg) {
       const given = optionsRead(pkg, options);
-      // The bundle's `transforms` are functions: `addBundle` refuses them by name.
-      const data = pkg.native === "bundle" && given ? { ...given, transforms: undefined } : given;
+      // Bundle 3's `transforms` go to `addBundle`, which refuses them by name. Bundle 1.x runs its
+      // own as config JS, so there they stay with the options that decide that.
+      const bundle3 = pkg.native === "bundle" && bundleMajor(pkg.version) === 3 && given;
+      const { transforms, ...rest } = bundle3 || {};
+      const data = bundle3 ? rest : given;
       const plain = given === undefined || given === null || (typeof given === "object" && !Array.isArray(given) && !holdsFunction(data) && !("init" in given));
       const filtersWithOptions = pkg.kind === "filters" && options && Object.keys(options).length > 0;
-      const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(given).find((k) => !pkg.keys.includes(k)) : undefined;
+      const unknown = plain && pkg.kind !== "filters" && given ? Object.keys(data).find((k) => !pkg.keys.includes(k)) : undefined;
       const twice = pkg.native === "syntaxhighlight" && values.nativePackages?.some((p) => p.name === "syntaxhighlight");
       const prism = pkg.versions?.[pkg.version]?.prism;
       if (!pkg.ok(pkg.version)) {
@@ -1079,7 +1082,7 @@ function configRecorder() {
         // Every option the plugin body passes (`toFileDirectory` defaults to "bundle"), so the default bundles are 11ty's.
         // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
         const v1 = bundleMajor(pkg.version) === 1;
-        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", transforms: given?.transforms, v1 });
+        for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", transforms, v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
@@ -1829,6 +1832,8 @@ function configRecorder() {
     }
     values.bundles.push(name);
     const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
+    // A falsy `transforms` is never set (`eleventy.bundleManagers.js` in 3.0.7).
+    if (!r.transforms) delete r.transforms;
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && (typeof r[k] === "function" || r[k]?.length !== 0) && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
     (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
