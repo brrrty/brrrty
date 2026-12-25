@@ -843,6 +843,10 @@ fn add_plugin_of_the_bundle_package_with_options_that_change_nothing() {
         "c.addPlugin(b, { transform: [function (code) { return 'x'; }] }); c.addBundle('css');",
         "c.addPlugin(b, { transforms: [] });",
         "c.addPlugin(b, { transforms: undefined, somethingElse: 1 });",
+        // `addBundle` only calls `setTransforms` for a truthy value.
+        "c.addPlugin(b, { transforms: null });",
+        "c.addPlugin(b, { transforms: false });",
+        "c.addPlugin(b); c.addBundle('extra', { transforms: null });",
     ] {
         let (ok, out) = added_bundle_package(config);
         assert!(ok, "{config}: {out}");
@@ -916,6 +920,95 @@ fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
         "{}",
         text(&o)
     );
+}
+
+/// A stand-in for bundle 1.0.5 that registers what its `eleventy.shortcodes.js` does: each call
+/// has its own lists and `transforms`, and the last call's shortcodes and transform win.
+const BUNDLE_1_STAND_IN: &str = r#"
+function eleventyBundlePlugin(c, options = {}) {
+  const transforms = options.transforms || [];
+  const code = { css: [], js: [], html: [] };
+  for (const name of Object.keys(code)) {
+    c.addPairedShortcode(name, (content) => { code[name].push(content); return ""; });
+  }
+  c.addShortcode("getBundle", (name) => `[[bundle ${name}]]`);
+  c.addTransform("@11ty/eleventy-bundle", async function (content) {
+    for (const name of Object.keys(code)) {
+      let out = code[name].join("\n");
+      for (const f of transforms) out = await f(out);
+      content = content.replaceAll(`[[bundle ${name}]]`, () => out);
+    }
+    return content;
+  });
+}
+Object.defineProperty(eleventyBundlePlugin, "eleventyPackage", { value: "@11ty/eleventy-plugin-bundle" });
+module.exports = eleventyBundlePlugin;
+module.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });
+"#;
+
+/// Bundle 1.x with `transforms` runs as config JS, where its own shortcodes and transform do the
+/// work. Refusing `transforms` by name is for bundle 3 only: here it must neither refuse nor drop them.
+#[test]
+fn bundle_1_x_transforms_run_wherever_the_plugin_is_added() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let one =
+        "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}";
+    let three =
+        "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}";
+    let three_js =
+        "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n";
+    // (the top-level copy's version, the config; `top` is that copy, `nested` a 1.0.5 one)
+    let mut wrong = Vec::new();
+    for (top, config) in [
+        (1, "c.addPlugin(top, { transforms: [f] });"),
+        (
+            1,
+            "c.addPlugin(top); c.addPlugin(top, { transforms: [f] });",
+        ),
+        (
+            1,
+            "c.addPlugin(nested); c.addPlugin(top, { transforms: [f] });",
+        ),
+        (
+            3,
+            "c.addPlugin(top); c.addPlugin(nested, { transforms: [f] });",
+        ),
+    ] {
+        let (package, source) = match top {
+            1 => (one, BUNDLE_1_STAND_IN),
+            _ => (three, three_js),
+        };
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+                package,
+            ),
+            ("node_modules/@11ty/eleventy-plugin-bundle/index.js", source),
+            (&format!("{nested}/package.json"), one),
+            (&format!("{nested}/index.js"), BUNDLE_1_STAND_IN),
+            (
+                "eleventy.config.js",
+                &format!(
+                    "const top = require(\"@11ty/eleventy-plugin-bundle\");\nconst nested = require(\"./{nested}\");\nconst f = () => 'x';\nmodule.exports = (c) => {{ {config} }};\n"
+                ),
+            ),
+            ("package.json", "{}"),
+            (
+                "index.njk",
+                "{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+        if !o.status.success() || page != "<style>x</style>" {
+            wrong.push(format!("{config} {:?} {page:?}", o.status.code()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// eleventy-plugin-webc 0.11.2 nests eleventy-plugin-bundle 1.0.5, whose package source never calls
