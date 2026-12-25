@@ -1,4 +1,4 @@
-"""FIFO microtask simulation of 11ty 3.1.8 loading template data (exact
+"""FIFO microtask simulation of 11ty 3.1.8, or 4.x, loading template data (exact
 structure from TemplateMap/Template/TemplateLayout/TemplateEngineManager).
 The model and step counts are those of src/order.rs; keep them in step.
 
@@ -10,17 +10,36 @@ at once up to its first yield. It yields
 and its own promise settles when it returns.
 """
 from collections import deque
+import json
 import os
 
-# Microtasks: engine load per language; engine -> layout.getData() call;
-# engine -> end with no layout; layout data -> end; layout file's engine ->
-# its front matter. Same as engine_cost, TO_LAYOUT, PLAIN, AFTER_LAYOUT and
-# FRONT_MATTER in src/order.rs (engine loads: OrderEngine::load).
-E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
+def major():
+    """The installed 11ty's major version (ELEVENTY_DIR)."""
+    d = os.environ.get("ELEVENTY_DIR")
+    if not d:
+        return 3
+    with open(os.path.join(d, "package.json")) as f:
+        return int(json.load(f)["version"].split(".")[0])
+
+
+# Microtasks: engine load per language; how much sooner an engine only a layout
+# asks for loads; engine -> layout.getData() call; engine -> end
+# with no layout; layout data -> end; what reading a file's dates adds (None: it
+# waits for the disk, so the page comes last). Same as `Timing` in src/order.rs.
+if major() >= 4:
+    # Node 24; on Node 26 every engine takes 10.
+    E = {"liquid": 12, "html": 23, "njk": 27, "md": 27}
+    LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 2, 13, 27, 14, 2
+else:
+    E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
+    LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 # `import("./Custom.js")`, which the engines of all config extensions share
-# (`gen_site.py ext`): CUSTOM_CLASS in src/order.rs. EXT_COST tries others.
-EXT_COST = int(os.environ.get("EXT_COST", "15"))
-T_LAYOUT, T_PLAIN, T_AFTER, FM_AFTER = 13, 19, 6, 10
+# (`gen_site.py ext`), and how much sooner a page of an extension with
+# `useLayouts: false` is added: `Timing` in src/order.rs. EXT_COST tries others.
+EXT_COST = int(os.environ.get("EXT_COST", "21" if major() >= 4 else "15"))
+NO_LAYOUTS = 1 if major() >= 4 else 0
+# A layout file's engine -> its front matter: FRONT_MATTER in src/order.rs.
+FM_AFTER = 10
 
 
 class Promise:
@@ -79,6 +98,13 @@ class Sim:
             fn()
 
 
+def waits(t):
+    """Whether the page's date is read asynchronously (`t["date"]`: "known",
+    "file" for the file's times, or "git")."""
+    date = t.get("date", "known")
+    return date == "git" or (date == "file" and not FILE_DATE)
+
+
 def simulate(templates, layouts, input_dir="."):
     """templates: dicts with path, ext, order (barrier order), layout (the
     spelled key, or None).
@@ -113,13 +139,14 @@ def simulate(templates, layouts, input_dir="."):
 
     def eng_proc(name):
         if name in E:
-            yield ("hop", E[name])
+            # `now` is 0 until the templates' first calls are over.
+            yield ("hop", E[name] - LATE_SAVING if sim.now > 0 else E[name])
         else:
             yield ("use", shared(custom, "class", custom_class_proc))
             yield ("hop", 1)
 
     def custom_class_proc(_):
-        yield ("hop", EXT_COST)
+        yield ("hop", EXT_COST - (LATE_SAVING if sim.now > 0 else 0))
 
     def fm_proc(i):
         yield ("use", shared(eng, insts[i][0], eng_proc))
@@ -144,13 +171,15 @@ def simulate(templates, layouts, input_dir="."):
             yield ("use", shared(data, get_template(t["layout"]), data_proc))
             yield ("hop", T_AFTER)
         else:
-            yield ("hop", T_PLAIN)
+            yield ("hop", T_PLAIN - (NO_LAYOUTS if t["ext"] == "scss" else 0))
+        if FILE_DATE and t.get("date") == "file":
+            yield ("hop", FILE_DATE)
         done.append((sim.now, t["path"]))
 
     for t in sorted(templates, key=lambda t: t["order"]):
         sim.spawn(tmpl(t))
     sim.run()
-    # A page that reads its date from the disk (no date, `Last Modified`,
-    # `Created`) finishes after every other page, in the order it asked.
-    undated = {t["path"] for t in templates if not t.get("dated", True)}
+    # A page that waits for the disk for its date finishes after every other
+    # page, in the order it asked.
+    undated = {t["path"] for t in templates if waits(t)}
     return [d for d in done if d[1] not in undated] + [d for d in done if d[1] in undated]
