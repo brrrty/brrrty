@@ -364,6 +364,12 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if args.output.is_none() {
+        // The output folder is a scratch one of doctor's own: the worker may make in it what the
+        // `eleventy.before` handlers, which doctor doesn't run, would have.
+        // SAFETY: nothing else runs yet: no thread has started.
+        unsafe { std::env::set_var("BRRRTY_DOCTOR_SCRATCH", "1") };
+    }
     let color = std::io::stderr().is_terminal();
     let mut eleventy = None;
     let mut temp: Option<brrrty::cleanup::TempFolder> = None;

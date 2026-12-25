@@ -617,6 +617,41 @@ fn a_throwing_filter_refuses_its_page_naming_filter_and_place() {
     assert!(!t.path().join("_site/a/index.html").exists());
 }
 
+/// 11ty 3's `eleventy` data has the folders, in a config function's `this` as in a template
+/// (brrrty#976: a shortcode reads a file from `this.eleventy.directories.input`).
+#[test]
+fn a_config_functions_eleventy_has_the_directories() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const show = function () { return JSON.stringify(this.eleventy.directories) + ("layouts" in this.eleventy.directories); };
+  c.addFilter("f", show);
+  c.addShortcode("s", show);
+  c.addPairedShortcode("p", show);
+  return { dir: { input: "src", data: "../data", includes: "inc" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/a.njk",
+                "{{ 1 | f | safe }}\n{% s %}\n{% p %}{% endp %}",
+            ),
+            ("src/b.liquid", "{{ 1 | f }}\n{% s %}\n{% p %}{% endp %}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let one =
+        r#"{"input":"./src/","data":"./data/","includes":"./src/inc/","output":"./_site/"}true"#;
+    for page in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(html, [one; 3].join("\n"), "{page}");
+    }
+}
+
 const RUN_MODE_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addFilter("mode", function () { return this.eleventy.env.runMode; });
   return { dir: { input: "src" } };
@@ -13994,4 +14029,53 @@ exports.render = function (d) {
     let out = text(&o).replace("\n  │ ", " ");
     assert!(out.contains("`this.locale_url`"), "{out}");
     assert!(out.contains("in a JavaScript layout"), "{out}");
+}
+
+/// `getFilter()` finds a plugin's filters once it has run, and a filter reads the page of what it
+/// is called on: a shortcode's `this`, an object with none, or computed data's `this`, which has
+/// none either. The expected text is 11ty 3.1.8's (corpus `probes/filter-callers-page`).
+#[test]
+fn get_filter_gives_plugin_filters_that_read_the_callers_page() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin((c) => {
+    const names = ["locale_url", "htmlBaseUrl", "locale_page", "inputPathToUrl"];
+    c.addGlobalData("found", names.map((n) => `${n}=${typeof c.getFilter(n)}`).join(" "));
+    const both = (self) => c.getFilter("locale_url").call(self, "/about/") + " " + c.getFilter("htmlBaseUrl").call(self, "x", "https://x.org/");
+    c.addShortcode("viaThis", function () { return both(this); });
+    c.addShortcode("viaObject", () => both({}));
+  });"#;
+    let about = "{{ found }}\nthis: {% viaThis %}\nobject: {% viaObject %}\n";
+    let liquid = "this: {% viaThis %}\nobject: {% viaObject %}\n";
+    let computed = r#"exports.data = { eleventyComputed: { base: function () { return this.htmlBaseUrl("x", "https://x.org/"); } } };
+exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.locale_url("/about/")}\n`; };
+"#;
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("src/en/about.njk", about),
+            ("src/fr/about.njk", about),
+            ("src/fr/liquid.liquid", liquid),
+            ("src/fr/computed.11ty.js", computed),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("fr/about/index.html"),
+        "locale_url=function htmlBaseUrl=function locale_page=function inputPathToUrl=function\n\
+         this: /fr/about/ https://x.org/fr/about/x\nobject: /en/about/ https://x.org/x\n"
+    );
+    assert_eq!(
+        read("fr/liquid/index.html"),
+        "this: /fr/about/ https://x.org/fr/liquid/x\nobject: /en/about/ https://x.org/x\n"
+    );
+    assert_eq!(
+        read("fr/computed/index.html"),
+        "computed: https://x.org/x\nrender: /fr/about/\n"
+    );
 }
