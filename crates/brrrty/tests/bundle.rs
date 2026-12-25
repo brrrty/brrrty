@@ -876,6 +876,48 @@ fn add_plugin_of_the_bundle_package_with_transforms_is_refused_by_name() {
     }
 }
 
+/// eleventy-plugin-webc nests bundle 1.x, which keeps its own lists and never calls 11ty's
+/// `addBundle`. A later bundle 3 call therefore creates 11ty's `css` and `js` with its
+/// `transforms`: the names 1.x took must not swallow them.
+#[test]
+fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const one = require(\"./node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(one); c.addPlugin(three, { transforms: [function () { return 'x'; }] }); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("addBundle (option `transforms`)"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// eleventy-plugin-webc 0.11.2 nests eleventy-plugin-bundle 1.0.5, whose package source never calls
 /// `addBundle` (so as config JS no bundles register): 1.x is the default bundles, run natively.
 #[test]
