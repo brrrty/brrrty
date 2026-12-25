@@ -531,8 +531,14 @@ function fenceNames(source, name) {
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one (not before 11ty 2.0), then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
+//
+// The site's filters may share the library, and what they give follows whether it is set up. 11ty
+// does that as it reads the first `.md` template, before any page renders, so Brrrty asks for it
+// then (`markdownSetup`). Without a `.md` template (a page that only names `md` in its
+// `templateEngineOverride`) the first render does it, in 11ty too.
 function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
+  let failed = null;
   const make = () => {
     if (library === undefined) {
       let markdownIt;
@@ -554,8 +560,18 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     for (const amend of amendments) amend(library);
     return library;
   };
+  // Set up once: what the config's code throws there is what every render gets.
+  const ready = () => {
+    if (failed !== null) throw failed.error;
+    try {
+      return (lib ??= make());
+    } catch (error) {
+      failed = { error };
+      throw error;
+    }
+  };
   const run = (source, dataKeys, values) => {
-    lib ||= make();
+    ready();
     // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
     // (`values`) except `collections`, in one render. A read of a key the page's data has
     // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
@@ -617,7 +633,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     }
     return html;
   };
-  run.library = () => (lib ||= make());
+  run.library = ready;
   return run;
 }
 

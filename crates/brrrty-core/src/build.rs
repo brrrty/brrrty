@@ -770,12 +770,7 @@ fn load_js_templates(
                 .map(|c| c.name.clone());
             if !is_js && custom.is_none() {
                 // Another language's layout names the next by its front matter.
-                if let Ok(text) = fs::read_to_string(&full)
-                    && let Ok((front, _)) =
-                        crate::frontmatter::split_front_matter_js(&text, layouts.front_js(), &full)
-                {
-                    names.extend(layout_name(&front));
-                }
+                names.extend(front_layout(&full, layouts.front_js()));
                 continue;
             }
             let shown = crate::options::root_relative(root, &full);
@@ -817,6 +812,45 @@ fn load_js_templates(
         }
     }
     Some((pages, found))
+}
+
+/// Whether `file` has the extension of Markdown files. 11ty makes its Markdown engine for it
+/// whatever the file's `templateEngineOverride` or the config's `addExtension` say.
+fn is_md(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// Whether the layouts `names` name, or those they name in turn, include a Markdown one. `js`
+/// holds the JavaScript layouts' own data.
+fn names_md_layout(
+    mut names: Vec<String>,
+    layouts: &Layouts<'_>,
+    js: &crate::layout::JsLayouts,
+) -> bool {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(name) = names.pop() {
+        let Some(file) = layouts.find_file(&name).filter(|f| seen.insert(f.clone())) else {
+            continue;
+        };
+        if is_md(&file) {
+            return true;
+        }
+        let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+        names.extend(match js.get(&real) {
+            Some(Ok((_, data))) => layout_name(data),
+            Some(Err(_)) => None,
+            None => front_layout(&file, layouts.front_js()),
+        });
+    }
+    false
+}
+
+/// The layout the front matter of `file` names.
+fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, file).ok()?;
+    layout_name(&front)
 }
 
 /// The custom extension that renders the Markdown or HTML page at `rel` first, when
@@ -4174,6 +4208,18 @@ fn build_once(
         }
     }
     layouts.set_front_js(front_js.clone());
+    // The config's markdown library is set up before any page's call when 11ty reads a `.md`
+    // file: a template, or a layout some page uses.
+    let md_template = discovery
+        .templates
+        .iter()
+        .chain(&discovery.unsupported)
+        .any(|t| is_md(t));
+    let ask_md_layouts = opts.config.js_markdown.is_some()
+        && !md_template
+        && layouts.files().iter().any(|f| is_md(f));
+    let mut used_layouts: Vec<String> = Vec::new();
+    let mut js_fallback: HashMap<PathBuf, String> = HashMap::new();
     // JavaScript templates and layouts load now, with the data: their
     // instances stay in Node for the renders.
     let js_loaded = if js_wanted {
@@ -4183,8 +4229,7 @@ fn build_once(
         // (`frontMatter.layout || local.layout || global.layout`), and the
         // chain from there.
         let mut names: Vec<String> = Vec::new();
-        let mut js_fallback: HashMap<PathBuf, String> = HashMap::new();
-        if !layouts.js_files().is_empty() {
+        if ask_md_layouts || !layouts.js_files().is_empty() {
             for rel in &loadable {
                 let fallback = dir_data
                     .local(rel)
@@ -4200,19 +4245,12 @@ fn build_once(
                 }
                 let front = match virtuals.get(rel) {
                     Some(f) => layout_name(&f.data),
-                    None => fs::read_to_string(input.join(rel)).ok().and_then(|text| {
-                        crate::frontmatter::split_front_matter_js(
-                            &text,
-                            layouts.front_js(),
-                            &input.join(rel),
-                        )
-                        .ok()
-                        .and_then(|(front, _)| layout_name(&front))
-                    }),
+                    None => front_layout(&input.join(rel), layouts.front_js()),
                 };
                 names.extend(front.or(fallback));
             }
         }
+        used_layouts.clone_from(&names);
         // The Markdown pages a custom `markdownTemplateEngine` runs load in Node too.
         let to_load: Vec<PathBuf> = discovery
             .unsupported
@@ -4244,13 +4282,24 @@ fn build_once(
         report.problems.push(p);
         return finish(report, strict, start);
     }
+    let md_layout;
     let js_templates: HashMap<PathBuf, Result<JsTemplate, Problem>> = match js_loaded {
         Some((pages, found)) => {
+            for (rel, page) in &pages {
+                if let Ok(t) = page {
+                    used_layouts
+                        .extend(layout_name(&t.data).or_else(|| js_fallback.get(rel).cloned()));
+                }
+            }
+            md_layout = ask_md_layouts && names_md_layout(used_layouts, &layouts, &found);
             layouts.set_js(found);
             pages
         }
         // Refused one by one as they load.
-        None => HashMap::new(),
+        None => {
+            md_layout = ask_md_layouts && names_md_layout(used_layouts, &layouts, &HashMap::new());
+            HashMap::new()
+        }
     };
     // What the JavaScript data read inside the project: `serve` rebuilds when one changes.
     for p in js.reads() {
@@ -4265,6 +4314,11 @@ fn build_once(
     // component or a layout may hold expressions), so there is no second list.
     if js_wanted {
         js.start();
+    }
+    if let Some(md) = &opts.config.js_markdown
+        && (md_template || md_layout)
+    {
+        js.set_up_markdown(md.library);
     }
     let js_calls = js.take_calls();
     if let Some(p) = js.failed.take() {
