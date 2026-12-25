@@ -37,6 +37,10 @@ pub struct FrontMatterExcerpt {
     pub separator: Option<String>,
     /// `excerpt_alias`, a lodash path (`a.b` sets `b` inside `a`); `None` is `page.excerpt`.
     pub alias: Option<String>,
+    /// `excerpt` as a string: the text to split at, over every separator.
+    pub delimiter: Option<String>,
+    /// The opening front matter delimiter, when the config changed it.
+    pub open: Option<String>,
 }
 
 /// gray-matter's `delimiters` option as `setFrontMatterParsingOptions` sets it: the lines that

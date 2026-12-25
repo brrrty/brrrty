@@ -489,6 +489,14 @@ pub fn apply(
             ..Default::default()
         };
     }
+    if let Some(e @ Value::Object(_)) = val("frontMatterExcerpt") {
+        config.front_matter_excerpt = Some(brrrty_core::FrontMatterExcerpt {
+            separator: text(get(e, "separator")),
+            alias: text(get(e, "alias")),
+            delimiter: text(get(e, "delimiter")),
+            open: text(get(e, "open")),
+        });
+    }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
         lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),

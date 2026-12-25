@@ -1,0 +1,13 @@
+/dec/ a=[] pe=[] ex=[In ] 
+/empty/ a=[] pe=[] ex=[] 
+/list/ a=[] pe=[] ex=[In ] 
+/map/ a=[] pe=[] ex=[In ] 
+/no/ a=[] pe=[] ex=[In false mid
+] 
+/null/ a=[] pe=[] ex=[In null mid
+] 
+/num/ a=[] pe=[] ex=[In ] 
+/quoted/ a=[] pe=[] ex=[In ] 
+/yes/ a=[] pe=[] ex=[In ] 
+/zero/ a=[] pe=[] ex=[In 0 mid
+] 
