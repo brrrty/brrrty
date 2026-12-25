@@ -1357,6 +1357,10 @@ fn assert_only_b_is_refused(t: &tempfile::TempDir, what: &str) {
         out.contains("this page reads `collections.listed`"),
         "{what}: {out}"
     );
+    assert!(
+        out.contains("This page shows the order of that collection"),
+        "{what}: {out}"
+    );
     assert!(written(t, "sorted/index.html").is_some(), "{what}: {out}");
 }
 

@@ -990,6 +990,20 @@ pub(crate) mod tests {
             [2, 4, 6, 30, 300].map(|n| count(plain(n))),
             [2, 24, 16, 46, 328]
         );
+        let layout = |n: usize| {
+            let mut site = languages(n);
+            for t in &mut site.templates {
+                t.layout = Some("l.njk".to_string());
+            }
+            let layout = OrderLayout {
+                normalized: "l.njk".to_string(),
+                engine: OrderEngine::Nunjucks,
+                parent: None,
+            };
+            site.layouts.insert("l.njk".to_string(), layout);
+            site
+        };
+        assert_eq!([2, 4, 6, 30].map(|n| count(layout(n))), [4, 96, 41, 167]);
         assert_eq!([2, 4, 6, 30].map(|n| count(languages(n))), [4, 96, 41, 167]);
     }
 }

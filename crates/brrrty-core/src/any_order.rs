@@ -194,7 +194,7 @@ const MAX_TRIES: usize = 192;
 /// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
 /// are answered with what the same one gave before don't count.
 pub(crate) fn max_calls(pages: usize) -> usize {
-    (100_000 / pages.max(1)).clamp(200, 20_000)
+    (160_000 / pages.max(1)).clamp(320, 32_000)
 }
 
 /// The collections whose list follows the order 11ty adds the pages in, and
@@ -449,7 +449,7 @@ fn in_every_order<T>(
     // Again whenever a try reads another of them, which only adds to `asked`.
     'asked: loop {
         let Some(tries) = unsettled.tries(&asked) else {
-            return refuse_reads(first, &asked);
+            return refuse_reads(first, &asked, MANY_ORDERS);
         };
         let mut kept: Option<Attempt<T>> = None;
         // Until one of them asks a function that may keep something what the kept one didn't.
@@ -476,7 +476,7 @@ fn in_every_order<T>(
                 follows = false;
                 // It is to make about as many calls as the kept one, and so are the tries after it.
                 if kept_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
-                    return refuse_reads(first, &asked);
+                    return refuse_reads(first, &asked, MANY_CALLS);
                 }
                 forget_last();
                 (tried, more) = attempt(&job, &mut asked, Trying::Compared);
@@ -494,12 +494,12 @@ fn in_every_order<T>(
             }
             // Told by the calls of one page alone, so it's the same in every build.
             if compared && new_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
-                return refuse_reads(first, &asked);
+                return refuse_reads(first, &asked, MANY_CALLS);
             }
             match &kept {
                 None => kept = Some(tried),
                 Some(k) if same_output(k, &tried) => {}
-                Some(_) => return refuse_reads(first, &asked),
+                Some(_) => return refuse_reads(first, &asked, SHOWS),
             }
         }
         return kept.unwrap_or(first);
@@ -509,14 +509,22 @@ fn in_every_order<T>(
 /// `first`, which is refused for what was `asked`. It lacks those collections, and not every engine
 /// notes that when a function fails over it, so they are named here: the build then says why they
 /// are missing, not what that did to the render.
-fn refuse_reads<T>(mut first: Attempt<T>, asked: &Asked) -> Attempt<T> {
+fn refuse_reads<T>(mut first: Attempt<T>, asked: &Asked, why: &str) -> Attempt<T> {
     let undefined = match &mut first.result {
         Ok(o) => &mut o.undefined,
         Err((_, undefined)) => undefined,
     };
     undefined.extend(asked.lists.iter().map(|n| format!("{OPEN_PREFIX}{n}")));
+    undefined.insert(format!("{TRIED_PREFIX}{why}"));
     first
 }
+
+/// Prefix of what [`in_every_order`] notes on a page it gives up, like a trap; the rest is why, as the
+/// page's error says it.
+pub(crate) const TRIED_PREFIX: &str = "tried.";
+const SHOWS: &str = "This page shows the order of that collection, which changes from build to build in 11ty. Sort it in the page, or in the config file.";
+const MANY_ORDERS: &str = "Brrrty can't tell whether this page shows the order of that collection: there are too many orders to try. Sort it in the config file.";
+const MANY_CALLS: &str = "Brrrty can't tell whether this page shows the order of that collection: trying each order takes too many calls to the site's functions. Sort it in the config file.";
 
 fn same_output<T>(a: &Attempt<T>, b: &Attempt<T>) -> bool {
     match (&a.result, &b.result) {

@@ -2811,10 +2811,14 @@ fn collections_problem(
                 ));
             }
         } else if let Some(problem) = broken.get(name) {
-            return Some(broken_problem(
-                format!("this page reads `collections.{name}`"),
-                problem,
-            ));
+            let problem = broken_problem(format!("this page reads `collections.{name}`"), problem);
+            let mut tried = undefined.iter();
+            return Some(
+                match tried.find_map(|n| n.strip_prefix(any_order::TRIED_PREFIX)) {
+                    Some(why) => problem.with_help(why),
+                    None => problem,
+                },
+            );
         } else if let Some(by) = poisoned.get(name) {
             return Some(poisoned_problem(
                 format!("this page reads `collections.{name}`"),
