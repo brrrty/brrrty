@@ -78,7 +78,8 @@ such sites among 30 (seed 42). Many `imports` sites are skipped because 11ty ref
   check the output. `EXT_COST` overrides the step count of the engine class
   they share.
 
-The step counts depend on Node: the ones in `order.rs` match Node 24. There
+The step counts depend on Node: `order.rs` and `sim.py` hold the ones for Node
+24 and, on 3.x, Node 22, where only the engine loads differ. On Node 24
 the first config extension's engine takes 18 (Liquid 10), 15 of them the
 import of the class all of them share, so a later one takes 4.
 

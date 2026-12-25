@@ -12,6 +12,7 @@ and its own promise settles when it returns.
 from collections import deque
 import json
 import os
+import subprocess
 
 def major():
     """The installed 11ty's major version (ELEVENTY_DIR)."""
@@ -22,6 +23,14 @@ def major():
         return int(json.load(f)["version"].split(".")[0])
 
 
+def node_major():
+    """The major of the `node` that runs 11ty here."""
+    out = subprocess.run(["node", "--version"], capture_output=True, text=True, check=True)
+    return int(out.stdout.lstrip("v").split(".")[0])
+
+
+NODE_22 = major() == 3 and node_major() == 22
+
 # Microtasks: engine load per language; how much sooner an engine only a layout
 # asks for loads; engine -> layout.getData() call; engine -> end
 # with no layout; layout data -> end; what reading a file's dates adds (None: it
@@ -30,13 +39,16 @@ if major() >= 4:
     # Node 24; on Node 26 every engine takes 10.
     E = {"liquid": 12, "html": 23, "njk": 27, "md": 27}
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 2, 13, 27, 14, 2
+elif NODE_22:
+    E = {"liquid": 11, "html": 27, "njk": 24, "md": 44}
+    LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 else:
     E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 # `import("./Custom.js")`, which the engines of all config extensions share
 # (`gen_site.py ext`), and how much sooner a page of an extension with
 # `useLayouts: false` is added: `Timing` in src/order.rs. EXT_COST tries others.
-EXT_COST = int(os.environ.get("EXT_COST", "21" if major() >= 4 else "15"))
+EXT_COST = int(os.environ.get("EXT_COST", "21" if major() >= 4 else "25" if NODE_22 else "15"))
 NO_LAYOUTS = 1 if major() >= 4 else 0
 # A layout file's engine -> its front matter: FRONT_MATTER in src/order.rs.
 FM_AFTER = 10

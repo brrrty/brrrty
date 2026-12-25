@@ -34,6 +34,7 @@ fn exists(root: &Path, rel: &str) -> bool {
 fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
+            node_major: None,
             write_to: None,
             configured_output: None,
             run_mode: Default::default(),
@@ -581,6 +582,7 @@ fn a_missing_yaml_load_renders_again_only_the_pages_it_changes() {
     };
     let r = build(
         &BuildOptions {
+            node_major: None,
             write_to: None,
             configured_output: None,
             run_mode: Default::default(),

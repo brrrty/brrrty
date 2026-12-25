@@ -18,6 +18,7 @@ fn read(root: &Path, rel: &str) -> String {
 fn run(root: &Path) -> BuildReport {
     build(
         &BuildOptions {
+            node_major: None,
             write_to: None,
             configured_output: None,
             run_mode: Default::default(),
