@@ -13789,3 +13789,208 @@ htmlbase={{ "x" |> htmlBaseUrl "https://x.org/" }}
         );
     }
 }
+
+/// The files of a site with real-looking I18n and HTML base plugins (Brrrty runs its own) and
+/// `config` as the body of the config function.
+fn plugin_filters_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let pkg = r#"function eleventyI18nPlugin(c) { c.on("eleventy.contentMap", () => {}); /* __locale_page_resolved */ }
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
+"#;
+    let cfg = format!(
+        r#"const {{ I18nPlugin, HtmlBasePlugin }} = require("@11ty/eleventy");
+// An engine whose templates are the body of a function of `f` (what `getFilters()` gave), `data`
+// and `line`, which writes one labelled result.
+const engine = (c) => {{
+  const f = c.getFilters();
+  c.addTemplateFormats("eng");
+  c.addExtension("eng", {{
+    compile: (src) => async (data) => {{
+      const out = [];
+      const line = (label, value) => out.push(`${{label}}: ${{JSON.stringify(value)}}`);
+      new Function("f", "data", "line", src)(f, data, line);
+      return out.join("\n");
+    }},
+  }});
+}};
+module.exports = (c) => {{
+{config}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", &cfg),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// The filters `getFilters()` gives are the last registered of each name, whichever plugin added
+/// them, and read the page from the `this` they are called on. The expected text is 11ty 3.1.8's
+/// (corpus `probes/getfilters-this`).
+#[test]
+fn get_filters_keeps_the_last_registered_and_reads_the_callers_page() {
+    if !has_node() {
+        return;
+    }
+    let src = r#"const self = { page: data.page, eleventy: data.eleventy };
+const other = (url) => ({ page: { url } });
+line("html this", f.htmlBaseUrl.call(self, "x", "https://x.org/"));
+line("html method", f.htmlBaseUrl("x", "https://x.org/"));
+line("html other page", f.htmlBaseUrl.call(other("/other/dir/"), "x", "https://x.org/"));
+line("url this", f.my_url.call(self, "/about/"));
+line("url other page", f.my_url.call(other("/fr/zz/"), "/about/"));
+line("links this", f.my_links.call(self));
+line("later", f.addPathPrefixToFullUrl.call(self, "/a/"));
+line("slugify", f.slugify.call(self, "A b"));
+"#;
+    let t = plugin_filters_site(
+        r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en", filters: { url: "my_url", links: "my_links" } });
+  c.addPlugin(HtmlBasePlugin);
+  c.addFilter("slugify", (s) => `own:${s}`);
+  c.addPlugin((c) => c.addFilter("addPathPrefixToFullUrl", (s) => `later:${s}`));
+  // 11ty adds a unique plugin once, so this doesn't put its filters back.
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);"#,
+        &[("src/en/about.eng", src), ("src/fr/about.eng", src)],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (lang, link) in [
+        (
+            "en",
+            r#"{"url":"/fr/about/","lang":"fr","label":"Français"}"#,
+        ),
+        (
+            "fr",
+            r#"{"url":"/en/about/","lang":"en","label":"English"}"#,
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{lang}/about/index.html")));
+        assert_eq!(
+            got.unwrap(),
+            format!(
+                "html this: \"https://x.org/{lang}/about/x\"\n\
+                 html method: \"https://x.org/x\"\n\
+                 html other page: \"https://x.org/other/dir/x\"\n\
+                 url this: \"/{lang}/about/\"\n\
+                 url other page: \"/fr/about/\"\n\
+                 links this: [{link}]\n\
+                 later: \"later:/a/\"\n\
+                 slugify: \"own:A b\""
+            )
+        );
+    }
+}
+
+/// Called on nothing, a filter that reads `this.page` throws in 11ty (same probe): the page is
+/// refused by the filter's name. One that never reaches `this` runs.
+#[test]
+fn a_plugin_filter_called_detached_is_refused_only_when_it_reads_the_page() {
+    if !has_node() {
+        return;
+    }
+    let plugins = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);"#;
+    for (name, call) in [
+        ("htmlBaseUrl", r#"("x", "https://x.org/")"#),
+        (
+            "transformWithHtmlBase",
+            r#"("<a href=x>", "https://x.org/")"#,
+        ),
+        ("locale_url", r#"("/about/")"#),
+        ("locale_links", "()"),
+        ("locale_page", "()"),
+        ("inputPathToUrl", r#"("en/about.eng")"#),
+    ] {
+        let src = format!("const g = f.{name}; try {{ line('v', g{call}); }} catch {{}}");
+        let t = plugin_filters_site(plugins, &[("src/en/about.eng", &src)]);
+        let o = run(t.path(), "build", &[]);
+        assert!(!o.status.success(), "{name}: {}", text(&o));
+        let out = text(&o);
+        assert!(out.contains(&format!("this.{name}")), "{name}: {out}");
+        assert!(out.contains("(reading 'page')"), "{name}: {out}");
+    }
+    let src = r#"const { htmlBaseUrl, locale_url, locale_links, inputPathToUrl } = f;
+line("base", htmlBaseUrl("x"));
+line("override", htmlBaseUrl("x", "https://x.org/", "/p/"));
+line("url", locale_url("/about/", "en"));
+line("links", locale_links("/en/about/"));
+line("full", inputPathToUrl("https://x.org/a"));
+"#;
+    let t = plugin_filters_site(plugins, &[("src/en/about.eng", src)]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/en/about/index.html")).unwrap(),
+        "base: \"x\"\noverride: \"https://x.org/p/x\"\nurl: \"/en/about/\"\nlinks: []\n\
+         full: \"https://x.org/a\""
+    );
+}
+
+/// In a paginated JavaScript template `this.page` stays the first page's (same probe), and so
+/// does the page its filters read, called on `this` or detached. A JavaScript layout's is
+/// whichever page 11ty renders first, so there a filter that reads it is refused.
+#[test]
+fn a_javascript_templates_filters_read_the_page_of_its_this() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);"#;
+    let paged = r#"exports.data = { items: ["a", "b", "c"], pagination: { data: "items", size: 1 }, permalink: (d) => `/paged/${d.pagination.pageNumber}/` };
+exports.render = function (d) {
+  const { htmlBaseUrl } = this;
+  return `own: ${d.page.url}\nthis: ${this.page.url}\nhtml: ${this.htmlBaseUrl("x", "https://x.org/")}\ndetached: ${htmlBaseUrl("x", "https://x.org/")}\n`;
+};
+"#;
+    let t = plugin_filters_site(config, &[("src/paged.11ty.js", paged)]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for n in 0..3 {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/paged/{n}/index.html"))).unwrap(),
+            format!(
+                "own: /paged/{n}/\nthis: /paged/0/\nhtml: https://x.org/paged/0/x\n\
+                 detached: https://x.org/paged/0/x\n"
+            )
+        );
+    }
+
+    let layout =
+        |call: &str| format!("exports.render = function (d) {{ return {call} + d.content; }};\n");
+    let page = "---\nlayout: l.11ty.js\n---\nx";
+    let ok = layout(r#"this.locale_url("/a/", "en") + this.inputPathToUrl("en/a.njk")"#);
+    let t = plugin_filters_site(
+        config,
+        &[("src/_includes/l.11ty.js", &ok), ("src/en/a.njk", page)],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let refused = layout(r#"this.locale_url("/a/")"#);
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("src/_includes/l.11ty.js", &refused),
+            ("src/en/a.njk", page),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`this.locale_url`"), "{}", text(&o));
+    assert!(text(&o).contains("in a JavaScript layout"), "{}", text(&o));
+}
