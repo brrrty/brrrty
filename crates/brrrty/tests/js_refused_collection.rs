@@ -574,6 +574,50 @@ fn a_site_that_uses_nanoid_has_its_pages_tried() {
     });
 }
 
+/// A random id differs in every render of a page, whatever the order is.
+#[test]
+fn a_random_id_beside_a_menu_is_not_taken_for_the_order() {
+    if !has_node() {
+        return;
+    }
+    let ids = "c.addNunjucksGlobal('id', () => Math.random().toString(36).slice(2));\n  c.addFilter('uuid', (x) => x + process.getBuiltinModule('crypto').randomUUID());\n  c.addFilter('pick', (list) => list[Math.floor(Math.random() * 0.99)].url);";
+    let menu_of = "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}";
+    let nunjucks = format!("{menu_of}{{{{ id() }}}} {{{{ id() }}}} {{{{ 'u' | uuid }}}}");
+    let t = menu(
+        MENU,
+        ids,
+        &[
+            ("src/r.njk", nunjucks.as_str()),
+            (
+                "src/js.11ty.cjs",
+                "module.exports = (data) => data.collections.listed.map((p) => p.url).sort().join() + ' ' + Math.random();",
+            ),
+        ],
+    );
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    let page = written(&t, "r/index.html").unwrap();
+    let parts: Vec<&str> = page.split(' ').collect();
+    assert_eq!(
+        parts[..4],
+        ["/c/four/", "/c/three/", "/a/one/", "/b/two/"],
+        "{page}"
+    );
+    assert!(parts[4] != parts[5] && parts[6].len() == 37, "{page}");
+    assert!(written(&t, "js/index.html").is_some(), "{out}");
+
+    // The id is random, and the page beside it still shows the order.
+    let t = menu(
+        MENU,
+        ids,
+        &[("src/r.njk", "{{ collections.listed | pick }} {{ id() }}")],
+    );
+    let build = brrrty(&t, &["build"]);
+    assert!(!build.status.success(), "{}", text(&build));
+    assert_eq!(written(&t, "r/index.html"), None);
+}
+
 /// What one function keeps of the list, another may show, with the same arguments whatever the
 /// order is: that answer can't be taken from the render before.
 #[test]
