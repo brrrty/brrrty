@@ -13,7 +13,8 @@
 //! "delayed": its placeholders are swapped in after the page's posthtml pass, before the config's
 //! transforms ([`Swap::AfterPosthtml`]). `delayed: true` (with or without a selector) swaps them
 //! after the config's transforms instead ([`Swap::AfterTransforms`]); the transforms see the
-//! placeholder. Not supported (named refusals): `transforms`, `shortcodeName`.
+//! placeholder. A bundle's own `transforms` run over its code at each `getBundle` and
+//! `getBundleFileUrl`. Not supported (named refusal): `shortcodeName`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use brrrty_js::{FilterFn, Value};
 use brrrty_nunjucks::Engine;
 use sha2::{Digest, Sha256};
 
-use crate::options::JsBundle;
+use crate::options::{BundleTransform, JsBundle};
 
 use super::rss::posthtml::{self, Element, Node, js_space};
 
@@ -138,6 +139,18 @@ struct Spec {
     swap: Swap,
     /// From eleventy-plugin-bundle 1.x (see `JsBundle::v1`).
     v1: bool,
+    transform: Option<BundleTransform>,
+}
+
+/// A piece of a page being swapped: text kept as it is, or the code for one placeholder.
+enum Part<'h, 's> {
+    Text(&'h str),
+    Code {
+        spec: &'s Spec,
+        file: bool,
+        buckets: &'h str,
+        code: String,
+    },
 }
 
 /// The code the pages being rendered have collected, by page url, then bundle and bucket.
@@ -343,6 +356,41 @@ fn hoist(specs: &[Spec], entries: &mut Entries, html: &str) {
     }
 }
 
+/// `code` after the bundle's `transforms`. 11ty joins the result into the page, so `null` and
+/// `undefined` print nothing; a falsy one writes no file.
+fn transformed(
+    spec: &Spec,
+    page: &Value,
+    file: bool,
+    buckets_arg: &str,
+    code: String,
+) -> Result<String, String> {
+    let Some(transform) = &spec.transform else {
+        return Ok(code);
+    };
+    let buckets = if file {
+        Value::Array(Arc::new(
+            buckets(buckets_arg)
+                .into_iter()
+                .map(|b| Value::String(b.into()))
+                .collect(),
+        ))
+    } else {
+        Value::String(buckets_arg.into())
+    };
+    match (transform.0)(&code, page, buckets)? {
+        Value::String(s) => Ok(s.to_string()),
+        Value::Undefined | Value::Null => Ok(String::new()),
+        v if file && !v.js_truthy() => Ok(String::new()),
+        v if file => Err(format!(
+            "the `{}` bundle's `transforms` gave {} for a file, not text, and 11ty can't write that",
+            spec.name,
+            v.to_js_string()
+        )),
+        v => Ok(v.to_js_string()),
+    }
+}
+
 /// The first `len` characters of the base64url of `bytes`, as `eleventy-utils`'s `createHash`
 /// writes it.
 fn base64url_prefix(bytes: &[u8], len: usize) -> String {
@@ -378,6 +426,7 @@ impl Bundles {
                         .unwrap_or_default(),
                     swap: Swap::of(b),
                     v1: b.v1,
+                    transform: b.transform.clone(),
                 })
                 .collect(),
             ..Default::default()
@@ -535,17 +584,18 @@ impl Bundles {
         Ok(())
     }
 
-    /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim.
+    /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim. Blank code
+    /// still makes the page's bucket (`addToPage`), so a bundle's file then runs its transforms.
     fn add(&self, url: String, name: &str, bucket: &str, code: String) {
-        let code = code.trim().to_string();
         if code.is_empty() {
             return;
         }
+        let code = code.trim().to_string();
         let mut pages = self.pages.lock().unwrap();
         let page = pages.entry(url).or_default();
         for b in buckets(bucket) {
             let list = page.entry((name.to_string(), b)).or_default();
-            if !list.contains(&code) {
+            if !code.is_empty() && !list.contains(&code) {
                 list.push(code.clone());
             }
         }
@@ -582,44 +632,49 @@ impl Bundles {
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
     /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish).
-    pub fn resolve(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, Swap::Now, false, false)
+    pub fn resolve(&self, page: &Value, html: String) -> Result<String, String> {
+        self.replace(page, html, Swap::Now, false, false)
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
     /// goes in, hoisting included, and the post keeps it (nothing is forgotten). A placeholder
     /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
-    pub fn resolve_entry(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace_entry(url, html, Swap::Now)
+    pub fn resolve_entry(&self, page: &Value, html: String) -> Result<String, String> {
+        self.replace_entry(page, html, Swap::Now)
     }
 
-    fn replace_entry(&self, url: &str, html: String, stage: Swap) -> Result<String, String> {
-        self.replace(url, html, stage, true, false)
+    fn replace_entry(&self, page: &Value, html: String, stage: Swap) -> Result<String, String> {
+        self.replace(page, html, stage, true, false)
     }
 
     /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
     /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
     /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder.
-    pub fn finish_files(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, Swap::AfterTransforms, true, true)
+    pub fn finish_files(&self, page: &Value, html: String) -> Result<String, String> {
+        self.replace(page, html, Swap::AfterTransforms, true, true)
     }
 
     /// After the page's posthtml pass, before the config's transforms: the swap for the bundles
     /// with a selector (not `delayed`). The page keeps what it collected when a `delayed` bundle
     /// is still to come.
-    pub fn finish(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace(url, html, Swap::AfterPosthtml, false, false)
+    pub fn finish(&self, page: &Value, html: String) -> Result<String, String> {
+        self.replace(page, html, Swap::AfterPosthtml, false, false)
     }
 
     /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry).
-    pub fn finish_entry(&self, url: &str, html: String) -> Result<String, String> {
-        self.replace_entry(url, html, Swap::AfterPosthtml)
+    pub fn finish_entry(&self, page: &Value, html: String) -> Result<String, String> {
+        self.replace_entry(page, html, Swap::AfterPosthtml)
     }
 
     /// The last stage, after the config's transforms: the swap for the `delayed` bundles, and the
     /// page forgets what it collected.
-    pub fn finish_delayed(&self, url: &str, html: String, entry: bool) -> Result<String, String> {
-        self.replace(url, html, Swap::AfterTransforms, entry, false)
+    pub fn finish_delayed(
+        &self,
+        page: &Value,
+        html: String,
+        entry: bool,
+    ) -> Result<String, String> {
+        self.replace(page, html, Swap::AfterTransforms, entry, false)
     }
 
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
@@ -670,27 +725,66 @@ impl Bundles {
     /// `files_only`: leave `getBundle` placeholders alone.
     fn replace(
         &self,
-        url: &str,
+        page: &Value,
         html: String,
         stage: Swap,
         entry: bool,
         files_only: bool,
     ) -> Result<String, String> {
-        let mut pages = self.pages.lock().unwrap();
-        // What the page collected stays until the last stage while a bundle swaps later.
-        let keep = entry || self.waits_after(stage);
-        if !html.contains(OPEN) {
-            if !keep {
-                pages.remove(url);
+        let url = page_url(&Some(page.clone()))?;
+        let parts = {
+            let mut pages = self.pages.lock().unwrap();
+            // What the page collected stays until the last stage while a bundle swaps later.
+            let keep = entry || self.waits_after(stage);
+            if !html.contains(OPEN) {
+                if !keep {
+                    pages.remove(&url);
+                }
+                return Ok(html);
             }
-            return Ok(html);
-        }
-        let entries = pages.entry(url.to_string()).or_default();
-        hoist(&self.specs, entries, &html);
+            let entries = pages.entry(url.clone()).or_default();
+            hoist(&self.specs, entries, &html);
+            let parts = self.parts(entries, &html, stage, files_only);
+            if !keep {
+                pages.remove(&url);
+            }
+            parts
+        };
+        // The lock is gone: a transform runs in Node, which may add code to a page meanwhile.
         let mut out = String::with_capacity(html.len());
-        let mut rest = html.as_str();
+        for part in parts {
+            match part {
+                Part::Text(t) => out.push_str(t),
+                Part::Code {
+                    spec,
+                    file,
+                    buckets,
+                    code,
+                } => {
+                    let code = transformed(spec, page, file, buckets, code)?;
+                    if file {
+                        out.push_str(&self.write_file(spec, &code)?);
+                    } else {
+                        out.push_str(&code);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `html` cut at the placeholders to swap at `stage`, each with the code `entries` holds.
+    fn parts<'h, 's>(
+        &'s self,
+        entries: &Entries,
+        html: &'h str,
+        stage: Swap,
+        files_only: bool,
+    ) -> Vec<Part<'h, 's>> {
+        let mut parts = Vec::new();
+        let mut rest = html;
         while let Some(start) = rest.find(OPEN) {
-            out.push_str(&rest[..start]);
+            parts.push(Part::Text(&rest[..start]));
             let after = &rest[start + OPEN.len_utf8()..];
             let Some(end) = after.find(CLOSE) else {
                 rest = &rest[start..];
@@ -699,8 +793,11 @@ impl Bundles {
             let whole = &rest[start..start + OPEN.len_utf8() + end + CLOSE.len_utf8()];
             if let Some((file, kind, bs)) = parse_placeholder(&after[..end]) {
                 match self.spec(kind) {
-                    Some(spec) if spec.swap > stage => out.push_str(whole),
-                    Some(_) if files_only && !file => out.push_str(whole),
+                    Some(spec) if spec.swap > stage => parts.push(Part::Text(whole)),
+                    Some(_) if files_only && !file => parts.push(Part::Text(whole)),
+                    // 11ty's `writeBundle`: nothing added to the bundle on this page, no file
+                    // and no transforms.
+                    Some(_) if file && !entries.keys().any(|(name, _)| name == kind) => {}
                     Some(spec) => {
                         let mut seen: Vec<&String> = Vec::new();
                         for b in bs.split(',') {
@@ -717,22 +814,20 @@ impl Bundles {
                             .map(|c| c.as_str())
                             .collect::<Vec<_>>()
                             .join("\n");
-                        if file {
-                            out.push_str(&self.write_file(spec, &code)?);
-                        } else {
-                            out.push_str(&code);
-                        }
+                        parts.push(Part::Code {
+                            spec,
+                            file,
+                            buckets: bs,
+                            code,
+                        });
                     }
                     None => {}
                 }
             }
             rest = &after[end + CLOSE.len_utf8()..];
         }
-        out.push_str(rest);
-        if !keep {
-            pages.remove(url);
-        }
-        Ok(out)
+        parts.push(Part::Text(rest));
+        parts
     }
 
     /// 11ty's `BundleFileOutput.writeBundle`: the code goes to `<directory>/<hash>.<extension>`
