@@ -14818,3 +14818,65 @@ fn a_url_transform_11ty_cannot_use_stops_the_build() {
         assert!(text(&o).contains("addUrlTransform"), "{body}: {}", text(&o));
     }
 }
+
+/// A paginated page that an extension's `compileOptions.permalink` function places renders with
+/// the `page` its computed data made, not the one the function saw while placing it: `page.lang`
+/// (the i18n plugin's computed data) and any other computed `page` key. `plain` has no pagination.
+#[test]
+fn a_paginated_page_placed_by_an_extension_permalink_function_has_its_computed_page_keys() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function eleventyI18nPlugin(c, options) {
+  c.on("eleventy.contentMap", () => {}); /* __locale_page_resolved */
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) =>
+    (data.page.url || "").split("/")[1] || options.defaultLanguage);
+}
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+module.exports = { I18nPlugin: eleventyI18nPlugin };
+"#;
+    let cfg = r#"const { I18nPlugin } = require("@11ty/eleventy");
+module.exports = (c) => {
+  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addGlobalData("eleventyComputed.page.section", () => (data) => (data.page.url || "").split("/")[2]);
+  c.addTemplateFormats("vto");
+  c.addExtension("vto", {
+    compile: (src) => async (data) =>
+      src.replace("PAGE", JSON.stringify([data.page.lang, data.page.section])).replace("CONTENT", data.content || ""),
+    compileOptions: { permalink: (p) => p },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+        ("src/_includes/l.vto", "PAGE CONTENT"),
+        (
+            "src/fr/paged.vto",
+            "---\nlayout: l.vto\nitems: [1]\npagination: {data: items, size: 1}\npermalink: \"/fr/paged/\"\n---\nbody",
+        ),
+        (
+            "src/fr/plain.vto",
+            "---\nlayout: l.vto\npermalink: \"/fr/plain/\"\n---\nbody",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for name in ["plain", "paged"] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/fr/{name}/index.html"))).unwrap(),
+            format!("[\"fr\",\"{name}\"] body"),
+            "{name}"
+        );
+    }
+}
