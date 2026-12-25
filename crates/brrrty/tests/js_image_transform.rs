@@ -241,8 +241,8 @@ fn the_image_transform_runs_once_a_page() {
         assert_eq!(encoded(t.path()), PAGES * 2, "walk: {walk}\n{all}");
         let html = fs::read_to_string(t.path().join("_site/p3/index.html")).unwrap();
         assert!(
-            html.starts_with("/p3/|<img loading=\"lazy\" decoding=\"async\" src=\"/img/")
-                && html.contains(" alt=\"3\" width=\"80\" height=\"63\" srcset=\"/img/"),
+            html.starts_with("/p3/|<img src=\"/img/")
+                && html.contains(" alt=\"3\" loading=\"lazy\" decoding=\"async\" width=\"80\" height=\"63\" srcset=\"/img/"),
             "{html}"
         );
     }
@@ -299,6 +299,18 @@ fn a_transform_something_else_touches_is_run_again() {
             "",
         ),
         (
+            "a method of the config's logger replaced",
+            "",
+            "",
+            "c.logger.logWithOptions = () => {};",
+        ),
+        (
+            "options the pages can read",
+            "",
+            "",
+            "c.addGlobalData(\"imageOptions\", { attrs });",
+        ),
+        (
             "a file function replaced",
             "const own = fs.readFileSync; fs.readFileSync = (...a) => own(...a);",
             "",
@@ -311,10 +323,10 @@ fn a_transform_something_else_touches_is_run_again() {
             "",
         ),
         (
-            "an image the build writes",
+            "an image a page's own transform writes after the pass that read it",
             "",
             "",
-            "c.addFilter(\"f\", () => { fs.writeFileSync(\"src/i0.jpeg\", \"80x60 jpeg\"); return \"\"; });",
+            "c.addTransform(\"t\", function (html) { if (this.page.url === \"/p0/\") fs.writeFileSync(\"src/i0.jpeg\", \"80x60 jpeg\"); return html; });",
         ),
     ];
     std::thread::scope(|s| {
@@ -328,6 +340,42 @@ fn a_transform_something_else_touches_is_run_again() {
             });
         }
     });
+}
+
+/// Watching the options changes nothing a page prints of them.
+#[test]
+fn options_the_pages_can_read_print_as_they_are() {
+    if !has_node() {
+        return;
+    }
+    for walk in [false, true] {
+        let t = site(
+            "",
+            "",
+            "c.addGlobalData(\"image\", { attrs: { ...attrs } }); c.addFilter(\"f\", () => JSON.stringify(options.formats));",
+        );
+        write(t.path(), "src/o.njk", "{{ image.attrs.loading }}");
+        let (o, all) = build(t.path(), walk);
+        assert!(o.status.success(), "{all}");
+        assert_eq!(left_out(&all), PAGES + 1, "{all}");
+        let html = fs::read_to_string(t.path().join("_site/o/index.html")).unwrap();
+        assert_eq!(html, "lazy");
+    }
+}
+
+/// A pass whose image the build wrote is run again, and only that one.
+#[test]
+fn an_image_the_build_writes_is_read_again() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "",
+        "c.addFilter(\"f\", (v) => { if (v === \"/p0/\") fs.writeFileSync(\"src/i0.jpeg\", \"80x60 jpeg\"); return v; });",
+    );
+    let (_, all) = build(t.path(), false);
+    assert_eq!(left_out(&all), PAGES - 1, "{all}");
 }
 
 /// A package file that isn't a published one may keep state of its own.
