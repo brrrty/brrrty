@@ -78,7 +78,8 @@ function watchImageOutputs(Image) {
     const result = resize.call(this, input);
     const { src, options } = this;
     // Attached to the promise handed back, so the caller waits no longer for it.
-    if (!options.dryRun) result.then((stats) => noteImageOutputs(src, input, stats), () => {});
+    // Version 7 is called with nothing and reads its source itself, as `rawInput`.
+    if (!options.dryRun) result.then(async (stats) => noteImageOutputs(src, input || (await this.rawInput), stats)).catch(() => {});
     return result;
   };
 }
