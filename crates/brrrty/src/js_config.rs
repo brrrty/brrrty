@@ -789,12 +789,9 @@ pub fn apply(
 pub(crate) fn exempt_from_replay(worker: &mut brrrty_node::Worker, v: &Value) {
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            let exempt = match text(get(f, "kind")).as_deref() {
-                Some("markdownRunner") => true,
-                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
-                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
-                _ => false,
-            };
+            // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+            let exempt = text(get(f, "kind")).as_deref() == Some("filter")
+                && matches!(get(f, "brrrtyPure"), Some(Value::Bool(true)));
             if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
@@ -1206,6 +1203,7 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
+            library: runner,
             rhai_highlight_unused: false,
         });
     }

@@ -411,6 +411,20 @@ impl<'a> JsSession<'a> {
         let _ = self.runtime();
     }
 
+    /// Set up the config's markdown library before any page's call (see
+    /// [`JsRuntime::markdown_setup`]).
+    pub fn set_up_markdown(&mut self, library: FnHandle) {
+        let Some(rt) = self.runtime() else {
+            return;
+        };
+        match rt.markdown_setup(library) {
+            JsResult::Ok(()) => {}
+            JsResult::Failed(f) => self.stopped(&f, None),
+            JsResult::Thrown(JsError { message: why, .. })
+            | JsResult::Refused(Refusal { why, .. }) => self.failed = Some(worker_failed(&why)),
+        }
+    }
+
     /// Hand the runtime over for the pages to call the functions in the
     /// data: `None` when no file ran.
     pub fn take_calls(&mut self) -> Option<Arc<JsCalls>> {

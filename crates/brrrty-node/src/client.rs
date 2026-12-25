@@ -741,8 +741,8 @@ impl Worker {
         self.cli_dirs = (input, output);
     }
 
-    /// The replay check doesn't run calls of this function again: the site's markdown library's
-    /// render, which 11ty calls as one library, and not a function whose state the pages share.
+    /// The replay check doesn't run calls of this function again: the site promised that its
+    /// result follows from its arguments. (The markdown library's: see `markdown_setup`.)
     pub fn skip_replay_of(&mut self, handle: u32) {
         self.replay_exempt.insert(handle);
     }
@@ -2894,6 +2894,23 @@ impl JsRuntime for Worker {
             Request::new("templateSetup", text),
             "the JavaScript templates' setup",
         ))
+    }
+
+    fn markdown_setup(&mut self, library: FnHandle) -> JsResult<()> {
+        let text = op_text("markdownSetup", |t| {
+            let _ = write!(t, ",\"handle\":{}", library.0);
+        });
+        let set_up = unit(self.request(
+            Request::new("markdownSetup", text),
+            "the markdown library's setup",
+        ));
+        // The replay check's workers set their library up too, with this request. Only then can
+        // they do without the renders, which 11ty makes as one library: a library that no request
+        // sets up is set up by the first render, and a filter that shares it depends on that.
+        if matches!(set_up, JsResult::Ok(())) {
+            self.replay_exempt.insert(library.0);
+        }
+        set_up
     }
 
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate> {
