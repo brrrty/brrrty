@@ -14196,9 +14196,13 @@ fn doctor_loads_webc_as_the_plugin_does() {
         ),
         (
             "eleventy.config.js",
-            "const fs = require('node:fs');\nmodule.exports = (c) => {\n  c.addPlugin(require('@11ty/eleventy-plugin-webc'));\n  c.on('eleventy.before', () => fs.writeFileSync('site-handler-ran', ''));\n};\n",
+            "const fs = require('node:fs');\nmodule.exports = (c) => {\n  let n = 0;\n  c.addFilter('count', () => ++n);\n  c.addPlugin(require('@11ty/eleventy-plugin-webc'));\n  c.on('eleventy.before', () => fs.writeFileSync('site-handler-ran', ''));\n};\n",
         ),
         ("index.webc", "<p>x</p>\n"),
+        // A counter across pages sends the survey back to run one page at a time, in a second
+        // worker, which loads `@11ty/webc` too.
+        ("a.njk", "{{ 1 | count }}"),
+        ("b.njk", "{{ 1 | count }}"),
     ]);
     let o = run(t.path(), "doctor", &[]);
     let s = text(&o);
