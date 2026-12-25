@@ -482,7 +482,16 @@ const REPEATABLE: &[(&str, &str)] = &[
         "(list) => { const out = []; for (const p of list) out.push(p.url); return out; }",
         "[]",
     ),
+    (
+        "(list) => { const kids = (k) => list.filter((p) => p.parent === k).sort((a, b) => a.at - b.at).map((p) => ({ url: p.url, kids: kids(p.key) })); return kids(\"\"); }",
+        "[]",
+    ),
     // Keeps something, or shows what another kept.
+    (
+        "(list) => list.map((p) => ({ url: last, key: p.url }))",
+        "null",
+    ),
+    ("(list) => list.map((p) => p.url ? last : p)", "null"),
     ("(list) => { last = list[0].url; return \"\"; }", "null"),
     ("(x) => last", "null"),
     ("(x) => kept.url", "null"),

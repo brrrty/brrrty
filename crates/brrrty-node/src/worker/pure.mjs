@@ -529,6 +529,8 @@ function analyzePure(fn, src = undefined, member = undefined) {
       if (member !== undefined && !member(tokens, k, isMade)) return false;
       continue;
     }
+    // A key of an object made here (`{ url: page.url }`) reads nothing.
+    if (member !== undefined && nextIs(":") && prev && prev.t === "p" && (prev.v === "{" || prev.v === ",")) continue;
     if (NEVER.includes(t.v)) return false;
     if (t.v === "of") {
       // A word of the language only in `for (const x of`; anywhere else it's a name.
