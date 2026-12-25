@@ -1945,7 +1945,15 @@ function configRecorder() {
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
       try {
-        if (name === "Eleventy.write") await (steps[0] === name ? startWrappedWrite() : finishWrappedWrite());
+        if (name === "Eleventy.write") {
+          // The replays don't run it, so what it looks for isn't theirs to miss.
+          fileMisses.paused = true;
+          try {
+            await (steps[0] === name ? startWrappedWrite() : finishWrappedWrite());
+          } finally {
+            fileMisses.paused = false;
+          }
+        }
         else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
       } catch (e) {
         // A throwing handler stops the build: report which event, what and where.

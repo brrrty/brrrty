@@ -62,6 +62,16 @@ fn problem(message: String, file: Option<&Path>, line: Option<u32>) -> Problem {
     p
 }
 
+/// Puts back, however the config's load ends, what a load that was sent back wrote: a build may
+/// not follow.
+struct ConfigFiles<'a>(&'a Path);
+
+impl Drop for ConfigFiles<'_> {
+    fn drop(&mut self) {
+        brrrty_js::rerun::put_back(self.0);
+    }
+}
+
 /// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
 pub fn apply(
     root: &Path,
@@ -93,6 +103,8 @@ pub fn apply(
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
     let mut attempt = 0;
+    brrrty_js::rerun::begin(root);
+    let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
         let mut worker =
             brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
@@ -114,6 +126,8 @@ pub fn apply(
             // `hasBeforeWork`): the folder is now marked, and a new Node walks.
             JsResult::Failed(f) if f.again && attempt == 0 => {
                 attempt += 1;
+                drop(worker);
+                brrrty_js::rerun::again(root);
                 continue;
             }
             JsResult::Thrown(e) => {
@@ -753,6 +767,16 @@ pub fn apply(
     config
         .problems
         .retain(|p| p.code != brrrty_core::codes::CONFIG_UNVERIFIED);
+    exempt_from_replay(&mut worker, v);
+    config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
+        std::sync::Mutex::new(Some(Box::new(worker))),
+    )));
+    Ok(())
+}
+
+/// Tell a worker that loaded the config, for the build's first run or a later one, which of its
+/// functions the order check leaves out.
+pub(crate) fn exempt_from_replay(worker: &mut brrrty_node::Worker, v: &Value) {
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
             let exempt = match text(get(f, "kind")).as_deref() {
@@ -766,10 +790,6 @@ pub fn apply(
             }
         }
     }
-    config.js_started = Some(brrrty_core::StartedJs(std::sync::Arc::new(
-        std::sync::Mutex::new(Some(Box::new(worker))),
-    )));
-    Ok(())
 }
 
 /// What `this` is inside a config filter: 11ty's `page` (the template's own) and `eleventy`

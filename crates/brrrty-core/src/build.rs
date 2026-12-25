@@ -3254,17 +3254,7 @@ fn build_in_pool(
     let rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // The walk and the serial rerun each happen once, in either order.
     let mut reruns = 0;
-    // Before anything is written: every run after the first hides what was written since.
-    let began_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
-    let mut rerun_mark = None;
-    let mut run_again = || {
-        if let Ok(root) = opts.root_dir() {
-            rerun_mark.get_or_insert_with(|| brrrty_js::rerun::Rerun::new(&root, began_ms));
-        }
-    };
+    let files = RerunFiles(opts.root_dir().ok());
     loop {
         let mut again = Vec::new();
         // A build the replay check found order-dependent runs again with
@@ -3314,7 +3304,7 @@ fn build_in_pool(
         };
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
-            run_again();
+            files.again();
             continue;
         }
         if rerun.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3327,7 +3317,26 @@ fn build_in_pool(
             return report;
         }
         found.extend(again);
-        run_again();
+        files.again();
+    }
+}
+
+/// The build's files (see [`brrrty_js::rerun`]), from its first run to its last.
+struct RerunFiles(Option<PathBuf>);
+
+impl RerunFiles {
+    fn again(&self) {
+        if let Some(root) = &self.0 {
+            brrrty_js::rerun::again(root);
+        }
+    }
+}
+
+impl Drop for RerunFiles {
+    fn drop(&mut self) {
+        if let Some(root) = &self.0 {
+            brrrty_js::rerun::end(root);
+        }
     }
 }
 

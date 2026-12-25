@@ -2902,7 +2902,7 @@ fn a_config_that_numbers_its_functions_differently_on_the_rerun_is_refused() {
     let cfg = r#"const fs = require("fs");
 module.exports = (c) => {
   const seen = __dirname + "/.seen";
-  const second = fs.existsSync(seen);
+  const second = fs.readFileSync(seen, "utf8") === "1";
   fs.writeFileSync(seen, "1");
   const fa = ["a", () => "A"], fb = ["b", () => "B"];
   for (const [n, f] of second ? [fb, fa] : [fa, fb]) c.addFilter(n, f);
@@ -2915,6 +2915,8 @@ module.exports = (c) => {
     let (_t, o) = build_with(
         &with_stub(&[
             ("eleventy.config.js", cfg),
+            // There before the build: a file the first run made would be away for the second.
+            (".seen", "0"),
             ("_data/d.js", "module.exports = { x: 1 };\n"),
             ("index.njk", "{{ d.x }}{{ 'x' | a }}{{ 'x' | b }}"),
         ]),

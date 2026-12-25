@@ -102,7 +102,15 @@ const AGAIN: usize = 16;
 fn logged(op: &str) -> bool {
     !matches!(
         op,
-        "reads" | "info" | "callsBegin" | "loadsChanged" | "exportsFinal" | "describe" | "isPure"
+        "reads"
+            | "info"
+            | "callsBegin"
+            | "missedFiles"
+            | "hideFiles"
+            | "loadsChanged"
+            | "exportsFinal"
+            | "describe"
+            | "isPure"
     )
 }
 
@@ -559,6 +567,8 @@ pub struct Worker {
     calls_begun: bool,
     /// How many function handles the data files' values made.
     load_handles: u64,
+    /// [`Worker::missed_files`] of the loads, for the replay check's workers.
+    load_missed: Json,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
@@ -755,26 +765,8 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        // When the build began: a replay hides files under the project newer than this. A
-        // worker of a build run again hides what was written between then and its own start.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or_default();
-        let earlier = brrrty_js::rerun::first_began(root);
-        let began_ms = match replay {
-            Some(boot) => boot.began_ms,
-            None => earlier.unwrap_or(now_ms),
-        };
-        cmd.env_remove("BRRRTY_BUILD_RERAN_MS");
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
-            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
-        } else if earlier.is_some() {
-            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
-            cmd.env("BRRRTY_BUILD_RERAN_MS", now_ms.to_string());
-        } else {
-            cmd.env_remove("BRRRTY_BUILD_BEGAN_MS");
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -817,7 +809,6 @@ impl Worker {
                 root: root.to_path_buf(),
                 run_mode,
                 walk: walk.clone(),
-                began_ms,
             };
             [
                 crate::replay::Handle::start(boot(), true),
@@ -851,6 +842,7 @@ impl Worker {
             dropped: false,
             calls_begun: false,
             load_handles: 0,
+            load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
             replays_started: false,
@@ -1987,6 +1979,17 @@ impl Worker {
         }
     }
 
+    /// The files the site's code looked for and didn't find since this was last asked, and that
+    /// are there now: what the replay check's workers must not find either (see the worker's
+    /// `fileMisses`).
+    fn missed_files(&mut self) -> Result<Json, RuntimeFailure> {
+        if self.replays.is_none() {
+            return Ok(Json::Array(Vec::new()));
+        }
+        let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
+        Ok(frame.head["missed"].take())
+    }
+
     /// Start the replay check's two workers: they load the data again, in
     /// their own orders, while this one goes on, and are sent every value
     /// this one defines as it defines it.
@@ -2006,6 +2009,7 @@ impl Worker {
             loads: std::mem::take(&mut self.load_log),
             global_end: self.global_end,
             load_handles: self.load_handles,
+            missed: std::mem::take(&mut self.load_missed),
             plain: self.frozen,
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
@@ -2675,6 +2679,10 @@ impl JsRuntime for Worker {
     }
 
     fn begin_calls(&mut self) -> JsResult<()> {
+        self.load_missed = match self.missed_files() {
+            Ok(m) => m,
+            Err(f) => return JsResult::Failed(f),
+        };
         let frame = match self.exchange(&op_text("callsBegin", |_| {}), None, "the data files") {
             Ok(f) => f,
             Err(f) => return JsResult::Failed(f),
@@ -2845,10 +2853,15 @@ impl JsRuntime for Worker {
         if self.frozen {
             walk_roots().froze(&self.root);
         }
+        let missed = match self.missed_files() {
+            Ok(m) => m,
+            Err(f) => return JsResult::Failed(f),
+        };
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(());
         };
         let calls = Arc::new(crate::replay::Calls {
+            missed,
             records: {
                 // The order Node started them in, not the order the render
                 // threads took their replies: the replay check's orders are
@@ -3157,8 +3170,9 @@ fn live(pid: u32, running: bool) {
     }
 }
 
-/// Kill every running worker and what it started, at once: for Ctrl-C,
-/// SIGTERM and a panic. Safe to call from a signal handler thread.
+/// Kill every running worker and what it started, at once, and put back the files a build that
+/// runs again had moved: for Ctrl-C, SIGTERM and a panic. Safe to call from a signal handler
+/// thread.
 pub fn stop_all() {
     STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     let l = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -3166,6 +3180,8 @@ pub fn stop_all() {
     for pid in l.iter() {
         kill_group(*pid);
     }
+    drop(l);
+    brrrty_js::rerun::end_all();
 }
 
 /// Kill the worker with this process id and what it started.

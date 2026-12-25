@@ -1114,6 +1114,10 @@ impl Session {
         if p.starts_with(&self.output) {
             return false;
         }
+        // So are the files a build that runs again moves out of the way.
+        if p.starts_with(self.root.join(brrrty_js::rerun::FOLDER)) {
+            return false;
+        }
         // A file a script read, one in a folder it listed, or a folder on the way to a file
         // it looked for and didn't find. Ignore files don't hide these, nor does
         // `node_modules`: the script read them.

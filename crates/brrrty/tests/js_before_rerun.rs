@@ -288,10 +288,14 @@ fn a_before_handler_from_another_file_runs_once() {
     ] {
         let t = site(
             &format!("  fs.appendFileSync('loads.txt', 'x');\n  require('{from}')(c, self);"),
-            &[(
-                file,
-                "'use strict';\nconst fs = require('fs');\nmodule.exports = (c, self) => c.on('eleventy.before', () => { fs.mkdirSync('made'); self(); });\n",
-            )],
+            &[
+                (
+                    file,
+                    "'use strict';\nconst fs = require('fs');\nmodule.exports = (c, self) => c.on('eleventy.before', () => { fs.mkdirSync('made'); self(); });\n",
+                ),
+                // There before the build, so what the first load adds to it stays.
+                ("loads.txt", ""),
+            ],
         );
         let o = brrrty(t.path(), "build");
         let out = text(&o);

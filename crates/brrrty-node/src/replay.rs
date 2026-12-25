@@ -51,9 +51,6 @@ pub(crate) struct Boot {
     /// Why the build's own worker walks, when Brrrty asked it to: the
     /// replays' workers do the same.
     pub walk: Option<String>,
-    /// When the build's own worker started, in milliseconds since the Unix epoch: a file
-    /// under the project newer than this was written by the build, so a replay can't see it.
-    pub began_ms: u128,
 }
 
 /// How the first run loaded the data.
@@ -63,6 +60,8 @@ pub(crate) struct Loads {
     /// How many of `loads` loaded global data.
     pub global_end: usize,
     pub load_handles: u64,
+    /// The files the loads looked for and didn't find, and how often (see [`hide`]).
+    pub missed: Json,
     /// The first run gave lists and items as frozen stand-ins: the replay does as it did.
     pub plain: bool,
     /// How long the first run's loads took, all of them.
@@ -73,6 +72,8 @@ pub(crate) struct Loads {
 pub(crate) struct Calls {
     pub records: Vec<Record>,
     pub load_handles: u64,
+    /// The files the calls looked for and didn't find, and how often (see [`hide`]).
+    pub missed: Json,
     /// The longest any request took the first time.
     pub slowest: Duration,
     /// Definitions holding functions calls made, by root.
@@ -96,6 +97,13 @@ pub(crate) enum Failure {
     /// A replay's worker asks for the build to be run again, walking (see
     /// the worker's "Freezing"): why.
     Again(String),
+}
+
+/// The worker answers "not there" for these files as often as the first run was told so: the
+/// first run wrote them after it had looked.
+fn hide(w: &mut Worker, missed: &Json) -> Result<(), Failure> {
+    let text = json!({"op": "hideFiles", "missed": missed}).to_string();
+    send(w, &text, None).map(|_| ())
 }
 
 /// The reply, unless the worker asks for the build again.
@@ -293,6 +301,7 @@ fn work_with(
     // reverse of the build's order in one worker, and rotated by one
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
+    hide(w, &loads.missed)?;
     let mut early = loads_reordered(w, loads, reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
@@ -323,6 +332,7 @@ fn work_with(
             Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
                 early?;
+                hide(w, &calls.missed)?;
                 return replay(w, &calls, reverse);
             }
             // The build ended without the check.
