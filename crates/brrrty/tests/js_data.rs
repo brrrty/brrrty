@@ -2592,6 +2592,16 @@ fn a_big_data_file_is_not_walked_after_every_call() {
     let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}");
+    let (walked, calls) = walks(&out);
+    assert!(calls >= 400, "{out}");
+    assert!(
+        walked * 2 <= calls,
+        "walked {walked} times for {calls} calls"
+    );
+}
+
+/// How often the values were walked, and for how many calls, from the trace.
+fn walks(out: &str) -> (u64, u64) {
     let line = out
         .lines()
         .find(|l| l.contains("values were walked"))
@@ -2600,12 +2610,64 @@ fn a_big_data_file_is_not_walked_after_every_call() {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|w| w.parse().ok())
         .collect();
-    let (walked, calls) = (n[0], n[1]);
-    assert!(calls >= 400, "{line}");
+    (n[0], n[1])
+}
+
+/// Walking a long list costs little more than comparing its items: listing
+/// its keys, a string for each index, cost many times that (#909). Each call
+/// here takes 5 ms, so the walks' share of the time is 1 ms a call: enough
+/// for a walk after most calls, where listing the keys left one in several.
+#[test]
+fn a_long_list_is_cheap_to_walk() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const nums = Array.from({ length: 100000 }, (_, i) => i * 2);\nmodule.exports = { nums, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 100) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let (walked, calls) = walks(&out);
+    assert!(calls >= 100, "{out}");
     assert!(
-        walked * 2 <= calls,
-        "walked {walked} times for {calls} calls: {line}"
+        walked * 2 >= calls,
+        "walked {walked} times for {calls} calls"
     );
+}
+
+/// What the walk of a long list has to notice besides its items: a key that
+/// isn't an index, and a gap where an `undefined` was.
+#[test]
+fn a_long_list_that_gets_a_key_or_a_gap_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    for change in ["list.extra = 1", "list.extra = undefined", "delete list[5]"] {
+        let data = format!(
+            "const list = Array.from({{ length: 40 }}, (_, i) => (i === 5 ? undefined : {{ i }}));\nmodule.exports = {{ list, f() {{ {change}; return 1; }} }};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            ("src/_data/d.js", &data),
+            ("src/a.njk", "{{ d.f() }}"),
+        ]);
+        let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{change}: {out}");
+        assert!(
+            out.contains("changes the data src/_data/d.js gives"),
+            "{change}: {out}"
+        );
+    }
 }
 
 /// A change the walk was not run for is still found: by a later walk, or at
