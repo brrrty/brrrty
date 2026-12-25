@@ -294,6 +294,7 @@ dependencies = [
  "indexmap",
  "jiff-tzdb",
  "serde_json",
+ "sha2",
  "tempfile",
  "tz-rs",
  "unicode-normalization",

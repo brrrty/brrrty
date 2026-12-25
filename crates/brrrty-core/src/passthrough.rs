@@ -330,7 +330,7 @@ fn walk_glob(root: &Path, dir: &Path, matcher: &Matcher, c: &Copier, found: &mut
     };
     for e in entries.flatten() {
         let path = e.path();
-        if path == c.out || path == c.output {
+        if path == c.out || path == c.output || brrrty_js::rerun::is_folder(&e.file_name()) {
             continue;
         }
         let Ok(t) = e.file_type() else { continue };
@@ -454,6 +454,9 @@ fn collect_entry(
                 continue;
             }
             let name = child.file_name();
+            if brrrty_js::rerun::is_folder(&name) {
+                continue;
+            }
             collect_entry(&path, &dest.join(&name), &inside.join(&name), filter, c);
         }
         return;
