@@ -267,7 +267,7 @@ fn a_page_that_does_not_show_the_order_of_a_refused_collection_is_written() {
     // `three` and `four` are tied, in one set of data files: file order, as 11ty 3.1.8 gives them.
     let by_at = "/c/four/ /c/three/ /a/one/ /b/two/ ";
     let paths = "(api) => api.getAll().filter((item) => { const url = item.url || ''; const out = item.data.draft === true || url.startsWith('/x'); return url.endsWith('/') && !out && item.data.nav; })";
-    let cases: Vec<(&str, &str, Vec<(&str, &str)>, &str)> = vec![
+    let cases = [
         (
             "a filter that sorts",
             MENU,
