@@ -1,0 +1,10 @@
+---
+date: 2024-03-05
+eleventyExcludeFromCollections: true
+---
+{% for item in collections.all %}{{ item.inputPath }} [{{ item.url }}] {{ item.outputPath }}
+{% endfor %}
+us {{ page.date.toLocaleDateString(undefined, { timeZone: 'UTC' }) }}
+en {{ page.date.toLocaleDateString('en-US', { timeZone: 'UTC' }) }}
+gb {{ page.date.toLocaleDateString('en-GB', { timeZone: 'UTC' }) }}
+empty {{ page.date.toLocaleDateString('en-GB', {}) }}

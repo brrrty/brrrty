@@ -1,0 +1,6 @@
+# Built by 11ty 3.1.8 (brrrty/corpus `probes/url-transform`): `addUrlTransform` changes `page.url`,
+# collection URLs and `pagination.hrefs`, not where pages are written; each transform gets the
+# page's URL and the `urlStem` of what the one before gave. `addHandlebars*` calls do nothing, and
+# `toLocaleDateString` with only a `timeZone` gives the numeric date.
+node = true
+input = "src"
