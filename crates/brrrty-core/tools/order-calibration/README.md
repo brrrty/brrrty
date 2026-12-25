@@ -98,7 +98,8 @@ The same model with other step counts (`Timing` in `src/order.rs`), picked by
 the version in `ELEVENTY_DIR`. 4.x also reads a file's dates synchronously, so
 only the `git` dates put a page last. Calibrated on 4.0.0-alpha.12 with Node 24
 on Linux (`brrrty/corpus`, the Calibrate workflow, `node=24`). Run it with that
-input: its default is Node 26, where 4.x loads every engine in 10 steps and
+input, and pass `costs=21` with `ext` (the input overrides the step count): the
+Node default is 26, where 4.x loads every engine in 10 steps and
 3.1.8's rounds come out 2 lower than on Node 24.
 
 ## Files

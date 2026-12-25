@@ -34,8 +34,10 @@ else:
     E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 # `import("./Custom.js")`, which the engines of all config extensions share
-# (`gen_site.py ext`): CUSTOM_CLASS in src/order.rs. EXT_COST tries others.
-EXT_COST = int(os.environ.get("EXT_COST", "15"))
+# (`gen_site.py ext`), and how much sooner a page of an extension with
+# `useLayouts: false` is added: `Timing` in src/order.rs. EXT_COST tries others.
+EXT_COST = int(os.environ.get("EXT_COST", "21" if major() >= 4 else "15"))
+NO_LAYOUTS = 1 if major() >= 4 else 0
 # A layout file's engine -> its front matter: FRONT_MATTER in src/order.rs.
 FM_AFTER = 10
 
@@ -144,7 +146,7 @@ def simulate(templates, layouts, input_dir="."):
             yield ("hop", 1)
 
     def custom_class_proc(_):
-        yield ("hop", EXT_COST)
+        yield ("hop", EXT_COST - (LATE_SAVING if sim.now > 0 else 0))
 
     def fm_proc(i):
         yield ("use", shared(eng, insts[i][0], eng_proc))
@@ -169,7 +171,7 @@ def simulate(templates, layouts, input_dir="."):
             yield ("use", shared(data, get_template(t["layout"]), data_proc))
             yield ("hop", T_AFTER)
         else:
-            yield ("hop", T_PLAIN)
+            yield ("hop", T_PLAIN - (NO_LAYOUTS if t["ext"] == "scss" else 0))
         if FILE_DATE and t.get("date") == "file":
             yield ("hop", FILE_DATE)
         done.append((sim.now, t["path"]))

@@ -2015,6 +2015,8 @@ fn load_page_inner(
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
         layout: order_layouts.first().map(|(n, _)| n.clone()),
+        no_layouts: matches!(&engine, OrderEngine::Extension(name)
+            if shared.custom_extensions.iter().any(|c| c.name == *name && !c.use_layouts)),
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
         date: if virt.is_some() {

@@ -138,10 +138,6 @@ enum Load {
     CustomClass,
 }
 
-/// Microtasks `import("./Custom.js")` takes (`TemplateEngineManager._CustomEngine`). Measured
-/// with `tools/order-calibration ext`, Node 24.
-const CUSTOM_CLASS: usize = 15;
-
 /// The microtasks between the awaits of one 11ty major, measured with
 /// `tools/order-calibration`.
 pub(crate) struct Timing {
@@ -152,6 +148,11 @@ pub(crate) struct Timing {
     markdown: usize,
     /// How much sooner an engine loads when a layout is the first to ask.
     late_saving: usize,
+    /// `import("./Custom.js")` (`TemplateEngineManager._CustomEngine`).
+    custom_class: usize,
+    /// How much sooner a page of an engine with `useLayouts: false` is added:
+    /// 4.x doesn't await any layout data for it.
+    no_layouts_saving: usize,
     /// `Template.#getData`: from resuming after the template's engine (in
     /// `getTemplateRender`) to calling `layout.getData()`: the rest of reading
     /// its front matter and the second `getTemplateRender`.
@@ -174,6 +175,8 @@ const ELEVENTY_3: Timing = Timing {
     nunjucks: 17,
     markdown: 25,
     late_saving: 0,
+    custom_class: 15,
+    no_layouts_saving: 0,
     to_layout: 13,
     plain: 19,
     after_layout: 6,
@@ -189,6 +192,8 @@ const ELEVENTY_4: Timing = Timing {
     nunjucks: 27,
     markdown: 27,
     late_saving: 2,
+    custom_class: 21,
+    no_layouts_saving: 1,
     to_layout: 13,
     plain: 27,
     after_layout: 14,
@@ -228,6 +233,8 @@ pub(crate) struct OrderTemplate {
     /// The layout its data names, as written (front matter, then data
     /// files, then global data).
     pub layout: Option<String>,
+    /// Its engine is a config extension's with `useLayouts: false`.
+    pub no_layouts: bool,
     pub date: DateSource,
     /// A virtual template (a feed): 11ty adds them to the glob's list of
     /// files, after every file.
@@ -294,7 +301,7 @@ pub(crate) fn entry_order(
 /// many templates have it and where the first and last of them landed in
 /// the order, then the inputs of the first ten templates added.
 pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
-    type Key = (usize, Option<String>, DateSource, bool, OrderEngine);
+    type Key = (usize, Option<String>, DateSource, bool, OrderEngine, bool);
     let key = |t: &OrderTemplate| -> Key {
         (
             t.data_files,
@@ -302,6 +309,7 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             t.date,
             t.added_last,
             t.engine.clone(),
+            t.no_layouts,
         )
     };
     let mut groups: Vec<(Key, usize, usize, usize)> = Vec::new();
@@ -315,9 +323,9 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             None => groups.push((k, 1, pos, pos)),
         }
     }
-    for ((files, layout, date, last, engine), n, first, end) in &groups {
+    for ((files, layout, date, last, engine, no_layouts), n, first, end) in &groups {
         eprintln!(
-            "brrrty: order inputs: data_files={files} layout={layout:?} date={date:?} added_last={last} engine={engine:?}: {n} templates, first at {first}, last at {end} in the order"
+            "brrrty: order inputs: data_files={files} layout={layout:?} date={date:?} added_last={last} engine={engine:?} no_layouts={no_layouts}: {n} templates, first at {first}, last at {end} in the order"
         );
     }
     for &i in order.iter().take(10) {
@@ -503,6 +511,9 @@ impl<'a> Sim<'a> {
                         let e = self.engine_id(&self.templates[t].engine);
                         Next::Use(Shared::Engine(e))
                     }
+                    (1, None) if self.templates[t].no_layouts => {
+                        Next::Hop(timing.plain - timing.no_layouts_saving)
+                    }
                     (1, None) => Next::Hop(timing.plain),
                     (1, Some(_)) => Next::Hop(timing.to_layout),
                     (2, Some(name)) => match self.layout(&name) {
@@ -530,7 +541,8 @@ impl<'a> Sim<'a> {
                 _ => Next::Done,
             },
             Kind::CustomClass => match step {
-                0 => Next::Hop(CUSTOM_CLASS),
+                0 if self.running => Next::Hop(timing.custom_class - timing.late_saving),
+                0 => Next::Hop(timing.custom_class),
                 _ => Next::Done,
             },
             Kind::FrontMatter(i) => match step {
@@ -613,6 +625,7 @@ mod tests {
             rel: PathBuf::from(rel),
             data_files,
             layout: layout.map(str::to_string),
+            no_layouts: false,
             date: DateSource::Known,
             added_last: false,
             unplaced: None,
