@@ -184,6 +184,15 @@ const forgotten = new WeakSet();
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
 const trapGetters = new WeakSet();
+// The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
+// value it gave, and no longer shows that reading it ran code.
+const getterKeys = new Set();
+// The keys it had a function under, and whether it had one, or an object of a class, elsewhere.
+// Those inside an `eleventyComputed` count as that one key, the only way to them; the objects in
+// there are noted, since one the data holds elsewhere too is reached another way.
+const codeKeys = new Set();
+let looseCode = false;
+const computedObjects = new WeakSet();
 const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
 
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
@@ -222,6 +231,8 @@ function encodeValue(value, register, keepBuffers = false) {
   const seen = new Map();
   const kept = [];
   let finished = 0;
+  // How many `eleventyComputed` keys the path goes through.
+  let computed = 0;
 
   function done(v, wire, byReference) {
     const id = finished++;
@@ -284,6 +295,8 @@ function encodeValue(value, register, keepBuffers = false) {
       }
       return { $x: "a Proxy" };
     }
+    if (computed > 0) computedObjects.add(v);
+    else if (computedObjects.has(v)) looseCode = true;
     const rid = refHook(v);
     if (rid >= 0) return { $R: rid };
     sentObjects.add(v);
@@ -341,6 +354,7 @@ function encodeValue(value, register, keepBuffers = false) {
           continue;
         }
         path.push(i);
+        if (typeof v[i] === "function") looseCode = true;
         out.push(enc(v[i], true));
         path.pop();
       }
@@ -366,6 +380,7 @@ function encodeValue(value, register, keepBuffers = false) {
           if (desc && desc.get && trapGetters.has(desc.get) && TRAP_KEYS.has(key)) {
             item = { $u: 1 };
           } else if (desc && desc.get) {
+            getterKeys.add(key);
             encodedLive = true;
             // 11ty reads a getter as many times as it copies the data, so
             // one that changes between reads has no single value.
@@ -377,7 +392,10 @@ function encodeValue(value, register, keepBuffers = false) {
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
+            if (desc && typeof desc.value === "function") codeKeys.add(computed > 0 ? "eleventyComputed" : key);
+            if (key === "eleventyComputed") computed++;
             item = enc(desc ? desc.value : v[key], byReference);
+            if (key === "eleventyComputed") computed--;
           }
         }
         // A key with a lone surrogate is refused, under a name that can
@@ -392,6 +410,7 @@ function encodeValue(value, register, keepBuffers = false) {
     const text = classInstanceText(v);
     // 11ty passes an instance as it is, so a second path to it is the same object.
     if (text !== undefined) {
+      looseCode = true;
       if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
       return done(v, { $f: register(v), $p: text }, true);
     }

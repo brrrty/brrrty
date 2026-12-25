@@ -41,6 +41,10 @@ These projects are released under the MIT License. Their notices:
   crates/brrrty/tests/data
   Copyright (c) 2019–2025 Zach Leatherman @zachleat
 
+- nanoid 3.3.11, 3.3.20 and 5.1.6: `index.cjs`, `index.js` and `url-alphabet/`, as
+  test data in crates/brrrty/tests/data
+  Copyright 2017 Andrey Sitnik <andrey@sitnik.ru>
+
 - @11ty/eleventy-img 6.0.4: `img.js` and `src/`, as test data in
   crates/brrrty/tests/data
   Copyright (c) 2020 Zach Leatherman @zachleat

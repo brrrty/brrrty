@@ -954,6 +954,8 @@ impl std::fmt::Debug for JsEvents {
 pub struct JsMarkdown {
     /// `run(source, page)`: the library's `render(source, { page })`.
     pub run: MarkdownFn,
+    /// The function `run` calls, by which the runtime sets the library up.
+    pub library: brrrty_js::FnHandle,
     /// `brrrty.config.rhai` set a syntax highlighter that the 11ty config's own
     /// `addPlugin(syntaxHighlight)` doesn't repeat: the library can't use it.
     pub rhai_highlight_unused: bool,
@@ -1197,6 +1199,25 @@ pub struct CollectionInput {
     /// Why the order pages were added in (`getAll`) isn't known, when it
     /// isn't: then `get_all()` can't be given.
     pub unordered: Option<String>,
+    /// The other orders, when `unordered` is set.
+    pub(crate) orders: Option<crate::collections::OtherOrders>,
+}
+
+impl CollectionInput {
+    /// The orders 11ty may have added `pages` in, as indexes into them, to tell whether a result
+    /// follows the order (see `load_orders`). `None` when they can't be told.
+    ///
+    /// They have any two pages both ways round where 11ty can: enough for a result that is the same
+    /// in all of them (a total sort, a set of names). For a list that differs, see `orders_cover`.
+    pub fn other_orders(&self) -> Option<Vec<Vec<usize>>> {
+        self.orders.as_ref()?.of_pages()
+    }
+
+    /// Whether `other_orders` cover what a page can tell of a list of these `pages`, such as which two
+    /// are side by side.
+    pub fn orders_cover(&self, pages: &std::collections::BTreeSet<usize>) -> bool {
+        self.orders.as_ref().is_some_and(|o| o.cover(pages))
+    }
 }
 
 /// One page of a [`CollectionInput`].
@@ -1208,10 +1229,6 @@ pub struct CollectionPage {
     pub input_path: String,
     /// The tags the page is in (`getIncludedTagNames`).
     pub tags: Vec<String>,
-    /// When [`CollectionInput::unordered`] is set: which set of JavaScript data files covers this
-    /// page (maybe none). 11ty adds the pages of one set in the order it would with a single data
-    /// file; pages of different sets may swap. `None` for a page Brrrty can't place at all.
-    pub load_group: Option<usize>,
 }
 
 /// A page in a [`CollectionInput`] that Brrrty can't date.
@@ -1221,14 +1238,24 @@ pub struct UndatedPage {
     pub tags: Vec<String>,
 }
 
+/// The list a config collection holds in each order 11ty may have added the pages in.
+#[derive(Debug, Clone)]
+pub struct ListInOrders {
+    /// The different lists, as indexes into [`CollectionInput::pages`].
+    pub lists: Vec<Vec<usize>>,
+    /// Which of `lists` each order gives.
+    pub by_order: Vec<usize>,
+}
+
 /// Why a config collection has no value.
 #[derive(Debug, Clone)]
 pub enum CollectionError {
     /// It failed: the problem says where in the config.
     Failed(Problem),
     /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where
-    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`.
-    OnlyTheList(Problem),
+    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`. With
+    /// the list each order gives, a page that reads it can be tried in all of them.
+    OnlyTheList(Problem, Option<ListInOrders>),
     /// Its result would hold this page, which Brrrty can't date.
     Undated(String),
 }

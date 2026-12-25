@@ -12,7 +12,8 @@ use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
 };
-use brrrty_js::{FnHandle, Value};
+use brrrty_js::traps::{Asked, Noted, Trying};
+use brrrty_js::{FnHandle, Value, traps};
 
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
@@ -214,6 +215,12 @@ impl<'a> JsSession<'a> {
         r
     }
 
+    /// See [`JsRuntime::waited`].
+    pub fn waited(&mut self, full: &Path) -> bool {
+        let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
+        self.runtime().is_some_and(|rt| rt.waited(&full))
+    }
+
     /// Compare a ported file with the value of its port (doctor only).
     pub fn check_port(&mut self, full: &Path, shown: &Path, port: Option<&Value>) {
         if !self.check_ports || !self.on() {
@@ -404,6 +411,20 @@ impl<'a> JsSession<'a> {
         let _ = self.runtime();
     }
 
+    /// Set up the config's markdown library before any page's call (see
+    /// [`JsRuntime::markdown_setup`]).
+    pub fn set_up_markdown(&mut self, library: FnHandle) {
+        let Some(rt) = self.runtime() else {
+            return;
+        };
+        match rt.markdown_setup(library) {
+            JsResult::Ok(()) => {}
+            JsResult::Failed(f) => self.stopped(&f, None),
+            JsResult::Thrown(JsError { message: why, .. })
+            | JsResult::Refused(Refusal { why, .. }) => self.failed = Some(worker_failed(&why)),
+        }
+    }
+
     /// Hand the runtime over for the pages to call the functions in the
     /// data: `None` when no file ran.
     pub fn take_calls(&mut self) -> Option<Arc<JsCalls>> {
@@ -502,6 +523,56 @@ struct PureMemo {
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
+    /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
+    of_this: HashMap<FnHandle, Option<Vec<String>>>,
+    /// Which of a template's variables each function asked about reads (see
+    /// [`JsRuntime::reads_of_ctx`]).
+    of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
+    /// What calls gave while pages were tried with several `collections`
+    /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
+    /// no other value takes their address.
+    tried: HashMap<SameCall, (Vec<Value>, Decoded)>,
+}
+
+/// A call as a key: another with an equal one gets the very same values.
+#[derive(Hash, PartialEq, Eq)]
+struct SameCall {
+    f: FnHandle,
+    awaits: bool,
+    safe_args: Vec<usize>,
+    /// What the function reads of its `this`: the values of `this.page` it names.
+    this: Vec<(String, SameValue)>,
+    args: Vec<SameValue>,
+}
+
+/// A value as a key: a list or an object by its address.
+#[derive(Hash, PartialEq, Eq)]
+enum SameValue {
+    Plain(PlainArg),
+    At(usize),
+}
+
+fn hash_of(key: &SameCall) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(key)
+}
+
+fn same_value(v: &Value) -> Option<SameValue> {
+    match v {
+        Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
+        Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => plain_arg(v, false).map(SameValue::Plain),
+    }
 }
 
 /// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
@@ -675,6 +746,8 @@ impl JsCalls {
 
     /// One request, or the problem for a runtime that already stopped.
     fn with<T>(&self, f: impl FnOnce(&mut dyn JsRuntime) -> JsResult<T>) -> JsResult<T> {
+        traps::count_made();
+        traps::note_asked(None);
         let mut rt = self.take_turn();
         let Some(r) = rt.as_mut() else {
             return JsResult::Failed(RuntimeFailure {
@@ -849,6 +922,13 @@ impl JsCalls {
     /// for without it (so the other render threads send theirs meanwhile
     /// and Node runs them back to back), then settled with it held again.
     fn run(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
+        traps::count_made();
+        traps::note_asked(None);
+        self.send(op)
+    }
+
+    /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
+    fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
         let filters = lock(&self.filters).clone();
         let mut filters = |name: &str, args: &[Value]| match &filters {
             Some(f) => f(name, args),
@@ -1244,6 +1324,9 @@ impl Caller for JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String> {
+        if traps::is_discarded() {
+            return Err("this render lacks a collection and is made again".to_string());
+        }
         for v in args {
             brrrty_js::traps::hand(v);
         }
@@ -1268,12 +1351,75 @@ impl Caller for JsCalls {
             Purity::Declared => plain_args(args, true),
         }
         .map(|a| (f, settle == Settle::Await, a));
+        // The answer follows these arguments alone.
+        let pure = key.is_some();
         if let Some(key) = &key
             && let Some(d) = lock(&self.pure).results.get(key)
         {
             return Ok(d.value.clone());
         }
-        let (mut results, _) = self.run(Op::Call {
+        // One of several renders of a page, all but one of which are only compared. A function known
+        // to keep nothing gives the same call on the very same values the same answer, whatever was
+        // called in between. The render that is kept makes all of its calls, so the order check sees
+        // a function that would answer the second one differently.
+        let link = context.link;
+        let trying = traps::trying();
+        let same = trying.and_then(|_| self.same_call(f, this, args, settle, &context.safe_args));
+        let reuses = matches!(trying, Some(Trying::Follows | Trying::Compared));
+        if let Some((key, _)) = &same {
+            traps::count_known(hash_of(key));
+        }
+        if reuses {
+            let known = same.as_ref().and_then(|(key, _)| {
+                let pure = lock(&self.pure);
+                pure.tried.get(key).map(|(_, d)| (d.value.clone(), d.safe))
+            });
+            let known = match (known, trying) {
+                (None, Some(Trying::Follows)) if same.is_none() && !pure => {
+                    let asked = self.asked(f, this, args, settle, &context);
+                    let answer = asked.and_then(|a| traps::follow(&a));
+                    if answer.is_none() {
+                        traps::note_asked(None);
+                        return Err("this render asks for another call and is made again".into());
+                    }
+                    answer
+                }
+                (known, _) => known,
+            };
+            if let Some((value, safe)) = known {
+                if let Some(keep) = link.keep {
+                    traps::note_reused(keep);
+                }
+                // As the call does when it takes its request.
+                drop(brrrty_js::functions::take_context());
+                if safe {
+                    brrrty_js::functions::mark_safe_result();
+                }
+                return Ok(value);
+            }
+            // The runtime was to hand over what the call before this one made, which wasn't made. A
+            // function known to change nothing it is given does as well with the value itself; for
+            // another, the render is made again with every call.
+            if link.owned.is_some_and(traps::was_reused) {
+                if same.is_none() && !pure {
+                    return Err("this render reused a call and is made again".to_string());
+                }
+                let mut without = context.clone();
+                without.link.owned = None;
+                brrrty_js::functions::restore_context(&without);
+            }
+        }
+        // What the renders compared with this one may be answered. One made to see whether the
+        // function reads the template's variables is made again with them.
+        let keeps = same.is_none() && !pure;
+        let noted = (keeps && trying == Some(Trying::Kept))
+            .then(|| self.asked(f, this, args, settle, &context))
+            .flatten();
+        if keeps && trying.is_some() {
+            traps::count_made();
+        }
+        let before = traps::recorded();
+        let (mut results, _) = self.send(Op::Call {
             f,
             this,
             args,
@@ -1282,7 +1428,23 @@ impl Caller for JsCalls {
         let r = results
             .pop()
             .unwrap_or_else(|| JsResult::Failed(gone("a data function gave no reply")));
-        let d = self.called(r)?;
+        let d = match self.called(r) {
+            Ok(d) => d,
+            Err(why) => {
+                if keeps && !why.contains(brrrty_js::functions::NEEDS_CTX) {
+                    traps::note_asked(None);
+                }
+                return Err(why);
+            }
+        };
+        let exact = d.is_exact() && !d.buffer && before == traps::recorded();
+        if keeps {
+            traps::note_asked(noted.filter(|_| exact).map(|asked| Noted {
+                asked,
+                answer: d.value.clone(),
+                safe: d.safe,
+            }));
+        }
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
@@ -1290,6 +1452,18 @@ impl Caller for JsCalls {
             && let Some(key) = key
         {
             lock(&self.pure).results.insert(key, d.clone());
+        }
+        // A call that read a page's content, or met a trap, says so again each time. The first of
+        // two pages to make a call gives both their value, so that what they hand it to next is
+        // the same call too, whichever was first.
+        if let Some((key, held)) = same
+            && exact
+        {
+            let mut pure = lock(&self.pure);
+            let (_, known) = pure.tried.entry(key).or_insert_with(|| (held, d.clone()));
+            if traps::identical(&known.value, &d.value) {
+                return Ok(known.value.clone());
+            }
         }
         Ok(d.value)
     }
@@ -1352,6 +1526,107 @@ impl Caller for JsCalls {
 }
 
 impl JsCalls {
+    /// The key of a call for [`Pure::tried`], and what it must keep alive. `None` when it is given
+    /// something that has no key, and for a function that may keep something between calls or read
+    /// what another keeps: a page can show the order through that, so those calls are all made.
+    fn same_call(
+        &self,
+        f: FnHandle,
+        this: This<'_>,
+        args: &[Value],
+        settle: Settle,
+        safe_args: &[usize],
+    ) -> Option<(SameCall, Vec<Value>)> {
+        let base = match this {
+            This::Nunjucks(n) if n.vars.is_none() => n.base,
+            This::Guarded(v, _) => v,
+            This::Nunjucks(_) | This::Value(_) | This::JavascriptFunctions | This::Opaque(_) => {
+                return None;
+            }
+        };
+        let known = lock(&self.pure).of_this.get(&f).cloned();
+        let reads = known.unwrap_or_else(|| {
+            let reads = lock(&self.runtime)
+                .as_mut()
+                .and_then(|r| r.reads_of_this(f));
+            lock(&self.pure).of_this.insert(f, reads.clone());
+            reads
+        });
+        let Value::Object(base) = base else {
+            return None;
+        };
+        let page = base.get("page");
+        let of_page = |name: &String| page.map_or(Value::Undefined, |p| p.get(name));
+        let seen: Vec<(String, Value)> = reads?.iter().map(|n| (n.clone(), of_page(n))).collect();
+        let mut held = args.to_vec();
+        held.extend(seen.iter().map(|(_, v)| v.clone()));
+        let this = seen
+            .into_iter()
+            .map(|(k, v)| Some((k, same_value(&v)?)))
+            .collect::<Option<_>>()?;
+        let key = SameCall {
+            f,
+            awaits: settle == Settle::Await,
+            safe_args: safe_args.to_vec(),
+            this,
+            args: args.iter().map(same_value).collect::<Option<_>>()?,
+        };
+        Some((key, held))
+    }
+
+    /// A call of a function that may keep something, as [`traps::follow`] compares it. `None` when
+    /// what it hands the function isn't known here.
+    fn asked(
+        &self,
+        f: FnHandle,
+        this: This<'_>,
+        args: &[Value],
+        settle: Settle,
+        context: &brrrty_js::functions::CallContext,
+    ) -> Option<Asked> {
+        let (this, vars) = match this {
+            This::Nunjucks(n) => {
+                let read = |vars: &brrrty_js::TemplateVars| -> Option<Vec<(String, Value)>> {
+                    let names = self.reads_of_ctx(f)?.into_iter();
+                    let value = |name: String| {
+                        let known = vars.withheld.iter().all(|(n, _)| *n != name);
+                        let value = vars.values.get(&name).cloned();
+                        known.then(|| (name, value.unwrap_or(Value::Undefined)))
+                    };
+                    names.map(value).collect()
+                };
+                let vars = match n.vars {
+                    Some(vars) => Some(read(vars)?),
+                    None => None,
+                };
+                let kind = if n.filter { "filter" } else { "shortcode" };
+                ((kind, n.base.clone()), vars)
+            }
+            This::Guarded(v, _) => (("guarded", v.clone()), None),
+            This::Value(v) => (("value", v.clone()), None),
+            This::JavascriptFunctions | This::Opaque(_) => return None,
+        };
+        Some(Asked {
+            f,
+            awaits: settle == Settle::Await,
+            safe_args: context.safe_args.clone(),
+            linked: (context.link.keep.is_some(), context.link.owned.is_some()),
+            args: args.to_vec(),
+            this,
+            vars,
+        })
+    }
+
+    /// See [`JsRuntime::reads_of_ctx`].
+    fn reads_of_ctx(&self, f: FnHandle) -> Option<Vec<String>> {
+        if let Some(known) = lock(&self.pure).of_ctx.get(&f) {
+            return known.clone();
+        }
+        let reads = lock(&self.runtime).as_mut().and_then(|r| r.reads_of_ctx(f));
+        lock(&self.pure).of_ctx.insert(f, reads.clone());
+        reads
+    }
+
     /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
     /// could be remembered.
     fn purity(&self, f: FnHandle, args: &[Value]) -> Purity {

@@ -22,6 +22,7 @@ pub mod io_threads;
 mod item_links;
 pub mod js;
 mod layout;
+mod load_orders;
 mod loader;
 mod minimatch;
 pub mod options;
@@ -59,8 +60,8 @@ pub use options::{
     JsBundle, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsContent, JsData,
     JsDataSource, JsDateParsing, JsEvents, JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk,
     JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter,
-    JsThis, JsUnsupported, JsUrlTransforms, LateProblems, MarkdownFn, MarkdownRules, NjkFn,
-    NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
+    JsThis, JsUnsupported, JsUrlTransforms, LateProblems, ListInOrders, MarkdownFn, MarkdownRules,
+    NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
     SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage, UndatedPage,
     UrlTransformFn, VirtualTemplate,
 };
