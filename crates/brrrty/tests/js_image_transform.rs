@@ -396,3 +396,162 @@ fn an_edited_package_is_run_again() {
     assert_eq!(left_out(&all), 0, "{all}");
     assert!(encoded(t.path()) > PAGES * 2, "{all}");
 }
+
+const BY_NAME: &str = "filenameFormat: (id, src, width, format) => `${require(\"path\").parse(src).name}-${width}.${format}`";
+
+fn warnings(all: &str) -> Vec<&str> {
+    all.lines()
+        .filter(|l| l.starts_with("warning: two different images"))
+        .collect()
+}
+
+/// Two images with one file name, and a `filenameFormat` of name and width: both write one
+/// output, and which stays follows the encoder, in 11ty too (brrrty#999).
+#[test]
+fn two_images_that_write_one_output_are_warned_about() {
+    if !has_node() {
+        return;
+    }
+    let shortcode = "c.addAsyncShortcode(\"s2\", async (src) => { await Image(src, { formats: [\"jpeg\"], widths: [40], filenameFormat: options.filenameFormat, outputDir: \"_site/img\" }); return \"\"; });";
+    let pages = [
+        (
+            "the transform",
+            "",
+            "<img src=\"/one/photo.jpeg\" alt=\"\">",
+            "<img src=\"/two/photo.jpeg\" alt=\"\">",
+        ),
+        (
+            "a shortcode",
+            shortcode,
+            "{% s2 \"src/one/photo.jpeg\" %}",
+            "{% s2 \"src/two/photo.jpeg\" %}",
+        ),
+    ];
+    for (what, inside, a, b) in pages {
+        for walk in [false, true] {
+            let t = site("", BY_NAME, inside);
+            write(t.path(), "src/one/photo.jpeg", "80x60 jpeg");
+            write(t.path(), "src/two/photo.jpeg", "80x61 jpeg");
+            write(t.path(), "src/a.njk", a);
+            write(t.path(), "src/b.njk", b);
+            let (o, all) = build(t.path(), walk);
+            assert!(o.status.success(), "{what}: {all}");
+            let found = warnings(&all);
+            let line = found
+                .iter()
+                .find(|l| l.contains("_site/img/photo-40.jpeg"))
+                .unwrap_or_else(|| panic!("{what}, walk: {walk}\n{all}"));
+            assert!(
+                line.contains("src/one/photo.jpeg") && line.contains("src/two/photo.jpeg"),
+                "{what}: {line}"
+            );
+            // Once for each shared output.
+            assert_eq!(
+                found.iter().filter(|l| l.contains("photo-40.jpeg")).count(),
+                1,
+                "{what}: {all}"
+            );
+        }
+    }
+}
+
+/// The same picture twice, under one name or one path: whichever stays, the output is the same.
+#[test]
+fn images_that_cannot_differ_are_not_warned_about() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", BY_NAME, "");
+    write(t.path(), "src/one/photo.jpeg", "80x60 jpeg");
+    write(t.path(), "src/two/photo.jpeg", "80x60 jpeg");
+    write(
+        t.path(),
+        "src/a.njk",
+        "<img src=\"/one/photo.jpeg\" alt=\"\">",
+    );
+    write(
+        t.path(),
+        "src/b.njk",
+        "<img src=\"/two/photo.jpeg\" alt=\"\">",
+    );
+    write(
+        t.path(),
+        "src/c.njk",
+        "<img src=\"one/photo.jpeg\" alt=\"\">",
+    );
+    let (o, all) = build(t.path(), false);
+    assert!(o.status.success(), "{all}");
+    assert!(warnings(&all).is_empty(), "{all}");
+}
+
+/// eleventy-img 7 is an ES module, which Node compiles by another road: a stand-in with its
+/// `src/image.js` shape.
+#[test]
+fn two_images_that_write_one_output_are_warned_about_from_an_es_module() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let package = "node_modules/@11ty/eleventy-img";
+    write(
+        root,
+        &format!("{package}/package.json"),
+        r#"{"name":"@11ty/eleventy-img","version":"7.1.1","type":"module","main":"img.js"}"#,
+    );
+    write(
+        root,
+        &format!("{package}/img.js"),
+        r#"import Image from "./src/image.js";
+export default (src) => new Image(src, { outputDir: "_site/img" }).resize();
+"#,
+    );
+    write(
+        root,
+        &format!("{package}/src/image.js"),
+        r#"import fs from "node:fs";
+export default class Image {
+  constructor(src, options) { this.src = src; this.options = options; }
+  get rawInput() { return this.src; }
+  async resize(input) {
+    // As version 7 does: called with nothing, it finds its input itself.
+    input ||= await this.rawInput;
+    const outputPath = `${this.options.outputDir}/photo-40.jpeg`;
+    fs.mkdirSync(this.options.outputDir, { recursive: true });
+    fs.copyFileSync(input, outputPath);
+    return { jpeg: [{ outputPath }] };
+  }
+}
+"#,
+    );
+    write(root, "package.json", r#"{"type":"module"}"#);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        r#"import Image from "@11ty/eleventy-img";
+export default (c) => {
+  c.addAsyncShortcode("s", async (src) => { await Image(src); return ""; });
+};
+"#,
+    );
+    write(root, "one/photo.jpeg", "one");
+    write(root, "two/photo.jpeg", "two");
+    write(root, "a.njk", "{% s \"one/photo.jpeg\" %}");
+    write(root, "b.njk", "{% s \"two/photo.jpeg\" %}");
+    for walk in [false, true] {
+        let (o, all) = build(root, walk);
+        assert!(o.status.success(), "{all}");
+        let found = warnings(&all);
+        assert_eq!(found.len(), 1, "walk: {walk}\n{all}");
+        assert!(
+            found[0].contains("one/photo.jpeg") && found[0].contains("two/photo.jpeg"),
+            "{}",
+            found[0]
+        );
+    }
+}
