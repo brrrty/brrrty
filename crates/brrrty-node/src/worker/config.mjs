@@ -1043,7 +1043,29 @@ function configRecorder() {
       if (`${made}${path.sep}`.startsWith(path.join(directories.output))) fs.mkdirSync(made, { recursive: true });
     }
   };
-  const runPluginCode = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+  // eleventy-plugin-webc loads `@11ty/webc` in an `eleventy.before` handler of its own, and its
+  // templates don't compile without it. The handler writes nothing, so a survey or dry run,
+  // which runs no other handler, runs it too (`beforeSurvey`).
+  let configFolder;
+  let surveySafe = false;
+  const onlyLoads = (fn) => {
+    try {
+      const entry = createRequire(path.join(configFolder, "brrrty-resolve.js")).resolve("@11ty/eleventy-plugin-webc");
+      return requireHere.cache[entry]?.exports === fn;
+    } catch {
+      return false;
+    }
+  };
+  const runPluginCode = (fn, options) => {
+    const was = surveySafe;
+    surveySafe = onlyLoads(fn);
+    try {
+      // Its `on` calls are all made before it returns.
+      return runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+    } finally {
+      surveySafe = was;
+    }
+  };
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
     if (typeof fn !== "function") return notedAt("addPlugin");
@@ -1871,9 +1893,10 @@ function configRecorder() {
     name = String(name);
     if ((values.bundles ||= []).includes(name)) {
       // Bundle 1.x keeps its own lists, so a later bundle 3 call still creates 11ty's bundle of
-      // this name, `transforms` and all.
+      // this name, `transforms` and all. That one has a manager, so 11ty prunes.
       const t = o?.transforms;
       if (values.bundleOptions[name].v1 && !o?.v1 && t && !(Array.isArray(t) && t.length === 0)) notedAt("addBundle (option `transforms`)");
+      if (!o?.v1) values.bundleOptions[name].v1 = false;
       return;
     }
     values.bundles.push(name);
@@ -2061,6 +2084,10 @@ function configRecorder() {
       if (event === "beforeBuild" || event === "eleventy.before") hasBeforeWork(`the config's \`${event}\` handler`);
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
+      if (surveySafe && event === "eleventy.before") {
+        if (!handlers.has("beforeSurvey")) handlers.set("beforeSurvey", []);
+        handlers.get("beforeSurvey").push(fn);
+      }
     } else if (!NEVER_IN_A_BUILD.has(event)) {
       notedAt(`on(${String(event)})`);
     }
@@ -2125,7 +2152,7 @@ function configRecorder() {
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
-    const wrapped = wrappedWrite && !REPLAY_ROLE;
+    const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
       try {
@@ -2136,7 +2163,7 @@ function configRecorder() {
         const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
         const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
         const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
-        return { failed: { event: name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
+        return { failed: { event: name === "beforeSurvey" ? "eleventy.before" : name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
       }
     }
     return {};
@@ -2278,6 +2305,7 @@ function configRecorder() {
     writeWrapper,
     runInitEvents,
     async runPlugins(configDir) {
+      configFolder = configDir;
       await loadPackages(configDir);
       executing = true;
       calls.pluginsBegin();

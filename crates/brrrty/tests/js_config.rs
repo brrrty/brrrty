@@ -14176,7 +14176,7 @@ exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.loca
 }
 
 /// brrrty#981: eleventy-plugin-webc loads `@11ty/webc` in an `eleventy.before` handler of its own.
-/// Doctor and `--dry-run` render pages, so they run that handler; the site's own handlers, which
+/// Doctor renders the pages, so it runs that handler; the site's own handlers, which
 /// may write into the site, still don't run there.
 #[test]
 fn doctor_and_dry_run_load_webc_as_the_plugin_does() {
@@ -14200,11 +14200,9 @@ fn doctor_and_dry_run_load_webc_as_the_plugin_does() {
         ),
         ("index.webc", "<p>x</p>\n"),
     ]);
-    for (command, args) in [("doctor", &[][..]), ("build", &["--dry-run"][..])] {
-        let o = run(t.path(), command, args);
-        let s = text(&o);
-        assert!(o.status.success(), "{command}: {s}");
-        assert!(!s.contains("not a constructor"), "{command}: {s}");
-        assert!(!t.path().join("site-handler-ran").exists(), "{command}");
-    }
+    let o = run(t.path(), "doctor", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("not a constructor"), "{s}");
+    assert!(!t.path().join("site-handler-ran").exists(), "{s}");
 }

@@ -3499,6 +3499,20 @@ fn build_once(
     }
     let events = events.map(|(e, _)| e);
 
+    // A survey or dry run runs none of the site's handlers, but it renders the pages, so it
+    // runs what a plugin's handler only loads for that (`beforeSurvey`, see the worker's `on`).
+    if (mode.dry_run || mode.survey)
+        && opts.js.mode == crate::options::JsData::Node
+        && let Some(e) = &opts.config.js_events
+        && let Some(started) = &opts.config.js_started
+        && let Err(why) = (e.run)(&["beforeSurvey"], None, Some(started))
+    {
+        report
+            .problems
+            .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
+        return finish(report, strict, start);
+    }
+
     let discovery = match discover(opts) {
         Ok(d) => d,
         Err(p) => {
@@ -6552,7 +6566,7 @@ pub(crate) fn run_transforms(
                 let input_path = page_string("inputPath");
                 crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
                     if let Some(b) = bundles.filter(|_| parts.prune) {
-                        crate::plugins::bundle::prune_tree(&mut tree);
+                        b.prune_tree(&mut tree);
                         if is_html {
                             b.pluck_tree(&page_string("url"), &mut tree);
                         }
