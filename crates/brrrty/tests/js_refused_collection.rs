@@ -1594,3 +1594,39 @@ fn a_sorted_result_is_given_where_a_tag_joins_many_sets() {
     let (unsorted, out) = built("");
     assert_eq!(unsorted, None, "{out}");
 }
+
+/// A tag that joins many sets moves none of the pages in this list, so what a page can tell of it is
+/// covered, and the pages that read it are tried.
+#[test]
+fn a_list_of_pages_no_tag_moves_is_tried_beside_a_tag_on_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let mut files = vec![(
+        "src/names.njk".to_string(),
+        "---\ndate: 2024-01-01\n---\n[{{ collections.listed | length }}]".to_string(),
+    )];
+    for dir in ["a", "b", "c", "d", "e", "f"] {
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = {};\n".to_string(),
+        ));
+        for (page, front) in [("1", "tags: t"), ("2", "menu: true")] {
+            files.push((
+                format!("src/{dir}/{page}.njk"),
+                format!("---\ndate: 2024-01-01\n{front}\n---\n{dir}"),
+            ));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let built = |callback: &str| {
+        let t = site(callback, "", &files);
+        let out = text(&brrrty(&t, &["build"]));
+        (shown(&t, "names"), out)
+    };
+    let (menu, out) = built("(api) => api.getAll().filter((p) => p.data.menu)");
+    assert_eq!(menu.as_deref(), Some("6"), "{out}");
+    // The tag moves some of these past others.
+    let (all, out) = built(LISTS);
+    assert_eq!(all, None, "{out}");
+}
