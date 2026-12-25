@@ -7951,6 +7951,183 @@ fn a_build_run_again_in_order_does_not_see_what_its_first_run_wrote() {
     }
 }
 
+/// A tool that leaves its output alone when it would write the same again, as Tailwind's CLI
+/// does. It runs in a process of its own.
+const UNCHANGED_TOOL: &str = r#"const fs = require("fs");
+fs.mkdirSync("gen", { recursive: true });
+let old = null;
+try { old = fs.readFileSync("gen/s.css", "utf8"); } catch {}
+if (old !== "body{}") fs.writeFileSync("gen/s.css", "body{}");
+"#;
+
+/// Build three pages of `page` with `config` as the 11ty config's body, no output folder to
+/// start with, and give each page's text.
+fn build_with_a_tool(config: &str, page: &str) -> Option<(tempfile::TempDir, Vec<String>)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+import {{ execFileSync }} from "node:child_process";
+const tool = () => execFileSync(process.execPath, ["tool.cjs"]);
+export default function (c) {{
+  let n = 0;
+  c.addFilter("seq", () => ++n);
+  c.addFilter("noisy", () => {{
+    for (let i = 0; i < 600; i++) try {{ null.x; }} catch {{}}
+    return "";
+  }});
+  c.addFilter("css", () => fs.readFileSync("gen/s.css", "utf8"));
+  c.addFilter("has", () => fs.existsSync("gen/s.css"));
+{config}
+}}
+"##
+    );
+    let page = format!("{page}\n");
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg.as_str()),
+        ("tool.cjs", UNCHANGED_TOOL),
+        ("_data/shared.js", "export default { list: [1] };\n"),
+        ("a.njk", page.as_str()),
+        ("b.njk", page.as_str()),
+        ("c.njk", page.as_str()),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!t.path().join(".brrrty-rerun").exists(), "{s}");
+    let pages = ["a", "b", "c"]
+        .iter()
+        .map(|p| {
+            let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html")));
+            html.expect(&s).trim().to_string()
+        })
+        .collect();
+    Some((t, pages))
+}
+
+const TOOL_BEFORE: &str = r#"  c.on("eleventy.before", () => { tool(); });"#;
+
+#[test]
+fn a_build_run_again_in_order_sees_what_an_unchanged_tool_made() {
+    let page = "{{ \"\" | has }} {{ \"\" | css }} {{ \"\" | seq }}";
+    let Some((_t, pages)) = build_with_a_tool(TOOL_BEFORE, page) else {
+        return;
+    };
+    assert_eq!(pages, ["true body{} 1", "true body{} 2", "true body{} 3"]);
+}
+
+#[test]
+fn a_build_sent_back_sees_what_an_unchanged_tool_made() {
+    let page = "{{ \"\" | has }} {{ \"\" | css }}{{ shared.list | noisy }}";
+    let Some((_t, pages)) = build_with_a_tool(TOOL_BEFORE, page) else {
+        return;
+    };
+    assert_eq!(pages, ["true body{}"; 3]);
+}
+
+#[test]
+fn an_after_handler_of_a_build_run_again_reads_what_an_unchanged_tool_made() {
+    let config = format!(
+        "{TOOL_BEFORE}\n  c.on(\"eleventy.after\", () => {{ fs.writeFileSync(\"after.txt\", fs.readFileSync(\"gen/s.css\", \"utf8\")); }});"
+    );
+    let Some((t, pages)) = build_with_a_tool(&config, "{{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["1", "2", "3"]);
+    let after = fs::read_to_string(t.path().join("after.txt")).unwrap();
+    assert_eq!(after, "body{}");
+}
+
+#[test]
+fn a_handler_of_a_build_run_again_reads_what_its_unchanged_tool_made() {
+    let config = r#"  let css = "";
+  c.on("eleventy.before", () => { tool(); css = fs.readFileSync("gen/s.css", "utf8"); });
+  c.addFilter("kept", () => css);"#;
+    let Some((_t, pages)) = build_with_a_tool(config, "{{ \"\" | kept }} {{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["body{} 1", "body{} 2", "body{} 3"]);
+}
+
+/// The tool itself starts from the files the first run began with, so it answers as it does
+/// in 11ty's one build. (`brrrtyPure`: the order check doesn't run it once more.)
+#[test]
+fn a_tool_a_filter_starts_does_not_find_what_the_first_run_wrote() {
+    let config = r#"  const code = `const fs = require("fs"); const f = "made.txt";
+    process.stdout.write(fs.existsSync(f) ? "old" : "new"); fs.writeFileSync(f, "x");`;
+  let once;
+  const made = () => (once ??= String(execFileSync(process.execPath, ["-e", code])));
+  c.addFilter("made", made, { brrrtyPure: true });"#;
+    let Some((_t, pages)) = build_with_a_tool(config, "{{ \"\" | made }} {{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["new 1", "new 2", "new 3"]);
+}
+
+/// The order check's workers load the config again while the build's own files are there: the
+/// config must find what it found the first time.
+#[test]
+fn a_config_that_looks_for_its_own_output_as_it_loads_finds_none() {
+    let config = r#"  const h = fs.existsSync("o.txt") ? 42 : 40;
+  fs.writeFileSync("o.txt", "x");
+  c.addFilter("h", () => h);"#;
+    for (page, want) in [
+        ("{{ \"\" | h }}", ["40", "40", "40"]),
+        ("{{ \"\" | h }} {{ \"\" | seq }}", ["40 1", "40 2", "40 3"]),
+    ] {
+        let Some((_t, pages)) = build_with_a_tool(config, page) else {
+            return;
+        };
+        assert_eq!(pages, want);
+    }
+}
+
+/// What a handler writes before the build is there for the pages, in the order check too.
+#[test]
+fn a_file_a_before_handler_writes_is_there_for_the_pages() {
+    let config = r#"  c.on("eleventy.before", () => {
+    fs.mkdirSync("gen", { recursive: true });
+    fs.writeFileSync("gen/s.css", "body{}");
+  });"#;
+    for (page, want) in [
+        ("{{ \"\" | has }} {{ \"\" | css }}", ["true body{}"; 3]),
+        (
+            "{{ \"\" | has }} {{ \"\" | css }}{{ \"\" | seq }}",
+            ["true body{}1", "true body{}2", "true body{}3"],
+        ),
+    ] {
+        let Some((_t, pages)) = build_with_a_tool(config, page) else {
+            return;
+        };
+        assert_eq!(pages, want);
+    }
+}
+
+/// A file only the first run wrote is still there when the build is done, as is one that was
+/// there before it.
+#[test]
+fn a_build_run_again_loses_no_file() {
+    let config = r#"  fs.appendFileSync("log.txt", "x");
+  fs.mkdirSync("runs/deep", { recursive: true });
+  fs.writeFileSync(`runs/deep/${process.pid}.txt`, "x");"#;
+    let Some((t, _)) = build_with_a_tool(config, "{{ \"\" | seq }}") else {
+        return;
+    };
+    // The first run, the one in order, and the order check's workers of both.
+    let runs = fs::read_dir(t.path().join("runs/deep")).unwrap().count();
+    assert!(runs >= 4, "{runs}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("tool.cjs")).unwrap(),
+        UNCHANGED_TOOL
+    );
+}
+
 fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {
     if !has_node() {
         return None;
