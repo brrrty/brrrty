@@ -1463,3 +1463,73 @@ fn a_dotted_extension_page_reads_its_own_data_file() {
     assert_eq!(page("mod.css", "css"), "a.json");
     assert_eq!(page("css", "mod.css"), "a.mod.json");
 }
+
+const ENTRIES: &str = r#"function eleventyHtmlBasePlugin(c) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addTransform("mark", async function (content) {
+    await new Promise((r) => setTimeout(r, 5));
+    return content + `<!--t ${this.page.url} ${this.page.outputPath}-->`;
+  });
+  c.addTemplateFormats("eng");
+  c.addExtension("eng", {
+    outputFileExtension: "xml",
+    compile(content) {
+      return async (data) => {
+        const f = c.getFilters().renderTransforms;
+        const post = data.collections.post[0].data.page;
+        const a = await f.call({ page: data.page }, content.trim(), post, "https://example.com/");
+        const b = await f.call({ page: data.page }, content.trim(), undefined, "https://example.com/");
+        return `${a}\n${b}\n`;
+      };
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+const BOTH: &str = r#"module.exports = class {
+  data() {
+    return { permalink: "js.xml" };
+  }
+  async render(data) {
+    const post = data.collections.post[0].data.page;
+    const both = await Promise.all([
+      this.renderTransforms('<a href="/y/">y</a>', post, "https://example.com/"),
+      this.renderTransforms('<a href="/z/">z</a>', undefined, "https://example.com/"),
+    ]);
+    return both.join("\n");
+  }
+};
+"#;
+
+/// The transforms run in Node while the template that asked for them waits there.
+#[test]
+fn render_transforms_is_callable_from_a_custom_engine_and_a_javascript_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", ENTRIES),
+        ("src/post.html", "---\ntags: post\n---\n<p>post</p>\n"),
+        ("src/feed.eng", "<a href=\"/x/\">x</a>\n"),
+        ("src/js.11ty.js", BOTH),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    // Real 11ty 3.1.8 (corpus probe `render-transforms-from-js`). The `<base>` step goes by
+    // the passed page's output extension, and the page is the caller's when none is passed.
+    assert_eq!(
+        fs::read_to_string(out.join("feed.xml")).unwrap(),
+        "<a href=\"https://example.com/x/\">x</a><!--t /post/ ./_site/post/index.html-->\n<a href=\"/x/\">x</a><!--t /feed.xml ./_site/feed.xml-->\n<!--t /feed.xml ./_site/feed.xml-->"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("js.xml")).unwrap(),
+        "<a href=\"https://example.com/y/\">y</a><!--t /post/ ./_site/post/index.html-->\n<a href=\"/z/\">z</a><!--t /js.xml ./_site/js.xml--><!--t /js.xml ./_site/js.xml-->"
+    );
+}
