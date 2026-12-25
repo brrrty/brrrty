@@ -5793,7 +5793,9 @@ async function handleRequest(req, after) {
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
-    const imageOnly = s.imageOnly && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
+    // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
+    // follows the time.
+    const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
     frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
     if (calling) checkImageOptions();
     // What the call changed, checked once its reply is on its way.
