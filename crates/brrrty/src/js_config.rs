@@ -1887,6 +1887,7 @@ fn url_transform_run(
         stats.record(started.elapsed());
         match called.map_err(fail)? {
             Value::String(s) => Ok(s.to_string()),
+            // value-wildcard-ok: the runner gives a string or throws.
             other => Err(fail(format!("it gave {}", other.to_js_string()))),
         }
     })
