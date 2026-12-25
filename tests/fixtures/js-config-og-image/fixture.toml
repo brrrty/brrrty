@@ -1,0 +1,5 @@
+# Built by 11ty 3.1.8 with eleventy-plugin-og-image 4.3.0 (the fixtures-refresh workflow). The
+# plugin's `ogImage` shortcode renders each image's template with 11ty's own `RenderPlugin.File`,
+# given the config object 11ty hands to `eleventy.config` handlers, so those templates use the
+# config's filters, shortcodes, globals and Nunjucks options. The images it writes are build output.
+node = true

@@ -1,0 +1,11 @@
+{
+  "name": "og-image-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@11ty/eleventy": "3.1.8",
+    "@fontsource/silkscreen": "5.3.0",
+    "eleventy-plugin-og-image": "4.3.0"
+  }
+}
