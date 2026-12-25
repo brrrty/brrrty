@@ -2513,11 +2513,10 @@ impl JsRuntime for Worker {
             let _ = write!(t, ",\"handle\":{}", f.0);
         });
         match self.request(Request::new("isPure", text), "a function's purity") {
-            JsResult::Ok(d) => match &d.value {
-                Value::Bool(true) => Purity::Proven,
-                Value::String(s) if &**s == "declared" => Purity::Declared,
-                _ => Purity::Unknown,
-            },
+            JsResult::Ok(d) if matches!(d.value, Value::Bool(true)) => Purity::Proven,
+            JsResult::Ok(d) if matches!(&d.value, Value::String(s) if &**s == "declared") => {
+                Purity::Declared
+            }
             _ => Purity::Unknown,
         }
     }
