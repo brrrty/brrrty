@@ -1551,3 +1551,46 @@ fn a_tag_of_one_set_among_many_leaves_the_pages_tried() {
         assert_eq!(shown(&t, page).as_deref(), Some(""), "{page}: {out}");
     }
 }
+
+/// The same tags on a collection whose result is one in every order: it is given.
+#[test]
+fn a_sorted_result_is_given_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let folders = ["a", "b", "c", "d", "e", "f"];
+    let mut files = vec![(
+        "src/names.njk".to_string(),
+        "---\ndate: 2024-01-01\n---\n[{{ collections.listed | join(' ') }}]".to_string(),
+    )];
+    for dir in folders {
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = { post: true };\n".to_string(),
+        ));
+        files.push((
+            format!("src/{dir}/1.njk"),
+            format!("---\ndate: 2024-01-01\ntags: [t, own-{dir}]\n---\n{dir}"),
+        ));
+    }
+    files.push((
+        "src/g/1.njk".to_string(),
+        "---\ndate: 2024-01-01\n---\nno tag".to_string(),
+    ));
+    files.push((
+        "src/g/g.11tydata.js".to_string(),
+        "module.exports = { post: true };\n".to_string(),
+    ));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let gathered = "(api) => { const all = new Set(); api.getAll().forEach((p) => (p.data.tags || []).forEach((t) => all.add(t))); return [...all]";
+    let built = |end: &str| {
+        let t = site(&format!("{gathered}{end}; }}"), "", &files);
+        let out = text(&brrrty(&t, &["build"]));
+        (shown(&t, "names"), out)
+    };
+    let (sorted, out) = built(".sort()");
+    let want = "own-a own-b own-c own-d own-e own-f t";
+    assert_eq!(sorted.as_deref(), Some(want), "{out}");
+    let (unsorted, out) = built("");
+    assert_eq!(unsorted, None, "{out}");
+}
