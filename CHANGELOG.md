@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.190 - 2026-12-24
+
+- A config collection that links its pages to each other (`prevPost`/`nextPost`, or any item written onto another) now builds as 11ty does. Before, it and every page that read it were refused. A linked item, or one a function kept from a callback, is now the same object pages get. This also fixes cases where such a kept item gave wrong output with no error. A kept list is still not the list pages get (#571, #660).
+- More collections that call `getAll()` now build when 11ty's order isn't fully known, as long as the result doesn't depend on it. More orders are tried, and object key order now counts: before, a page could depend on it with no error. Sites with many JavaScript templates or data folders that need this check are somewhat slower (#973, #1044).
+- An `eleventy.before` handler now runs once, and a config with one no longer stops the build with "the JavaScript worker has to check the data files' values after every call" (regression since 0.2.178) (#1032, #1047).
+- Builds with a JavaScript config are faster in some cases: a page's HTML is sent to Node once for all its transforms, loading lightningcss no longer loads the config twice, and files aren't rewritten as strict once that can't help. Pages are unchanged (#699, #751, #1042, #1043).
+
 ## 0.2.189 - 2026-12-24
 
 - `addPassthroughCopy(path, { filter })` now copies only what the filter's globs match, as 11ty 3.1 does. Before, the filter was ignored with a warning, so Brrrty wrote files 11ty doesn't. A filter Brrrty can't read (a function, a regular expression and some glob forms) is now an error (#977, #997).
