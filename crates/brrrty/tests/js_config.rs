@@ -13921,7 +13921,7 @@ fn a_plugin_filter_called_detached_is_refused_only_when_it_reads_the_page() {
         let t = plugin_filters_site(plugins, &[("src/en/about.eng", &src)]);
         let o = run(t.path(), "build", &[]);
         assert!(!o.status.success(), "{name}: {}", text(&o));
-        let out = text(&o);
+        let out = text(&o).replace("\n  │ ", " "); // the report wraps long lines
         assert!(out.contains(&format!("this.{name}")), "{name}: {out}");
         assert!(out.contains("(reading 'page')"), "{name}: {out}");
     }
@@ -13991,6 +13991,7 @@ exports.render = function (d) {
     );
     let o = run(t.path(), "build", &[]);
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("`this.locale_url`"), "{}", text(&o));
-    assert!(text(&o).contains("in a JavaScript layout"), "{}", text(&o));
+    let out = text(&o).replace("\n  │ ", " ");
+    assert!(out.contains("`this.locale_url`"), "{out}");
+    assert!(out.contains("in a JavaScript layout"), "{out}");
 }

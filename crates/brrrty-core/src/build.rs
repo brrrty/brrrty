@@ -583,12 +583,9 @@ fn js_filters(
                 .map(|(n, f)| (n.to_string(), f)),
         );
     for (name, f) in args_filters {
-        // A filter reads the rendering page from here, as 11ty's read `this.page`.
-        let run: Run = Arc::new(move |input, args| {
-            let mut ctx = brrrty_liquid::FilterCtx::new(Tz::Local);
-            ctx.page = brrrty_js::functions::own_page().map(|(p, _)| p);
-            f(input, args, &ctx)
-        });
+        // A filter that reads `this.page` asks for the caller's (`functions::this_page`).
+        let run: Run =
+            Arc::new(move |input, args| f(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local)));
         table.insert(name, run);
     }
     Arc::new(move |name: &str, args: &[Value]| {

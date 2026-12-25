@@ -4101,9 +4101,35 @@ const activeIds = new Set();
 
 let strayFilter = null;
 
+// What 11ty's own filters read of `this.page`.
+const CALLER_PAGE_KEYS = ["url", "inputPath", "outputPath", "filePathStem", "lang"];
+
+// `this.page` for a filter Brrrty runs, called on `self`: `{ page }` (null for none), `{}` when it
+// is called on nothing (reading it throws in 11ty), or `{ unknown }` with why Brrrty refuses the
+// read. Not every filter reads it, so a refusal here only counts once Brrrty's filter does. With a
+// template `inst`, its page stands in for a missing one (11ty's `augmentFunction`).
+function callerPage(self, inst) {
+  const st = S();
+  const before = st.refusedInCall;
+  try {
+    const page = self?.page || inst?.page;
+    if (!page) return inst || (self !== undefined && self !== null) ? { page: null } : {};
+    const out = {};
+    for (const key of CALLER_PAGE_KEYS) {
+      const v = page[key];
+      if (typeof v === "string") out[key] = v;
+    }
+    return { page: out };
+  } catch (e) {
+    if (!e || !e.brrrtyRefusal) throw e;
+    st.refusedInCall = before;
+    return { unknown: e.brrrtyRefusal };
+  }
+}
+
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
-// JavaScript, and wait for the result.
-function askFilter(name, args) {
+// JavaScript, and wait for the result. `caller` is its `callerPage`.
+function askFilter(name, args, caller = {}) {
   const ctx = requestContext.getStore();
   if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
@@ -4119,7 +4145,7 @@ function askFilter(name, args) {
   }
   let text;
   try {
-    text = JSON.stringify(encodeValue(args.map(unwrapProxy), register));
+    text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));
   } catch (e) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
@@ -4166,7 +4192,7 @@ function filterFunctions(inst) {
       continue;
     }
     out[name] = function (...args) {
-      return askFilter(name, args);
+      return askFilter(name, args, callerPage(this, inst));
     };
   }
   return out;
@@ -4612,7 +4638,7 @@ function builtInFilter(name) {
   const modifier = COLLECTION_ITEM_FILTERS[name];
   if (modifier !== undefined) return collectionItemFilter(modifier, undefined);
   return function (...args) {
-    return askFilter(name, args);
+    return askFilter(name, args, callerPage(this, undefined));
   };
 }
 let builtInPathPrefix = "/";

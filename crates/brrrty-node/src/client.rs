@@ -365,9 +365,14 @@ impl Mux {
             .and_then(Json::as_str)
             .unwrap_or("")
             .to_string();
+        // The arguments, then what `this.page` is for the caller (`callerPage`).
         let args = match &frame.ok {
             Some(Ok(d)) if d.is_exact() => match &d.value {
-                Value::Array(a) => Ok(a.to_vec()),
+                Value::Array(a) if !a.is_empty() => {
+                    let mut args = a.to_vec();
+                    let caller = caller_page(args.pop());
+                    Ok((args, caller))
+                }
                 _ => Err("passes its filter something Brrrty can't read".to_string()),
             },
             Some(Ok(_)) => Err(format!(
@@ -375,7 +380,9 @@ impl Mux {
             )),
             _ => Err("passes its filter something Brrrty can't read".to_string()),
         };
-        let reply: Box<str> = match args.and_then(|a| filters(&name, &a)) {
+        let reply: Box<str> = match args.and_then(|(a, caller)| {
+            brrrty_js::functions::with_caller(caller, || filters(&name, &a))
+        }) {
             Ok(v) => json!({"ok": encode(&v)}),
             Err(why) => json!({"refused": why}),
         }
@@ -394,6 +401,19 @@ impl Mux {
                 .map_err(|e| format!("cannot answer Node: {e}")),
             None => Err("Node asked a question it can't be answered on".to_string()),
         }
+    }
+}
+
+/// What `callerPage` in the worker sent: `{page}`, `{unknown: why}`, or neither for a call on
+/// nothing.
+fn caller_page(sent: Option<Value>) -> brrrty_js::functions::CallerPage {
+    use brrrty_js::functions::CallerPage;
+    let sent = sent.unwrap_or(Value::Undefined);
+    match (sent.get("page"), sent.get("unknown")) {
+        (page @ Value::Object(_), _) => CallerPage::Page(page),
+        (Value::Null, _) => CallerPage::Page(Value::Undefined),
+        (_, Value::String(why)) => CallerPage::Unknown(why.to_string()),
+        _ => CallerPage::Detached,
     }
 }
 

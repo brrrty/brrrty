@@ -22,12 +22,10 @@ fn index_of(collection: &Value, page: &Value) -> Option<usize> {
 
 /// The page a call is about: the filter's first argument if it is truthy,
 /// else the page being rendered.
-fn page_of(args: &[Value]) -> Value {
+fn page_of(args: &[Value]) -> Result<Value, String> {
     match args.first() {
-        Some(p @ Value::Object(_)) => p.clone(),
-        _ => brrrty_js::functions::own_page()
-            .map(|(p, _)| p)
-            .unwrap_or(Value::Undefined),
+        Some(p @ Value::Object(_)) => Ok(p.clone()),
+        _ => brrrty_js::functions::this_page(),
     }
 }
 
@@ -45,7 +43,7 @@ pub fn get(collection: &Value, page: &Value, modifier: i64) -> Value {
 /// A filter returning the item `modifier` places from the current page's.
 pub fn item(modifier: i64) -> brrrty_liquid::ArgsFilterFn {
     std::sync::Arc::new(move |input, args, _ctx| {
-        let page = page_of(args);
+        let page = page_of(args)?;
         let Value::Array(items) = input else {
             return Ok(Value::Undefined);
         };
@@ -59,7 +57,7 @@ pub fn item(modifier: i64) -> brrrty_liquid::ArgsFilterFn {
 /// `getCollectionItemIndex`.
 pub fn index() -> brrrty_liquid::ArgsFilterFn {
     std::sync::Arc::new(|input, args, _ctx| {
-        Ok(index_of(input, &page_of(args))
+        Ok(index_of(input, &page_of(args)?)
             .map(|i| Value::Number(i as f64))
             .unwrap_or(Value::Undefined))
     })
