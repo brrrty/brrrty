@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.192 - 2026-12-25
+
+- A plugin that renders templates with 11ty itself inside a shortcode, such as `eleventy-plugin-og-image`, now works with 11ty 3. Before, it failed with `TemplateRender must receive a TemplateConfig instance`. A template rendered this way that uses bundles, `inputPathToUrl` or the i18n filters is refused by name (#976, #1072).
+- A config function's `this.eleventy` now has `directories` on 11ty 3 and later. Before, a filter or shortcode that printed it wrote `undefined` with no error (#976, #1072).
+- `getFilters()` now holds 11ty's own filters and those of the i18n, HTML base, RSS and Render plugins, so engines such as `eleventy-plugin-vento` can use them. In a JavaScript layout, `this.locale_url` and other filters that read the page are now refused, because 11ty uses whichever page renders the layout first. Before, they used the page's own language with no error (#978, #1077).
+- WebC helpers now get the open page's `page` and `eleventy` however they are called, components included. Their `this` no longer has the page's data, which 11ty's doesn't either (#978, #1077).
+- `setFrontMatterParsingOptions` in a JavaScript config now takes gray-matter's `excerpt`, `excerpt_separator` and `excerpt_alias`, and merges repeated calls as 11ty does. Excerpts now also apply to `addExtension` formats and `addTemplate` files (#979, #1082).
+- `eleventyConfig.addUrlTransform` now works as in 11ty 3.1.8. The Handlebars helper and shortcode methods, `setPugOptions` and `setEjsOptions` do nothing, as in 11ty 3, and `toLocaleDateString()` with only a `timeZone` gives the numeric date. Before, all of these were refused (#982, #1088).
+- WebC sites: an empty `<script>` or `<style>` is no longer dropped when only bundle 1.x is loaded and another plugin processes the HTML. `doctor` no longer fails with `_WebC is not a constructor` (#981, #1087).
+
 ## 0.2.191 - 2026-12-25
 
 - A config collection that Brrrty refuses but no page reads is now a warning in `build` and `doctor`, not an error, when its callback only returns a list of pages (#1058, #1064).
