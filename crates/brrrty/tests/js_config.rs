@@ -2937,7 +2937,7 @@ fn a_config_that_numbers_its_functions_differently_on_the_rerun_is_refused() {
     let cfg = r#"const fs = require("fs");
 module.exports = (c) => {
   const seen = __dirname + "/.seen";
-  const second = fs.existsSync(seen);
+  const second = fs.readFileSync(seen, "utf8") === "1";
   fs.writeFileSync(seen, "1");
   const fa = ["a", () => "A"], fb = ["b", () => "B"];
   for (const [n, f] of second ? [fb, fa] : [fa, fb]) c.addFilter(n, f);
@@ -2950,6 +2950,8 @@ module.exports = (c) => {
     let (_t, o) = build_with(
         &with_stub(&[
             ("eleventy.config.js", cfg),
+            // There before the build: a file the first run made would be away for the second.
+            (".seen", "0"),
             ("_data/d.js", "module.exports = { x: 1 };\n"),
             ("index.njk", "{{ d.x }}{{ 'x' | a }}{{ 'x' | b }}"),
         ]),
@@ -7907,6 +7909,586 @@ export default function (eleventyConfig) {
     assert!(o.status.success(), "{s}");
     let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
     assert_eq!(html.trim(), "h=40", "{s}");
+}
+
+/// A build that is run again (sent back for the walk, or to render in 11ty's order) must not
+/// find what its first run wrote: eleventy-img reports an image it finds on disk without its
+/// `transform`, and 11ty builds once. `height` answers as it does.
+fn a_rerun_build(filter: &str, pages: &[(&str, &str)]) -> Option<(tempfile::TempDir, String)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+export default function (eleventyConfig) {{
+  eleventyConfig.addFilter("height", (name) => {{
+    const out = `_site/img/${{name}}.txt`;
+    if (fs.existsSync(out)) return 42;
+    fs.mkdirSync("_site/img", {{ recursive: true }});
+    fs.writeFileSync(out, "x");
+    return 40;
+  }});
+{filter}
+}}
+"##
+    );
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg.as_str()),
+        ("_data/shared.js", "export default { list: [1] };\n"),
+    ];
+    files.extend_from_slice(pages);
+    let t = site(&files);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    Some((t, s))
+}
+
+#[test]
+fn a_build_sent_back_does_not_see_what_its_first_run_wrote() {
+    // More thrown errors than the worker watches: the build is sent back to walk the data.
+    let Some((t, s)) = a_rerun_build(
+        r##"  eleventyConfig.addFilter("noisy", () => {
+    for (let i = 0; i < 600; i++) try { null.x; } catch {}
+    return "";
+  });"##,
+        &[(
+            "index.njk",
+            "h={{ \"a\" | height }}{{ shared.list | noisy }}\n",
+        )],
+    ) else {
+        return;
+    };
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
+
+#[test]
+fn a_build_run_again_in_order_does_not_see_what_its_first_run_wrote() {
+    // A count of the calls: the order check finds it, and the pages render again in order.
+    let Some((t, s)) = a_rerun_build(
+        r##"  let n = 0;
+  eleventyConfig.addFilter("seq", () => ++n);"##,
+        &[
+            ("a.njk", "h={{ \"a\" | height }} n={{ \"\" | seq }}\n"),
+            ("b.njk", "h={{ \"b\" | height }} n={{ \"\" | seq }}\n"),
+            ("c.njk", "h={{ \"c\" | height }} n={{ \"\" | seq }}\n"),
+        ],
+    ) else {
+        return;
+    };
+    for (page, n) in [("a", 1), ("b", 2), ("c", 3)] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).expect(&s);
+        assert_eq!(html.trim(), format!("h=40 n={n}"), "{s}");
+    }
+}
+
+/// A tool that leaves its output alone when it would write the same again, as Tailwind's CLI
+/// does. It runs in a process of its own.
+const UNCHANGED_TOOL: &str = r#"const fs = require("fs");
+fs.mkdirSync("gen", { recursive: true });
+let old = null;
+try { old = fs.readFileSync("gen/s.css", "utf8"); } catch {}
+if (old !== "body{}") fs.writeFileSync("gen/s.css", "body{}");
+"#;
+
+/// Build three pages of `page` with `config` as the 11ty config's body, no output folder to
+/// start with, and give each page's text.
+fn build_with_a_tool(config: &str, page: &str) -> Option<(tempfile::TempDir, Vec<String>)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+import {{ execFileSync }} from "node:child_process";
+const tool = () => execFileSync(process.execPath, ["tool.cjs"]);
+export default function (c) {{
+  let n = 0;
+  c.addFilter("seq", () => ++n);
+  c.addFilter("noisy", () => {{
+    for (let i = 0; i < 600; i++) try {{ null.x; }} catch {{}}
+    return "";
+  }});
+  c.addFilter("css", () => fs.readFileSync("gen/s.css", "utf8"));
+  c.addFilter("has", () => fs.existsSync("gen/s.css"));
+{config}
+}}
+"##
+    );
+    let page = format!("{page}\n");
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg.as_str()),
+        ("tool.cjs", UNCHANGED_TOOL),
+        ("_data/shared.js", "export default { list: [1] };\n"),
+        ("a.njk", page.as_str()),
+        ("b.njk", page.as_str()),
+        ("c.njk", page.as_str()),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!t.path().join(".brrrty-rerun").exists(), "{s}");
+    let pages = ["a", "b", "c"]
+        .iter()
+        .map(|p| {
+            let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html")));
+            html.expect(&s).trim().to_string()
+        })
+        .collect();
+    Some((t, pages))
+}
+
+const TOOL_BEFORE: &str = r#"  c.on("eleventy.before", () => { tool(); });"#;
+
+#[test]
+fn a_build_run_again_in_order_sees_what_an_unchanged_tool_made() {
+    let page = "{{ \"\" | has }} {{ \"\" | css }} {{ \"\" | seq }}";
+    let Some((_t, pages)) = build_with_a_tool(TOOL_BEFORE, page) else {
+        return;
+    };
+    assert_eq!(pages, ["true body{} 1", "true body{} 2", "true body{} 3"]);
+}
+
+#[test]
+fn a_build_sent_back_sees_what_an_unchanged_tool_made() {
+    let page = "{{ \"\" | has }} {{ \"\" | css }}{{ shared.list | noisy }}";
+    let Some((_t, pages)) = build_with_a_tool(TOOL_BEFORE, page) else {
+        return;
+    };
+    assert_eq!(pages, ["true body{}"; 3]);
+}
+
+#[test]
+fn an_after_handler_of_a_build_run_again_reads_what_an_unchanged_tool_made() {
+    let config = format!(
+        "{TOOL_BEFORE}\n  c.on(\"eleventy.after\", () => {{ fs.writeFileSync(\"after.txt\", fs.readFileSync(\"gen/s.css\", \"utf8\")); }});"
+    );
+    let Some((t, pages)) = build_with_a_tool(&config, "{{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["1", "2", "3"]);
+    let after = fs::read_to_string(t.path().join("after.txt")).unwrap();
+    assert_eq!(after, "body{}");
+}
+
+#[test]
+fn a_handler_of_a_build_run_again_reads_what_its_unchanged_tool_made() {
+    let config = r#"  let css = "";
+  c.on("eleventy.before", () => { tool(); css = fs.readFileSync("gen/s.css", "utf8"); });
+  c.addFilter("kept", () => css);"#;
+    let Some((_t, pages)) = build_with_a_tool(config, "{{ \"\" | kept }} {{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["body{} 1", "body{} 2", "body{} 3"]);
+}
+
+/// The tool itself starts from the files the first run began with, so it answers as it does
+/// in 11ty's one build. (`brrrtyPure`: the order check doesn't run it once more.)
+#[test]
+fn a_tool_a_filter_starts_does_not_find_what_the_first_run_wrote() {
+    let config = r#"  const code = `const fs = require("fs"); const f = "made.txt";
+    process.stdout.write(fs.existsSync(f) ? "old" : "new"); fs.writeFileSync(f, "x");`;
+  let once;
+  const made = () => (once ??= String(execFileSync(process.execPath, ["-e", code])));
+  c.addFilter("made", made, { brrrtyPure: true });"#;
+    let Some((_t, pages)) = build_with_a_tool(config, "{{ \"\" | made }} {{ \"\" | seq }}") else {
+        return;
+    };
+    assert_eq!(pages, ["new 1", "new 2", "new 3"]);
+}
+
+/// The order check's workers load the config again while the build's own files are there: the
+/// config must find what it found the first time.
+#[test]
+fn a_config_that_looks_for_its_own_output_as_it_loads_finds_none() {
+    let config = r#"  const h = fs.existsSync("o.txt") ? 42 : 40;
+  fs.writeFileSync("o.txt", "x");
+  c.addFilter("h", () => h);"#;
+    for (page, want) in [
+        ("{{ \"\" | h }}", ["40", "40", "40"]),
+        ("{{ \"\" | h }} {{ \"\" | seq }}", ["40 1", "40 2", "40 3"]),
+    ] {
+        let Some((_t, pages)) = build_with_a_tool(config, page) else {
+            return;
+        };
+        assert_eq!(pages, want);
+    }
+}
+
+/// What a handler writes before the build is there for the pages, in the order check too.
+#[test]
+fn a_file_a_before_handler_writes_is_there_for_the_pages() {
+    let config = r#"  c.on("eleventy.before", () => {
+    fs.mkdirSync("gen", { recursive: true });
+    fs.writeFileSync("gen/s.css", "body{}");
+  });"#;
+    for (page, want) in [
+        ("{{ \"\" | has }} {{ \"\" | css }}", ["true body{}"; 3]),
+        (
+            "{{ \"\" | has }} {{ \"\" | css }}{{ \"\" | seq }}",
+            ["true body{}1", "true body{}2", "true body{}3"],
+        ),
+    ] {
+        let Some((_t, pages)) = build_with_a_tool(config, page) else {
+            return;
+        };
+        assert_eq!(pages, want);
+    }
+}
+
+/// The order check's workers run the handler too, while the build's pages read what it wrote: a
+/// file they emptied to write the same again would be read empty. A file that can't be written
+/// twice shows whether they do: the handler then leaves a note.
+#[test]
+fn the_order_check_does_not_write_the_same_file_again() {
+    for write in [
+        r#"fs.writeFileSync("gen/s.css", "body{}");"#,
+        r#"await fs.promises.writeFile("gen/s.css", Buffer.from("body{}"));"#,
+        r#"await new Promise((ok, no) => fs.writeFile("gen/s.css", "body{}", "utf8", (e) => e ? no(e) : ok()));"#,
+    ] {
+        let config = format!(
+            r#"  c.on("eleventy.before", async () => {{
+    fs.mkdirSync("gen", {{ recursive: true }});
+    try {{
+      {write}
+      fs.chmodSync("gen/s.css", 0o444);
+    }} catch (e) {{
+      fs.writeFileSync("again.txt", String(e));
+    }}
+  }});"#
+        );
+        let Some((t, pages)) = build_with_a_tool(&config, "{{ \"\" | css }}{{ \"\" | seq }}")
+        else {
+            return;
+        };
+        assert_eq!(pages, ["body{}1", "body{}2", "body{}3"], "{write}");
+        let again = fs::read_to_string(t.path().join("again.txt"));
+        assert!(again.is_err(), "{write}: {again:?}");
+    }
+}
+
+/// A file only the first run wrote is still there when the build is done, as is one that was
+/// there before it.
+#[test]
+fn a_build_run_again_loses_no_file() {
+    let config = r#"  fs.appendFileSync("log.txt", "x");
+  fs.mkdirSync("runs/deep", { recursive: true });
+  fs.writeFileSync(`runs/deep/${process.pid}.txt`, "x");"#;
+    let Some((t, _)) = build_with_a_tool(config, "{{ \"\" | seq }}") else {
+        return;
+    };
+    // The first run, the one in order, and the order check's workers of both.
+    let runs = fs::read_dir(t.path().join("runs/deep")).unwrap().count();
+    assert!(runs >= 4, "{runs}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("tool.cjs")).unwrap(),
+        UNCHANGED_TOOL
+    );
+}
+
+/// What makes the build run again: in order, or sent back for the walk. Each with the text the
+/// three pages get from it.
+const RERUNS: [(&str, [&str; 3]); 2] = [
+    ("{{ \"\" | seq }}", ["1", "2", "3"]),
+    ("{{ shared.list | noisy }}", ["", "", ""]),
+];
+
+/// 11ty loads the config before it reads the input folder, so a page the config writes as it
+/// loads is built, in a build run again too, with handlers or without.
+#[test]
+fn a_build_run_again_has_the_page_its_config_wrote() {
+    let writes = r#"  fs.mkdirSync("posts", { recursive: true });
+  fs.writeFileSync("posts/p.md", "made");"#;
+    for handler in ["", "  c.on(\"eleventy.before\", () => {});"] {
+        for (rerun, want) in RERUNS {
+            let config = format!("{writes}\n{handler}");
+            let Some((t, pages)) = build_with_a_tool(&config, rerun) else {
+                return;
+            };
+            assert_eq!(pages, want, "{handler}{rerun}");
+            let made = fs::read_to_string(t.path().join("_site/posts/p/index.html"));
+            assert!(
+                made.is_ok_and(|h| h.contains("made")),
+                "the page is missing: {handler}{rerun}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_build_run_again_has_the_data_its_config_wrote() {
+    for writes in [
+        r#"  fs.writeFileSync("_data/m.json", '{"v":7}');"#,
+        r#"  fs.writeFileSync("_data/m.js", "export default { v: 7 };");"#,
+    ] {
+        for (rerun, want) in RERUNS {
+            let page = format!("{{{{ m.v }}}}{rerun}");
+            let Some((_t, pages)) = build_with_a_tool(writes, &page) else {
+                return;
+            };
+            assert_eq!(pages, want.map(|w| format!("7{w}")), "{writes}{rerun}");
+        }
+    }
+}
+
+/// What an `eleventy.after` handler removes stays removed: the first run's copy of it, which
+/// was out of the way, isn't put back after it.
+#[test]
+fn a_file_an_after_handler_removes_does_not_come_back() {
+    let config = format!(
+        "{TOOL_BEFORE}\n  c.on(\"eleventy.after\", () => fs.rmSync(\"gen\", {{ recursive: true }}));"
+    );
+    for (rerun, want) in RERUNS {
+        let Some((t, pages)) = build_with_a_tool(&config, rerun) else {
+            return;
+        };
+        assert_eq!(pages, want);
+        assert!(!t.path().join("gen").exists(), "{rerun}");
+    }
+}
+
+/// The output folder holds what the last run wrote, not also what only the first one did. The
+/// mark's name says which load of the config made it. (`brrrtyPure`: the order check's workers
+/// make none.)
+#[test]
+fn a_build_run_again_leaves_no_output_of_its_first_run() {
+    let config = r#"  const load = fs.readFileSync("package.json", "utf8").length;
+  fs.appendFileSync("package.json", "\n");
+  c.addFilter("mark", () => {
+    fs.mkdirSync("_site/marks", { recursive: true });
+    fs.writeFileSync(`_site/marks/${load}.txt`, "x");
+    return "";
+  }, { brrrtyPure: true });"#;
+    for (rerun, want) in RERUNS {
+        let page = format!("{{{{ \"\" | mark }}}}{rerun}");
+        let Some((t, pages)) = build_with_a_tool(config, &page) else {
+            return;
+        };
+        assert_eq!(pages, want);
+        let marks: Vec<_> = fs::read_dir(t.path().join("_site/marks"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(marks.len(), 1, "{rerun}: {marks:?}");
+    }
+}
+
+/// Every file a build wrote into `dir`, relative to it, sorted.
+fn written(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for e in fs::read_dir(&at).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Build a site that writes images as eleventy-img does, with `config` as the rest of the 11ty
+/// config's body and `rerun` in its three pages. `alone`: there is no place outside the project
+/// for the first run's files.
+fn build_with_images(
+    config: &str,
+    rerun: &str,
+    alone: bool,
+) -> Option<(tempfile::TempDir, String)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+export default function (c) {{
+  let n = 0;
+  c.addFilter("seq", () => ++n);
+  c.addFilter("noisy", () => {{
+    for (let i = 0; i < 600; i++) try {{ null.x; }} catch {{}}
+    return "";
+  }});
+  c.addFilter("height", (name) => {{
+    const out = `_site/img/${{name}}.png`;
+    if (fs.existsSync(out)) return 42;
+    fs.mkdirSync("_site/img", {{ recursive: true }});
+    fs.writeFileSync(out, "x");
+    return 40;
+  }});
+{config}
+}}
+"##
+    );
+    let page = format!("{{{{ page.fileSlug | height }}}} {rerun}\n");
+    let t = site(&[
+        (
+            "site/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("site/package.json", "{\"type\":\"module\"}\n"),
+        ("site/eleventy.config.js", cfg.as_str()),
+        ("site/pics/z.png", "z"),
+        (
+            "site/src/_data/shared.js",
+            "export default { list: [1] };\n",
+        ),
+        ("site/src/a.njk", page.as_str()),
+        ("site/src/b.njk", page.as_str()),
+        ("site/src/c.njk", page.as_str()),
+    ]);
+    let root = t.path().join("site");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    cmd.current_dir(&root)
+        .arg("build")
+        .env_remove("BRRRTY_NODE");
+    if alone {
+        // A home folder in the project is no place outside it, nor is a parent folder that
+        // can't be written to.
+        for var in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA", "USERPROFILE"] {
+            cmd.env(var, &root);
+        }
+        set_writable(t.path(), false);
+    }
+    let o = cmd.output().expect("run brrrty");
+    set_writable(t.path(), true);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "{s}");
+    assert!(!root.join(".brrrty-rerun").exists(), "{s}");
+    Some((t, s))
+}
+
+#[cfg(unix)]
+fn set_writable(dir: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o755 } else { 0o555 };
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_writable(_: &Path, _: bool) {}
+
+/// The first run's files are out of the way where no glob of the site's finds them.
+#[test]
+fn a_build_run_again_copies_nothing_of_its_first_run() {
+    for alone in [false, true] {
+        for (copy, z) in [
+            (r#""**/*.png""#, "pics/z.png"),
+            (r#"{ "**/*.png": "assets" }"#, "assets/z.png"),
+        ] {
+            for (rerun, texts) in RERUNS {
+                let config = format!(
+                    "  c.addPassthroughCopy({copy});\n  return {{ dir: {{ input: \"src\" }} }};"
+                );
+                let Some((t, s)) = build_with_images(&config, rerun, alone) else {
+                    return;
+                };
+                let out = t.path().join("site/_site");
+                let mut want = vec![
+                    "a/index.html",
+                    "b/index.html",
+                    "c/index.html",
+                    "img/a.png",
+                    "img/b.png",
+                    "img/c.png",
+                    z,
+                ];
+                want.sort_unstable();
+                assert_eq!(written(&out), want, "{copy} {rerun} alone: {alone}\n{s}");
+                for (page, text) in ["a", "b", "c"].iter().zip(texts) {
+                    let html = fs::read_to_string(out.join(page).join("index.html")).unwrap();
+                    assert_eq!(html.trim(), format!("40 {text}").trim(), "{copy} {rerun}");
+                }
+            }
+        }
+    }
+}
+
+/// Nor does the site's own code that lists the project's folder.
+#[test]
+fn a_build_run_again_hides_its_first_runs_files_from_the_sites_code() {
+    let config = r#"  c.addFilter("list", () => fs.readdirSync(".", { recursive: true })
+    .filter((f) => f.includes("rerun") || (f.endsWith(".png") && !f.startsWith("_site"))).join());
+  return { dir: { input: "src" } };"#;
+    for (rerun, texts) in RERUNS {
+        let page = format!("{{{{ \"\" | list }}}} {rerun}");
+        let Some((t, s)) = build_with_images(config, &page, false) else {
+            return;
+        };
+        for (page, text) in ["a", "b", "c"].iter().zip(texts) {
+            let html = fs::read_to_string(t.path().join(format!("site/_site/{page}/index.html")));
+            let want = format!("40 pics/z.png {text}");
+            assert_eq!(html.unwrap().trim(), want.trim(), "{rerun}\n{s}");
+        }
+    }
+}
+
+/// With no place outside the project the files stay in it, and copying the whole project passes
+/// them by.
+#[test]
+fn files_kept_in_the_project_are_not_copied_with_it() {
+    let config =
+        "  c.addPassthroughCopy({ \".\": \"all\" });\n  return { dir: { input: \"src\" } };";
+    let Some((t, s)) = build_with_images(config, "{{ \"\" | seq }}", true) else {
+        return;
+    };
+    let files = written(&t.path().join("site/_site"));
+    assert!(
+        files.contains(&"all/pics/z.png".to_string()),
+        "{files:?}\n{s}"
+    );
+    let moved: Vec<_> = files.iter().filter(|f| f.contains("rerun")).collect();
+    assert!(moved.is_empty(), "{moved:?}\n{s}");
+}
+
+/// A build is also run again when a page asks to highlight a language that no file names and
+/// that changes other grammars. Its config and handlers run again like any other's.
+#[test]
+fn a_build_run_again_for_a_grammar_loads_its_config_again() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"syntaxhighlight\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        (
+            "eleventy.config.js",
+            r##"import fs from "node:fs";
+export default function (c) {
+  fs.mkdirSync("posts", { recursive: true });
+  fs.writeFileSync("posts/p.md", "made");
+  c.on("eleventy.before", () => fs.writeFileSync("posts/q.md", "handled"));
+}
+"##,
+        ),
+        (
+            "a.md",
+            "{% assign t = \"~\" | append: \"~~\" %}{% assign l = \"css-ex\" | append: \"tras\" %}\n\n{{ t }}{{ l }}\nx\n{{ t }}\n",
+        ),
+        ("b.njk", "b\n"),
+    ]);
+    let s = text(&run(t.path(), "build", &[]));
+    for page in ["b", "posts/p", "posts/q"] {
+        let html = t.path().join(format!("_site/{page}/index.html"));
+        assert!(html.is_file(), "{page}: {s}");
+    }
 }
 
 fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {

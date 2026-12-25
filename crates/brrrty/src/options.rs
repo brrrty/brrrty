@@ -162,6 +162,7 @@ fn js_options(
                 // for it says so as it fails, which makes the next worker start walking:
                 // start again, once for each time the build may be sent back.
                 let mut tries_left = 2;
+                brrrty_js::rerun::begin_once(&root);
                 let w = loop {
                     let mut w = match config_file.as_ref().filter(|_| started.is_some()) {
                         Some(file) => brrrty_node::Worker::start_for_config(
@@ -189,9 +190,12 @@ fn js_options(
                                         "{file} gave its functions different numbers when it loaded again for the second run of the build, so pages would call the wrong ones: the config registers functions differently from one load to the next (something it reads or generates changes)"
                                     ));
                                 }
+                                crate::js_config::exempt_from_replay(&mut w, &d.value);
                             }
                             JsResult::Failed(f) if f.again && tries_left > 0 => {
                                 tries_left -= 1;
+                                drop(w);
+                                brrrty_js::rerun::again(&root);
                                 continue;
                             }
                             other => return Err(reload_failure(file, &other)),

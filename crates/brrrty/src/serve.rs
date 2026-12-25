@@ -1121,6 +1121,11 @@ impl Session {
         if p.starts_with(&self.output) {
             return false;
         }
+        // So are the files a build that runs again moves out of the way, in the project or next
+        // to it.
+        if p.iter().any(brrrty_js::rerun::is_folder) {
+            return false;
+        }
         // So are Node's into the compile cache, which can be in an input folder outside the
         // project (one inside it is never used: see the worker's `outsideProject`).
         if in_compile_cache(p) {

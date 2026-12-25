@@ -618,3 +618,16 @@ fn an_absolute_symlink_is_refused_even_into_the_project() {
     let e = refused(t.path(), r#"read_text("data/abs")"#);
     assert!(e.contains("leads outside the project folder"), "{e}");
 }
+
+/// Where a build that runs again keeps its first run's files, when that is in the project.
+#[test]
+fn read_dir_leaves_out_the_files_of_a_first_run() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "a.md", "");
+    write(t.path(), ".brrrty-rerun/node_modules/x/1/b.md", "");
+    for options in ["", ", #{ recursive: true }"] {
+        let names = strings(&run(t.path(), &format!(r#"read_dir("."{options})"#)));
+        assert!(names.contains(&"a.md".to_string()), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("rerun")), "{names:?}");
+    }
+}

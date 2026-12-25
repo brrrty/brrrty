@@ -3281,6 +3281,9 @@ fn build_in_pool(
     let rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // The walk and the serial rerun each happen once, in either order.
     let mut reruns = 0;
+    let files = RerunFiles(opts.root_dir().ok());
+    // Whether this run could begin: a later one starts with the config loaded again.
+    let mut begun = Ok(());
     loop {
         let mut again = Vec::new();
         // A build the replay check found order-dependent runs again with
@@ -3304,7 +3307,7 @@ fn build_in_pool(
                         mode,
                         &found,
                         &mut again,
-                        (&rerun, reruns > 0),
+                        (&rerun, &begun),
                     )
                 }),
                 Err(_) => build_once(
@@ -3314,7 +3317,7 @@ fn build_in_pool(
                     mode,
                     &found,
                     &mut again,
-                    (&rerun, reruns > 0),
+                    (&rerun, &begun),
                 ),
             }
         } else {
@@ -3325,11 +3328,12 @@ fn build_in_pool(
                 mode,
                 &found,
                 &mut again,
-                (&rerun, reruns > 0),
+                (&rerun, &begun),
             )
         };
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
+            begun = files.again(opts);
             continue;
         }
         if rerun.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3342,6 +3346,40 @@ fn build_in_pool(
             return report;
         }
         found.extend(again);
+        begun = files.again(opts);
+    }
+}
+
+/// The build's files (see [`brrrty_js::rerun`]), from its first run to its last.
+struct RerunFiles(Option<PathBuf>);
+
+impl RerunFiles {
+    /// Begin the next run as the first one began: from the project's files as they were, and
+    /// then with the config loaded, which may write pages, data and more. The two are one step, so
+    /// that nothing of the build can read the project's files in between. The new worker waits
+    /// in the config's slot, where the first run's did, for the handlers and the pages.
+    fn again(&self, opts: &BuildOptions) -> Result<(), String> {
+        if let Some(root) = &self.0 {
+            brrrty_js::rerun::again(root);
+        }
+        let (Some(started), Some(starter)) = (&opts.config.js_started, &opts.js.start) else {
+            return Ok(());
+        };
+        let slot = || started.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A worker the last run left there loaded the config before the files were moved. The
+        // starter takes from the slot itself: don't hold the lock across it.
+        drop(slot().take());
+        let runtime = starter(opts.run_mode)?;
+        *slot() = Some(runtime);
+        Ok(())
+    }
+}
+
+impl Drop for RerunFiles {
+    fn drop(&mut self) {
+        if let Some(root) = &self.0 {
+            brrrty_js::rerun::end(root);
+        }
     }
 }
 
@@ -3356,8 +3394,8 @@ fn build_once(
     mode: Mode,
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
-    // The runtime's ask for another pass, and whether this pass is already one.
-    (rerun, is_rerun): (&Arc<std::sync::atomic::AtomicBool>, bool),
+    // The runtime's ask for another pass, and whether this pass could begin.
+    (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     let mut report = BuildReport {
@@ -3485,30 +3523,11 @@ fn build_once(
             }
         },
     };
-    // A rerun renders with a new worker, not the one the first pass took: start it here and
-    // keep it in the slot, so the `before` handlers run in the worker that renders the pass.
-    // An empty slot on the first pass is an error (the handler runner says so).
-    if let Some((_, started)) = events
-        && is_rerun
-        && let Some(starter) = &opts.js.start
-    {
-        // The starter takes from the slot itself: don't hold the lock across it.
-        let empty = started
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none();
-        if empty {
-            match starter(opts.run_mode) {
-                Ok(rt) => *started.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt),
-                Err(why) => {
-                    report.problems.push(
-                        Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."),
-                    );
-                    return finish(report, strict, start);
-                }
-            }
-        }
+    if let Err(why) = begun {
+        report.problems.push(
+            Problem::error(codes::CONFIG_ERROR, why.clone()).with_help("Nothing was written."),
+        );
+        return finish(report, strict, start);
     }
     let before: &[&str] = if writes {
         &["beforeBuild", "eleventy.before"]
@@ -5800,6 +5819,9 @@ fn build_once(
     report.problems.extend(pt.problems);
     report.complete = true;
     report.js_files = std::mem::take(&mut js.files);
+    // Everything the build writes is there, and the order check is over.
+    let output = opts.output_dir().unwrap_or_else(|_| out.clone());
+    brrrty_js::rerun::settle(&root, &[&out, &output]);
     // A collection that is refused, and whose callback did nothing else, shows only where one
     // looks at `collections`. A page that asks for the name in any way, or lists the names, is
     // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are

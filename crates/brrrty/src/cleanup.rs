@@ -87,7 +87,7 @@ struct Listed {
 
 /// Folders that are neither walked nor swept.
 fn is_skipped(name: &std::ffi::OsStr) -> bool {
-    name == "node_modules" || name == ".git"
+    name == "node_modules" || name == ".git" || brrrty_js::rerun::is_folder(name)
 }
 
 /// Every path under `dir`, relative to it. A folder whose listing fails in any way is left
