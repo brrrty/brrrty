@@ -528,7 +528,7 @@ impl<'a> Layouts<'a> {
         let excerpted = self
             .excerpt
             .as_ref()
-            .and_then(|opts| crate::frontmatter::apply_excerpt(&mut data, body, opts));
+            .and_then(|opts| crate::frontmatter::apply_excerpt(&mut data, &text, body, opts));
         let body = excerpted.as_deref().unwrap_or(body);
         // A layout that doesn't parse still has its data: it only refuses
         // writing its pages.

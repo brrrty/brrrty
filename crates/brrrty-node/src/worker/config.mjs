@@ -1723,31 +1723,65 @@ function configRecorder() {
       dataExtensions.set(name, { parser: options.parser, read, encoding });
     }
   };
-  // `setFrontMatterParsingOptions({ engines: { yaml } })`: page and layout YAML front matter is
-  // parsed by the config's `parse` (gray-matter takes a function or `{ parse }`), in Node. Any
-  // other option stays recorded as unsupported.
-  methods.setFrontMatterParsingOptions = (options) => {
-    const yaml = options?.engines?.yaml;
+  // `setFrontMatterParsingOptions`: gray-matter's `engines.yaml`, `delimiters` and excerpt
+  // options. A YAML engine is the config's `parse` (a function or `{ parse }`), run in Node. Any
+  // other option stays recorded as unsupported, naming it. 11ty 3 merges each call into the ones
+  // before; 1.x and 2.x replace them.
+  let frontMatterCalls = {};
+  methods.setFrontMatterParsingOptions = (given) => {
+    let options = { ...given };
+    if (!(writeWrapper.major() < 3)) {
+      const engines = { ...frontMatterCalls.engines, ...options.engines };
+      options = { ...frontMatterCalls, ...options };
+      if (Object.keys(engines).length) options.engines = engines;
+    }
+    frontMatterCalls = options;
+    const unsupported = [];
+    const yaml = options.engines?.yaml;
     const parse = typeof yaml === "function" ? yaml : yaml?.parse;
-    // gray-matter: `[].concat(opts.delims || opts.delimiters || "---")`, one delimiter doing for
-    // both fences. Strings only; a later call replaces an earlier one.
+    frontMatterYaml = null;
+    frontMatterOptions = {};
+    delete values.frontMatterYaml;
     delete values.frontMatterDelimiters;
-    let delimitersOk = true;
-    const fence = options?.delims || options?.delimiters;
+    delete values.frontMatterExcerpt;
+    // gray-matter: `[].concat(opts.delims || opts.delimiters || "---")`, one delimiter doing for
+    // both fences. Strings only.
+    const fence = options.delims || options.delimiters;
+    let open = null;
     if (fence !== undefined && fence !== null && fence !== "" && !(Array.isArray(fence) && fence.length === 0)) {
       const list = [].concat(fence);
       if (list.length > 2 || !list.every((d) => typeof d === "string" && d !== "")) {
-        delimitersOk = false;
+        unsupported.push("delimiters");
       } else if (list.length === 1 || list[0] !== "---" || list[1] !== "---") {
-        values.frontMatterDelimiters = [list[0], list[1] ?? list[0]];
-        if (typeof parse === "function") delimitersOk = false;
+        if (typeof parse === "function") {
+          unsupported.push("delimiters");
+        } else {
+          open = list[0];
+          values.frontMatterDelimiters = [list[0], list[1] ?? list[0]];
+        }
       }
     }
-    const others = Object.keys(options || {}).filter(
-      (k) => k !== "engines" && !((k === "delimiters" || k === "delims") && delimitersOk),
-    );
-    if (!delimitersOk) delete values.frontMatterDelimiters;
-    const engines = Object.keys(options?.engines || {}).filter((k) => k !== "yaml");
+    // 11ty: `if (options.excerpt && fm.excerpt)`; without `excerpt`, the other two do nothing.
+    const { excerpt, excerpt_separator: separator, excerpt_alias: alias } = options;
+    if (excerpt) {
+      const before = unsupported.length;
+      if (typeof excerpt === "function") unsupported.push("excerpt` as a function, `excerpt");
+      if (separator && typeof separator !== "string") unsupported.push("excerpt_separator");
+      if (alias && typeof alias !== "string") unsupported.push("excerpt_alias");
+      if (unsupported.length === before) {
+        values.frontMatterExcerpt = {
+          separator: separator || null,
+          alias: alias || null,
+          // A string `excerpt` is what gray-matter splits at, whatever else is set.
+          delimiter: typeof excerpt === "string" ? excerpt : null,
+          open,
+        };
+      }
+    }
+    const known = ["engines", "delims", "delimiters", "excerpt", "excerpt_separator", "excerpt_alias"];
+    unsupported.push(...Object.keys(options).filter((k) => !known.includes(k)));
+    unsupported.push(...Object.keys(options.engines || {}).filter((k) => k !== "yaml").map((k) => `engines.${k}`));
+    if (options.engines?.yaml !== undefined && typeof parse !== "function") unsupported.push("engines.yaml");
     if (typeof parse === "function") {
       // gray-matter wraps a function engine as `{ parse: fn }` and calls `engine.parse(str, opts)`.
       frontMatterYaml = typeof yaml === "function" ? { parse: yaml } : yaml;
@@ -1782,8 +1816,8 @@ function configRecorder() {
       frontMatterOptions = opts;
       values.frontMatterYaml = true;
     }
-    if (others.length || engines.length || (options?.engines && typeof parse !== "function")) {
-      notedAt("setFrontMatterParsingOptions (an option other than engines.yaml.parse)");
+    for (const name of unsupported) {
+      notedAt(`setFrontMatterParsingOptions (option \`${name}\`)`);
     }
   };
   // `setLiquidOptions`: Brrrty's Liquid already runs with 11ty's defaults (dynamicPartials and

@@ -265,15 +265,30 @@ fn unsupported(lang: &str, first: &str) -> Problem {
 
 /// gray-matter's excerpt, as 11ty applies it (`TemplateContent`): the text of `body` before
 /// the separator is set as data under the alias, and the separator and the line break after
-/// it leave the body. Returns the new body when it changed.
-pub fn apply_excerpt(data: &mut Data, body: &str, opts: &FrontMatterExcerpt) -> Option<String> {
+/// it leave the body. Returns the new body when it changed. `source` is the whole file.
+pub fn apply_excerpt(
+    data: &mut Data,
+    source: &str,
+    body: &str,
+    opts: &FrontMatterExcerpt,
+) -> Option<String> {
+    let set = |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
+    let open = set(&opts.open).unwrap_or_else(|| "---".into());
+    // gray-matter gives up on a file that opens with the delimiter and then more of it
+    // (`----`), before it looks for an excerpt.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if let Some(after) = source.strip_prefix(open.as_str())
+        && after.chars().next() == open.chars().last()
+    {
+        return None;
+    }
     // gray-matter lets the page's own `excerpt_separator` win for finding the excerpt, but
     // 11ty strips only the configured one.
-    let configured = opts.separator.as_deref().unwrap_or("---");
-    let found = match data.get("excerpt_separator") {
+    let configured = set(&opts.separator).unwrap_or_else(|| "---".into());
+    let found = set(&opts.delimiter).unwrap_or_else(|| match data.get("excerpt_separator") {
         Some(Value::String(s)) if !s.is_empty() => s.to_string(),
-        _ => configured.to_string(),
-    };
+        _ => set(&opts.separator).unwrap_or(open),
+    });
     let idx = body.find(&found)?;
     let excerpt = &body[..idx];
     if excerpt.is_empty() {
@@ -285,7 +300,11 @@ pub fn apply_excerpt(data: &mut Data, body: &str, opts: &FrontMatterExcerpt) -> 
     let marker = format!("{excerpt}{configured}");
     let rest = body.strip_prefix(&marker)?;
     Some(match rest.strip_prefix('\n') {
-        Some(after) => format!("{}\n{after}", excerpt.trim()),
+        // JavaScript's `trim`.
+        Some(after) => format!(
+            "{}\n{after}",
+            excerpt.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+        ),
         None => format!("{excerpt}{rest}"),
     })
 }
