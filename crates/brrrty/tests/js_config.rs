@@ -14210,3 +14210,29 @@ fn doctor_loads_webc_as_the_plugin_does() {
     assert!(!s.contains("not a constructor"), "{s}");
     assert!(!t.path().join("site-handler-ran").exists(), "{s}");
 }
+
+#[test]
+fn a_url_transform_11ty_cannot_use_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8 `TemplatePermalink.toHref` calls `endsWith` on what the last one gave.
+    for (body, why) in [
+        ("async () => \"/x/\"", "a Promise"),
+        ("() => 5", "a number"),
+        ("() => { throw new Error(\"no url\"); }", "no url"),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{ c.addUrlTransform({body}); return {{ dir: {{ input: \"src\" }} }}; }};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", config.as_str()),
+            ("src/index.njk", "hello"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(!o.status.success(), "{body}: {}", text(&o));
+        assert!(text(&o).contains(why), "{body}: {}", text(&o));
+        assert!(text(&o).contains("addUrlTransform"), "{body}: {}", text(&o));
+    }
+}

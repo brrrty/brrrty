@@ -149,6 +149,16 @@ fn date_to_locale_date_string_en_us_and_en_gb() {
             r#"d.toLocaleDateString('en-US', { timeZone: "UTC", month: "long" })"#,
             "March",
         ),
+        // Only a time zone: the numeric date, as with no options (11ty probe `url-transform`).
+        (
+            r#"d.toLocaleDateString(undefined, { timeZone: 'UTC' })"#,
+            "3/5/2024",
+        ),
+        (
+            r#"d.toLocaleDateString('en-GB', { timeZone: "UTC" })"#,
+            "05/03/2024",
+        ),
+        ("d.toLocaleDateString('en-GB', {})", "05/03/2024"),
         ("d.toLocaleDateString()", "3/5/2024"),
         ("d.toLocaleDateString('en-GB')", "05/03/2024"),
     ];
