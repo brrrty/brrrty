@@ -347,6 +347,9 @@ impl JsObject {
                 .as_ref()
                 .map(to_dynamic),
             JsObject::Frozen(m) => {
+                if let Some(v) = brrrty_js::traps::links(m).and_then(|l| l.get(k).cloned()) {
+                    return Ok(Some(frozen_dynamic(&v)));
+                }
                 premature(m, k)?;
                 m.get(k).map(frozen_dynamic)
             }

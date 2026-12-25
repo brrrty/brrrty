@@ -1355,7 +1355,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // A trial lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied dates
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
-        call(input, Some(other_orders(input))).or(first)
+        match call(input, Some(other_orders(input))) {
+            // It also writes onto its items, which no order it can be tried in makes safe: that
+            // is what to change, and the text says how.
+            Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
+                Err(CollectionError::Failed(p))
+            }
+            tried => tried.or(first),
+        }
     };
     std::sync::Arc::new(run)
 }
