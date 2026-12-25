@@ -299,6 +299,16 @@ fn a_page_that_does_not_show_the_order_of_a_refused_collection_is_written() {
             "4",
         ),
         (
+            // The pages of `c` are of one language, so 11ty 3.1.8 never parts them.
+            "where one set ends and the next begins",
+            MENU,
+            vec![(
+                "src/r.njk",
+                "{% for p in collections.listed %}{% if not loop.last and p.data.from != collections.listed[loop.index].data.from %}|{% endif %}{% endfor %}",
+            )],
+            "||",
+        ),
+        (
             "a JavaScript template",
             MENU,
             vec![(
@@ -359,8 +369,6 @@ fn only_the_page_that_shows_the_order_of_a_refused_collection_is_refused() {
         "{% set seen = '' %}{% for p in collections.listed %}{% if not seen %}{% set seen = 'x' if p.data.from != 'b' else 'y' %}{% endif %}{% endfor %}{{ seen }}",
         // A sort that leaves ties between sets.
         "{% for p in collections.listed | tied %}{{ p.url }} {% endfor %}",
-        // Which pages are side by side.
-        "{% for p in collections.listed %}{% if not loop.last and p.data.from != collections.listed[loop.index].data.from %}|{% endif %}{% endfor %}",
     ];
     std::thread::scope(|s| {
         for part in cases.chunks(2) {
@@ -1241,8 +1249,8 @@ fn a_page_that_shows_its_neighbour_is_refused_however_many_sets_there_are() {
 }
 
 /// 11ty adds the pages of the sets that load early one language at a time: Liquid, HTML, Markdown.
-/// With the data file of `c` slow, 11ty 3.1.8 has `b/2` right before `a/3`; with all of them fast,
-/// or with `a` or `b` slow, it hasn't. The pages of one set and one language are always together.
+/// With the data file of `c` slow, 11ty 3.1.8 has `b/2` right before `a/3`; with `a` or `b` slow it
+/// hasn't, and with all of them fast it had in 1 of 5 builds. The pages of one set and one language are always together.
 #[test]
 fn a_page_of_another_set_can_come_between_two_languages_of_one_set() {
     if !has_node() {
@@ -1269,5 +1277,30 @@ fn a_page_of_another_set_can_come_between_two_languages_of_one_set() {
         ("c/2", Some("/c/1/")),
     ] {
         assert_eq!(shown(&t, page).as_deref(), want, "{page}: {out}");
+    }
+}
+
+/// Whatever reads the collection, the error names it, and not how Brrrty tried the page.
+#[test]
+fn a_refused_page_names_the_collection_in_every_language() {
+    if !has_node() {
+        return;
+    }
+    let shows = "{{ collections.listed | first }}";
+    let layout = "---\nlayout: l.liquid\n---\n";
+    for files in [
+        vec![("src/r.njk", shows)],
+        vec![("src/r.liquid", shows)],
+        vec![("src/r.html", shows)],
+        vec![("src/r.md", shows)],
+        vec![("src/_includes/l.liquid", shows), ("src/r.md", layout)],
+    ] {
+        let t = menu(MENU, "c.addFilter('first', (list) => list[0].url);", &files);
+        let out = text(&brrrty(&t, &["build"]));
+        assert_eq!(written(&t, "r/index.html"), None, "{files:?}: {out}");
+        assert!(
+            out.contains("this page reads `collections.listed`") && !out.contains("made again"),
+            "{files:?}: {out}"
+        );
     }
 }
