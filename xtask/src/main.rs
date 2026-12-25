@@ -6,6 +6,8 @@ mod corpus;
 mod corpus_report;
 mod doc_displaced;
 mod fixtures;
+#[cfg(test)]
+mod release_workflow;
 mod settings;
 mod upstream;
 mod upstream_builds;

@@ -797,6 +797,11 @@ impl Worker {
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
             .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
             .stdin(Stdio::piped());
+        if brrrty_js::eleventy_version(root).disables_indented_code() {
+            cmd.env_remove("BRRRTY_MARKDOWN_INDENTED_CODE");
+        } else {
+            cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
+        }
         if let Some(why) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
             cmd.env("BRRRTY_JS_WALK_WHY", why);

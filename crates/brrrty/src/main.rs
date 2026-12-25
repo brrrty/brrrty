@@ -3,9 +3,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brrrty::options::{Flags, build_options};
-use brrrty::{bug, report};
+use brrrty::{bug, eleventy_markdown, report};
 use brrrty_core::build;
-use brrrty_markdown::MarkdownIt;
 use clap::{Args, Parser, Subcommand};
 
 #[cfg(target_env = "musl")]
@@ -203,7 +202,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
         }
     };
     brrrty_core::trace::phase("config loaded");
-    let report = build(&opts, &MarkdownIt::new());
+    let report = build(&opts, &eleventy_markdown(&opts));
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     report::print_build(&report, &root, args.quiet, color);
     if opts.js.mode == brrrty_core::JsData::Node && !opts.js.order_check {
@@ -498,7 +497,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             n.path.display()
         );
     }
-    let report = brrrty_core::survey(&opts, &MarkdownIt::new(), temp.is_none());
+    let report = brrrty_core::survey(&opts, &eleventy_markdown(&opts), temp.is_none());
     stop_point!();
     let diagnosis = brrrty_core::doctor::diagnose(report);
     // With JavaScript data off, the Node that would run it.
