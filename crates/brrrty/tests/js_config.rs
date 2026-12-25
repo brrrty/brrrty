@@ -617,6 +617,41 @@ fn a_throwing_filter_refuses_its_page_naming_filter_and_place() {
     assert!(!t.path().join("_site/a/index.html").exists());
 }
 
+/// 11ty 3's `eleventy` data has the folders, in a config function's `this` as in a template
+/// (brrrty#976: a shortcode reads a file from `this.eleventy.directories.input`).
+#[test]
+fn a_config_functions_eleventy_has_the_directories() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const show = function () { return JSON.stringify(this.eleventy.directories) + ("layouts" in this.eleventy.directories); };
+  c.addFilter("f", show);
+  c.addShortcode("s", show);
+  c.addPairedShortcode("p", show);
+  return { dir: { input: "src", data: "../data", includes: "inc" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/a.njk",
+                "{{ 1 | f | safe }}\n{% s %}\n{% p %}{% endp %}",
+            ),
+            ("src/b.liquid", "{{ 1 | f }}\n{% s %}\n{% p %}{% endp %}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let one =
+        r#"{"input":"./src/","data":"./data/","includes":"./src/inc/","output":"./_site/"}true"#;
+    for page in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(html, [one; 3].join("\n"), "{page}");
+    }
+}
+
 const RUN_MODE_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addFilter("mode", function () { return this.eleventy.env.runMode; });
   return { dir: { input: "src" } };
@@ -13686,4 +13721,456 @@ fn a_rhai_syntaxhighlight_plugin_gives_the_function() {
         let got = fs::read_to_string(t.path().join("_site/js/index.html")).unwrap();
         assert_eq!(got, expected);
     }
+}
+
+/// 11ty's `getFilters()` holds its own filters from the start, and each plugin's once that
+/// plugin has run, so an engine that copies them (eleventy-plugin-vento) can call them. The
+/// plugin here reads and calls them as eleventy-plugin-vento 7 does; the names and the rendered
+/// text are 11ty 3.1.8's with the real plugin (corpus `probes/builtin-filters-getfilters`).
+/// The probe also had `pathPrefix: "/sub/"`, which Brrrty refuses with the i18n plugin.
+#[test]
+fn get_filters_gives_an_extension_elevens_own_and_plugin_filters() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function eleventyI18nPlugin(c) { c.on("eleventy.contentMap", () => {}); /* __locale_page_resolved */ }
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
+"#;
+    let cfg = r#"const { I18nPlugin, HtmlBasePlugin } = require("@11ty/eleventy");
+function engine(c) {
+  const filters = c.getFilters();
+  c.addGlobalData("names", Object.keys(filters).join(" "));
+  c.addTemplateFormats("vto");
+  c.addExtension("vto", {
+    compile: (src) => async (data) => {
+      const { page, eleventy } = data;
+      const out = [];
+      for (const [i, part] of src.split(/\{\{ (.*?) \}\}/).entries()) {
+        if (i % 2 === 0) { out.push(part); continue; }
+        const [first, ...steps] = part.split(" |> ");
+        let value = first.startsWith('"') ? JSON.parse(first) : data[first] ?? page[first.slice(5)];
+        for (const step of steps) {
+          const [name, ...args] = step.split(" ");
+          value = name === "json" ? JSON.stringify(value) : await filters[name].apply({ page, eleventy }, [value, ...args.map((a) => JSON.parse(a))]);
+        }
+        out.push(value);
+      }
+      return out.join("");
+    },
+  });
+}
+module.exports = (c) => {
+  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);
+  return { dir: { input: "src" } };
+};
+"#;
+    let about = r#"---
+title: "About Us & Them: FooBar Déjà"
+---
+slugify={{ title |> slugify }}
+slug={{ title |> slug }}
+url={{ "/a/b/" |> url }}
+locale_url={{ "/en/about/" |> locale_url }}
+locale_url_fr={{ "/en/about/" |> locale_url "fr" }}
+locale_links={{ page.url |> locale_links |> json }}
+locale_links_arg={{ "/en/about/" |> locale_links |> json }}
+log={{ "x" |> log }}
+inputpath={{ "./src/en/about.vto" |> inputPathToUrl }}
+htmlbase={{ "x" |> htmlBaseUrl "https://x.org/" }}
+"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", cfg),
+        ("src/en/about.vto", about),
+        ("src/fr/about.vto", about),
+        ("src/names.njk", "{{ names }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("names/index.html"),
+        "inputPathToUrl slug slugify url log getCollectionItemIndex getCollectionItem \
+         getPreviousCollectionItem getNextCollectionItem renderTransforms locale_url \
+         locale_links locale_page addPathPrefixToFullUrl htmlBaseUrl transformWithHtmlBase"
+    );
+    let common = "slugify=about-us-and-them-foobar-deja\n\
+                  slug=about-us-and-them:-foobar-deja\n\
+                  url=/a/b/\n";
+    let fr = r#"[{"url":"/fr/about/","lang":"fr","label":"Français"}]"#;
+    let en = r#"[{"url":"/en/about/","lang":"en","label":"English"}]"#;
+    for (lang, own, links) in [("en", "en", fr), ("fr", "fr", en)] {
+        assert_eq!(
+            read(&format!("{lang}/about/index.html")),
+            format!(
+                "{common}locale_url=/{own}/about/\nlocale_url_fr=/fr/about/\n\
+                 locale_links={links}\nlocale_links_arg={fr}\nlog=x\ninputpath=/en/about/\n\
+                 htmlbase=https://x.org/{lang}/about/x\n"
+            )
+        );
+    }
+}
+
+/// The files of a site with real-looking I18n and HTML base plugins (Brrrty runs its own) and
+/// `config` as the body of the config function.
+fn plugin_filters_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let pkg = r#"function eleventyI18nPlugin(c) { c.on("eleventy.contentMap", () => {}); /* __locale_page_resolved */ }
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
+HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
+"#;
+    let cfg = format!(
+        r#"const {{ I18nPlugin, HtmlBasePlugin }} = require("@11ty/eleventy");
+// An engine whose templates are the body of a function of `f` (what `getFilters()` gave), `data`
+// and `line`, which writes one labelled result.
+const engine = (c) => {{
+  const f = c.getFilters();
+  c.addTemplateFormats("eng");
+  c.addExtension("eng", {{
+    compile: (src) => async (data) => {{
+      const out = [];
+      const line = (label, value) => out.push(`${{label}}: ${{JSON.stringify(value)}}`);
+      new Function("f", "data", "line", src)(f, data, line);
+      return out.join("\n");
+    }},
+  }});
+}};
+module.exports = (c) => {{
+{config}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        ("eleventy.config.js", &cfg),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// The filters `getFilters()` gives are the last registered of each name, whichever plugin added
+/// them, and read the page from the `this` they are called on. The expected text is 11ty 3.1.8's
+/// (corpus `probes/getfilters-this`).
+#[test]
+fn get_filters_keeps_the_last_registered_and_reads_the_callers_page() {
+    if !has_node() {
+        return;
+    }
+    let src = r#"const self = { page: data.page, eleventy: data.eleventy };
+const other = (url) => ({ page: { url } });
+line("html this", f.htmlBaseUrl.call(self, "x", "https://x.org/"));
+line("html method", f.htmlBaseUrl("x", "https://x.org/"));
+line("html other page", f.htmlBaseUrl.call(other("/other/dir/"), "x", "https://x.org/"));
+line("url this", f.my_url.call(self, "/about/"));
+line("url other page", f.my_url.call(other("/fr/zz/"), "/about/"));
+line("links this", f.my_links.call(self));
+line("later", f.addPathPrefixToFullUrl.call(self, "/a/"));
+line("slugify", f.slugify.call(self, "A b"));
+"#;
+    let t = plugin_filters_site(
+        r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en", filters: { url: "my_url", links: "my_links" } });
+  c.addPlugin(HtmlBasePlugin);
+  c.addFilter("slugify", (s) => `own:${s}`);
+  c.addPlugin((c) => c.addFilter("addPathPrefixToFullUrl", (s) => `later:${s}`));
+  // 11ty adds a unique plugin once, so this doesn't put its filters back.
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);"#,
+        &[("src/en/about.eng", src), ("src/fr/about.eng", src)],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (lang, link) in [
+        (
+            "en",
+            r#"{"url":"/fr/about/","lang":"fr","label":"Français"}"#,
+        ),
+        (
+            "fr",
+            r#"{"url":"/en/about/","lang":"en","label":"English"}"#,
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join(format!("_site/{lang}/about/index.html")));
+        assert_eq!(
+            got.unwrap(),
+            format!(
+                "html this: \"https://x.org/{lang}/about/x\"\n\
+                 html method: \"https://x.org/x\"\n\
+                 html other page: \"https://x.org/other/dir/x\"\n\
+                 url this: \"/{lang}/about/\"\n\
+                 url other page: \"/fr/about/\"\n\
+                 links this: [{link}]\n\
+                 later: \"later:/a/\"\n\
+                 slugify: \"own:A b\""
+            )
+        );
+    }
+}
+
+/// Called on nothing, a filter that reads `this.page` throws in 11ty (same probe): the page is
+/// refused by the filter's name. One that never reaches `this` runs.
+#[test]
+fn a_plugin_filter_called_detached_is_refused_only_when_it_reads_the_page() {
+    if !has_node() {
+        return;
+    }
+    let plugins = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin(engine);"#;
+    for (name, call) in [
+        ("htmlBaseUrl", r#"("x", "https://x.org/")"#),
+        (
+            "transformWithHtmlBase",
+            r#"("<a href=x>", "https://x.org/")"#,
+        ),
+        ("locale_url", r#"("/about/")"#),
+        ("locale_links", "()"),
+        ("locale_page", "()"),
+        ("inputPathToUrl", r#"("en/about.eng")"#),
+    ] {
+        let src = format!("const g = f.{name}; try {{ line('v', g{call}); }} catch {{}}");
+        let t = plugin_filters_site(plugins, &[("src/en/about.eng", &src)]);
+        let o = run(t.path(), "build", &[]);
+        assert!(!o.status.success(), "{name}: {}", text(&o));
+        let out = text(&o).replace("\n  │ ", " "); // the report wraps long lines
+        assert!(out.contains(&format!("this.{name}")), "{name}: {out}");
+        assert!(out.contains("(reading 'page')"), "{name}: {out}");
+    }
+    let src = r#"const { htmlBaseUrl, locale_url, locale_links, inputPathToUrl } = f;
+line("base", htmlBaseUrl("x"));
+line("override", htmlBaseUrl("x", "https://x.org/", "/p/"));
+line("url", locale_url("/about/", "en"));
+line("links", locale_links("/en/about/"));
+line("full", inputPathToUrl("https://x.org/a"));
+"#;
+    let t = plugin_filters_site(plugins, &[("src/en/about.eng", src)]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/en/about/index.html")).unwrap(),
+        "base: \"x\"\noverride: \"https://x.org/p/x\"\nurl: \"/en/about/\"\nlinks: []\n\
+         full: \"https://x.org/a\""
+    );
+}
+
+/// In a paginated JavaScript template `this.page` stays the first page's (same probe), and so
+/// does the page its filters read, called on `this` or detached. A JavaScript layout's is
+/// whichever page 11ty renders first, so there a filter that reads it is refused.
+#[test]
+fn a_javascript_templates_filters_read_the_page_of_its_this() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);"#;
+    let paged = r#"exports.data = { items: ["a", "b", "c"], pagination: { data: "items", size: 1 }, permalink: (d) => `/paged/${d.pagination.pageNumber}/` };
+exports.render = function (d) {
+  const { htmlBaseUrl } = this;
+  return `own: ${d.page.url}\nthis: ${this.page.url}\nhtml: ${this.htmlBaseUrl("x", "https://x.org/")}\ndetached: ${htmlBaseUrl("x", "https://x.org/")}\n`;
+};
+"#;
+    let t = plugin_filters_site(config, &[("src/paged.11ty.js", paged)]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for n in 0..3 {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/paged/{n}/index.html"))).unwrap(),
+            format!(
+                "own: /paged/{n}/\nthis: /paged/0/\nhtml: https://x.org/paged/0/x\n\
+                 detached: https://x.org/paged/0/x\n"
+            )
+        );
+    }
+
+    let layout =
+        |call: &str| format!("exports.render = function (d) {{ return {call} + d.content; }};\n");
+    let page = "---\nlayout: l.11ty.js\n---\nx";
+    let ok = layout(r#"this.locale_url("/a/", "en") + this.inputPathToUrl("en/a.njk")"#);
+    let t = plugin_filters_site(
+        config,
+        &[("src/_includes/l.11ty.js", &ok), ("src/en/a.njk", page)],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let refused = layout(r#"this.locale_url("/a/")"#);
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("src/_includes/l.11ty.js", &refused),
+            ("src/en/a.njk", page),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let out = text(&o).replace("\n  │ ", " ");
+    assert!(out.contains("`this.locale_url`"), "{out}");
+    assert!(out.contains("in a JavaScript layout"), "{out}");
+}
+
+/// eleventy-plugin-webc sets `this.page` to the page's on every helper call, so a filter reads
+/// the open page wherever the expression is: in the page, in a component, in a component with a
+/// `page` attribute, and as `webc.helpers.<name>`. The expected text is 11ty 3.1.8's with
+/// plugin-webc 0.11.2 (corpus `probes/filter-webc-page`).
+#[test]
+fn webc_helpers_read_the_open_page_in_components_too() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addTemplateFormats("webc");"#;
+    let card = r#"<i @text="locale_url('/about/')"></i>
+<i @text="webc.helpers.htmlBaseUrl('x', 'https://x.org/')"></i>
+"#;
+    let about = r#"<p @text="locale_url('/about/')"></p>
+<p @text="webc.helpers.htmlBaseUrl('x', 'https://x.org/')"></p>
+<p @text="['/about/'].map((u) => locale_url(u)).join()"></p>
+<my-card></my-card>
+<my-card page="attr"></my-card>
+"#;
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("_components/my-card.webc", card),
+            ("src/en/about.webc", about),
+            ("src/fr/about.webc", about),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for lang in ["en", "fr"] {
+        let card = format!("<i>/{lang}/about/</i>\n<i>https://x.org/{lang}/about/x</i>\n\n");
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{lang}/about/index.html"))).unwrap(),
+            format!(
+                "<p>/{lang}/about/</p>\n<p>https://x.org/{lang}/about/x</p>\n\
+                 <p>/{lang}/about/</p>\n{card}{card}"
+            )
+        );
+    }
+}
+
+/// `this` in a filter or shortcode that a WebC expression calls: the open page and `eleventy`
+/// on what it is called on, however it is called, and nothing of the page's data. The expected
+/// text is 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/filter-webc-this`).
+#[test]
+fn webc_helpers_get_the_page_on_whatever_they_are_called_on() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  const tell = function (label) {
+    return [label, this.page?.url, typeof this.eleventy, this.title, this.mark, typeof this.scopedOther].join("|");
+  };
+  c.addFilter("tell", tell);
+  c.addFilter("scopedTell", tell);
+  c.addFilter("scopedOther", (s) => s);
+  c.addShortcode("tellCode", tell);
+  c.addTemplateFormats("webc");"#;
+    let card = r#"<i @text="tell('name')"></i>
+<i @text="['map'].map(tell).join()"></i>
+<i @text="webc.helpers.scopedTell('scoped')"></i>
+<i @text="tell.call({ mark: 'm', page: { url: '/x/' } }, 'object')"></i>
+<i @text="tellCode('shortcode')"></i>
+<i @text="['/about/'].map((u) => locale_url(u)).join()"></i>
+<i @text="locale_url.call({ page: { url: '/en/x/' } }, '/about/')"></i>
+<i @text="[['/about/']].map((a) => locale_url.apply(undefined, a)).join()"></i>
+"#;
+    let about = format!("---\ntitle: T\n---\n{card}<my-card></my-card>\n");
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("_components/my-card.webc", card),
+            ("src/en/about.webc", &about),
+            ("src/fr/about.webc", &about),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let card = "<i>name|/fr/about/|object|||undefined</i>
+<i>map|/fr/about/|object|||undefined</i>
+<i>scoped|/fr/about/|object|||function</i>
+<i>object|/fr/about/|object||m|undefined</i>
+<i>shortcode|/fr/about/|object|||undefined</i>
+<i>/fr/about/</i>
+<i>/fr/about/</i>
+<i>/fr/about/</i>
+";
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/fr/about/index.html")).unwrap(),
+        format!("{card}{card}\n")
+    );
+}
+
+/// `getFilter()` finds a plugin's filters once it has run, and a filter reads the page of what it
+/// is called on: a shortcode's `this`, an object with none, or computed data's `this`, which has
+/// none either. The expected text is 11ty 3.1.8's (corpus `probes/filter-callers-page`).
+#[test]
+fn get_filter_gives_plugin_filters_that_read_the_callers_page() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addPlugin((c) => {
+    const names = ["locale_url", "htmlBaseUrl", "locale_page", "inputPathToUrl"];
+    c.addGlobalData("found", names.map((n) => `${n}=${typeof c.getFilter(n)}`).join(" "));
+    const both = (self) => c.getFilter("locale_url").call(self, "/about/") + " " + c.getFilter("htmlBaseUrl").call(self, "x", "https://x.org/");
+    c.addShortcode("viaThis", function () { return both(this); });
+    c.addShortcode("viaObject", () => both({}));
+  });"#;
+    let about = "{{ found }}\nthis: {% viaThis %}\nobject: {% viaObject %}\n";
+    let liquid = "this: {% viaThis %}\nobject: {% viaObject %}\n";
+    let computed = r#"exports.data = { eleventyComputed: { base: function () { return this.htmlBaseUrl("x", "https://x.org/"); } } };
+exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.locale_url("/about/")}\n`; };
+"#;
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("src/en/about.njk", about),
+            ("src/fr/about.njk", about),
+            ("src/fr/liquid.liquid", liquid),
+            ("src/fr/computed.11ty.js", computed),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("fr/about/index.html"),
+        "locale_url=function htmlBaseUrl=function locale_page=function inputPathToUrl=function\n\
+         this: /fr/about/ https://x.org/fr/about/x\nobject: /en/about/ https://x.org/x\n"
+    );
+    assert_eq!(
+        read("fr/liquid/index.html"),
+        "this: /fr/about/ https://x.org/fr/liquid/x\nobject: /en/about/ https://x.org/x\n"
+    );
+    assert_eq!(
+        read("fr/computed/index.html"),
+        "computed: https://x.org/x\nrender: /fr/about/\n"
+    );
 }

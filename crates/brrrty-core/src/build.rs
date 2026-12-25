@@ -583,6 +583,7 @@ fn js_filters(
                 .map(|(n, f)| (n.to_string(), f)),
         );
     for (name, f) in args_filters {
+        // A filter that reads `this.page` asks for the caller's (`functions::this_page`).
         let run: Run =
             Arc::new(move |input, args| f(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local)));
         table.insert(name, run);

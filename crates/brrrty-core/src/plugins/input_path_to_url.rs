@@ -49,15 +49,20 @@ impl ContentMap {
     }
 
     /// The suffix (`?query#hash`) and the input path a link names, as both of 11ty's
-    /// callbacks find them; `None` for a full URL, which they return as it is.
-    fn resolve(&self, target: &str, source: &str) -> Result<Option<(String, String)>, String> {
+    /// callbacks find them; `None` for a full URL, which they return as it is. `source` is asked
+    /// for only where they read the page's `inputPath`.
+    fn resolve(
+        &self,
+        target: &str,
+        source: impl FnOnce() -> Result<Source, String>,
+    ) -> Result<Option<(String, String)>, String> {
         if Url::parse(target).is_ok() {
             return Ok(None);
         }
         let (suffix, path) = parse_file_path(target);
         let mut path = path;
         if !path.is_empty() {
-            path = self.normalize(&path, source)?;
+            path = self.normalize(&path, &source()?)?;
         }
         if urls::INHERITED.contains(&path.as_str()) {
             return Err("a name JavaScript objects have, which the input-path-to-URL plugin can't read the way 11ty does".to_string());
@@ -72,7 +77,8 @@ impl ContentMap {
 
     /// What the plugin's URL callback returns for `target` found on the page `source`.
     fn rewrite(&self, target: &str, source: &str) -> Result<String, String> {
-        let Some((suffix, path)) = self.resolve(target, source)? else {
+        let page = || Ok(Source::Page(source.to_string()));
+        let Some((suffix, path)) = self.resolve(target, page)? else {
             return Ok(target.to_string());
         };
         match self.urls.get(&path).and_then(|u| u.first()) {
@@ -82,8 +88,13 @@ impl ContentMap {
     }
 
     /// What the `inputPathToUrl` filter returns for `target` called from the page `source`:
-    /// the transform's answer, but a file that isn't a template's is an error.
-    fn lookup(&self, target: &str, source: &str) -> Result<String, String> {
+    /// the transform's answer, but a file that isn't a template's is an error (as is a call
+    /// whose `this` has no page).
+    fn lookup(
+        &self,
+        target: &str,
+        source: impl FnOnce() -> Result<Source, String>,
+    ) -> Result<String, String> {
         let Some((suffix, path)) = self.resolve(target, source)? else {
             return Ok(target.to_string());
         };
@@ -101,7 +112,7 @@ impl ContentMap {
         Ok(self.urls.contains_key(&normalized).then_some(normalized))
     }
 
-    fn normalize(&self, target: &str, source: &str) -> Result<String, String> {
+    fn normalize(&self, target: &str, source: &Source) -> Result<String, String> {
         let input = join(&[&self.input_dir]);
         if join(&[target]).starts_with(&input)
             && let Some(p) = self.valid(target)?
@@ -112,6 +123,10 @@ impl ContentMap {
             return Ok(p);
         }
         if !target.is_empty() && !target.starts_with('/') {
+            let source = match source {
+                Source::Page(path) => path,
+                Source::Unknown(why) => return Err(why.clone()),
+            };
             let dir = dir_of(source);
             if let Some(p) = self.valid(&join(&[&dir, target]))? {
                 return Ok(p);
@@ -124,8 +139,37 @@ impl ContentMap {
 /// The build's content map, set once the pages' URLs are known, for the filter.
 pub type Shared = std::sync::Arc<std::sync::OnceLock<ContentMap>>;
 
-/// 11ty's `inputPathToUrl` filter (added to every site): the page it is called from is the
-/// one being rendered on this thread.
+/// The `inputPath` of the page a link is on.
+enum Source {
+    Page(String),
+    /// Not known, and why: an error only for a link relative to it.
+    Unknown(String),
+}
+
+/// `this.page.inputPath` in the filter: the rendering page's, or the JavaScript caller's.
+fn calling_page() -> Result<Source, String> {
+    use brrrty_js::functions::{CallerPage, js_caller, this_page};
+    let caller = js_caller();
+    let page = match this_page() {
+        Ok(page) => page,
+        Err(why) if matches!(caller, Some(CallerPage::Unknown(_))) => {
+            return Ok(Source::Unknown(why));
+        }
+        Err(why) => return Err(why),
+    };
+    match (page.get("inputPath"), caller) {
+        (brrrty_js::Value::String(p), _) => Ok(Source::Page(p.to_string())),
+        (_, None) => Ok(Source::Page(String::new())),
+        _ if !matches!(page, brrrty_js::Value::Object(_)) => {
+            Err("Cannot read properties of undefined (reading 'inputPath')".to_string())
+        }
+        _ => Ok(Source::Unknown(
+            "the page it is called for has no `inputPath`".to_string(),
+        )),
+    }
+}
+
+/// 11ty's `inputPathToUrl` filter (added to every site).
 pub fn filter(map: Shared) -> brrrty_liquid::ArgsFilterFn {
     std::sync::Arc::new(move |input, _args, _ctx| {
         let Some(map) = map.get() else {
@@ -133,11 +177,7 @@ pub fn filter(map: Shared) -> brrrty_liquid::ArgsFilterFn {
                 "Internal error: contentMap not available for `inputPathToUrl` filter.".into(),
             );
         };
-        let source = match brrrty_js::functions::own_page().map(|(page, _)| page.get("inputPath")) {
-            Some(brrrty_js::Value::String(p)) => p.to_string(),
-            _ => String::new(),
-        };
-        map.lookup(&input.to_js_string(), &source)
+        map.lookup(&input.to_js_string(), calling_page)
             .map(|u| brrrty_js::Value::String(u.into()))
     })
 }

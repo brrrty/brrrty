@@ -183,6 +183,13 @@ function nativePlugin(fn) {
   return null;
 }
 
+// eleventy-plugin-og-image 4, told by its body: its `eleventy.before` handler makes the folder its
+// shortcode writes images to (earlier versions make it in the shortcode).
+function makesImageFolder(fn) {
+  const src = Function.prototype.toString.call(fn);
+  return /["']ogImage["']/.test(src) && src.includes("fs.mkdir(mergedOptions.outputDir");
+}
+
 const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
 // The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
@@ -545,7 +552,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     for (const amend of amendments) amend(library);
     return library;
   };
-  return (source, dataKeys, values) => {
+  const run = (source, dataKeys, values) => {
     lib ||= make();
     // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
     // (`values`) except `collections`, in one render. A read of a key the page's data has
@@ -608,6 +615,8 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     }
     return html;
   };
+  run.library = () => (lib ||= make());
+  return run;
 }
 
 // 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
@@ -656,7 +665,7 @@ function njkRunner(env, functions, values) {
       }
     };
   const hostFilter = (name) => {
-    if (host === null) host = filterFunctions();
+    if (host === null) host = filterFunctions(AS_CALLED);
     const f = host[name];
     if (typeof f !== "function") {
       throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
@@ -925,6 +934,8 @@ function configRecorder() {
   const ignores = new Set();
   const notedAt = (method) => unsupported.push({ method, at: configPlace() });
   const methods = {};
+  // The calls the config and its plugins made, for 11ty's own `UserConfig` (see `realConfig`).
+  const calls = callRecord();
   // 11ty's `eleventyConfig.benchmarkManager`: plugins ask it for a timer around their work.
   const benchmark = { before() {}, after() {}, get: () => benchmark };
   // 11ty's `eleventyConfig.htmlTransformer` (plugins call `addUrlTransform` and
@@ -1019,7 +1030,20 @@ function configRecorder() {
       activeNamespace = saved;
     }
   };
-  const runPlugin = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+  // The folders in the output that plugins make in an `eleventy.before` handler. Doctor runs no
+  // handlers (they may write into the site), so it makes these, in its own scratch folder.
+  const doctorFolders = [];
+  const runPlugin = (fn, options) => {
+    if (process.env.BRRRTY_DOCTOR_SCRATCH && makesImageFolder(fn)) doctorFolders.push(options?.outputDir || "og-images");
+    return runPluginCode(fn, options);
+  };
+  const makeDoctorFolders = () => {
+    for (const folder of doctorFolders) {
+      const made = path.join(directories.output, String(folder));
+      if (`${made}${path.sep}`.startsWith(path.join(directories.output))) fs.mkdirSync(made, { recursive: true });
+    }
+  };
+  const runPluginCode = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
     if (typeof fn !== "function") return notedAt("addPlugin");
@@ -1039,10 +1063,21 @@ function configRecorder() {
     if (options && options.immediate) return runPlugin(fn, options);
     return enqueue({ fn, options, namespace: activeNamespace });
   };
+  // The filters of a plugin Brrrty runs itself, recorded among the config's in the order they are
+  // added, so the last of a name wins (`universal`). Only the config reads them: Brrrty has its
+  // own table. 11ty adds a plugin of its own once, so a second time changes nothing.
+  const HTML_BASE_FILTERS = ["addPathPrefixToFullUrl", "htmlBaseUrl", "transformWithHtmlBase"];
+  const nativeFiltersOf = new Set();
+  const addNativeFilters = (plugin, names) => {
+    if (nativeFiltersOf.has(plugin)) return;
+    nativeFiltersOf.add(plugin);
+    for (const name of names) functions.push({ kind: "nativeFilter", name: namespaced(name), engine: "all", fn: builtInWrapper(name) });
+  };
   // Runs one plugin: Brrrty's own version when it has one, else the plugin itself (`top`: from a
   // fresh macrotask, see `fromMacrotask`; a nested one runs in place, as 11ty's does).
   const executePlugin = ({ fn, options, native }, top) => {
     if (native === "i18n") {
+      calls.native(fn, options, activeNamespace);
       runI18n(fn, options);
       return;
     }
@@ -1050,8 +1085,11 @@ function configRecorder() {
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
     const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
+      if (native === "htmlbase") addNativeFilters(native, HTML_BASE_FILTERS);
+      if (native === "render") addNativeFilters(native, ["renderContent"]);
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
+      calls.native(fn, options, activeNamespace);
       return;
     }
     // The rss and syntaxhighlight packages: Brrrty's own version, when it is byte-identical
@@ -1082,16 +1120,20 @@ function configRecorder() {
         // Every option the plugin body passes (`toFileDirectory` defaults to "bundle"), so the default bundles are 11ty's.
         // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
         const v1 = bundleMajor(pkg.version) === 1;
+        for (const b of ["css", "js", "html"]) calls.add("addBundle", [b], activeNamespace);
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", transforms, v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
+        // The RSS plugin adds the HTML `<base>` plugin.
+        if (pkg.native === "rss") addNativeFilters("htmlbase", HTML_BASE_FILTERS);
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
           // Its `addJavaScriptFunction("highlight", ...)`, in order with the config's functions.
           functions.push({ kind: "nativeHighlight", name: namespaced("highlight") });
         }
+        calls.native(fn, options, activeNamespace);
         return;
       }
     }
@@ -1142,7 +1184,9 @@ function configRecorder() {
   // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
   const universal = (kind) => {
     const out = Object.create(null);
-    for (const f of functions) if (f.kind === kind && f.engine === "all") out[f.name] = f.fn;
+    for (const f of functions) {
+      if ((f.kind === kind || (kind === "filter" && f.kind === "nativeFilter")) && f.engine === "all") out[f.name] = f.fn;
+    }
     return out;
   };
   const javascriptFunctions = () => {
@@ -1237,6 +1281,8 @@ function configRecorder() {
     if (typeof fn !== "function") throw new Error('amendLibrary("md", fn): fn must be a function');
     markdownAmendments.push(fn);
   };
+  let markdownRun;
+  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {
@@ -1922,7 +1968,25 @@ function configRecorder() {
     }
     return out;
   };
-  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+  // `getFilters()` also holds 11ty's own filters from the start (probed in 11ty 3.1.8: corpus
+  // `probes/builtin-filters-getfilters`), so an engine that copies them (eleventy-plugin-vento)
+  // has them. Each is a wrapper that finds Brrrty's own filter when called.
+  const elevensFilters = () => {
+    const out = Object.create(null);
+    for (const name of ["inputPathToUrl", "slug", "slugify", "url", "log", ...Object.keys(COLLECTION_ITEM_FILTERS), "renderTransforms"]) {
+      const own = builtInWrapper(name);
+      // With the I18n plugin, wherever it is added, 11ty's are locale aware, which the wrapper isn't.
+      out[name] = typeof COLLECTION_ITEM_FILTERS[name] !== "number"
+        ? own
+        : function (...args) {
+            if (values.i18n) throw refuse(`calls \`${name}\` from \`getFilters()\` with the i18n plugin, which Brrrty doesn't support yet`);
+            return own.apply(this, args);
+          };
+    }
+    return out;
+  };
+  methods.getFilters = () => ({ ...elevensFilters(), ...universal("filter") });
+  for (const [method, kind] of [["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
     methods[method] = () => ({ ...bundleShortcodes(kind), ...universal(kind) });
   }
   methods.versionCheck = () => {};
@@ -1969,8 +2033,8 @@ function configRecorder() {
       return dirMap.get(p);
     },
   });
-  const runInitEvents = async () => {
-    const templateConfig = modelled("eleventy.config event argument", {
+  const runInitEvents = async (returned) => {
+    let templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,
       get inputDir() { return directories.input; },
       getPathPrefix: () => proxy.pathPrefix,
@@ -1980,7 +2044,7 @@ function configRecorder() {
     // key, from 11ty's table of built-ins plus the `addExtension` entries (a key with no
     // extension gives `[]`). The `11ty.js` format has three; the others are their own key.
     const builtIns = { md: ["md"], html: ["html"], njk: ["njk"], liquid: ["liquid"], "11ty.js": ["11ty.js", "11ty.cjs", "11ty.mjs"] };
-    const extensionMap = modelled("eleventy.extensionmap event argument", {
+    let extensionMap = modelled("eleventy.extensionmap event argument", {
       getExtensionsFromKey: (key) => {
         const k = String(key);
         if (Object.hasOwn(builtIns, k)) return [...builtIns[k]];
@@ -1988,6 +2052,37 @@ function configRecorder() {
         return custom;
       },
     });
+    // Handlers may give these two to 11ty's own classes (`RenderPlugin.File(path, { templateConfig,
+    // extensionMap })`), which only take real ones. A site that hasn't loaded 11ty has none of its
+    // classes to give them to.
+    if ((handlers.has("eleventy.config") || handlers.has("eleventy.extensionmap")) && eleventyLoaded()) {
+      const real = await realConfig({
+        calls,
+        returned,
+        dirs: Object.fromEntries(["input", "output", "data", "includes", "layouts"].map((key) => [key, dirValue(key)])),
+        pathPrefix: proxy.pathPrefix,
+        logger,
+        // The site's own library, as Brrrty sets it up for the pages: 11ty amends a library once.
+        markdown: markdownLibrary === undefined ? null : () => runMarkdown().library(),
+        ownNunjucks: njkEnvironment !== undefined,
+      });
+      if (real.why !== undefined) {
+        templateConfig = withoutReal(templateConfig, "eleventy.config event argument", real.why);
+        extensionMap = withoutReal(extensionMap, "eleventy.extensionmap event argument", real.why);
+      } else {
+        // What the config reads and sets there stays Brrrty's; 11ty's classes read the rest.
+        const userConfig = new Proxy(real.templateConfig.userConfig, {
+          get: (t, key) => {
+            if (modelsKey(key)) return proxy[key];
+            const v = Reflect.get(t, key, t);
+            return typeof v === "function" && key !== "constructor" ? v.bind(t) : v;
+          },
+        });
+        templateConfig = realStandIn(real.templateConfig, "eleventy.config event argument", { userConfig, existsCache });
+        extensionMap = realStandIn(real.extensionMap, "eleventy.extensionmap event argument", {});
+      }
+    }
+    makeDoctorFolders();
     const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
     for (const event of INIT_EVENTS) {
       // 11ty emits the last one without awaiting it.
@@ -2154,6 +2249,7 @@ function configRecorder() {
       links: filters.links === undefined ? "locale_links" : String(filters.links),
       errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
     };
+    addNativeFilters("i18n", [values.i18n.url, values.i18n.links, "locale_page"]);
   };
   // 11ty's ConsoleLogger as a config sees it: every method writes to stderr (stdout carries the
   // worker protocol), `logWithOptions` takes a prefix like the real one.
@@ -2191,11 +2287,18 @@ function configRecorder() {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
       if (Object.hasOwn(named, key)) return named[key]();
-      if (Object.hasOwn(methods, key)) return methods[key].bind(proxy);
+      if (Object.hasOwn(methods, key)) {
+        return (...given) => {
+          const namespace = activeNamespace;
+          const result = methods[key].apply(proxy, given);
+          calls.add(key, given, namespace);
+          return result;
+        };
+      }
       if (CONFIG_PROPS.has(key)) return t[key];
-      return (...rest) => {
+      return (...given) => {
         notedAt(key);
-        return;
+        calls.add(key, given, activeNamespace);
       };
     },
     set(t, key, value) {
@@ -2221,6 +2324,7 @@ function configRecorder() {
     async runPlugins(configDir) {
       await loadPackages(configDir);
       executing = true;
+      calls.pluginsBegin();
       for (let i = 0; i < queue.length; i++) {
         const { namespace } = queue[i];
         activeNamespace = namespace;
@@ -2241,13 +2345,14 @@ function configRecorder() {
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
-        functions.push({ kind: "markdownRunner", name: "markdown", fn: markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering) });
+        functions.push({ kind: "markdownRunner", name: "markdown", fn: runMarkdown() });
       }
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
-      return { returned, values, functions, unsupported };
+      // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
+      return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), unsupported, directories: { ...directories } };
     },
   };
 }
@@ -2345,6 +2450,6 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
-  await rec.runInitEvents();
+  await rec.runInitEvents(returned);
   return await rec.done(returned);
 }

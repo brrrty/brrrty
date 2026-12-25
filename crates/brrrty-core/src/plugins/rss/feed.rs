@@ -832,17 +832,32 @@ fn arg(args: &[Value], i: usize) -> Value {
 
 /// The page url override (argument 2), else the calling page's url, as 11ty's
 /// `pageUrlOverride || this.page?.url`.
-fn page_url(args: &[Value], ctx: &FilterCtx) -> Option<String> {
+///
+/// `None` in a template means Brrrty has no page at hand, so a relative URL is an error; when
+/// JavaScript called the filter, its `this` has no page and 11ty resolves against the base.
+fn page_url(args: &[Value], ctx: &FilterCtx) -> Result<Option<String>, String> {
     match arg(args, 1) {
-        Value::String(s) if !s.is_empty() => return Some(s.to_string()),
+        Value::String(s) if !s.is_empty() => return Ok(Some(s.to_string())),
         Value::Undefined | Value::Null | Value::String(_) => {}
         other if !other.js_truthy() => {}
-        other => return Some(other.to_js_string()),
+        other => return Ok(Some(other.to_js_string())),
     }
-    match ctx.page.as_ref()?.get("url") {
+    let url = if from_js() {
+        brrrty_js::functions::this_page()?.get("url")
+    } else {
+        ctx.page
+            .as_ref()
+            .map_or(Value::Undefined, |page| page.get("url"))
+    };
+    Ok(match url {
         Value::String(s) if !s.is_empty() => Some(s.to_string()),
         _ => None,
-    }
+    })
+}
+
+/// Whether JavaScript called the filter that is running.
+fn from_js() -> bool {
+    brrrty_js::functions::js_caller().is_some()
 }
 
 /// `htmlBaseUrl(url, baseOverride, pageUrlOverride)`, whose default base is the config's
@@ -860,9 +875,10 @@ fn html_base_url(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -
     let Value::String(url) = input else {
         return Err("htmlBaseUrl: Brrrty only takes a string URL here".into());
     };
-    let page_url = page_url(args, ctx);
+    let page_url = page_url(args, ctx)?;
     if base::is_valid_url(&base)
         && page_url.is_none()
+        && !from_js()
         && !base::is_valid_url(url)
         && !url.starts_with('/')
     {
@@ -888,13 +904,14 @@ fn transform_with_html_base(prefix: &str, input: &Value, args: &[Value], ctx: &F
     if base == "/" {
         return Ok(input.clone());
     }
-    let page_url = page_url(args, ctx);
     let html = input.to_js_string();
     let mut tree = super::posthtml::parse(&html)?;
     super::urls::transform(&mut tree, &mut |u, _, _| {
         let u = u.trim_matches(super::posthtml::js_space);
+        let page_url = page_url(args, ctx)?;
         if base::is_valid_url(&base)
             && page_url.is_none()
+            && !from_js()
             && !base::is_valid_url(u)
             && !u.starts_with('/')
         {

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::functions::this_page;
 
 use super::i18n_languages::LANGUAGES;
 
@@ -392,17 +393,11 @@ fn truthy_text(v: Option<&Value>) -> Option<String> {
     }
 }
 
-fn own_page() -> Value {
-    brrrty_js::functions::own_page()
-        .map(|(p, _)| p)
-        .unwrap_or(Value::Undefined)
-}
-
-fn page_url() -> String {
-    match own_page().get("url") {
+fn page_url() -> Result<String, String> {
+    Ok(match this_page()?.get("url") {
         Value::String(s) => s.to_string(),
         _ => String::new(),
-    }
+    })
 }
 
 type Map = Arc<std::sync::OnceLock<LocaleMap>>;
@@ -432,7 +427,11 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
         let map = map_of(&map)?;
         let url = url_input(input)?;
         let over = truthy_text(args.first());
-        map.locale_url(&url, over.as_deref(), &page_url())
+        let here = match over {
+            Some(_) => String::new(),
+            None => page_url()?,
+        };
+        map.locale_url(&url, over.as_deref(), &here)
             .map(|u| Value::String(u.into()))
     })
 }
@@ -441,7 +440,10 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
 pub fn links_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
     Arc::new(move |input, _args, _ctx| {
         let map = map_of(&map)?;
-        let url = truthy_text(Some(input)).unwrap_or_else(page_url);
+        let url = match truthy_text(Some(input)) {
+            Some(url) => url,
+            None => page_url()?,
+        };
         Ok(map.locale_links(&url))
     })
 }
@@ -452,8 +454,11 @@ pub fn page_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
         let map = map_of(&map)?;
         let page = match input {
             p @ Value::Object(_) => p.clone(),
-            _ => own_page(),
+            _ => this_page()?,
         };
+        if !matches!(page, Value::Object(_)) {
+            return Err("Cannot read properties of undefined (reading 'url')".to_string());
+        }
         let lang = truthy_text(args.first());
         Ok(map.locale_page(&page, lang.as_deref()))
     })
@@ -468,7 +473,7 @@ pub fn collection_item_filter(map: Map, modifier: i64) -> brrrty_liquid::ArgsFil
             Some(p @ Value::Object(_)) => Some(p.clone()),
             _ => None,
         };
-        let here = own_page();
+        let here = this_page()?;
         let lang = match truthy_text(args.get(1)) {
             Some(l) => l,
             None => match truthy_text(Some(&here.get("lang"))) {

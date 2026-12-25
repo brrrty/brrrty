@@ -240,6 +240,58 @@ pub fn own_page() -> Option<(crate::Value, Option<f64>)> {
     OWN_PAGE.with(|p| p.borrow().clone())
 }
 
+/// What a filter that JavaScript called finds at `this.page`.
+#[derive(Debug, Clone)]
+pub enum CallerPage {
+    /// The page, or [`crate::Value::Undefined`] when its `this` has none.
+    Page(crate::Value),
+    /// The filter was called on nothing: reading `this.page` throws.
+    Detached,
+    /// Brrrty can't tell which page 11ty has there, and why.
+    Unknown(String),
+}
+
+thread_local! {
+    static CALLER_PAGE: RefCell<Option<CallerPage>> = const { RefCell::new(None) };
+}
+
+struct CallerPageGuard(Option<CallerPage>);
+
+impl Drop for CallerPageGuard {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        CALLER_PAGE.with(|c| *c.borrow_mut() = before);
+    }
+}
+
+/// Run `f`, a filter that JavaScript called, with `caller` as its `this.page`.
+pub fn with_caller<T>(caller: CallerPage, f: impl FnOnce() -> T) -> T {
+    let _before = CallerPageGuard(CALLER_PAGE.with(|c| c.borrow_mut().replace(caller)));
+    f()
+}
+
+/// The caller's page while a filter that JavaScript called runs, else `None`.
+pub fn js_caller() -> Option<CallerPage> {
+    CALLER_PAGE.with(|c| c.borrow().clone())
+}
+
+/// `this.page` in one of 11ty's filters: the JavaScript caller's when there is one, else the
+/// page rendering on this thread. `Err` where reading it throws in 11ty, or Brrrty can't tell
+/// which page it is. Read it only where 11ty's filter does.
+pub fn this_page() -> Result<crate::Value, String> {
+    match js_caller() {
+        None => Ok(own_page().map_or(crate::Value::Undefined, |(page, _)| page)),
+        Some(CallerPage::Page(page)) => Ok(page),
+        Some(CallerPage::Detached) => {
+            Err("Cannot read properties of undefined (reading 'page')".to_string())
+        }
+        Some(CallerPage::Unknown(why)) => Err(format!(
+            "{}can't tell which page the filter is for: the call {why}",
+            crate::REFUSAL_PREFIX
+        )),
+    }
+}
+
 /// Marks the renders on this thread, until it drops, as the page's whose
 /// data is `data`.
 pub struct OwnPageGuard(Option<(crate::Value, Option<f64>)>);

@@ -3885,7 +3885,7 @@ function customThisConfig() {
       if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
       if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
       // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
-      if (key === "javascriptFunctions") return withBundleShortcodes(filterFunctions());
+      if (key === "javascriptFunctions") return withBundleShortcodes(filterFunctions(AS_CALLED));
       throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
     },
   });
@@ -3999,7 +3999,7 @@ function customInstance(ext, inputPath, content, layout = false) {
                 }
               } else if (inner.page === undefined && outer.page !== undefined) inner.page = outer.page;
               if (inner.eleventy === undefined && outer.eleventy !== undefined) inner.eleventy = outer.eleventy;
-              Object.assign(inner, filterFunctions(inner));
+              Object.assign(inner, filterFunctions(onInstance(inner)));
               return inner.render.call(inner, d);
             }
           : undefined;
@@ -4122,9 +4122,35 @@ const activeIds = new Set();
 
 let strayFilter = null;
 
+// What 11ty's own filters read of `this.page`.
+const CALLER_PAGE_KEYS = ["url", "inputPath", "outputPath", "filePathStem", "lang"];
+
+// `this.page` for a filter Brrrty runs, called on `self`: `{ page }` (null for none), `{}` when it
+// is called on nothing (reading it throws in 11ty), or `{ unknown }` with why Brrrty refuses the
+// read. Not every filter reads it, so a refusal here only counts once Brrrty's filter does. With a
+// template instance (`onInstance`), its page stands in for a missing one (11ty's `augmentFunction`).
+function callerPage(self, { inst }) {
+  const st = S();
+  const before = st.refusedInCall;
+  try {
+    const page = self?.page || inst?.page;
+    if (!page) return inst || (self !== undefined && self !== null) ? { page: null } : {};
+    const out = {};
+    for (const key of CALLER_PAGE_KEYS) {
+      const v = page[key];
+      if (typeof v === "string") out[key] = v;
+    }
+    return { page: out };
+  } catch (e) {
+    if (!e || !e.brrrtyRefusal) throw e;
+    st.refusedInCall = before;
+    return { unknown: e.brrrtyRefusal };
+  }
+}
+
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
-// JavaScript, and wait for the result.
-function askFilter(name, args) {
+// JavaScript, and wait for the result. `caller` is its `callerPage`.
+function askFilter(name, args, caller = {}) {
   const ctx = requestContext.getStore();
   if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
@@ -4140,7 +4166,7 @@ function askFilter(name, args) {
   }
   let text;
   try {
-    text = JSON.stringify(encodeValue(args.map(unwrapProxy), register));
+    text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));
   } catch (e) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
@@ -4153,11 +4179,11 @@ function askFilter(name, args) {
 
 // The functions 11ty puts on `this` for a render (`getJavaScriptFunctions`):
 // one new wrapper per name, each render; each runs Brrrty's own filter.
-// With a template `inst`, a config filter is called as 11ty's
-// `augmentFunction` does: on `this || {}`, with the instance's `page` and
-// `eleventy` copied on when it lacks them, so a detached call still sees
-// them.
-function filterFunctions(inst) {
+// `who` says what a filter finds at `this.page`. There is no default, so that
+// a caller can't leave it out and get "no page" without a word: it is one of
+// `AS_CALLED`, `onInstance` or `onOpenPage`.
+function filterFunctions(who) {
+  const { inst, open } = who;
   const out = {};
   for (const name of filterNames) {
     const own = nodeFilters.get(name);
@@ -4183,14 +4209,51 @@ function filterFunctions(inst) {
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
       // same one each call returns, nothing sent to Brrrty and back).
-      out[name] = collectionItemFilter(modifier, inst);
+      out[name] = collectionItemFilter(modifier, who);
       continue;
     }
     out[name] = function (...args) {
-      return askFilter(name, args);
+      return askFilter(name, args, callerPage(this, who));
     };
   }
+  if (open) {
+    for (const [name, fn] of Object.entries(out)) {
+      out[name] = function (...args) {
+        return fn.apply(open(this), args);
+      };
+    }
+  }
   return out;
+}
+
+// The function as 11ty registered it: `this` is what it is called on, so a call on an object
+// without a page (computed data's `this`) finds none, and a detached call throws.
+const AS_CALLED = Object.freeze({});
+
+// A JavaScript template's own functions, called as 11ty's `augmentFunction` does: on
+// `this || {}`, with the instance's `page` and `eleventy` copied on when it lacks them, so a
+// detached call still sees them.
+function onInstance(inst) {
+  return { inst };
+}
+
+// eleventy-plugin-webc's helpers (`addContextToJavaScriptFunction`): `page` and `eleventy` are the
+// open page's whatever the helper is called on, a detached call too. `data()` is that page's data.
+// A call by name in an expression comes with the scope as `this` (`isScope`), which `with` adds and
+// 11ty doesn't have.
+function onOpenPage(data, isScope) {
+  return {
+    open(self) {
+      const bare = self === null || (typeof self !== "object" && typeof self !== "function") || isScope(self);
+      const ctx = Object.create(bare ? Object.prototype : self);
+      const from = data();
+      for (const key of ["eleventy", "page"]) {
+        const value = from?.[key];
+        if (value) Object.defineProperty(ctx, key, { value, writable: true, enumerable: true, configurable: true });
+      }
+      return ctx;
+    },
+  };
 }
 
 // The bundle plugin's `getBundle` and `getBundleFileUrl` are in `filterNames` too, and their
@@ -4207,7 +4270,7 @@ function withBundleShortcodes(fns) {
   return fns;
 }
 
-function collectionItemFilter(modifier, inst) {
+function collectionItemFilter(modifier, { inst }) {
   return function (collection, page) {
     const ctx = this || {};
     if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
@@ -4269,7 +4332,7 @@ async function renderTemplate(t, data, first) {
       const eleventy = wdata.eleventy;
       if (eleventy) inst.eleventy = eleventy;
     }
-    Object.assign(inst, filterFunctions(inst));
+    Object.assign(inst, filterFunctions(onInstance(inst)));
     addExportsToBundles(inst, wdata.page?.url);
     value = inst.render.call(inst, wdata);
     if (Buffer.isBuffer(value)) value = value.toString();
@@ -4600,22 +4663,25 @@ function readsCtx(fn) {
 // built-ins (the same table a JavaScript template's `this` has), or undefined as 11ty answers for none.
 let hostFilters = null;
 function getFilterOf(name) {
-  if (hostFilters === null) hostFilters = filterFunctions();
+  if (hostFilters === null) hostFilters = filterFunctions(AS_CALLED);
   if (Object.hasOwn(hostFilters, name)) return hostFilters[name];
   // While the config loads, the table is empty (`templateSetup` fills it after). 11ty hands back
   // its own filter then, and a plugin keeps it for render time: a stable wrapper that looks the
   // filter up when called.
-  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) {
-    let wrapper = earlyWrappers.get(name);
-    if (wrapper === undefined) {
-      wrapper = function (...args) {
-        return builtInFilter(name).apply(this, args);
-      };
-      earlyWrappers.set(name, wrapper);
-    }
-    return wrapper;
-  }
+  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) return builtInWrapper(name);
   return undefined;
+}
+// A function for 11ty's own filter `name` that a config or plugin can keep while the config
+// loads: it looks the filter up when called.
+function builtInWrapper(name) {
+  let wrapper = earlyWrappers.get(name);
+  if (wrapper === undefined) {
+    wrapper = function (...args) {
+      return builtInFilter(name).apply(this, args);
+    };
+    earlyWrappers.set(name, wrapper);
+  }
+  return wrapper;
 }
 // 11ty's own universal filters (`config.mjs` answers `slugify` with the real package when it can
 // resolve it, else this table's twin).
@@ -4628,9 +4694,9 @@ function builtInFilter(name) {
   if (name === "slug") return twinSlug;
   if (name === "slugify") return twinSlugify;
   const modifier = COLLECTION_ITEM_FILTERS[name];
-  if (modifier !== undefined) return collectionItemFilter(modifier, undefined);
+  if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
   return function (...args) {
-    return askFilter(name, args);
+    return askFilter(name, args, callerPage(this, AS_CALLED));
   };
 }
 let builtInPathPrefix = "/";
@@ -4918,7 +4984,7 @@ const FILTERS_THIS = "11ty's filters and shortcodes";
 // Template object, which Brrrty has no copy of; a plain permalink
 // function's (`renderPermalink`) doesn't.
 function filtersThis(computed) {
-  const out = filterFunctions();
+  const out = filterFunctions(AS_CALLED);
   if (computed) trapKey(out, "tmpl", "reads `this.tmpl`, 11ty's internal Template object");
   return out;
 }
@@ -5260,7 +5326,7 @@ async function handle(req) {
       const local = fromWire(req.scope);
       // The plugin's helpers: the config's filters and shortcodes (and the bundle plugin's
       // `getBundle`), callable by name and as `webc.helpers.<name>`.
-      const helpers = withBundleShortcodes(filterFunctions());
+      const helpers = withBundleShortcodes(filterFunctions(onOpenPage(() => page, (self) => self === scope)));
       if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
       // injected (the `webc:for` item, in `under`).
@@ -5349,7 +5415,7 @@ async function handle(req) {
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
       const thisArg =
         req.javascriptFunctions !== undefined
-          ? sharedThis(withBundleShortcodes(filterFunctions()))
+          ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
           : req.opaque !== undefined
           ? opaqueThis(req.opaque)
           : req.njk !== undefined
