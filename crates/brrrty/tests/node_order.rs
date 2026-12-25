@@ -2,8 +2,11 @@
 //! and on 3.x that order depends on the Node major: engines load in a
 //! different number of microtasks on Node 22 than on Node 24 (#1006).
 //!
-//! The orders are real 11ty 3.1.8's on Node 22 and 24. The Node here is a
-//! stand-in that only says its version, so the test needs none installed.
+//! Before 3.0 engines load with `require()`, and the order is the same on both.
+//!
+//! The orders are real 11ty's on Node 22 and 24 (3.1.8's where no version is
+//! named). The Node here is a stand-in that only says its version, so the test
+//! needs none installed.
 #![cfg(unix)]
 
 use std::fs;
@@ -37,10 +40,18 @@ const FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// `probes/getall-order-node` in brrrty/corpus: `FILES` with every page dated.
+const DATED: &[(&str, &str)] = &[("pages/about.njk", "---\ndate: 2023-01-01\n---\nabout")];
+
 fn added_order(node_version: &str) -> Vec<String> {
+    added_order_with(node_version, &[])
+}
+
+/// The order with `more` files written over `FILES`.
+fn added_order_with(node_version: &str, more: &[(&str, &str)]) -> Vec<String> {
     let t = tempfile::tempdir().unwrap();
     let site = t.path().join("site");
-    for (rel, body) in FILES {
+    for (rel, body) in FILES.iter().chain(more) {
         let p = site.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
@@ -94,4 +105,53 @@ fn node_24_keeps_the_order_measured_on_it() {
             "./pages/about.njk"
         ]
     );
+}
+
+/// The order of the dated site with this 11ty installed.
+fn dated_order(eleventy: &str, node_version: &str) -> Vec<String> {
+    let package = format!(r#"{{ "name": "@11ty/eleventy", "version": "{eleventy}" }}"#);
+    let mut more = DATED.to_vec();
+    more.push(("node_modules/@11ty/eleventy/package.json", &package));
+    added_order_with(node_version, &more)
+}
+
+#[test]
+fn before_11ty_3_the_order_is_the_same_on_every_node() {
+    for eleventy in ["1.0.2", "2.0.1"] {
+        for node in ["v22.22.0", "v24.22.3"] {
+            assert_eq!(
+                dated_order(eleventy, node),
+                [
+                    "./notes/a.md",
+                    "./pages/about.njk",
+                    "./pages/deep/history.md"
+                ],
+                "11ty {eleventy} on Node {node}"
+            );
+        }
+    }
+}
+
+#[test]
+fn on_11ty_3_the_order_of_the_same_site_follows_node() {
+    for eleventy in ["3.0.0", "3.1.8"] {
+        assert_eq!(
+            dated_order(eleventy, "v22.22.0"),
+            [
+                "./pages/about.njk",
+                "./pages/deep/history.md",
+                "./notes/a.md"
+            ],
+            "11ty {eleventy}"
+        );
+        assert_eq!(
+            dated_order(eleventy, "v24.22.3"),
+            [
+                "./notes/a.md",
+                "./pages/about.njk",
+                "./pages/deep/history.md"
+            ],
+            "11ty {eleventy}"
+        );
+    }
 }
