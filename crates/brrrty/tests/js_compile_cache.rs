@@ -43,10 +43,17 @@ fn site() -> tempfile::TempDir {
 
 /// Build the site with `cache` as the user's cache folder; the page written.
 fn build(dir: &Path, cache: &Path, env: &[(&str, &Path)]) -> String {
+    let mut all = vec![("XDG_CACHE_HOME", cache)];
+    all.extend(env);
+    build_env(dir, &all)
+}
+
+/// Build the site with only `env` saying where the user's cache folder is.
+fn build_env(dir: &Path, env: &[(&str, &Path)]) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
         .arg("build")
-        .env("XDG_CACHE_HOME", cache)
+        .env_remove("XDG_CACHE_HOME")
         .env_remove("NODE_COMPILE_CACHE")
         .env_remove("NODE_DISABLE_COMPILE_CACHE")
         .env_remove("BRRRTY_NODE")
@@ -103,4 +110,148 @@ fn nodes_own_compile_cache_variables_are_followed() {
     );
     assert_eq!(files(cache.path()), 0);
     assert!(files(own.path()) > 0);
+}
+
+/// Every path under `dir` but the output folder's, sorted.
+fn paths(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.ends_with("_site") {
+            continue;
+        }
+        if p.is_dir() && !p.is_symlink() {
+            all.extend(paths(&p));
+        }
+        all.push(p);
+    }
+    all.sort();
+    all
+}
+
+/// A build with `env` writes nothing in the project but its output: `serve` would take
+/// Brrrty's own cache for an edit, and build again without end.
+fn assert_nothing_kept_in(dir: &Path, env: &[(&str, &Path)]) {
+    let before = paths(dir);
+    assert_eq!(build_env(dir, env), "A[]\n");
+    assert_eq!(paths(dir), before, "with {env:?}");
+}
+
+#[test]
+fn a_cache_folder_inside_the_project_is_not_used() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let inside = t.path().join(".cache");
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &inside)]);
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", t.path())]);
+    // Also when the folder is there already.
+    fs::create_dir(&inside).unwrap();
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &inside)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_folder_that_is_the_project_gets_no_cache() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    assert_nothing_kept_in(t.path(), &[("HOME", t.path())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_into_the_project_is_followed_before_the_cache_folder_is_used() {
+    use std::os::unix::fs::symlink;
+    if !has_node() {
+        return;
+    }
+    let (t, outside) = (site(), tempfile::tempdir().unwrap());
+    // The cache folder is a link to the project, and Brrrty's folder in it is one.
+    let link = outside.path().join("link");
+    symlink(t.path(), &link).unwrap();
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &link)]);
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &link.join("new/deeper"))]);
+    let cache = outside.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    symlink(t.path(), cache.join("brrrty")).unwrap();
+    assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &cache)]);
+    // The project reached through a link is the same project.
+    let env = [("XDG_CACHE_HOME", t.path().join(".cache"))];
+    let before = paths(t.path());
+    build_env(&link, &env.each_ref().map(|(k, v)| (*k, v.as_path())));
+    assert_eq!(paths(t.path()), before);
+}
+
+#[test]
+fn a_cache_folder_beside_the_project_is_used() {
+    if !has_node() {
+        return;
+    }
+    // Its name starts with the project's, or with two dots.
+    let outer = tempfile::tempdir().unwrap();
+    let project = outer.path().join("site");
+    fs::rename(site().keep(), &project).unwrap();
+    for name in ["site-cache", "..cache"] {
+        let cache = outer.path().join(name);
+        build(&project, &cache, &[]);
+        assert!(files(&cache) > 0, "nothing kept in {name}");
+    }
+}
+
+/// The input folder may be outside the project folder, and is only known once the config has
+/// loaded, so a cache folder can still be inside it: `serve` must not take what Node writes
+/// there for an edit.
+#[test]
+fn serve_does_not_rebuild_for_the_cache_in_an_input_folder_beside_the_project() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    if !has_node() {
+        return;
+    }
+    let (t, outer) = (site(), tempfile::tempdir().unwrap());
+    let project = outer.path().join("site");
+    fs::rename(t.keep(), &project).unwrap();
+    let content = outer.path().join("content");
+    let cache = content.join(".cache");
+    fs::create_dir_all(cache.join("brrrty")).unwrap();
+    fs::rename(project.join("index.njk"), content.join("index.njk")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(&project)
+        .args(["serve", "--input", "../content", "--port", "0"])
+        .env("XDG_CACHE_HOME", &cache)
+        .env_remove("NODE_COMPILE_CACHE")
+        .env_remove("NODE_DISABLE_COMPILE_CACHE")
+        .env_remove("BRRRTY_NODE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, lines) = std::sync::mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut seen = Vec::new();
+    let mut until = Instant::now() + Duration::from_secs(30);
+    while let Ok(line) = lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        if line.starts_with("Watching") && !seen.contains(&line) {
+            // Long enough for several builds of this site.
+            until = Instant::now() + Duration::from_secs(4);
+        }
+        seen.push(line);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(files(&cache) > 0, "nothing kept: the test shows nothing");
+    assert!(seen.iter().any(|l| l.starts_with("Watching")), "{seen:?}");
+    assert!(
+        !seen.iter().any(|l| l.starts_with("File changed")),
+        "{seen:?}"
+    );
 }
