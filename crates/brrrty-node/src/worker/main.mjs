@@ -950,7 +950,7 @@ if (loadHooks) {
     },
     load(url, context, nextLoad) {
       if (url.startsWith("file:")) note(url.split("?")[0]);
-      const r = nextLoad(url, context);
+      const r = watchImageModule(url, nextLoad(url, context));
       // Once there is a reason not to freeze, the data's values are walked, and rewriting
       // more files as strict would only make them slow to load.
       if (!walkOnly && unprovable === null) {

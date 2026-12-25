@@ -105,6 +105,19 @@ function noteImageOutputs(src, input, stats) {
     // Only a warning: a source that can't be read again is left alone.
   }
 }
+// eleventy-img 7 is an ES module: its class is reached from inside `src/image.js`, by a line
+// added after the last (no line moves).
+const IMAGE_CLASS_FILE = /\/@11ty\/eleventy-img\/src\/image\.js$/;
+function watchImageModule(url, result) {
+  if (REPLAY_ROLE || result?.format !== "module" || !IMAGE_CLASS_FILE.test(url.split("?")[0])) return result;
+  const { source } = result;
+  if (source === null || source === undefined) return result;
+  const text = typeof source === "string" ? source : Buffer.from(source).toString("utf8");
+  if (!/^export default class Image\b/m.test(text)) return result;
+  if (!Object.hasOwn(globalThis, "__brrrtyWatchImages")) defineProperty(globalThis, "__brrrtyWatchImages", { value: watchImageOutputs });
+  return { ...result, source: `${text}\n;__brrrtyWatchImages(Image);\n` };
+}
+
 // What eleventy-img read: a path, or the bytes it fetched.
 const imageBytes = (input) => (typeof input === "string" ? readFileRaw(input) : Buffer.from(input));
 
