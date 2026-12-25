@@ -501,6 +501,45 @@ fn functions_of_a_page_tried_in_every_order_give_what_11ty_gives() {
     assert!(!build.status.success(), "{}", text(&build));
 }
 
+/// What one function keeps of the list, another may show, with the same arguments whatever the
+/// order is: that answer can't be taken from the render before.
+#[test]
+fn a_page_that_shows_the_order_through_what_a_function_keeps_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let body = "{{ collections.listed | keep }}{{ 1 | kept }}";
+    let cases = [
+        (
+            "a variable",
+            "let last; c.addFilter('keep', (list) => { last = list[0].url; return ''; }); c.addFilter('kept', (x) => last);",
+        ),
+        (
+            "a list, by what is read of it later",
+            "const all = []; c.addFilter('keep', (list) => { all[0] = list; return ''; }); c.addFilter('kept', function (x) { return all[0].map((p) => p.url).join() + this.page.url; });",
+        ),
+        (
+            "an object with methods",
+            "const m = new Map(); c.addFilter('keep', (list) => { m.set('at', list.at(-1).url); return ''; }); c.addFilter('kept', (x) => m.get('at'));",
+        ),
+        (
+            "a property of a function",
+            "const keep = (list) => { keep.last = list[0].url; return ''; }; c.addFilter('keep', keep); c.addFilter('kept', (x) => keep.last);",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (what, filters) in cases {
+            s.spawn(move || {
+                let t = menu(MENU, filters, &[("src/r.njk", body), ("src/s.njk", body)]);
+                let build = brrrty(&t, &["build"]);
+                let out = text(&build);
+                assert!(!build.status.success(), "{what}: {out}");
+                assert_eq!(written(&t, "r/index.html"), None, "{what}: {out}");
+            });
+        }
+    });
+}
+
 /// A menu in a layout is made once in each order, not once for each page as well: that took
 /// minutes on a site with 400 pages.
 #[test]
