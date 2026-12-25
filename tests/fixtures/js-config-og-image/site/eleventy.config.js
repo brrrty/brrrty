@@ -19,6 +19,10 @@ export default function (eleventyConfig) {
   eleventyConfig.addAsyncShortcode("where", async function () {
     return this.page.url;
   });
+  eleventyConfig.addAsyncShortcode("svg", async function (file) {
+    const svg = await fs.promises.readFile(this.eleventy.directories.input + file, "base64");
+    return `data:image/svg+xml;base64,${svg}`;
+  });
   eleventyConfig.addPairedShortcode("box", (content, color) => `<div style="display:flex;color:${color}">${content}</div>`);
   eleventyConfig.addNunjucksGlobal("brand", "Garden");
   eleventyConfig.setNunjucksEnvironmentOptions({ trimBlocks: true, lstripBlocks: true });

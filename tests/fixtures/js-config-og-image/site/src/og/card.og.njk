@@ -6,6 +6,7 @@
   {% include "og-title.njk" %}
   {% box "#4c5a2f" %}{{ brand }} {{ title | my_quote }}{% endbox %}
   <div>{% where %}</div>
+  <img width="20" height="20" src="{% svg "og/mark.svg" %}" />
   {% if color %}
   {% dot color %}
   {% endif %}

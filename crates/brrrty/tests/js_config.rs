@@ -617,6 +617,41 @@ fn a_throwing_filter_refuses_its_page_naming_filter_and_place() {
     assert!(!t.path().join("_site/a/index.html").exists());
 }
 
+/// 11ty 3's `eleventy` data has the folders, in a config function's `this` as in a template
+/// (brrrty#976: a shortcode reads a file from `this.eleventy.directories.input`).
+#[test]
+fn a_config_functions_eleventy_has_the_directories() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const show = function () { return JSON.stringify(this.eleventy.directories) + ("layouts" in this.eleventy.directories); };
+  c.addFilter("f", show);
+  c.addShortcode("s", show);
+  c.addPairedShortcode("p", show);
+  return { dir: { input: "src", data: "../data", includes: "inc" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/a.njk",
+                "{{ 1 | f | safe }}\n{% s %}\n{% p %}{% endp %}",
+            ),
+            ("src/b.liquid", "{{ 1 | f }}\n{% s %}\n{% p %}{% endp %}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let one =
+        r#"{"input":"./src/","data":"./data/","includes":"./src/inc/","output":"./_site/"}true"#;
+    for page in ["a", "b"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(html, [one; 3].join("\n"), "{page}");
+    }
+}
+
 const RUN_MODE_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addFilter("mode", function () { return this.eleventy.env.runMode; });
   return { dir: { input: "src" } };
