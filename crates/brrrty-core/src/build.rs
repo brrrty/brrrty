@@ -3500,17 +3500,15 @@ fn build_once(
     // what they write into the input folder is built. A survey or dry run writes nothing, so
     // it runs none.
     // One decision for both the before and the after events: with handlers registered and
-    // pages to write, they run, or the build is refused by name. Only a dry run or a survey
-    // (which write nothing) skips them.
-    let events = match opts
-        .config
-        .js_events
-        .as_ref()
-        .filter(|_| !mode.dry_run && !mode.survey)
-    {
+    // pages to write, they run, or the build is refused by name. A dry run or a survey (which
+    // write nothing) runs none of the site's handlers. It renders the pages though, so it runs
+    // what a plugin's handler only loads for that (`beforeSurvey`, see the worker's `on`).
+    let writes = !mode.dry_run && !mode.survey;
+    let events = match &opts.config.js_events {
         None => None,
         Some(e) => match &opts.config.js_started {
             Some(started) if opts.js.mode == crate::options::JsData::Node => Some((e, started)),
+            _ if !writes => None,
             _ => {
                 report.problems.push(
                     Problem::error(
@@ -3548,15 +3546,20 @@ fn build_once(
             }
         }
     }
+    let before: &[&str] = if writes {
+        &["beforeBuild", "eleventy.before"]
+    } else {
+        &["beforeSurvey"]
+    };
     if let Some((e, started)) = events
-        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
+        && let Err(why) = (e.run)(before, None, Some(started))
     {
         report
             .problems
             .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
         return finish(report, strict, start);
     }
-    let events = events.map(|(e, _)| e);
+    let events = events.filter(|_| writes).map(|(e, _)| e);
 
     let discovery = match discover(opts) {
         Ok(d) => d,
@@ -6651,7 +6654,7 @@ pub(crate) fn run_transforms(
                 let input_path = page_string("inputPath");
                 crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
                     if let Some(b) = bundles.filter(|_| parts.prune) {
-                        crate::plugins::bundle::prune_tree(&mut tree);
+                        b.prune_tree(&mut tree);
                         if is_html {
                             b.pluck_tree(&page_string("url"), &mut tree);
                         }

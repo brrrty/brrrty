@@ -1416,3 +1416,82 @@ fn a_1_x_bundle_ignores_the_export() {
     ]);
     assert_eq!(built_page(&t), "<style></style>");
 }
+
+/// brrrty#981: another plugin that needs 11ty's posthtml pass (`inputPathToUrl`, heading ids) must
+/// not bring the pruning with it: with only bundle 1.x, 11ty has no bundle manager and keeps them.
+#[test]
+fn bundle_1_x_keeps_empty_tags_when_another_html_plugin_runs() {
+    if !has_node() {
+        return;
+    }
+    for plugin in ["inputpathtourl", "idattribute"] {
+        let rhai = format!("config.set_js_config(\"node\");\nconfig.add_plugin(\"{plugin}\");\n");
+        let t = site(&[
+            ("brrrty.config.rhai", rhai.as_str()),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+                "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"1.0.5\",\"main\":\"index.js\"}",
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+                "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+            ),
+            (
+                "eleventy.config.js",
+                "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(b); };\n",
+            ),
+            ("package.json", "{}"),
+            (
+                "index.njk",
+                "<style></style><script type=\"module\">{% getBundle \"js\" %}</script>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{plugin}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "<style></style><script type=\"module\"></script>",
+            "{plugin}"
+        );
+    }
+}
+
+/// brrrty#981, brrrty#1071: bundle 3 added after a nested 1.x creates 11ty's bundle managers, so
+/// the empty tags are pruned again.
+#[test]
+fn bundle_3_added_after_a_nested_bundle_1_prunes_empty_tags() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) {};\n",
+        ),
+        (
+            &format!("{nested}/index.js"),
+            "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const one = require(\"./node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => { c.addPlugin(one); c.addPlugin(three); };\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "<style></style>{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>a{}</style>"
+    );
+}

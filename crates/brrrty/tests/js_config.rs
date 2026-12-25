@@ -14175,6 +14175,42 @@ exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.loca
     );
 }
 
+/// brrrty#981: eleventy-plugin-webc loads `@11ty/webc` in an `eleventy.before` handler of its own.
+/// Doctor renders the pages, so it runs that handler; the site's own handlers, which
+/// may write into the site, still don't run there.
+#[test]
+fn doctor_loads_webc_as_the_plugin_does() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{}"),
+        (
+            "node_modules/@11ty/eleventy-plugin-webc/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-webc\",\"version\":\"0.11.2\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-webc/index.js",
+            "module.exports = function (c) {\n  c.addTemplateFormats('webc');\n  let _WebC;\n  c.on('eleventy.before', async () => { await null; _WebC = class { constructor(s) { this.s = s; } }; });\n  c.addExtension('webc', { outputFileExtension: 'html', compile: async (input) => { const page = new _WebC(input); return async () => page.s; } });\n};\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const fs = require('node:fs');\nmodule.exports = (c) => {\n  let n = 0;\n  c.addFilter('count', () => ++n);\n  c.addPlugin(require('@11ty/eleventy-plugin-webc'));\n  c.on('eleventy.before', () => fs.writeFileSync('site-handler-ran', ''));\n};\n",
+        ),
+        ("index.webc", "<p>x</p>\n"),
+        // A counter across pages sends the survey back to run one page at a time, in a second
+        // worker, which loads `@11ty/webc` too.
+        ("a.njk", "{{ 1 | count }}"),
+        ("b.njk", "{{ 1 | count }}"),
+    ]);
+    let o = run(t.path(), "doctor", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(!s.contains("not a constructor"), "{s}");
+    assert!(!t.path().join("site-handler-ran").exists(), "{s}");
+}
+
 #[test]
 fn a_url_transform_11ty_cannot_use_stops_the_build() {
     if !has_node() {
