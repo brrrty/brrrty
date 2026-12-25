@@ -66,9 +66,74 @@ function imageText(file, written, text) {
   imageFiles.get(dir).set(file.slice(dir.length).split(path.sep).join("/"), hash);
 }
 
+// By output path: the source that was first to write it, and whether it has been warned about.
+const imageOutputs = new Map();
+
+// Two different pictures can be given one output name (a `filenameFormat` without `id`): both
+// are written, and which stays follows how long each takes to encode, in 11ty too.
+function watchImageOutputs(Image) {
+  const resize = Image?.prototype?.resize;
+  if (REPLAY_ROLE || typeof resize !== "function") return;
+  Image.prototype.resize = function (input) {
+    const result = resize.call(this, input);
+    const { src, options } = this;
+    // Attached to the promise handed back, so the caller waits no longer for it.
+    // Version 7 is called with nothing and reads its source itself, as `rawInput`.
+    if (!options.dryRun) result.then(async (stats) => noteImageOutputs(src, input || (await this.rawInput), stats)).catch(() => {});
+    return result;
+  };
+}
+function noteImageOutputs(src, input, stats) {
+  try {
+    const name = typeof src === "string" ? (/^[a-z][a-z0-9+.-]+:/i.test(src) ? src : path.resolve(src)) : src;
+    for (const { outputPath } of Object.values(stats).flat()) {
+      if (!outputPath) continue;
+      const to = path.resolve(outputPath);
+      const first = imageOutputs.get(to);
+      if (first === undefined) {
+        imageOutputs.set(to, { name, input, warned: false });
+      } else if (!first.warned && first.name !== name && !imageBytes(first.input).equals(imageBytes(input))) {
+        first.warned = true;
+        const shown = (v) => (typeof v !== "string" ? "an image from a buffer" : path.isAbsolute(v) ? relFile(v) : v);
+        process.stderr.write(
+          `warning: two different images write \`${relFile(to)}\`: ${shown(first.name)} and ${shown(name)}. ` +
+            "Only one is kept, and which one can change from build to build, with 11ty too. " +
+            "Give the files different names, or put `id` in `filenameFormat`.\n",
+        );
+      }
+    }
+  } catch {
+    // Only a warning: a source that can't be read again is left alone.
+  }
+}
+// eleventy-img 7 is an ES module: its class is reached from inside `src/image.js`, by a line
+// added after the last (no line moves).
+const IMAGE_CLASS_FILE = /\/@11ty\/eleventy-img\/src\/image\.js$/;
+function watchImageModule(url, result) {
+  if (REPLAY_ROLE || result?.format !== "module" || !IMAGE_CLASS_FILE.test(url.split("?")[0])) return result;
+  const { source } = result;
+  if (source === null || source === undefined) return result;
+  const text = typeof source === "string" ? source : Buffer.from(source).toString("utf8");
+  if (!/^export default class Image\b/m.test(text)) return result;
+  if (!Object.hasOwn(globalThis, "__brrrtyWatchImages")) defineProperty(globalThis, "__brrrtyWatchImages", { value: watchImageOutputs });
+  return { ...result, source: `${text}\n;__brrrtyWatchImages(Image);\n` };
+}
+
+// What eleventy-img read: a path, or the bytes it fetched.
+const imageBytes = (input) => (typeof input === "string" ? readFileRaw(input) : Buffer.from(input));
+
 // `m` has just run `file`, and no other code has run since.
 function imageCompiled(m, file) {
-  if (imagesBroken !== null || typeof file !== "string") return;
+  if (typeof file !== "string") return;
+  // Before the package's shape is recorded below, so the stand-in is part of it.
+  if (imageRoot(file) !== null && file.slice(imageRoot(file).length) === "img.js") {
+    try {
+      watchImageOutputs(ownDescriptor(m, "exports")?.value?.Image);
+    } catch {
+      // A package that doesn't let it be watched builds as before.
+    }
+  }
+  if (imagesBroken !== null) return;
   if (IMAGE_USES.test(file)) recordShape(ownDescriptor(m, "exports")?.value, imageUses);
   const dir = imageRoot(file);
   if (dir === null || file.slice(dir.length) !== "img.js") return;
