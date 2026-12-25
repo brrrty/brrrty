@@ -15,6 +15,7 @@
 // contributors; see NOTICE.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
@@ -25,6 +26,60 @@ import inspector from "node:inspector";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Keep what V8 compiles of the site's code for the next build: compiling the config and its
+// dependencies is most of what loading them costs. In the user's own cache folder, not Node's
+// default under the system's temporary one, where another user could make the folder first and
+// plant code. Node's own variables (`NODE_COMPILE_CACHE`, `NODE_DISABLE_COMPILE_CACHE`) win.
+// Before any of the site's code loads: only what compiles after this is kept.
+if (nodeModule.enableCompileCache && !process.env.NODE_COMPILE_CACHE) {
+  const { XDG_CACHE_HOME, LOCALAPPDATA } = process.env;
+  const home = os.homedir();
+  const cache =
+    XDG_CACHE_HOME ||
+    (process.platform === "win32" ? LOCALAPPDATA : home && path.join(home, process.platform === "darwin" ? "Library/Caches" : ".cache"));
+  const folder = cache && path.isAbsolute(cache) ? outsideProject(path.join(cache, "brrrty", "node-compile-cache")) : null;
+  if (folder) {
+    nodeModule.enableCompileCache(folder);
+    // The folder of this version of Node, in that one.
+    const directory = nodeModule.getCompileCacheDir();
+    // Not by the replay check's workers, which start beside the build's own.
+    if (directory && process.env.BRRRTY_ROLE !== "replay") emptyIfLarge(directory);
+  }
+}
+
+// Node never removes what it keeps, and a site's own code may import a file under a new URL
+// each time (`./lib.js?t=<now>`), so past a limit the folder starts again.
+function emptyIfLarge(directory) {
+  try {
+    if (fs.readdirSync(directory).length <= 20000) return;
+    fs.rmSync(directory, { recursive: true, force: true });
+    fs.mkdirSync(directory, { recursive: true });
+  } catch {
+    // Not made yet, or another build is using it: it is only a cache.
+  }
+}
+
+// `folder` as it resolves, or null where that is in the project (`XDG_CACHE_HOME` or the home
+// folder may be, in a container or in CI): a build writes only its output there. The part of
+// it that isn't made yet has no links to follow.
+function outsideProject(folder) {
+  const missing = [];
+  for (let at = folder; ; at = path.dirname(at)) {
+    let real;
+    try {
+      real = fs.realpathSync.native(at);
+    } catch (e) {
+      if (e.code !== "ENOENT" || at === path.dirname(at)) return null;
+      missing.unshift(path.basename(at));
+      continue;
+    }
+    real = path.join(real, ...missing);
+    const rel = path.relative(fs.realpathSync.native(process.cwd()), real);
+    // Outside: up from the project, or on another drive.
+    return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? real : null;
+  }
+}
 
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
@@ -1061,39 +1116,60 @@ let defProblem = null;
 // is a trap) or when 11ty's order of its names isn't known (`list`: listing
 // them is a trap). Reads give watched values, writes are noted, as the
 // membrane does.
+//
+// With `decoyed`, the proxy's own target is a decoy, not the object: `util.inspect` looks past a
+// proxy's traps at its target, and would show the object without the missing name. It reads the target's
+// `Symbol.toStringTag` first, whatever its options, and nothing else reaches the decoy's.
 const guardTarget = new WeakMap();
 
-function guarded(o, c) {
-  const absent = (t, k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(t, k) && !(k in Object.prototype);
-  const p = new Proxy(o, {
-    get(t, k, r) {
-      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
-      return watch(Reflect.get(t, k, r));
+function guarded(o, c, decoyed = false) {
+  const absent = (k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(o, k) && !(k in Object.prototype);
+  const refuseAbsent = (k) => {
+    if (absent(k)) throw refuse(String(c.missing).replaceAll("{key}", k));
+  };
+  const decoy = Object.create(Object.getPrototypeOf(o), {
+    [Symbol.toStringTag]: {
+      get() {
+        throw refuse(String(c.list || c.missing));
+      },
+      configurable: true,
     },
-    has(t, k) {
-      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
-      return Reflect.has(t, k);
+  });
+  const p = new Proxy(decoyed ? decoy : o, {
+    get(_t, k, r) {
+      refuseAbsent(k);
+      return watch(Reflect.get(o, k, r));
     },
-    ownKeys(t) {
+    has(_t, k) {
+      refuseAbsent(k);
+      return Reflect.has(o, k);
+    },
+    ownKeys() {
       if (c.list) throw refuse(String(c.list));
-      return Reflect.ownKeys(t);
+      return Reflect.ownKeys(o);
     },
-    getOwnPropertyDescriptor(t, k) {
-      const d = reflectOwnDescriptor(t, k);
+    // `Object.hasOwn`, `hasOwnProperty` and `propertyIsEnumerable` ask here.
+    getOwnPropertyDescriptor(_t, k) {
+      refuseAbsent(k);
+      const d = reflectOwnDescriptor(o, k);
       if (d && "value" in d && d.configurable) d.value = watch(d.value);
       return d;
     },
-    set(t, k, v) {
+    set(_t, k, v) {
       noteWrite();
-      return Reflect.set(t, k, unwrapProxy(v));
+      return Reflect.set(o, k, unwrapProxy(v));
     },
-    defineProperty(t, k, d) {
+    defineProperty(_t, k, d) {
       noteWrite();
-      return Reflect.defineProperty(t, k, d);
+      return Reflect.defineProperty(o, k, d);
     },
-    deleteProperty(t, k) {
+    deleteProperty(_t, k) {
       noteWrite();
-      return Reflect.deleteProperty(t, k);
+      return Reflect.deleteProperty(o, k);
+    },
+    preventExtensions(t) {
+      noteWrite();
+      return t === o && Reflect.preventExtensions(o);
     },
   });
   guardTarget.set(p, o);
@@ -3390,7 +3466,7 @@ function fromMarker(w, tag, def) {
         idOf.set(o, id);
       }
       for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
-      const made = w.$c ? guarded(o, w.$c) : o;
+      const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
     }
@@ -3662,12 +3738,18 @@ let nodeFilters = new Map();
 
 // `EleventyImport(inputPath, isEsm ? "esm" : "cjs", { cacheBust: true })`:
 // the engine isn't cacheable, so each template's URL is busted, and the
-// type is the project's, whatever the extension.
+// type is the project's, whatever the extension. 11ty busts it with the
+// time; here it is how many times this worker has imported the file, which
+// is as new, and the same in the next build: Node's compile cache keeps an
+// ES module by its URL.
+const templateImports = new Map();
 function importTemplate(absolutePath) {
   let urlPath;
   try {
     const u = new URL(`file:${absolutePath}`);
-    u.searchParams.set("_cache_bust", String(originalNow.call(OriginalDate)));
+    const times = templateImports.get(absolutePath) ?? 0;
+    templateImports.set(absolutePath, times + 1);
+    u.searchParams.set("_cache_bust", String(times));
     urlPath = u.toString();
   } catch {
     urlPath = absolutePath;

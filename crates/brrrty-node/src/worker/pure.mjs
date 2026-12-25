@@ -606,6 +606,8 @@ function touchesNoState(fn, args) {
   return isPureFunction(fn);
 }
 
+// Only for arguments that are plain values: it lets any method be called on one, which for an object
+// can be the site's own code. For the pages a collection callback gets, see `onlyListsPages`.
 function isPureFunction(fn) {
   // A wrapper the config made adds behavior of its own: not followed.
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
@@ -619,4 +621,77 @@ function isPureFunction(fn) {
     pureCache.set(fn, known);
   }
   return known;
+}
+
+// What `onlyListsPages` lets a callback read of a page: values Brrrty sets, and one key of `data`.
+// Nothing deeper, where the site's own objects are and a read can run a getter.
+const PAGE_VALUES = new Set(["url", "date", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
+
+// Whether all a collection callback does is return a list of the pages it is given. Those hold the
+// site's own objects, so this proof doesn't look for what is wrong: the whole text has to be
+//   (api) => api.getAll().filter((page) => TEST).slice(1).reverse()
+// with `getAll` or `getSortedByDate`, and any number of the three list methods, which are then known
+// to be called on a new array. TEST is made of literals, `page.url` and the like, `page.data.key`,
+// and operators that never convert a value to text or a number (`==`, `<` and `+` can: that runs
+// an object's `toString`). Nothing in it calls, writes or names anything else.
+function onlyListsPages(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null) return false;
+  let at = 0;
+  const is = (v, t = "p") => tokens[at] !== undefined && tokens[at].t === t && tokens[at].v === v;
+  const take = (v, t) => is(v, t) && ++at > 0;
+  const takeOne = (...vs) => vs.some((v) => take(v));
+  const word = () => (tokens[at] && tokens[at].t === "id" ? tokens[at++].v : null);
+  const name = () => (tokens[at] && PURE_KEYWORDS.has(tokens[at].v) ? null : word());
+  // A function of one parameter whose body is one expression, which `body(parameter)` follows.
+  const lambda = (body) => {
+    let param;
+    let block = true;
+    if (take("function", "id")) {
+      if (!is("(")) name();
+      if (!take("(") || (param = name()) === null || !take(")")) return false;
+    } else {
+      const parens = take("(");
+      if ((param = name()) === null || (parens && !take(")")) || !take("=>")) return false;
+      block = is("{");
+    }
+    if (!block) return body(param);
+    if (!take("{") || !take("return", "id") || !body(param)) return false;
+    take(";");
+    return take("}");
+  };
+  const value = (page) => {
+    while (take("!") || take("typeof", "id"));
+    if (take("(")) return test(page) && take(")");
+    if (is("s", "x") || is("n", "x")) return ++at > 0;
+    const w = word();
+    if (["true", "false", "null", "undefined"].includes(w)) return true;
+    if (w !== page || !takeOne(".", "?.")) return false;
+    const member = word();
+    if (member !== "data") return PAGE_VALUES.has(member);
+    return takeOne(".", "?.") && word() !== null;
+  };
+  const test = (page) => {
+    do if (!value(page)) return false;
+    while (takeOne("&&", "||", "??", "===", "!=="));
+    return !take("?") || (test(page) && take(":") && test(page));
+  };
+  const list = (api) => {
+    if (take("(")) return list(api) && take(")");
+    if (word() !== api || !take(".") || !["getAll", "getSortedByDate"].includes(word()) || !take("(") || !take(")")) return false;
+    while (take(".")) {
+      const method = word();
+      if (!["filter", "slice", "reverse"].includes(method) || isPatched(method) || !take("(")) return false;
+      if (method === "filter") {
+        if (!lambda(test)) return false;
+        take(",");
+      } else if (method === "slice") {
+        while (take("-") || take("n", "x") || take(","));
+      }
+      if (!take(")")) return false;
+    }
+    return true;
+  };
+  return lambda(list) && at === tokens.length;
 }

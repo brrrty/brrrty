@@ -4481,6 +4481,7 @@ fn build_once(
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
+    let mut only_the_list: BTreeSet<String> = BTreeSet::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4676,6 +4677,7 @@ fn build_once(
         }
         poisoned = built.poisoned;
         broken = built.broken;
+        only_the_list = built.only_the_list;
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -5770,6 +5772,19 @@ fn build_once(
     report.problems.extend(pt.problems);
     report.complete = true;
     report.js_files = std::mem::take(&mut js.files);
+    // A collection that is refused, and whose callback did nothing else, shows only where one
+    // looks at `collections`. A page that asks for the name in any way, or lists the names, is
+    // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
+    // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
+    let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
+    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+        for p in &mut report.problems {
+            if p.path == refusal.path && p.message == refusal.message {
+                p.severity = Severity::Warning;
+                p.help = Some("only a page that reads this collection is refused".to_string());
+            }
+        }
+    }
     // `afterBuild` and `eleventy.after`: once every page is written, with the pages (11ty's
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
@@ -6339,6 +6354,22 @@ impl Drop for PartialGuard {
         brrrty_js::traps::ordered(self.0);
     }
 }
+
+/// The names on JavaScript's `Object.prototype`.
+const OBJECT_MEMBERS: [&str; 12] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+];
 
 struct OpenGuard(usize);
 

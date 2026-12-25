@@ -1361,6 +1361,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
                 Err(CollectionError::Failed(p))
             }
+            // The callback works in every order and does nothing but return a list that follows
+            // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
+            Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
+                first.map_err(|e| match e {
+                    CollectionError::Failed(refusal) => CollectionError::OnlyTheList(refusal),
+                    other => other,
+                })
+            }
             tried => tried.or(first),
         }
     };
