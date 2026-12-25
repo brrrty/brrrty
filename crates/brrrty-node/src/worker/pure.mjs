@@ -626,6 +626,16 @@ function isPatched(name) {
 
 const pureCache = new WeakMap();
 
+// The filters the site registered with `{ brrrtyPure: true }`, as they are called.
+const declaredPure = new WeakSet();
+
+// Whether the site promised that `fn`'s result follows from its arguments. What `this` holds (the
+// page) isn't one of them, so a function that may read it is called every time all the same.
+function isDeclaredPure(fn) {
+  if (typeof fn !== "function" || !declaredPure.has(fn)) return false;
+  return !/\b(?:this|eval)\b|\[native code\]/.test(Function.prototype.toString.call(fn.brrrtyUserFn ?? fn));
+}
+
 // Whether calling `fn` with `args` provably neither reads nor changes anything a call before or
 // after it could: the order check then has nothing to learn from running the call again. Asked
 // before each call. Not changing state isn't enough (a function that only reads a counter another

@@ -313,6 +313,19 @@ pub struct Twins {
     pub path_prefix: String,
 }
 
+/// Whether a function's result follows from its arguments alone (see [`JsRuntime::purity`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purity {
+    /// It may not: call it every time.
+    Unknown,
+    /// Proven from its own text, which uses nothing but its own names and stateless built-ins.
+    /// The proof is about plain arguments: text, numbers, booleans, and lists and objects of
+    /// those.
+    Proven,
+    /// The site says so (`{ brrrtyPure: true }`), for any argument.
+    Declared,
+}
+
 pub trait JsRuntime: Send {
     /// The data 11ty hands an exported function (`addGlobalData` values and
     /// `eleventy`), sent once before any file loads.
@@ -396,11 +409,9 @@ pub trait JsRuntime: Send {
             "this runtime can't load an 11ty config".to_string(),
         ))
     }
-    /// Whether `f` is provably pure from its own text: it uses nothing but its own names and
-    /// stateless built-ins, so the same plain arguments always give the same result and calling
-    /// it again changes nothing. `false` when unsure.
-    fn is_pure(&mut self, _f: FnHandle) -> bool {
-        false
+    /// Whether the same arguments always give `f`'s same result, and how that is known.
+    fn purity(&mut self, _f: FnHandle) -> Purity {
+        Purity::Unknown
     }
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was
     /// called in between: then the names it reads as `this.page.name`, all it reads of its `this`.

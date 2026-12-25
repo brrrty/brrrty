@@ -177,3 +177,63 @@ fn a_filter_that_keeps_state_on_itself_runs_once_per_call() {
         assert_eq!(got.trim(), want, "{}", text(&o));
     }
 }
+
+/// Nothing in this filter's text can be proven (it calls a helper outside itself, and takes a
+/// `Date`): `brrrtyPure` is the site's word that only its arguments count (#533).
+const NICE_DATE: &str = r#"const format = (d) => d.toISOString().slice(0, 10);
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("niceDate", (d) => format(d) OPT);
+  return { dir: { input: "src" } };
+}
+"#;
+
+#[test]
+fn a_filter_registered_pure_is_called_once_per_distinct_date() {
+    if !has_node() {
+        return;
+    }
+    let mut pages = many_pages(
+        120,
+        "---\ndate: 2024-01-02\n---\n{{ page.date | niceDate }} {{ page.date | niceDate }} p{i}",
+    );
+    pages.push((
+        "src/other.njk".into(),
+        "---\ndate: 2024-01-03\n---\n{{ page.date | niceDate }}".into(),
+    ));
+    for (opt, declared) in [(", { brrrtyPure: true }", true), ("", false)] {
+        let t = site(&NICE_DATE.replace(" OPT", opt), &pages);
+        let o = build(t.path());
+        assert!(o.status.success(), "{}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(read("p7/index.html").trim(), "2024-01-02 2024-01-02 p7");
+        assert_eq!(read("other/index.html").trim(), "2024-01-03");
+        let calls = calls_of(&text(&o), 0);
+        if declared {
+            // 241 uses of 2 dates; pages rendering at once may each ask before the first answer.
+            assert!(calls < 60, "{calls} calls\n{}", text(&o));
+        } else {
+            assert_eq!(calls, 241, "{}", text(&o));
+        }
+    }
+}
+
+/// `this` holds the page, which isn't one of the arguments: such a filter is called every time,
+/// whatever the site declared.
+#[test]
+fn a_filter_registered_pure_that_reads_this_is_called_for_every_page() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("here", function (v) { return v + this.page.url; }, { brrrtyPure: true });
+  return { dir: { input: "src" } };
+}
+"#;
+    let t = site(config, &many_pages(6, "{{ \"at \" | here }}"));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..6 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page.trim(), format!("at /p{i}/"));
+    }
+}

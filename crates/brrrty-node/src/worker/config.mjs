@@ -1005,10 +1005,13 @@ function configRecorder() {
       }
       const isAsync = asyncFlag !== null ? asyncFlag : flag === true || util.types.isAsyncFunction(fn);
       // Brrrty's own opt-in, a promise the order check can't verify: a filter registered with
-      // `{ brrrtyPure: true }` (as the third argument) gives the same result in any order of calls,
-      // so the check doesn't replay it. 11ty ignores a third argument it doesn't use.
+      // `{ brrrtyPure: true }` (as the third argument) gives the same result for the same arguments,
+      // so the check doesn't replay it and Brrrty remembers its results. 11ty ignores a third
+      // argument it doesn't use.
       const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn });
+      const called = kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn;
+      if (pure) declaredPure.add(called);
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: called });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
