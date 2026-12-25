@@ -397,10 +397,10 @@ pub trait JsRuntime: Send {
     fn is_pure(&mut self, _f: FnHandle) -> bool {
         false
     }
-    /// Whether `f` can't tell what `this` it is called with: its text never reads one. `false`
-    /// when unsure.
-    fn never_reads_this(&mut self, _f: FnHandle) -> bool {
-        false
+    /// What `f` can tell of the `this` it is called with: the names it reads as `this.page.name`,
+    /// when its text shows that it reads nothing else of it. `None` when unsure.
+    fn reads_of_this(&mut self, _f: FnHandle) -> Option<Vec<String>> {
+        None
     }
     /// Whether the check that runs calls again in another order leaves this transform's calls
     /// out, as they provably touch no state other calls share. `false` when there is no check.

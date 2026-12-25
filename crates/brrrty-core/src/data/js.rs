@@ -502,8 +502,8 @@ struct PureMemo {
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
-    /// Whether each function asked about reads its `this`.
-    this_free: HashMap<FnHandle, bool>,
+    /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
+    of_this: HashMap<FnHandle, Option<Vec<String>>>,
     /// What calls gave while pages were tried with several `collections`
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
@@ -516,7 +516,7 @@ struct SameCall {
     f: FnHandle,
     awaits: bool,
     safe_args: Vec<usize>,
-    /// The keys of `this`, empty for a function that never reads it.
+    /// What the function may read of its `this`: the values of `this.page` it names, or every key.
     this: Vec<(String, SameValue)>,
     args: Vec<SameValue>,
 }
@@ -1443,25 +1443,31 @@ impl JsCalls {
                 return None;
             }
         };
-        let known = lock(&self.pure).this_free.get(&f).copied();
-        let free = known.unwrap_or_else(|| {
-            let free = lock(&self.runtime)
+        let known = lock(&self.pure).of_this.get(&f).cloned();
+        let reads = known.unwrap_or_else(|| {
+            let reads = lock(&self.runtime)
                 .as_mut()
-                .is_some_and(|r| r.never_reads_this(f));
-            lock(&self.pure).this_free.insert(f, free);
-            free
+                .and_then(|r| r.reads_of_this(f));
+            lock(&self.pure).of_this.insert(f, reads.clone());
+            reads
         });
-        let mut held = args.to_vec();
-        let this = match base {
-            _ if free => Vec::new(),
-            Value::Object(o) => {
-                held.extend(o.values().cloned());
-                o.iter()
-                    .map(|(k, v)| Some((k.clone(), same_value(v)?)))
-                    .collect::<Option<_>>()?
-            }
-            _ => return None, // value-wildcard-ok: a config function's `this` is an object
+        let Value::Object(base) = base else {
+            return None;
         };
+        let seen: Vec<(String, Value)> = match reads {
+            Some(names) => {
+                let page = base.get("page");
+                let of_page = |name: &String| page.map_or(Value::Undefined, |p| p.get(name));
+                names.iter().map(|n| (n.clone(), of_page(n))).collect()
+            }
+            None => base.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        };
+        let mut held = args.to_vec();
+        held.extend(seen.iter().map(|(_, v)| v.clone()));
+        let this = seen
+            .into_iter()
+            .map(|(k, v)| Some((k, same_value(&v)?)))
+            .collect::<Option<_>>()?;
         let key = SameCall {
             f,
             awaits: settle == Settle::Await,

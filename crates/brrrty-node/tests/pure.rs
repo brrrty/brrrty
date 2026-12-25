@@ -412,3 +412,52 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Functions, and what their text shows they read of `this`.
+const THIS_CASES: &[(&str, &str)] = &[
+    ("(list) => list.length", "[]"),
+    (
+        "function (list, l) { const lang = l || this.page.lang; return list.filter((p) => p.data.lang === lang); }",
+        "[\"lang\"]",
+    ),
+    (
+        "function (a) { return this.page.url.length + this.page.lang + this.page.url; }",
+        "[\"url\",\"lang\"]",
+    ),
+    ("function () { return this.ctx.title; }", "null"),
+    ("function () { return this.page; }", "null"),
+    ("function () { return this.page[0]; }", "null"),
+    ("function () { return this.page.read(); }", "null"),
+    ("function () { return this.page.read (); }", "null"),
+    (
+        "function () { return this.page.lang + Object.keys(this); }",
+        "null",
+    ),
+    ("function () { return this /**/ .page.lang; }", "null"),
+    ("function () { return eval('th' + 'is.page.url'); }", "null"),
+    ("(function () { return 1; }).bind({})", "null"),
+    ("Math.max", "null"),
+];
+
+#[test]
+fn what_a_function_reads_of_this_is_known_from_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = THIS_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => JSON.stringify(readsOfThis((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in THIS_CASES.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}

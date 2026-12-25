@@ -5505,7 +5505,7 @@ async function handle(req) {
     }
     case "isPure":
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
-      if (req.thisFree === true) return { ok: neverReadsThis(getHandle(req.handle)) };
+      if (req.ofThis === true) return { ok: readsOfThis(getHandle(req.handle)) };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };

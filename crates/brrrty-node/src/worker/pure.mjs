@@ -623,9 +623,18 @@ function isPureFunction(fn) {
   return known;
 }
 
-// Whether `fn` can't tell what `this` it is called with: nothing in its text reads one.
-function neverReadsThis(fn) {
-  return typeof fn === "function" && !fn.brrrtyUserFn && !isNative(fn) && !/\b(?:this|super|eval)\b|\[native code\]/.test(Function.prototype.toString.call(fn));
+// What `fn` can tell of the `this` it is called with: the names it reads as `this.page.name`, or null
+// when its text may read anything else of it. (A `this` of a function inside it is another object, or
+// this one: read the same way, it says no more.)
+function readsOfThis(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
+  const names = new Set();
+  const rest = Function.prototype.toString.call(fn).replace(/\bthis\.page\.([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, (_, name) => {
+    names.add(name);
+    return "";
+  });
+  // A bound function's text is only `[native code]`.
+  return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
 }
 
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.

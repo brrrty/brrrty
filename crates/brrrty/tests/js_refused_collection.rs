@@ -523,7 +523,7 @@ fn pages_tried_in_every_order_make_few_calls() {
         "src/_includes/l.njk",
         "{{ collections.listed | same | tree }}",
     ));
-    let filters = "c.addFilter('same', (list) => list.filter((p) => p.url));\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
+    let filters = "c.addFilter('same', function (list) { return list.filter((p) => p.fileSlug !== this.page.lang); });\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
     let t = menu(MENU, filters, &files);
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())

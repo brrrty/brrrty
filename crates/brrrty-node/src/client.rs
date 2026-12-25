@@ -2464,17 +2464,22 @@ impl JsRuntime for Worker {
         }
     }
 
-    fn never_reads_this(&mut self, f: FnHandle) -> bool {
+    fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
         let text = op_text("isPure", |t| {
-            let _ = write!(t, ",\"handle\":{},\"thisFree\":true", f.0);
+            let _ = write!(t, ",\"handle\":{},\"ofThis\":true", f.0);
         });
-        match self.request(
-            Request::new("isPure", text),
-            "whether a function reads `this`",
-        ) {
-            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
-            JsResult::Thrown(_) | JsResult::Refused(_) | JsResult::Failed(_) => false,
-        }
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "what a function reads")
+        else {
+            return None;
+        };
+        let Value::Array(names) = d.value else {
+            return None;
+        };
+        let name = |v: &Value| {
+            let Value::String(s) = v else { return None };
+            Some(s.to_string())
+        };
+        names.iter().map(name).collect()
     }
 
     fn is_pure(&mut self, f: FnHandle) -> bool {
