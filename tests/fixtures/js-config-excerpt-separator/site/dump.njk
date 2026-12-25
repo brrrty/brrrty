@@ -2,5 +2,5 @@
 permalink: /dump.txt
 eleventyExcludeFromCollections: true
 ---
-{% for i in collections.all %}{{ i.url }} a=[{{ i.data.excerpt }}] d=[{{ i.data.description }}] n=[{{ i.data.a.b }}] p=[{{ i.data.page.excerpt }}]
+{% for i in collections.all | sort(false, false, "url") %}{{ i.url }} a=[{{ i.data.excerpt }}] d=[{{ i.data.description }}] n=[{{ i.data.a.b }}] p=[{{ i.data.page.excerpt }}]
 {% endfor %}
