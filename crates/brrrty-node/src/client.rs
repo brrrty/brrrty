@@ -21,10 +21,11 @@ use serde_json::{Value as Json, json};
 
 use crate::decode::decode_with;
 use crate::find::NodeInfo;
+use crate::source_file::SourceFile;
 use crate::wire::{Added, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
-/// protocol. Written to a temporary file Node runs.
+/// protocol. Written to a file Node runs (see [`crate::source_file`]).
 const WORKER_SOURCE: &str = concat!(
     include_str!("worker/encode.mjs"),
     "\n",
@@ -566,8 +567,8 @@ impl Pending for Ticket {
 /// A running worker. Dropping it closes Node's stdin, waits up to 2 s for
 /// it to exit, then kills it.
 pub struct Worker {
-    /// Holds the file Node runs; removed when the worker is dropped.
-    _source_dir: tempfile::TempDir,
+    /// The file Node runs.
+    _source: SourceFile,
     mux: Arc<Mux>,
     pid: u32,
     /// The replay check's answers, as the first run gave them, in order.
@@ -786,19 +787,12 @@ impl Worker {
             Some(boot) => boot.walk.clone(),
             None => walk_roots().starting(root).or(walk),
         };
-        // Linux takes no single argument of 128 KiB or more, so Node reads
-        // the source from a file in a folder of its own, removed with the
-        // worker.
         let cannot =
             |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
-        let source_dir = tempfile::Builder::new()
-            .prefix("brrrty-worker-")
-            .tempdir()
-            .map_err(cannot)?;
-        let source_file = source_dir.path().join(SOURCE_FILE);
-        std::fs::write(&source_file, worker_source().as_bytes()).map_err(cannot)?;
+        let source =
+            SourceFile::new(&tempfile::env::temp_dir(), &worker_source()).map_err(cannot)?;
         let mut cmd = Command::new(&node.path);
-        cmd.arg(&source_file)
+        cmd.arg(source.path())
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
             .env("ELEVENTY_SOURCE", "cli")
@@ -868,7 +862,7 @@ impl Worker {
             ]
         });
         Ok(Worker {
-            _source_dir: source_dir,
+            _source: source,
             mux,
             pid,
             answers_feed: None,
