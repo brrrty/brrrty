@@ -5725,6 +5725,7 @@ async function handle(req) {
       return { ok: imagesHeld() };
     }
     case "isPure":
+      if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
