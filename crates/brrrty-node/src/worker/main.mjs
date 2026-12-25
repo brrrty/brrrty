@@ -1061,41 +1061,60 @@ let defProblem = null;
 // is a trap) or when 11ty's order of its names isn't known (`list`: listing
 // them is a trap). Reads give watched values, writes are noted, as the
 // membrane does.
+//
+// The proxy's own target is a decoy, never the object: `util.inspect` looks past a proxy's traps
+// at its target, and would show the object without the missing name. It reads the target's
+// `Symbol.toStringTag` first, whatever its options, and nothing else reaches the decoy's.
 const guardTarget = new WeakMap();
 
 function guarded(o, c) {
-  const absent = (t, k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(t, k) && !(k in Object.prototype);
-  const p = new Proxy(o, {
-    get(t, k, r) {
-      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
-      return watch(Reflect.get(t, k, r));
+  const absent = (k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(o, k) && !(k in Object.prototype);
+  const refuseAbsent = (k) => {
+    if (absent(k)) throw refuse(String(c.missing).replaceAll("{key}", k));
+  };
+  const decoy = Object.create(Object.getPrototypeOf(o), {
+    [Symbol.toStringTag]: {
+      get() {
+        throw refuse(String(c.list || c.missing));
+      },
+      configurable: true,
     },
-    has(t, k) {
-      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
-      return Reflect.has(t, k);
+  });
+  const p = new Proxy(c.missing ? decoy : o, {
+    get(_t, k, r) {
+      refuseAbsent(k);
+      return watch(Reflect.get(o, k, r));
     },
-    ownKeys(t) {
+    has(_t, k) {
+      refuseAbsent(k);
+      return Reflect.has(o, k);
+    },
+    ownKeys() {
       if (c.list) throw refuse(String(c.list));
-      return Reflect.ownKeys(t);
+      return Reflect.ownKeys(o);
     },
-    getOwnPropertyDescriptor(t, k) {
-      // `Object.hasOwn`, `hasOwnProperty` and `propertyIsEnumerable` ask here.
-      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
-      const d = reflectOwnDescriptor(t, k);
+    // `Object.hasOwn`, `hasOwnProperty` and `propertyIsEnumerable` ask here.
+    getOwnPropertyDescriptor(_t, k) {
+      refuseAbsent(k);
+      const d = reflectOwnDescriptor(o, k);
       if (d && "value" in d && d.configurable) d.value = watch(d.value);
       return d;
     },
-    set(t, k, v) {
+    set(_t, k, v) {
       noteWrite();
-      return Reflect.set(t, k, unwrapProxy(v));
+      return Reflect.set(o, k, unwrapProxy(v));
     },
-    defineProperty(t, k, d) {
+    defineProperty(_t, k, d) {
       noteWrite();
-      return Reflect.defineProperty(t, k, d);
+      return Reflect.defineProperty(o, k, d);
     },
-    deleteProperty(t, k) {
+    deleteProperty(_t, k) {
       noteWrite();
-      return Reflect.deleteProperty(t, k);
+      return Reflect.deleteProperty(o, k);
+    },
+    preventExtensions(t) {
+      noteWrite();
+      return t === o && Reflect.preventExtensions(o);
     },
   });
   guardTarget.set(p, o);

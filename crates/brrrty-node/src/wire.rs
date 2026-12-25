@@ -548,8 +548,8 @@ impl Writer<'_> {
 
     fn refer(&mut self, id: u32, out: &mut String) -> Result<u8, String> {
         let flags = self.table.flags[id as usize];
-        if flags & GUARDED != 0 {
-            self.hand_guarded()?;
+        if flags & GUARDED != 0 && !self.guard {
+            return Err(WHOLE_COLLECTIONS.to_string());
         }
         if flags & DYNAMIC != 0 {
             let root = self.table.roots[id as usize];
@@ -559,15 +559,6 @@ impl Writer<'_> {
         }
         let _ = write!(out, "{{\"$R\":{id}}}");
         Ok(flags)
-    }
-
-    /// A guarded object is about to be written, which only a render may be handed.
-    fn hand_guarded(&self) -> Result<(), String> {
-        if !self.guard {
-            return Err(WHOLE_COLLECTIONS.to_string());
-        }
-        brrrty_js::traps::note_guarded_handed();
-        Ok(())
     }
 
     /// Note that what is being written needs the dynamic definition `root`.
@@ -712,8 +703,12 @@ impl Writer<'_> {
             self.table.linked.push((id, links.clone()));
         }
         let guard = guard_of(o);
-        if guard.is_some() {
-            self.hand_guarded()?;
+        if guard.is_some() && !self.guard {
+            return Err(WHOLE_COLLECTIONS.to_string());
+        }
+        // Noted where it is defined: a reference to it comes after that.
+        if guard.is_some() && !brrrty_js::traps::is_open_object(o) {
+            brrrty_js::traps::note_silent_handed();
         }
         let mut flags = if guard.is_some() { GUARDED } else { 0 };
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));

@@ -86,9 +86,19 @@ fn a_refused_collection_no_page_reads_is_a_warning() {
         return;
     }
     for config in ["", "c.on('beforeBuild', () => { sloppy(); });"] {
-        // JavaScript may be handed one collection, as long as it isn't handed them all.
+        // JavaScript may be handed them all, as long as it doesn't look for this one.
         let config = format!("{config} c.addFilter('count', (list) => list.length);");
-        let count = [("src/count.njk", "{{ collections.all | count }}")];
+        let count = [
+            ("src/count.njk", "{{ collections.all | count }}"),
+            (
+                "src/js.11ty.cjs",
+                "module.exports = (data) => String(Object.hasOwn(data.collections, 'all'));",
+            ),
+            (
+                "src/computed.njk",
+                "---js\n{ eleventyComputed: { n: (data) => data.page.fileSlug } }\n---\n{{ n }}",
+            ),
+        ];
         let t = site(LISTS, &config, &count);
         let build = brrrty(&t, &["build"]);
         let out = text(&build);
@@ -99,7 +109,9 @@ fn a_refused_collection_no_page_reads_is_a_warning() {
             ("a/one", "one"),
             ("b/two", "two"),
             ("", "index"),
-            ("count", "4"),
+            ("count", "6"),
+            ("js", "true"),
+            ("computed", "computed"),
         ] {
             let file = t.path().join("_site").join(page).join("index.html");
             assert_eq!(fs::read_to_string(file).unwrap(), body, "{config}: {out}");
@@ -210,42 +222,72 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
 }
 
 #[test]
-fn a_refused_collection_is_an_error_where_javascript_gets_them_all() {
+fn a_function_that_looks_for_a_refused_collection_is_an_error() {
     if !has_node() {
         return;
     }
-    // Not every way to look at an object can be trapped (`util.inspect` looks behind a proxy), so
-    // a function handed `collections` may show that `listed` is missing with no read of it.
     let config = "c.addFilter('shown', (all) => util.inspect(all, { depth: 0 }));";
-    let paginates = |rest: &str| {
-        format!(
-            "---js\n{{ pagination: {{ data: 'collections.all', size: 9{rest} }}\n---\n{{{{ n }}}}{{{{ pagination.items }}}}"
-        )
+    let js = |look: &str| {
+        let body = format!(
+            "const util = require('node:util');\nmodule.exports = (data) => {{ const all = data.collections; return String({look}); }};"
+        );
+        ("src/r.11ty.cjs", body)
     };
-    let cases = [
+    let paginates = |look: &str| {
+        let body = format!(
+            "---js\n{{ pagination: {{ data: 'collections.all', size: 9, before: (list, data) => [String({look})] }} }}\n---\n{{{{ pagination.items }}}}"
+        );
+        ("src/r.njk", body)
+    };
+    let mut cases = vec![
+        js("Object.hasOwn(all, 'listed')"),
+        js("typeof Object.getOwnPropertyDescriptor(all, 'listed')"),
+        js("all.propertyIsEnumerable('listed')"),
+        js("'listed' in all"),
+        js("Object.keys({ ...all })"),
+        // The refusal is caught, and still counts.
+        js("(() => { try { return Object.hasOwn(all, 'listed'); } catch { return 'no'; } })()"),
+        // `util.inspect` looks behind a proxy, past its traps.
+        js("util.inspect(all)"),
+        js("util.inspect(all, { customInspect: false, depth: 0 })"),
+        js("util.inspect(all, { showProxy: true, depth: 0 })"),
+        js("util.inspect(data)"),
         ("src/r.njk", "{{ collections | shown }}".to_string()),
         (
-            "src/r.11ty.cjs",
-            "const { inspect } = require('node:util');\nmodule.exports = (data) => inspect(data.collections, { customInspect: false, depth: 0 });".to_string(),
-        ),
-        (
             "src/r.njk",
-            paginates(", before: (list, data) => [String(data.collections.listed)] }"),
-        ),
-        (
-            "src/r.njk",
-            paginates(", before: (list, data) => [Object.hasOwn(data.collections, 'listed')] }"),
-        ),
-        (
-            "src/r.njk",
-            paginates(" }, eleventyComputed: { n: (data) => Object.hasOwn(data.collections, 'listed') }"),
+            "---js\n{ eleventyComputed: { n: (data) => Object.hasOwn(data.collections, 'listed') } }\n---\n{{ n }}".to_string(),
         ),
     ];
+    let trapped = cases.len();
+    // While the collections are made, the object a function gets has no such traps.
+    cases.push(paginates("data.collections.listed"));
+    cases.push(paginates("Object.hasOwn(data.collections, 'listed')"));
+    let cases: Vec<_> = cases.iter().enumerate().collect();
     std::thread::scope(|s| {
-        for (rel, body) in &cases {
-            s.spawn(move || assert_error(&site(LISTS, config, &[(*rel, body.as_str())]), body));
+        for part in cases.chunks(4) {
+            s.spawn(move || {
+                for (i, (rel, body)) in part {
+                    let t = site(LISTS, config, &[(*rel, body.as_str())]);
+                    assert_error(&t, body);
+                    let written = t.path().join("_site/r/index.html").exists();
+                    assert!(*i >= trapped || !written, "{body}");
+                }
+            });
         }
     });
+}
+
+#[test]
+fn a_refused_collection_named_as_every_object_answers_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("c.addCollection('valueOf', {LISTS});");
+    let t = site("() => []", &config, &[]);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(!build.status.success(), "{out}");
+    assert!(out.contains("`valueOf` failed"), "{out}");
 }
 
 #[test]

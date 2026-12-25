@@ -272,24 +272,24 @@ pub fn clear_shared_writes() {
     }
 }
 
-/// Whether JavaScript was handed an object that traps a read or a listing.
-static GUARDED_HANDED: AtomicBool = AtomicBool::new(false);
+/// Whether JavaScript was handed an object that traps a listing, and not the read of a name it
+/// doesn't have.
+static SILENT_HANDED: AtomicBool = AtomicBool::new(false);
 
-/// Note that JavaScript is handed an object that traps a read or a listing (`collections`, when
-/// Brrrty can't answer every question about it). The traps there can't cover every way to look at
-/// an object: `util.inspect` looks behind a proxy.
-pub fn note_guarded_handed() {
-    GUARDED_HANDED.store(true, Ordering::SeqCst);
+/// Note that JavaScript is handed a `collections` that lacks names and gives `undefined` for them
+/// (one registered with [`partial`], not with [`open`]).
+pub fn note_silent_handed() {
+    SILENT_HANDED.store(true, Ordering::SeqCst);
 }
 
-/// Whether [`note_guarded_handed`] was called since [`clear_guarded_handed`].
-pub fn guarded_handed() -> bool {
-    GUARDED_HANDED.load(Ordering::SeqCst)
+/// Whether [`note_silent_handed`] was called since [`clear_silent_handed`].
+pub fn silent_handed() -> bool {
+    SILENT_HANDED.load(Ordering::SeqCst)
 }
 
-/// Forget what [`note_guarded_handed`] noted: a build starts.
-pub fn clear_guarded_handed() {
-    GUARDED_HANDED.store(false, Ordering::SeqCst);
+/// Forget what [`note_silent_handed`] noted: a build starts.
+pub fn clear_silent_handed() {
+    SILENT_HANDED.store(false, Ordering::SeqCst);
 }
 
 /// The collections' lists: pointer, and the collection's name.
