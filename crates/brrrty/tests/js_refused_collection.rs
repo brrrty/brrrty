@@ -781,7 +781,7 @@ fn a_filter_that_reads_a_computed_value_is_not_called_again_in_every_order() {
     if !has_node() {
         return;
     }
-    let calls = |data: &str| {
+    let calls = |config: &str, data: &str| {
         let pages: Vec<(String, String)> = (0..20)
             .map(|n| {
                 (
@@ -797,17 +797,39 @@ fn a_filter_that_reads_a_computed_value_is_not_called_again_in_every_order() {
             "{% set all = collections.listed | byTongue %}{{ all.x }}{% for i in range(0, 50) %}{{ i | say }}{% endfor %}",
         ));
         let filters = "let n = 0;\n  c.addFilter('byTongue', (all) => { const out = {}; for (const p of all ?? []) if (p.data.tongue) out[p.data.tongue] = 'some'; return out; });\n  c.addFilter('say', function (i) { n++; return this.ctx.title + i; });";
-        traced(&menu(MENU, filters, &files)).1
+        traced(&menu(MENU, &format!("{config}{filters}"), &files)).1
     };
-    let (alone, elsewhere) = std::thread::scope(|s| {
-        let alone = s
-            .spawn(|| calls("module.exports = { eleventyComputed: { tongue: (data) => 'x' } };\n"));
-        let elsewhere = s.spawn(|| {
-            calls("const own = Object.freeze({ tongue: (data) => 'x' });\nmodule.exports = { eleventyComputed: own, other: own };\n")
+    let (alone, global, elsewhere) = std::thread::scope(|s| {
+        let alone = s.spawn(|| {
+            calls(
+                "",
+                "module.exports = { eleventyComputed: { tongue: (data) => 'x' } };\n",
+            )
         });
-        (alone.join().unwrap(), elsewhere.join().unwrap())
+        // As 11ty's i18n plugin does for `page.lang`.
+        let global = s.spawn(|| {
+            calls(
+                "c.addGlobalData('eleventyComputed.page.tongue', () => (data) => 'x');\n  ",
+                "module.exports = { tongue: 'x' };\n",
+            )
+        });
+        let elsewhere = s.spawn(|| {
+            calls(
+                "",
+                "const own = Object.freeze({ tongue: (data) => 'x' });\nmodule.exports = { eleventyComputed: own, other: own };\n",
+            )
+        });
+        (
+            alone.join().unwrap(),
+            global.join().unwrap(),
+            elsewhere.join().unwrap(),
+        )
     });
     assert!((1000..=2400).contains(&alone), "{alone} calls");
+    assert!(
+        (1000..=2400).contains(&global),
+        "global data: {global} calls"
+    );
     assert!(elsewhere > 4000, "{elsewhere} calls");
 }
 
