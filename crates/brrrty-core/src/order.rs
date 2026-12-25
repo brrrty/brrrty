@@ -218,6 +218,13 @@ impl Timing {
     pub(crate) fn of(major: u64) -> &'static Timing {
         if major >= 4 { &ELEVENTY_4 } else { &ELEVENTY_3 }
     }
+
+    /// The timing on Node 22, where it is known to differ from [`Timing::of`]. Only 3.x:
+    /// before it, engines load with `require()`, so the order doesn't depend on Node
+    /// (measured on 1.0.2 and 2.0.1), and 4.x is only measured on Node 24.
+    fn on_node_22(major: u64) -> Option<&'static Timing> {
+        (major == 3).then_some(&ELEVENTY_3_NODE_22)
+    }
 }
 
 /// `TemplateContent.#getFrontMatterData` of a layout file: from resuming
@@ -278,8 +285,8 @@ fn walk_key(rel: &Path) -> (usize, &Path) {
 }
 
 /// [`entry_order`] for the 11ty of this major version on the Node `node_major` finds. Node is
-/// only asked (it costs a process) when its major would change the order. 4.x is only
-/// measured on Node 24.
+/// only asked (it costs a process) when its major would change the order, which it can only
+/// do on 3.x ([`Timing::on_node_22`]).
 pub(crate) fn entry_order_on_node(
     templates: &[OrderTemplate],
     layouts: &HashMap<String, OrderLayout>,
@@ -289,10 +296,10 @@ pub(crate) fn entry_order_on_node(
 ) -> Vec<usize> {
     let order = |timing| entry_order(templates, layouts, input_dir, timing);
     let usual = order(Timing::of(eleventy_major));
-    if eleventy_major >= 4 {
+    let Some(timing_on_22) = Timing::on_node_22(eleventy_major) else {
         return usual;
-    }
-    let on_22 = order(&ELEVENTY_3_NODE_22);
+    };
+    let on_22 = order(timing_on_22);
     if on_22 != usual && node_major() == Some(22) {
         on_22
     } else {
