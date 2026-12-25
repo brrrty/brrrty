@@ -457,6 +457,16 @@ pub(crate) fn refused_reason(what: &str) -> String {
 /// The `$c` of an object that traps a read or a listing, as JSON text.
 fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     let open = brrrty_js::traps::is_open_object(o);
+    // One with only some of the names it stands for: the same reason for a missing name as for a
+    // listing, which says all there is to say.
+    if let Some(why) = brrrty_js::traps::partial_reason(o) {
+        let mut c = String::from("{\"missing\":");
+        string(&mut c, &why);
+        c.push_str(",\"list\":");
+        string(&mut c, &why);
+        c.push('}');
+        return Some(c);
+    }
     let unordered = brrrty_js::traps::unordered_reason(o);
     if !open && unordered.is_none() {
         return None;
@@ -705,10 +715,6 @@ impl Writer<'_> {
         let guard = guard_of(o);
         if guard.is_some() && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
-        }
-        // Noted where it is defined: a reference to it comes after that.
-        if guard.is_some() && !brrrty_js::traps::is_open_object(o) {
-            brrrty_js::traps::note_silent_handed();
         }
         let mut flags = if guard.is_some() { GUARDED } else { 0 };
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));

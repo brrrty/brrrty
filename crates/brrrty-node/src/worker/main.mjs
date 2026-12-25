@@ -1062,12 +1062,12 @@ let defProblem = null;
 // them is a trap). Reads give watched values, writes are noted, as the
 // membrane does.
 //
-// The proxy's own target is a decoy, never the object: `util.inspect` looks past a proxy's traps
-// at its target, and would show the object without the missing name. It reads the target's
+// With `decoyed`, the proxy's own target is a decoy, not the object: `util.inspect` looks past a
+// proxy's traps at its target, and would show the object without the missing name. It reads the target's
 // `Symbol.toStringTag` first, whatever its options, and nothing else reaches the decoy's.
 const guardTarget = new WeakMap();
 
-function guarded(o, c) {
+function guarded(o, c, decoyed = false) {
   const absent = (k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(o, k) && !(k in Object.prototype);
   const refuseAbsent = (k) => {
     if (absent(k)) throw refuse(String(c.missing).replaceAll("{key}", k));
@@ -1080,7 +1080,7 @@ function guarded(o, c) {
       configurable: true,
     },
   });
-  const p = new Proxy(c.missing ? decoy : o, {
+  const p = new Proxy(decoyed ? decoy : o, {
     get(_t, k, r) {
       refuseAbsent(k);
       return watch(Reflect.get(o, k, r));
@@ -3411,7 +3411,7 @@ function fromMarker(w, tag, def) {
         idOf.set(o, id);
       }
       for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
-      const made = w.$c ? guarded(o, w.$c) : o;
+      const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
     }

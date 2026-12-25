@@ -3334,7 +3334,6 @@ fn build_once(
     (rerun, is_rerun): (&Arc<std::sync::atomic::AtomicBool>, bool),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
-    brrrty_js::traps::clear_silent_handed();
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -5769,19 +5768,14 @@ fn build_once(
     report.js_files = std::mem::take(&mut js.files);
     // A collection that is refused, and whose callback did nothing else, shows only where one
     // looks at `collections`. A page that asks for the name in any way, or lists the names, is
-    // refused with an error of its own: the object is open (`OpenGuard`) for every render. While
-    // the collections are made, a template that paginates one gets an object that isn't, and a
-    // function handed that sees no collection there. So the refusal is an error until here, and
-    // stays one after such a call.
-    if !brrrty_js::traps::silent_handed() {
-        // Every object answers for these names, so asking for one traps nothing in a function.
-        let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
-        for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
-            for p in &mut report.problems {
-                if p.path == refusal.path && p.message == refusal.message {
-                    p.severity = Severity::Warning;
-                    p.help = Some("only a page that reads this collection is refused".to_string());
-                }
+    // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
+    // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
+    let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
+    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+        for p in &mut report.problems {
+            if p.path == refusal.path && p.message == refusal.message {
+                p.severity = Severity::Warning;
+                p.help = Some("only a page that reads this collection is refused".to_string());
             }
         }
     }

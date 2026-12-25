@@ -36,7 +36,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use indexmap::IndexMap;
@@ -272,26 +272,6 @@ pub fn clear_shared_writes() {
     }
 }
 
-/// Whether JavaScript was handed an object that traps a listing, and not the read of a name it
-/// doesn't have.
-static SILENT_HANDED: AtomicBool = AtomicBool::new(false);
-
-/// Note that JavaScript is handed a `collections` that lacks names and gives `undefined` for them
-/// (one registered with [`partial`], not with [`open`]).
-pub fn note_silent_handed() {
-    SILENT_HANDED.store(true, Ordering::SeqCst);
-}
-
-/// Whether [`note_silent_handed`] was called since [`clear_silent_handed`].
-pub fn silent_handed() -> bool {
-    SILENT_HANDED.load(Ordering::SeqCst)
-}
-
-/// Forget what [`note_silent_handed`] noted: a build starts.
-pub fn clear_silent_handed() {
-    SILENT_HANDED.store(false, Ordering::SeqCst);
-}
-
 /// The collections' lists: pointer, and the collection's name.
 static COLLECTION_LISTS: RwLock<Vec<(usize, String)>> = RwLock::new(Vec::new());
 
@@ -385,7 +365,7 @@ fn unordered_entry(o: &IndexMap<String, Value>) -> Option<(Arc<str>, bool)> {
 
 /// Why a name `o` doesn't have can't be read, when `o` was registered with
 /// [`partial`].
-fn partial_reason(o: &IndexMap<String, Value>) -> Option<Arc<str>> {
+pub fn partial_reason(o: &IndexMap<String, Value>) -> Option<Arc<str>> {
     unordered_entry(o).and_then(|(why, partial)| partial.then_some(why))
 }
 
