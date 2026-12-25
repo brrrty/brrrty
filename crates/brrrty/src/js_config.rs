@@ -2086,3 +2086,63 @@ mod plain_cache_tests {
         assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
     }
 }
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+    use brrrty_core::{CollectionInput, CollectionPage};
+
+    /// Pages of the sets in `pages`, in the order given.
+    fn input(pages: impl Iterator<Item = usize>) -> CollectionInput {
+        CollectionInput {
+            pages: pages
+                .enumerate()
+                .map(|(i, set)| CollectionPage {
+                    item: Value::Undefined,
+                    input_path: format!("./{set}/{i}.njk"),
+                    tags: Vec::new(),
+                    load_group: Some(set),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Which sets a template keeps isn't known, so the orders must do for any of them. Two that are
+    /// one right after the other among all sets are so among any that are kept, and one that is
+    /// between two others is between them whatever else is kept. So every two and every three sets
+    /// stand for every choice.
+    #[test]
+    fn any_two_sets_are_side_by_side_in_one_order_and_apart_in_another() {
+        for n in (2..=24).chain([33, 40]) {
+            let orders = other_orders(&input(0..n));
+            let places: Vec<Vec<usize>> = orders
+                .iter()
+                .map(|o| {
+                    let mut at = vec![0; n];
+                    o.iter()
+                        .enumerate()
+                        .for_each(|(place, &set)| at[set] = place);
+                    at
+                })
+                .collect();
+            let some = |test: &dyn Fn(&[usize]) -> bool| places.iter().any(|at| test(at));
+            for x in 0..n {
+                assert!(some(&|at| at[x] == 0), "{x} of {n} is never first");
+                assert!(some(&|at| at[x] == n - 1), "{x} of {n} is never last");
+                for y in (0..n).filter(|y| *y != x) {
+                    assert!(
+                        some(&|at| at[x] + 1 == at[y]),
+                        "of {n} sets, {y} never comes right after {x}"
+                    );
+                    for z in (y + 1..n).filter(|z| *z != x) {
+                        assert!(
+                            some(&|at| (at[y] < at[x]) != (at[z] < at[x])),
+                            "of {n} sets, {x} is never between {y} and {z}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

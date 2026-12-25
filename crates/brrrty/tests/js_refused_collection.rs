@@ -1181,3 +1181,93 @@ fn a_function_that_reads_another_collection_while_they_are_made_is_an_error() {
         );
     }
 }
+
+/// The pages in `pages` (path, series), each folder with its own data file. Each shows the pages
+/// before and after its own when they are of the same series.
+fn neighbours(pages: &[(&str, &str)]) -> (tempfile::TempDir, String) {
+    let config = "c.addFilter('near', function (list) {\n    const i = list.findIndex((p) => p.url === this.page.url);\n    const series = list[i].data.series;\n    return [list[i - 1], list[i + 1]].filter((p) => p && p.data.series === series).map((p) => p.url).join();\n  });";
+    let mut files = Vec::new();
+    for (path, series) in pages {
+        let dir = path.split('/').next().unwrap();
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = { post: true };\n".to_string(),
+        ));
+        files.push((
+            format!("src/{path}"),
+            format!("---\ndate: 2024-01-01\nseries: {series}\n---\n[{{{{ collections.listed | near }}}}]"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let t = site(
+        "(api) => api.getAll().filter((p) => p.data.post)",
+        config,
+        &files,
+    );
+    let out = text(&brrrty(&t, &["build"]));
+    (t, out)
+}
+
+/// What the page wrote between its brackets.
+fn shown(t: &tempfile::TempDir, page: &str) -> Option<String> {
+    let html = written(t, &format!("{page}/index.html"))?;
+    let (_, rest) = html.split_once('[').expect("its brackets");
+    Some(rest.split_once(']').expect("its brackets").0.to_string())
+}
+
+/// 11ty 3.1.8 gives `a/p` and `e/p` each other's address when the other data files are slow, and
+/// nothing when all are equally fast.
+#[test]
+fn a_page_that_shows_its_neighbour_is_refused_however_many_sets_there_are() {
+    if !has_node() {
+        return;
+    }
+    let (t, out) = neighbours(&[
+        ("a/p.njk", "s"),
+        ("b/p.njk", "own-b"),
+        ("c/p.njk", "own-c"),
+        ("d/p.njk", "own-d"),
+        ("e/p.njk", "s"),
+        ("f/p.njk", "own-f"),
+    ]);
+    for (page, want) in [
+        ("a/p", None),
+        ("b/p", Some("")),
+        ("e/p", None),
+        ("f/p", Some("")),
+    ] {
+        assert_eq!(shown(&t, page).as_deref(), want, "{page}: {out}");
+    }
+}
+
+/// 11ty adds the pages of the sets that load early one language at a time: Liquid, HTML, Markdown.
+/// With the data file of `c` slow, 11ty 3.1.8 has `b/2` right before `a/3`; with all of them fast,
+/// or with `a` or `b` slow, it hasn't. The pages of one set and one language are always together.
+#[test]
+fn a_page_of_another_set_can_come_between_two_languages_of_one_set() {
+    if !has_node() {
+        return;
+    }
+    let (t, out) = neighbours(&[
+        ("a/1.liquid", "own-a1"),
+        ("a/2.html", "own-a2"),
+        ("a/3.md", "s"),
+        ("b/1.liquid", "own-b1"),
+        ("b/2.html", "s"),
+        ("b/3.md", "own-b3"),
+        ("c/1.liquid", "together"),
+        ("c/2.liquid", "together"),
+        ("c/3.html", "own-c3"),
+        ("c/4.md", "own-c4"),
+    ]);
+    for (page, want) in [
+        ("a/1", Some("")),
+        ("a/3", None),
+        ("b/2", None),
+        ("b/3", Some("")),
+        ("c/1", Some("/c/2/")),
+        ("c/2", Some("/c/1/")),
+    ] {
+        assert_eq!(shown(&t, page).as_deref(), want, "{page}: {out}");
+    }
+}
