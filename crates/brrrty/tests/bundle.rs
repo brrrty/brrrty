@@ -797,6 +797,82 @@ fn add_plugin_of_the_bundle_package_ignores_hoist_duplicate_bundles_for() {
     );
 }
 
+/// Builds a page with a CSS and a JS bundle, the bundle package (3.0.7, a stand-in that would
+/// refuse if it ran as config) added by `config`.
+fn added_bundle_package(config: &str) -> (bool, String) {
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); c.addBundle('css'); };\n",
+        ),
+        (
+            "eleventy.config.js",
+            &format!(
+                "const b = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ {config} }};\n"
+            ),
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{color:red}{% endcss %}{% js %}let a;{% endjs %}\n<style>{% getBundle \"css\" %}</style><script>{% getBundle \"js\" %}</script>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+    match o.status.success() {
+        true => (true, page),
+        false => (false, text(&o)),
+    }
+}
+
+/// The plugin never reads an option it doesn't define (a site passes `transform`, singular, holding
+/// a function), and an empty `transforms` is its default: neither keeps the bundles from running
+/// natively, however the site orders its own `addBundle`.
+#[test]
+fn add_plugin_of_the_bundle_package_with_options_that_change_nothing() {
+    if !has_node() {
+        return;
+    }
+    for config in [
+        "c.addPlugin(b, { transform: [async function (code) { return 'x'; }] });",
+        "c.addPlugin(b, { transform: [function (code) { return 'x'; }] }); c.addBundle('css');",
+        "c.addPlugin(b, { transforms: [] });",
+        "c.addPlugin(b, { transforms: undefined, somethingElse: 1 });",
+    ] {
+        let (ok, out) = added_bundle_package(config);
+        assert!(ok, "{config}: {out}");
+        assert_eq!(
+            out, "\n<style>a{color:red}</style><script>let a;</script>",
+            "{config}"
+        );
+    }
+}
+
+/// `transforms` changes the bundle's code, which Brrrty doesn't do yet: it is refused by that
+/// name, not by whatever the plugin's own source calls first.
+#[test]
+fn add_plugin_of_the_bundle_package_with_transforms_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for config in [
+        "c.addPlugin(b, { transforms: [async function (code) { return 'x'; }] });",
+        "c.addPlugin(b, { transforms: [function () { return 'x'; }, function () { return 'y'; }] });",
+        // 11ty throws "Array expected to setTransforms".
+        "c.addPlugin(b, { transforms: function () { return 'x'; } });",
+    ] {
+        let (ok, out) = added_bundle_package(config);
+        assert!(!ok, "{config}: {out}");
+        assert!(out.contains("addBundle (option `transforms`)"), "{config}: {out}");
+        assert!(!out.contains("htmlTransformer"), "{config}: {out}");
+    }
+}
+
 /// eleventy-plugin-webc 0.11.2 nests eleventy-plugin-bundle 1.0.5, whose package source never calls
 /// `addBundle` (so as config JS no bundles register): 1.x is the default bundles, run natively.
 #[test]
