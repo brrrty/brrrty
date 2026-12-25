@@ -314,7 +314,7 @@ const COLLECTION_CASES: &[(&str, bool)] = &[
     ("(api) => { kept = api; return api.getAll(); }", false),
     ("(api) => api.getAll().filter((p) => api)", false),
     ("(api) => api.getAll().filter((p) => p)", false),
-    ("(api) => api.getAll().filter((p) => p.url), kept", false),
+    ("(api) => { return api.getAll(), kept; }", false),
     ("(api) => api.getAll().sort((a, b) => 1)", false),
     ("(api) => api.getAll().slice(kept)", false),
     ("(api) => api.getAll().push(1)", false),
