@@ -2836,6 +2836,36 @@ function hold(x) {
   return true;
 }
 
+const objectPrototype = Object.prototype;
+// Node's own comparison, as it was before the site's code could replace it.
+const deepSame = util.isDeepStrictEqual;
+// Counting a list's keys makes a string of every index. From this many items
+// on, asking Node to compare the list with its copy costs less.
+const LONG_LIST = 16;
+
+// Whether the list `x`, whose items are those of `items`, has `count` keys:
+// no gap where an item was, and no key that isn't an index. Node's comparison
+// sees both without listing the indexes, and as the items are the same it
+// doesn't look inside them. It says no for a list that had such keys from the
+// start, so its no is only a reason to count.
+function sameKeyCount(x, items, count) {
+  if (items.length >= LONG_LIST && count === items.length && deepSame(x, items)) return true;
+  return Object.keys(x).length === count;
+}
+
+// Whether going through the keys of the plain object `x` gives `keys`, in
+// order, with the values `vals`. V8 reads a property faster this way than by
+// a name out of a list, and makes no list of the keys. A NaN isn't the same
+// as itself here, so a no is only a reason to look properly.
+function sameByListing(x, keys, vals) {
+  let i = 0;
+  for (const k in x) {
+    if (i === keys.length || k !== keys[i] || x[k] !== vals[i]) return false;
+    i++;
+  }
+  return i === keys.length;
+}
+
 // The quick record of `v`, as `quickSame` checks it. With `freezing`,
 // each object in it is frozen, and only what freezing can't hold still
 // is recorded.
@@ -2923,6 +2953,9 @@ function readGetter(x, k) {
 
 // Whether every value still is as `rec` (from `quickRecord`) has it.
 function quickSame(rec) {
+  // `for...in` goes on to the prototype's keys: it can stand in for an
+  // object's own only where the prototype has none to give.
+  const listable = Object.keys(objectPrototype).length === 0;
   for (let j = 0; j < rec.length; j += 5) {
     const x = rec[j];
     if (Object.getPrototypeOf(x) !== rec[j + 1]) return false;
@@ -2935,7 +2968,7 @@ function quickSame(rec) {
         const b = items[i];
         if (a !== b && !(a !== a && b !== b)) return false;
       }
-      if (Object.keys(x).length !== rec[j + 4]) return false;
+      if (!sameKeyCount(x, items, rec[j + 4])) return false;
     } else if (kind === 1) {
       const t = OriginalDate.prototype.getTime.call(x);
       if (t !== rec[j + 3] && !(t !== t && rec[j + 3] !== rec[j + 3])) return false;
@@ -2943,6 +2976,8 @@ function quickSame(rec) {
       if (!sameList(mapItems(x), rec[j + 3])) return false;
     } else {
       const [keys, vals, getters] = rec[j + 3];
+      const proto = rec[j + 1];
+      if (getters.length === 0 && (proto === null || (listable && proto === objectPrototype)) && sameByListing(x, keys, vals)) continue;
       let gi = 0;
       for (let i = 0; i < keys.length; i++) {
         const was = vals[i];
