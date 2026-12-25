@@ -117,7 +117,8 @@ impl OrderEngine {
     fn load(&self, timing: &Timing) -> Load {
         match self {
             OrderEngine::Liquid => Load::Hops(timing.liquid),
-            OrderEngine::Html | OrderEngine::Nunjucks => Load::Hops(timing.html),
+            OrderEngine::Html => Load::Hops(timing.html),
+            OrderEngine::Nunjucks => Load::Hops(timing.nunjucks),
             OrderEngine::Markdown => Load::Hops(timing.markdown),
             // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
             // layout of one is given Markdown's step.
@@ -147,9 +148,10 @@ pub(crate) struct Timing {
     /// What each built-in engine takes to load, when a template asks first.
     liquid: usize,
     html: usize,
+    nunjucks: usize,
     markdown: usize,
-    /// The same when a layout is the first to ask, if it differs.
-    late_engine: Option<usize>,
+    /// How much sooner an engine loads when a layout is the first to ask.
+    late_saving: usize,
     /// `Template.#getData`: from resuming after the template's engine (in
     /// `getTemplateRender`) to calling `layout.getData()`: the rest of reading
     /// its front matter and the second `getTemplateRender`.
@@ -169,24 +171,27 @@ pub(crate) struct Timing {
 const ELEVENTY_3: Timing = Timing {
     liquid: 10,
     html: 17,
+    nunjucks: 17,
     markdown: 25,
-    late_engine: None,
+    late_saving: 0,
     to_layout: 13,
     plain: 19,
     after_layout: 6,
     file_date: None,
 };
 
-/// Only `to_layout + after_layout` is pinned down: the calibration can't tell
-/// the splits between them apart.
+/// Measured on Node 24, as 3.x's are (on Node 26 every engine takes 10). Only
+/// `to_layout + after_layout` is pinned down: the calibration can't tell the
+/// splits between them apart.
 const ELEVENTY_4: Timing = Timing {
-    liquid: 10,
-    html: 10,
-    markdown: 10,
-    late_engine: Some(8),
-    to_layout: 12,
+    liquid: 12,
+    html: 23,
+    nunjucks: 27,
+    markdown: 27,
+    late_saving: 2,
+    to_layout: 13,
     plain: 27,
-    after_layout: 15,
+    after_layout: 14,
     file_date: Some(2),
 };
 
@@ -518,10 +523,8 @@ impl<'a> Sim<'a> {
                 }
             }
             Kind::Engine(e) => match (self.engines[e].load(timing), step) {
-                (Load::Hops(n), 0) => Next::Hop(match timing.late_engine {
-                    Some(late) if self.running => late,
-                    _ => n,
-                }),
+                (Load::Hops(n), 0) if self.running => Next::Hop(n - timing.late_saving),
+                (Load::Hops(n), 0) => Next::Hop(n),
                 (Load::CustomClass, 0) => Next::Use(Shared::CustomClass),
                 (Load::CustomClass, 1) => Next::Hop(1),
                 _ => Next::Done,
@@ -772,6 +775,46 @@ mod tests {
             OrderEngine::JavaScript
         );
         assert_eq!(OrderEngine::of("p.webc", &[]), ext("webc"));
+    }
+
+    /// Measured on 4.0.0-alpha.12 (Node 24): the same structure with other step
+    /// counts. No layout: Liquid 41, HTML 52, Markdown 56; every layout 61.
+    #[test]
+    fn eleventy_4_timing() {
+        let l = layouts(&[("main.liquid", None), ("post.md", None)]);
+        let ts = [
+            t("c0.liquid", 0, Some("main")),
+            t("keys.liquid", 0, None),
+            t("q3.md", 0, Some("main.liquid")),
+            t("x6.html", 0, None),
+            t("docs/b3.html", 0, None),
+            t("posts/z15.md", 0, None),
+            t("x4.liquid", 1, Some("post")),
+            t("docs/a1.html", 1, Some("main")),
+            t("docs/x2.md", 1, Some("main")),
+            t("docs/c3.md", 2, Some("main")),
+            t("posts/2020/c6.html", 2, Some("post.md")),
+        ];
+        let order: Vec<String> = entry_order(&ts, &l, ".", Timing::of(4))
+            .into_iter()
+            .map(|i| ts[i].rel.display().to_string())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "keys.liquid",
+                "x6.html",
+                "docs/b3.html",
+                "posts/z15.md",
+                "c0.liquid",
+                "docs/a1.html",
+                "q3.md",
+                "docs/x2.md",
+                "docs/c3.md",
+                "x4.liquid",
+                "posts/2020/c6.html"
+            ]
+        );
     }
 
     /// Pages that read their date from the disk come last.

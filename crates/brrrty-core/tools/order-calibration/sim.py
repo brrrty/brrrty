@@ -22,16 +22,17 @@ def major():
         return int(json.load(f)["version"].split(".")[0])
 
 
-# Microtasks: engine load per language; the same for an engine only a layout
-# asks for (None: no different); engine -> layout.getData() call; engine -> end
+# Microtasks: engine load per language; how much sooner an engine only a layout
+# asks for loads; engine -> layout.getData() call; engine -> end
 # with no layout; layout data -> end; what reading a file's dates adds (None: it
 # waits for the disk, so the page comes last). Same as `Timing` in src/order.rs.
 if major() >= 4:
-    E = {"liquid": 10, "html": 10, "njk": 10, "md": 10}
-    LATE_E, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 8, 12, 27, 15, 2
+    # Node 24; on Node 26 every engine takes 10.
+    E = {"liquid": 12, "html": 23, "njk": 27, "md": 27}
+    LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 2, 13, 27, 14, 2
 else:
     E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
-    LATE_E, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = None, 13, 19, 6, None
+    LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 # `import("./Custom.js")`, which the engines of all config extensions share
 # (`gen_site.py ext`): CUSTOM_CLASS in src/order.rs. EXT_COST tries others.
 EXT_COST = int(os.environ.get("EXT_COST", "15"))
@@ -137,7 +138,7 @@ def simulate(templates, layouts, input_dir="."):
     def eng_proc(name):
         if name in E:
             # `now` is 0 until the templates' first calls are over.
-            yield ("hop", LATE_E if LATE_E and sim.now > 0 else E[name])
+            yield ("hop", E[name] - LATE_SAVING if sim.now > 0 else E[name])
         else:
             yield ("use", shared(custom, "class", custom_class_proc))
             yield ("hop", 1)
