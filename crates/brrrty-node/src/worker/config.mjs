@@ -1050,6 +1050,8 @@ function configRecorder() {
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
     const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
+      if (native === "htmlbase") nativeFilters.push(...HTML_BASE_FILTERS);
+      if (native === "render") nativeFilters.push("renderContent");
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
       return;
@@ -1086,6 +1088,8 @@ function configRecorder() {
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
+        // The RSS plugin adds the HTML `<base>` plugin.
+        if (pkg.native === "rss") nativeFilters.push(...HTML_BASE_FILTERS);
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
@@ -1878,7 +1882,35 @@ function configRecorder() {
     }
     return out;
   };
-  for (const [method, kind] of [["getFilters", "filter"], ["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
+  // The filters of the plugins Brrrty runs itself, added as each one runs.
+  const nativeFilters = [];
+  const HTML_BASE_FILTERS = ["addPathPrefixToFullUrl", "htmlBaseUrl", "transformWithHtmlBase"];
+  // `getFilters()` also holds 11ty's own filters from the start, and each plugin's once it has
+  // run (probed in 11ty 3.1.8: corpus `probes/builtin-filters-getfilters`), so an engine that
+  // copies them (eleventy-plugin-vento) has them. Each is a wrapper that finds Brrrty's own
+  // filter when called.
+  const elevensFilters = () => {
+    const out = Object.create(null);
+    for (const name of ["inputPathToUrl", "slug", "slugify", "url", "log", ...Object.keys(COLLECTION_ITEM_FILTERS), "renderTransforms"]) {
+      out[name] = builtInWrapper(name);
+    }
+    return out;
+  };
+  const pluginsFilters = () => {
+    const out = Object.create(null);
+    for (const name of nativeFilters) out[name] = builtInWrapper(name);
+    // The I18n plugin makes these three locale aware, which the wrapper above isn't.
+    if (values.i18n) {
+      for (const name of ["getCollectionItem", "getPreviousCollectionItem", "getNextCollectionItem"]) {
+        out[name] = () => {
+          throw new Error(`Brrrty doesn't support calling the i18n plugin's \`${name}\` from \`getFilters()\` yet`);
+        };
+      }
+    }
+    return out;
+  };
+  methods.getFilters = () => ({ ...elevensFilters(), ...universal("filter"), ...pluginsFilters() });
+  for (const [method, kind] of [["getShortcodes", "shortcode"], ["getPairedShortcodes", "pairedShortcode"]]) {
     methods[method] = () => ({ ...bundleShortcodes(kind), ...universal(kind) });
   }
   methods.versionCheck = () => {};
@@ -2110,6 +2142,7 @@ function configRecorder() {
       links: filters.links === undefined ? "locale_links" : String(filters.links),
       errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
     };
+    nativeFilters.push(values.i18n.url, values.i18n.links, "locale_page");
   };
   // 11ty's ConsoleLogger as a config sees it: every method writes to stderr (stdout carries the
   // worker protocol), `logWithOptions` takes a prefix like the real one.

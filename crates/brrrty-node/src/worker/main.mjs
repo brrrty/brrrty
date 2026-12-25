@@ -4584,17 +4584,20 @@ function getFilterOf(name) {
   // While the config loads, the table is empty (`templateSetup` fills it after). 11ty hands back
   // its own filter then, and a plugin keeps it for render time: a stable wrapper that looks the
   // filter up when called.
-  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) {
-    let wrapper = earlyWrappers.get(name);
-    if (wrapper === undefined) {
-      wrapper = function (...args) {
-        return builtInFilter(name).apply(this, args);
-      };
-      earlyWrappers.set(name, wrapper);
-    }
-    return wrapper;
-  }
+  if (!templateSetupDone && EARLY_BUILT_INS.has(name)) return builtInWrapper(name);
   return undefined;
+}
+// A function for 11ty's own filter `name` that a config or plugin can keep while the config
+// loads: it looks the filter up when called.
+function builtInWrapper(name) {
+  let wrapper = earlyWrappers.get(name);
+  if (wrapper === undefined) {
+    wrapper = function (...args) {
+      return builtInFilter(name).apply(this, args);
+    };
+    earlyWrappers.set(name, wrapper);
+  }
+  return wrapper;
 }
 // 11ty's own universal filters (`config.mjs` answers `slugify` with the real package when it can
 // resolve it, else this table's twin).

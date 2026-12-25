@@ -13692,6 +13692,7 @@ fn a_rhai_syntaxhighlight_plugin_gives_the_function() {
 /// plugin has run, so an engine that copies them (eleventy-plugin-vento) can call them. The
 /// plugin here reads and calls them as eleventy-plugin-vento 7 does; the names and the rendered
 /// text are 11ty 3.1.8's with the real plugin (corpus `probes/builtin-filters-getfilters`).
+/// The probe also had `pathPrefix: "/sub/"`, which Brrrty refuses with the i18n plugin.
 #[test]
 fn get_filters_gives_an_extension_elevens_own_and_plugin_filters() {
     if !has_node() {
@@ -13730,7 +13731,7 @@ module.exports = (c) => {
   c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
   c.addPlugin(HtmlBasePlugin);
   c.addPlugin(engine);
-  return { dir: { input: "src" }, pathPrefix: "/sub/" };
+  return { dir: { input: "src" } };
 };
 "#;
     let about = r#"---
@@ -13773,7 +13774,7 @@ inputpath={{ "./src/en/about.vto" |> inputPathToUrl }}
     );
     let common = "slugify=about-us-and-them-foobar-deja\n\
                   slug=about-us-and-them:-foobar-deja\n\
-                  url=/sub/a/b/\n";
+                  url=/a/b/\n";
     let fr = r#"[{"url":"/fr/about/","lang":"fr","label":"Français"}]"#;
     let en = r#"[{"url":"/en/about/","lang":"en","label":"English"}]"#;
     for (lang, own, links) in [("en", "en", fr), ("fr", "fr", en)] {
