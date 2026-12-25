@@ -37,7 +37,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use indexmap::IndexMap;
 
@@ -567,6 +567,11 @@ pub fn record(name: String) {
     hit(name);
 }
 
+/// What the calls of one render of a page read of the clock and of random
+/// numbers, as the runtime words it: by the kind of call, the function, and
+/// which of the render's calls of it that was.
+pub type Draws = Arc<Mutex<HashMap<(&'static str, u64, usize), Box<str>>>>;
+
 /// One of several renders of a page, each with other lists in `collections`
 /// (see [`TryGuard`]).
 struct Try {
@@ -578,6 +583,12 @@ struct Try {
     reuses: bool,
     /// The links of the calls that were ([`crate::functions::Link::keep`]).
     reused: Vec<u64>,
+    /// What the calls drew: noted by the render that is kept, and handed to
+    /// the same calls of those `compared` with it.
+    draws: Draws,
+    compared: bool,
+    /// How many calls of each function there were.
+    calls: HashMap<(&'static str, u64), usize>,
 }
 
 thread_local! {
@@ -591,13 +602,25 @@ pub struct TryGuard(Option<Try>);
 impl TryGuard {
     /// `wanted` are the traps whose hit means the render is thrown away and
     /// made again with what it asked for. `reuses` is for a render that is
-    /// only compared with another.
-    pub fn enter(wanted: Arc<BTreeSet<String>>, reuses: bool) -> TryGuard {
+    /// only `compared` with another, whose `draws` it is handed: a random
+    /// number that differs says nothing of the order.
+    pub fn enter(
+        wanted: Arc<BTreeSet<String>>,
+        reuses: bool,
+        compared: bool,
+        draws: Draws,
+    ) -> TryGuard {
+        if !compared {
+            draws.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         let new = Try {
             wanted,
             met: Vec::new(),
             reuses,
             reused: Vec::new(),
+            draws,
+            compared,
+            calls: HashMap::new(),
         };
         TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
     }
@@ -624,6 +647,33 @@ pub fn is_discarded() -> bool {
 /// be answered with what the same calls gave before.
 pub fn reuses_calls() -> Option<bool> {
     TRY.with(|t| t.borrow().as_ref().map(|t| t.reuses))
+}
+
+/// Which call of `f` of its kind the next one is among those of this render, when it is one of
+/// several, and what it is to be handed as its clock and random numbers.
+pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> {
+    TRY.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = t.as_mut()?;
+        let count = t.calls.entry((op, f)).or_default();
+        let nth = *count;
+        *count += 1;
+        let draws = t.draws.lock().unwrap_or_else(|e| e.into_inner());
+        let handed = t.compared.then(|| draws.get(&(op, f, nth)).cloned());
+        Some((nth, handed.flatten()))
+    })
+}
+
+/// Note what that call read of the clock and of random numbers.
+pub fn note_drawn(op: &'static str, f: u64, nth: usize, drew: &str) {
+    TRY.with(|t| {
+        if let Some(t) = &*t.borrow()
+            && !t.compared
+        {
+            let mut draws = t.draws.lock().unwrap_or_else(|e| e.into_inner());
+            draws.insert((op, f, nth), drew.into());
+        }
+    });
 }
 
 /// Note that the call that keeps its result under `link` wasn't made.

@@ -408,9 +408,10 @@ fn in_every_order<T>(
 ) -> Attempt<T> {
     let mut asked = Asked::default();
     // The render, and whether it hit a trap that asks for one more of them.
-    let attempt = |job: &Job<'_>, asked: &mut Asked, reuses: bool| {
+    let draws = brrrty_js::traps::Draws::default();
+    let attempt = |job: &Job<'_>, asked: &mut Asked, reuses: bool, compared: bool| {
         let before = asked.lists.len();
-        let guard = TryGuard::enter(unsettled.traps.clone(), reuses);
+        let guard = TryGuard::enter(unsettled.traps.clone(), reuses, compared, draws.clone());
         let tried = attempt(job);
         for met in guard.met() {
             let name = met.strip_prefix(OPEN_PREFIX).unwrap_or(&met);
@@ -418,7 +419,7 @@ fn in_every_order<T>(
         }
         (tried, asked.lists.len() > before)
     };
-    let (first, _) = attempt(job, &mut asked, false);
+    let (first, _) = attempt(job, &mut asked, false, false);
     first.asks_more(&names.why, unsettled, &mut asked);
     if asked == Asked::default() {
         return first;
@@ -442,9 +443,9 @@ fn in_every_order<T>(
             // The one that is kept makes all its calls. The others are compared with it, and
             // needn't make one again that gave its answer: see `TryGuard`.
             let reuses = kept.is_some();
-            let (mut tried, mut more) = attempt(&job, &mut asked, reuses);
+            let (mut tried, mut more) = attempt(&job, &mut asked, reuses, reuses);
             if reuses && tried.result.is_err() && !more {
-                (tried, more) = attempt(&job, &mut asked, false);
+                (tried, more) = attempt(&job, &mut asked, false, true);
             }
             if tried.asks_more(&names.why, unsettled, &mut asked) || more {
                 continue 'asked;

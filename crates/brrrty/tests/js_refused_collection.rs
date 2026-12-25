@@ -583,17 +583,7 @@ fn a_random_id_beside_a_menu_is_not_taken_for_the_order() {
     let ids = "c.addNunjucksGlobal('id', () => Math.random().toString(36).slice(2));\n  c.addFilter('uuid', (x) => x + process.getBuiltinModule('crypto').randomUUID());\n  c.addFilter('pick', (list) => list[Math.floor(Math.random() * 0.99)].url);";
     let menu_of = "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}";
     let nunjucks = format!("{menu_of}{{{{ id() }}}} {{{{ id() }}}} {{{{ 'u' | uuid }}}}");
-    let t = menu(
-        MENU,
-        ids,
-        &[
-            ("src/r.njk", nunjucks.as_str()),
-            (
-                "src/js.11ty.cjs",
-                "module.exports = (data) => data.collections.listed.map((p) => p.url).sort().join() + ' ' + Math.random();",
-            ),
-        ],
-    );
+    let t = menu(MENU, ids, &[("src/r.njk", nunjucks.as_str())]);
     let build = brrrty(&t, &["build"]);
     let out = text(&build);
     assert!(build.status.success(), "{out}");
@@ -605,7 +595,16 @@ fn a_random_id_beside_a_menu_is_not_taken_for_the_order() {
         "{page}"
     );
     assert!(parts[4] != parts[5] && parts[6].len() == 37, "{page}");
-    assert!(written(&t, "js/index.html").is_some(), "{out}");
+
+    let js = "module.exports = (data) => data.collections.listed.map((p) => p.url).sort().join() + ' ' + Math.random();";
+    let t = menu(MENU, ids, &[("src/js.11ty.cjs", js)]);
+    let build = brrrty(&t, &["build"]);
+    assert!(build.status.success(), "{}", text(&build));
+    assert!(
+        written(&t, "js/index.html")
+            .unwrap()
+            .starts_with("/a/one/,/b/two/,/c/four/,/c/three/ 0.")
+    );
 
     // The id is random, and the page beside it still shows the order.
     let t = menu(

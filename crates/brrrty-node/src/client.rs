@@ -429,6 +429,9 @@ struct Sent {
     on_collection: Vec<String>,
     /// [`Record::stood`].
     stood: usize,
+    /// Which call of its function this is, in one of several renders of a page
+    /// ([`brrrty_js::traps::next_call`]).
+    nth: Option<usize>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -1117,6 +1120,16 @@ impl Worker {
                 if let Some(ms) = brrrty_js::clock::stopped() {
                     let _ = write!(lines, "\"now\":{ms},");
                 }
+                let mut nth = None;
+                if logged(req.op)
+                    && let Some((n, handed)) =
+                        brrrty_js::traps::next_call(req.op, req.handle.map_or(u64::MAX, u64::from))
+                {
+                    nth = Some(n);
+                    if let Some(drew) = handed {
+                        let _ = write!(lines, "\"feed\":{drew},");
+                    }
+                }
                 lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
                 lines.push('\n');
                 if !req.one_way {
@@ -1133,6 +1146,7 @@ impl Worker {
                     on_collection: req.on_collection,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
+                    nth,
                 });
             }
         }
@@ -1249,6 +1263,10 @@ impl Worker {
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            if let (Some(nth), Some(drew)) = (req.nth, &clock) {
+                let f = req.handle.map_or(u64::MAX, u64::from);
+                brrrty_js::traps::note_drawn(req.op, f, nth, drew);
+            }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
