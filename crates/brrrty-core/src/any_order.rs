@@ -39,7 +39,8 @@ use crate::render::{Job, Output};
 /// The halves themselves stay together in all of these, so two more orders
 /// deal the list out in two piles and in three. Those are a sample: entries
 /// kept from a long list may still be paired up the same way every time (see
-/// [`same_group`]).
+/// [`same_group`]). The orders a config collection's callback is tried in
+/// have these too.
 pub fn orders<T: Clone>(list: &[T]) -> Vec<Vec<T>> {
     let len = list.len();
     let size = len.next_power_of_two();
@@ -274,7 +275,8 @@ impl Unsettled<'_> {
     }
 }
 
-/// The orders a build tries its pages in.
+/// The orders a build tries its pages in: of the names in `collections`, and
+/// of the pages in some of them.
 pub(crate) struct Names<'a> {
     /// Why the order isn't known, as the refusals word it.
     pub why: String,
