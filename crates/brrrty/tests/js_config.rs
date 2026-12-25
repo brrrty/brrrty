@@ -11997,7 +11997,7 @@ fn js_collection_moving_two_pages_to_one_path_collides() {
     assert!(out.contains("2 pages write to same.html"), "{out}");
 }
 
-/// The writes Brrrty can't follow are refused, never dropped: another item (brrrty#571), a key
+/// The writes Brrrty can't follow are refused, never dropped: another item's `data`, a key
 /// 11ty reads again to build or place the page, a removed key, a change further in, and any
 /// write by a callback that asks for an add order Brrrty doesn't know.
 #[test]
@@ -12042,8 +12042,6 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         out
     };
     for write in [
-        "p.data.prevPost = posts[i - 1] ?? null;",
-        "p.data.near = { list: [posts[0]] };",
         "p.data.near = posts[0].data;",
         r#"p.data.tags = ["x"];"#,
         r#"p.data.layout = "x.njk";"#,
@@ -12061,6 +12059,14 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
     }
     let out = build(all, r#"p.data.title += "!";"#, true);
     assert!(out.contains("in the order 11ty added them"), "{out}");
+    assert!(
+        out.contains("it writes `data.title` onto the pages it is given"),
+        "{out}"
+    );
+    assert!(
+        out.contains("getFilteredByGlob()") && out.contains("getSortedByDate()"),
+        "{out}"
+    );
 }
 
 /// A value a callback wrote stays the callback's own object: what a later callback does to it is
@@ -12092,6 +12098,1057 @@ fn js_collection_changing_a_value_it_wrote_reaches_the_page() {
         fs::read_to_string(t.path().join("_site/a.txt")).unwrap(),
         "<p>later</p>\n"
     );
+}
+
+/// Collections whose callback links its items to each other (the prev and next idiom), on a site
+/// whose add order isn't known. Corpus probe `item-links`, the same output from 11ty 3.1.8 and 2.0.1.
+const LINKED: &[(&str, &str)] = &[
+    (
+        "eleventy.config.js",
+        r#"module.exports = function (c) {
+  let memo;
+  const title = (p) => (p ? p.data.title : "-");
+  c.addCollection("zero", (col) => (memo = col.getFilteredByGlob("src/snippets/*")));
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  c.addCollection("later", () => memo.map((p) => `${title(p.data.prevPost)}<${title(p)}>${title(p.data.nextPost)}`));
+  c.addCollection("near", () => {
+    memo.forEach((p) => { p.data.near = { list: [memo[0], p], n: memo.length }; });
+    return memo;
+  });
+  return { dir: { input: "src" } };
+};
+"#,
+    ),
+    (
+        "src/_includes/post.njk",
+        r#"{{ content | safe }}[{{ prevPost.data.title }}|{{ prevPost.url }}|{{ nextPost.data.title }}|{{ nextPost.url }}|{{ near.list[0].data.title }}{{ near.list[1].data.title }}{{ near.n }}]
+"#,
+    ),
+    (
+        "src/snippets/one.njk",
+        r#"---
+title: One
+date: 2024-01-01
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }} back={{ nextPost.data.prevPost.data.title }} far={{ nextPost.data.nextPost.data.title }}
+"#,
+    ),
+    (
+        "src/snippets/two.liquid",
+        r#"---
+title: Two
+date: 2024-01-02
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }}{% if prevPost %} has{% endif %}
+"#,
+    ),
+    (
+        "src/snippets/three.md",
+        r#"---
+title: Three
+date: 2024-01-03
+layout: post.njk
+---
+prev={{ prevPost.data.title }} next={{ nextPost.data.title }}{% if nextPost %} has{% endif %}
+"#,
+    ),
+    (
+        "src/index.njk",
+        r#"---
+date: 2024-02-01
+---
+{% for s in collections.snips %}{{ s.data.title }}:{{ s.data.prevPost.data.title }}:{{ s.data.nextPost.url }}|{% endfor %}
+{% for s in collections.zero %}{{ s.data.prevPost.data.title }},{% endfor %}
+{% for s in collections.all %}{{ s.data.nextPost.data.title }},{% endfor %}
+{{ collections.later | join("/") | safe }}
+"#,
+    ),
+    (
+        "src/paged.njk",
+        r#"---
+date: 2024-02-02
+pagination:
+  data: collections.snips
+  size: 1
+  alias: post
+permalink: /p/{{ post.fileSlug }}.txt
+---
+{{ post.data.title }} {{ post.data.prevPost.data.title }} {{ post.data.nextPost.data.title }}
+"#,
+    ),
+    (
+        "src/t.11ty.js",
+        r#"module.exports = class {
+  data() { return { permalink: "/t.txt", date: "2024-02-03" }; }
+  render({ collections }) {
+    return collections.snips.map((s) => `${s.data.title} ${s.data.prevPost?.data.title} ${s.data.nextPost?.data.prevPost.data.title}`).join("\n");
+  }
+};
+"#,
+    ),
+];
+
+#[test]
+fn js_collection_linking_its_items_builds_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(LINKED, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "index.html",
+            "Three:Two:|Two:One:/snippets/three/|One::/snippets/two/|
+,One,Two,
+Two,Three,,,,,
+-<One>Two/One<Two>Three/Two<Three>-
+",
+        ),
+        ("p/one.txt", "One  Two\n"),
+        ("p/two.txt", "Two One Three\n"),
+        ("p/three.txt", "Three Two \n"),
+        (
+            "snippets/one/index.html",
+            "prev= next=Two back=One far=Three\n[||Two|/snippets/two/|OneOne3]\n",
+        ),
+        (
+            "snippets/two/index.html",
+            "prev=One next=Three has\n[One|/snippets/one/|Three|/snippets/three/|OneTwo3]\n",
+        ),
+        (
+            "snippets/three/index.html",
+            "<p>prev=Two next=</p>\n[Two|/snippets/two/|||OneThree3]\n",
+        ),
+        (
+            "t.txt",
+            "Three Two undefined\nTwo One Two\nOne undefined One",
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// Every way a page is reached gives the same object: through a link, a list of links, the
+/// collection, the page's own data. Corpus probe `item-links-edges`, the same output from 11ty
+/// 3.1.8 and 2.0.1.
+const LINKED_IDENTITY: &[(&str, &str)] = &[
+    (
+        "eleventy.config.js",
+        r#"module.exports = function (c) {
+  c.addCollection("before", (col) => {
+    const l = col.getFilteredByGlob("src/posts/*");
+    return [{ name: "x", posts: l, first: l[0] }];
+  });
+  c.addCollection("posts", (col) => {
+    const l = col.getFilteredByGlob("src/posts/*");
+    l.forEach((p, i) => {
+      p.data.prevPost = l[i - 1] ?? null;
+      p.data.nextPost = l[i + 1];
+      p.data.nav = { prev: l[i - 1], next: l[i + 1] };
+      p.data.siblings = l;
+      p.data.self = p;
+    });
+    return l;
+  });
+  c.addCollection("nexts", (col) => col.getFilteredByGlob("src/posts/*").map((p) => p.data.nextPost).filter(Boolean));
+  c.addCollection("pairs", (col) => col.getFilteredByGlob("src/posts/*").map((p) => ({ p, next: p.data.nextPost })));
+  c.addCollection("datas", (col) => col.getFilteredByGlob("src/posts/*").map((p) => p.data));
+  c.addFilter("at", (list, item) => list.indexOf(item));
+  c.addFilter("same", (a, b) => a === b);
+  c.addFilter("uniq", (list) => new Set(list).size);
+  c.addFilter("keys", (o) => Object.keys(o).filter((k) => /Post|nav|sib|self|title/.test(k)).join());
+  c.addShortcode("nexttitle", function () { return this.ctx ? String(this.ctx.nextPost && this.ctx.nextPost.data.title) : "noctx"; });
+  return { dir: { input: "src" } };
+};
+"#,
+    ),
+    (
+        "src/_includes/l.njk",
+        r#"{{ content | safe }}<{{ prevPost.url }}|{{ nextPost.data.title }}|{{ siblings.length }}|{{ self.data.title }}|{{ collections.posts | at(nextPost) }}|{{ siblings | at(self) }}>
+"#,
+    ),
+    (
+        "src/all.njk",
+        r#"---
+permalink: /all.txt
+---
+{% for s in collections.all %}{% if s.data.nextPost %}{{ s.data.title }}{{ s.data.nextPost.data.title }}{{ s.data.nextPost.data.page.url }}{% endif %}{% endfor %}{{ collections.t[0].data.prevPost.data.title }}
+"#,
+    ),
+    (
+        "src/before.njk",
+        r#"---
+permalink: /before.txt
+---
+{% for b in collections.before %}{{ b.first.data.nextPost.data.title }}{% for p in b.posts %}{{ p.data.prevPost.data.title }},{% endfor %}{{ b.posts | at(b.first) }}{% endfor %}
+"#,
+    ),
+    (
+        "src/content.njk",
+        r#"---
+permalink: /content.txt
+---
+{% for s in collections.posts %}{{ s.data.title }}:{{ s.data.nextPost.templateContent | safe }}|{% endfor %}
+"#,
+    ),
+    (
+        "src/content2.njk",
+        r#"---
+permalink: /content2.txt
+---
+{% for s in collections.posts %}{{ s.data.prevPost.data.prevPost.templateContent | safe }}|{% endfor %}
+"#,
+    ),
+    (
+        "src/datas.njk",
+        r#"---
+permalink: /datas.txt
+---
+{% for d in collections.datas %}{{ d.title }}{{ d.nextPost.data.title }}{{ d.siblings.length }},{% endfor %}
+"#,
+    ),
+    (
+        "src/deep.njk",
+        r#"---
+permalink: /deep.txt
+---
+{% set s = collections.posts[0] %}{{ s.data.nextPost.data.nextPost.data.nextPost.data.title }}{{ s.data.siblings[1].data.siblings[2].data.siblings[3].data.title }}
+"#,
+    ),
+    (
+        "src/deepkeys.njk",
+        r#"---
+permalink: /deepkeys.txt
+---
+{% set s = collections.posts[0] %}{{ s.data.nextPost.data.prevPost.data.nextPost.data | keys }}/{{ s.data.nextPost.data.prevPost.data.nextPost.data.prevPost.data | keys }}
+"#,
+    ),
+    (
+        "src/ident.njk",
+        r#"---
+permalink: /ident.txt
+---
+{% for s in collections.posts %}{{ collections.posts | at(s.data.nextPost) }},{{ s | same(s.data.self) }},{{ s.data.siblings | at(s) }},{{ s.data.nextPost.data.prevPost | same(s) }};{% endfor %}
+"#,
+    ),
+    (
+        "src/identeq.njk",
+        r#"---
+permalink: /identeq.txt
+---
+{% for s in collections.posts %}{% for q in collections.posts %}{{ "=" if q == s.data.nextPost else "." }}{{ "=" if q === s.data.self else "." }}{% endfor %};{% endfor %}
+"#,
+    ),
+    (
+        "src/identin.njk",
+        r#"---
+permalink: /identin.txt
+---
+{% for s in collections.posts %}{{ "in" if s.data.nextPost in collections.posts else "out" }}{% endfor %}
+"#,
+    ),
+    (
+        "src/js.11ty.js",
+        r#"module.exports = { data: { permalink: "/js.txt" }, render({ collections: { posts, nexts } }) {
+  return posts.map((p) => [posts.indexOf(p.data.nextPost), p.data.self === p, p.data.nextPost?.data.prevPost === p, nexts.includes(p), "nav" in p.data, p.data.siblings.map((s) => posts.indexOf(s)).join("")].join()).join("\n");
+} };
+"#,
+    ),
+    (
+        "src/keys.njk",
+        r#"---
+permalink: /keys.txt
+---
+{% for s in collections.posts %}{{ s.data | keys }};{% if s.data.nextPost %}{{ s.data.nextPost.data | keys }}{% endif %}|{% endfor %}
+"#,
+    ),
+    (
+        "src/nexts.njk",
+        r#"---
+permalink: /nexts.txt
+---
+{% for p in collections.nexts %}{{ p.data.title }}{{ p.data.prevPost.data.title }}{{ collections.posts | at(p) }},{% endfor %}
+"#,
+    ),
+    (
+        "src/pairs.njk",
+        r#"---
+permalink: /pairs.txt
+---
+{% for x in collections.pairs %}{{ x.p.data.title }}{{ x.next.data.title }}{{ x.p.data.nextPost | same(x.next) }},{% endfor %}
+"#,
+    ),
+    (
+        "src/posts/a.md",
+        r#"---
+title: A
+date: 2024-01-01
+layout: l.njk
+eleventyComputed:
+  c: "{{ nextPost.data.title }}x"
+---
+A next={{ nextPost.data.title }} c={{ c }} nav={{ nav.next.url }} {% for s in siblings %}{{ s.data.title }}{% endfor %}
+"#,
+    ),
+    (
+        "src/posts/b.njk",
+        r#"---
+title: B
+date: 2024-01-02
+layout: l.njk
+---
+B {{ siblings | at(nextPost) }} {{ nextPost.data.prevPost | same(self) }} {% nexttitle %} {% if nav.prev %}P{% endif %}
+"#,
+    ),
+    (
+        "src/posts/c.liquid",
+        r#"---
+title: C
+date: 2024-01-03
+layout: l.njk
+permalink: false
+---
+C {{ prevPost.data.title }}
+"#,
+    ),
+    (
+        "src/posts/d.md",
+        r#"---
+title: D
+date: 2024-01-04
+layout: l.njk
+tags: [t]
+---
+D prev={{ prevPost.data.title }}{{ prevPost.url }} {{ nextPost.data.title }}.
+"#,
+    ),
+    (
+        "src/uniq.njk",
+        r#"---
+permalink: /uniq.txt
+---
+{{ collections.nexts.concat(collections.posts) | uniq }}
+"#,
+    ),
+];
+
+#[test]
+fn js_collection_linked_items_are_the_items_of_the_collection() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(LINKED_IDENTITY, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "all.txt",
+            r#"AB/posts/b/BCfalseCD/posts/d/C
+"#,
+        ),
+        (
+            "before.txt",
+            r#"B,A,B,C,0
+"#,
+        ),
+        (
+            "content.txt",
+            r#"A:B 2 true C P
+|B:C B
+|C:<p>D prev=Cfalse .</p>
+|D:|
+"#,
+        ),
+        (
+            "content2.txt",
+            r#"||<p>A next=B c=x nav=/posts/b/ ABCD</p>
+|B 2 true C P
+|
+"#,
+        ),
+        (
+            "datas.txt",
+            r#"AB4,BC4,CD4,D4,
+"#,
+        ),
+        (
+            "deep.txt", r#"DD
+"#,
+        ),
+        (
+            "deepkeys.txt",
+            r#"title,prevPost,nextPost,nav,siblings,self/title,prevPost,nextPost,nav,siblings,self
+"#,
+        ),
+        (
+            "ident.txt",
+            r#"1,true,0,true;2,true,1,true;3,true,2,true;-1,true,3,false;
+"#,
+        ),
+        (
+            "identeq.txt",
+            r#".==.....;...==...;.....==.;.......=;
+"#,
+        ),
+        (
+            "identin.txt",
+            r#"inininout
+"#,
+        ),
+        (
+            "js.txt",
+            r#"1,true,true,false,true,0123
+2,true,true,true,true,0123
+3,true,true,true,true,0123
+-1,true,false,true,true,0123"#,
+        ),
+        (
+            "keys.txt",
+            r#"title,prevPost,nextPost,nav,siblings,self;title,prevPost,nextPost,nav,siblings,self|title,prevPost,nextPost,nav,siblings,self;title,prevPost,nextPost,nav,siblings,self|title,prevPost,nextPost,nav,siblings,self;title,prevPost,nextPost,nav,siblings,self|title,prevPost,nextPost,nav,siblings,self;|
+"#,
+        ),
+        (
+            "nexts.txt",
+            r#"BA1,CB2,DC3,
+"#,
+        ),
+        (
+            "pairs.txt",
+            r#"ABtrue,BCtrue,CDtrue,Dtrue,
+"#,
+        ),
+        (
+            "posts/a/index.html",
+            r#"<p>A next=B c=x nav=/posts/b/ ABCD</p>
+<|B|4|A|1|0>
+"#,
+        ),
+        (
+            "posts/b/index.html",
+            r#"B 2 true C P
+</posts/a/|C|4|B|2|1>
+"#,
+        ),
+        (
+            "posts/d/index.html",
+            r#"<p>D prev=Cfalse .</p>
+<false||4|D|-1|3>
+"#,
+        ),
+        (
+            "uniq.txt", r#"4
+"#,
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// A list with the related pages first, then the rest: a `Set` and `includes` see that a linked
+/// page is the one in the collection.
+#[test]
+fn js_related_items_first_then_the_rest_lists_each_once() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("posts", (col) => {
+    const l = col.getFilteredByGlob("src/p/*.md");
+    l.forEach((p) => { p.data.related = l.filter((q) => q !== p); });
+    return l;
+  });
+  c.addFilter("rest", (posts, related) => posts.filter((p) => !related.includes(p)));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            POST_A,
+            POST_B,
+            ("src/p/c.md", "---\ndate: 2022-01-01\ntitle: C\n---\nc\n"),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: ({ collections: { posts } }) => [...new Set([...posts[0].data.related, ...posts])].map((p) => p.data.title).join() };\n",
+            ),
+            (
+                "src/index.njk",
+                "{% for p in collections.posts | rest(collections.posts[0].data.related) %}{{ p.data.title }}{% endfor %}",
+            ),
+            (
+                "src/l.liquid",
+                "{% assign a = collections.posts[0] %}{% assign b = collections.posts[1] %}{% if a.data.related[0] == b %}same{% endif %}{% if a.data.related contains b %} in{% endif %}{% assign u = a.data.related | concat: collections.posts | uniq %} {{ u.size }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        ("x.txt", "B,C,A"),
+        ("index.html", "A"),
+        ("l/index.html", "same in 3"),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// A page that paginates linked items holds them in its own data, and a page whose data is only
+/// complete after the collections (a computed key that reads them) is linked to: each is still one
+/// object however it is reached, with its content.
+#[test]
+fn js_collection_links_to_paged_and_late_items_keep_their_identity() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("posts", (col) => {
+    const l = col.getFilteredByGlob("src/p/*.md");
+    l.forEach((p, i) => { p.data.nextPost = l[i + 1]; });
+    return l;
+  });
+  c.addCollection("again", (col) => {
+    const l = col.getFilteredByGlob("src/p/*.md");
+    l.forEach((p, i) => { p.data.prevPost = l[i - 1]; });
+    return l;
+  });
+  c.addFilter("at", (list, item) => list.indexOf(item));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/p/p.11tydata.js",
+                "module.exports = { eleventyComputed: { count: (data) => data.collections.posts.length } };\n",
+            ),
+            POST_A,
+            POST_B,
+            (
+                "src/paged.njk",
+                "---\npagination:\n  data: collections.posts\n  size: 1\n  alias: post\n  addAllPagesToCollections: true\ntags: paged\npermalink: /g/{{ post.fileSlug }}.txt\n---\n{{ collections.posts | at(post) }}{{ collections.posts | at(post.data.nextPost) }}{{ 'same' if post == collections.posts[pagination.pageNumber] }}",
+            ),
+            (
+                "src/index.njk",
+                "{% for g in collections.paged %}{{ collections.posts | at(g.data.post) }}{{ g.templateContent | safe }};{% endfor %}{% for p in collections.posts %}{{ p.data.count }}{{ collections.posts | at(p.data.nextPost) }}{{ collections.again | at(p.data.prevPost) }}{{ p.data.nextPost.data.count }}{{ 'same' if p.data.nextPost.data.prevPost == p }};{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "001same;11-1same;21-12same;2-10;"
+    );
+}
+
+/// Items (and a list) that a config's functions keep from a collection callback, on pages whose
+/// data is only complete after the collections. Corpus probe `item-memo-rich`, the same output
+/// from 11ty 3.1.8 and 2.0.1.
+const KEPT_ITEMS: &[(&str, &str)] = &[
+    (
+        "eleventy.config.js",
+        r#"let memo;
+let siblings;
+const byTitle = new Map();
+module.exports = function (c) {
+  c.addCollection("posts", (col) => {
+    memo = col.getFilteredByGlob("src/p/*.md");
+    siblings = [...memo];
+    memo.forEach((p, i) => {
+      p.data.nextPost = memo[i + 1];
+      p.data.n = i;
+      p.data.siblings = siblings;
+      p.data.info = { place: [i, memo[0]] };
+      byTitle.set(p.data.title, p);
+    });
+    return memo;
+  });
+  c.addCollection("later", (col) => {
+    siblings.reverse();
+    return col.getFilteredByGlob("src/p/*.md").map((p) => `${p.data.siblings[0].data.title}${p.data.nextPost ? memo.indexOf(p.data.nextPost) : "-"}`);
+  });
+  c.addFilter("known", (p) => (memo ? memo.indexOf(p) : "none"));
+  c.addFilter("kept", (p) => (memo ? memo[p.data.n] === p && memo[p.data.n].data === p.data && byTitle.get(p.data.title) === p : "none"));
+  c.addFilter("mine", (title) => byTitle.get(title));
+  c.addFilter("nexts", (list) => list.map((p) => memo[memo.indexOf(p) + 1]).filter(Boolean));
+  c.addFilter("late", (i) => memo[i].data.count);
+  c.addFilter("sibs", (p) => p.data.siblings.map((s) => memo.indexOf(s)).join(""));
+  c.addShortcode("where", function () { return memo.findIndex((p) => p.url === this.page.url); });
+  return { dir: { input: "src" } };
+};
+"#,
+    ),
+    (
+        "src/_includes/l.njk",
+        r#"{{ content | safe }}<{{ nextPost | known }}|{{ self | known }}|{{ info.place[1] | known }}|{{ siblings[0] | known }}>
+"#,
+    ),
+    (
+        "src/p/p.11tydata.js",
+        r#"module.exports = { eleventyComputed: { count: (data) => `c${data.collections.posts.length}${data.title}` } };
+"#,
+    ),
+    (
+        "src/p/a.md",
+        r#"---
+title: A
+date: 2024-01-01
+layout: l.njk
+---
+A {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/p/b.md",
+        r#"---
+title: B
+date: 2024-01-02
+layout: l.njk
+---
+B {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/p/c.md",
+        r#"---
+title: C
+date: 2024-01-03
+layout: l.njk
+---
+C {{ count }} {% where %}
+"#,
+    ),
+    (
+        "src/index.njk",
+        r#"---
+permalink: /index.txt
+---
+{% for p in collections.posts %}{{ p | known }}{{ p | kept }}{{ p.data.nextPost | known }}{{ p | sibs }}{{ p.data.info.place[1] | known }},{% endfor %}
+{% for p in collections.all %}{{ p | known }},{% endfor %}
+{% for p in collections.posts %}{% set q = p.data.title | mine %}{{ q.data.n }}{{ q.data.count }}{{ q.data.nextPost.url }}{{ "same" if q == p else "other" }},{% endfor %}
+{% for p in collections.posts | nexts %}{{ p.data.n }}{{ p in collections.posts }}{{ p.templateContent | safe | length > 0 }},{% endfor %}
+{{ 0 | late }}{{ 2 | late }}
+{{ collections.later | join(",") }}
+"#,
+    ),
+    (
+        "src/js.11ty.js",
+        r#"module.exports = { data: { permalink: "/js.txt" }, render({ collections: { posts } }) {
+  return posts.map((p) => [this.known(p), this.kept(p), posts.indexOf(this.mine(p.data.title)), this.mine(p.data.title) === p].join()).join("\n");
+} };
+"#,
+    ),
+    (
+        "src/paged.njk",
+        r#"---
+pagination:
+  data: collections.posts
+  size: 1
+  alias: post
+permalink: /g/{{ post.fileSlug }}.txt
+---
+{{ post | known }}{{ pagination.items[0] | known }}{{ post.data.nextPost | known }}
+"#,
+    ),
+];
+
+/// In 11ty an item is the live page: one a function kept from a collection callback is the one a
+/// page hands it later, with all that was written onto it and computed since.
+#[test]
+fn js_collection_items_a_function_keeps_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(KEPT_ITEMS, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "index.txt",
+            r#"0true12100,1true22100,2true-12100,
+0,1,2,-1,-1,-1,
+0c3A/p/b/same,1c3B/p/c/same,2c3Csame,
+1truetrue,2truetrue,
+c3Ac3C
+C1,C2,C-
+"#,
+        ),
+        (
+            "js.txt",
+            r#"0,true,0,true
+1,true,1,true
+2,true,2,true"#,
+        ),
+        (
+            "g/a.txt", r#"001
+"#,
+        ),
+        (
+            "g/b.txt", r#"112
+"#,
+        ),
+        (
+            "g/c.txt", r#"22-1
+"#,
+        ),
+        (
+            "p/a/index.html",
+            r#"<p>A c3A</p>
+<1|-1|0|2>
+"#,
+        ),
+        (
+            "p/b/index.html",
+            r#"<p>B c3B 1</p>
+<2|-1|0|2>
+"#,
+        ),
+        (
+            "p/c/index.html",
+            r#"<p>C c3C 2</p>
+<-1|-1|0|2>
+"#,
+        ),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// The same for a callback that writes links, and one that writes a plain value. Corpus probes
+/// `item-links-memo` and `item-values-memo` (11ty 3.1.8).
+#[test]
+fn js_collection_items_kept_with_one_written_key_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    for write in ["p.data.nextPost = memo[i + 1];", "p.data.n = i;"] {
+        let config = format!(
+            r#"let memo;
+module.exports = (c) => {{
+  c.addCollection("posts", (col) => {{ memo = col.getFilteredByGlob("src/p/*.md"); memo.forEach((p, i) => {{ {write} }}); return memo; }});
+  c.addFilter("known", (p) => String(memo ? memo.indexOf(p) : "none"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                POST_A,
+                POST_B,
+                (
+                    "src/index.njk",
+                    "{% for p in collections.posts %}{{ p | known }},{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{write}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "0,1,",
+            "{write}"
+        );
+    }
+}
+
+/// Nothing is written onto the items here, but their data is completed after the callback ran, by a
+/// computed key that adds to it (B) or replaces the page's own (A). In strict code, whose items are
+/// frozen, and in sloppy code.
+#[test]
+fn js_collection_items_kept_until_their_data_is_complete_are_the_ones_pages_have() {
+    if !has_node() {
+        return;
+    }
+    for strict in ["", "\"use strict\";\n"] {
+        let config = format!(
+            r#"{strict}let memo;
+module.exports = (c) => {{
+  c.addCollection("posts", (col) => {{ memo = col.getFilteredByGlob("src/p/*.md"); return memo.filter((p) => p.data.title); }});
+  c.addFilter("known", (p) => String(memo ? memo.indexOf(p) + memo[memo.indexOf(p)].data.count : "none"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let data = format!(
+            "{strict}module.exports = {{ eleventyComputed: {{ count: (d) => `c${{d.collections.posts.length}}` }} }};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/p.11tydata.js", &data),
+                (
+                    "src/p/a.md",
+                    "---\ndate: 2024-01-01\ntitle: A\ncount: 9\nlast: z\n---\na\n",
+                ),
+                ("src/p/b.md", "---\ndate: 2024-01-02\ntitle: B\n---\nb\n"),
+                (
+                    "src/index.njk",
+                    "{% for p in collections.posts %}{{ p | known }},{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{strict}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "0c2,1c2,",
+            "{strict}"
+        );
+    }
+}
+
+/// A list a callback wrote onto its items stays the callback's own, also when a page paginates the
+/// collection before a later callback sorts it.
+#[test]
+fn js_collection_changing_a_list_it_wrote_after_a_page_paginates_reaches_the_pages() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let list;
+module.exports = (c) => {
+  c.addCollection("posts", (col) => { const l = col.getFilteredByGlob("src/p/*.md"); list = [...l]; l.forEach((p) => { p.data.siblings = list; }); return l; });
+  c.addCollection("later", () => { list.reverse(); return []; });
+  c.addFilter("first", (p) => p.data.siblings[0].data.title);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/a.md", "---\ndate: 2024-01-01\ntitle: A\n---\na\n"),
+            ("src/p/b.md", "---\ndate: 2024-01-02\ntitle: B\n---\nb\n"),
+            (
+                "src/paged.njk",
+                "---\npagination:\n  data: collections.posts\n  size: 1\npermalink: /g/{{ pagination.pageNumber }}.txt\n---\nx",
+            ),
+            (
+                "src/index.njk",
+                "{% for s in collections.posts[0].data.siblings %}{{ s.data.title }}{% endfor %}{{ collections.posts[0] | first }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "BAB"
+    );
+}
+
+const LINKING_CONFIG: &str = r#"module.exports = function (c) {
+  c.addCollection("snips", (col) => {
+    const post = col.getFilteredByGlob("src/snippets/*.njk");
+    for (let i = 0; i < post.length; i++) {
+      post[i].data["prevPost"] = post[i - 1];
+      post[i].data["nextPost"] = post[i + 1];
+    }
+    return post.reverse();
+  });
+  c.addFilter("linked", (list, title) => list.filter((p) => p.data.nextPost?.data.title === title));
+  return { dir: { input: "src" } };
+};
+"#;
+const SNIP_ONE: &str = "---\ntitle: One\ndate: 2024-01-01\n---\n";
+const SNIP_TWO: &str = "---\ntitle: Two\ndate: 2024-01-02\n---\nok";
+
+/// The links go on for ever, as in 11ty.
+#[test]
+fn js_collection_links_are_followed_however_deep() {
+    if !has_node() {
+        return;
+    }
+    let hops = "nextPost.data.prevPost.data.".repeat(20);
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", LINKING_CONFIG),
+            (
+                "src/snippets/one.njk",
+                &format!("{SNIP_ONE}{{{{ {hops}title }}}}{{% if {hops}prevPost %}}x{{% endif %}}"),
+            ),
+            ("src/snippets/two.njk", SNIP_TWO),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/snippets/one/index.html")).unwrap(),
+        "One"
+    );
+}
+
+/// A filter that is given linked items and gives some of them back, on a site whose add order isn't
+/// known: the items cross to Node and back as the pages they are.
+#[test]
+fn js_filter_returns_linked_collection_items() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", LINKING_CONFIG),
+            ("src/snippets/one.njk", &format!("{SNIP_ONE}first")),
+            ("src/snippets/two.njk", SNIP_TWO),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/index.njk",
+                r#"{% for p in collections.snips | linked("Two") %}{{ p.url }} {{ p.templateContent }} {{ p.data.nextPost.url }}{% endfor %}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "/snippets/one/ first /snippets/two/"
+    );
+}
+
+/// A write of a key whose own value Brrrty doesn't have yet is refused each time, also when an
+/// earlier callback wrote the same value.
+#[test]
+fn js_collection_repeating_a_refused_write_is_refused_again() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  for (const name of ["one", "two"]) c.addCollection(name, (col) => col.getFilteredByGlob("src/p/*.md").map((p) => { p.data.count = 7; return p; }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/p/p.11tydata.js",
+                "module.exports = { eleventyComputed: { count: (data) => data.collections.all.length } };\n",
+            ),
+            POST_A,
+            ("src/index.njk", "{{ collections.two.length }}"),
+        ],
+        &[],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("collection `two` failed"), "{out}");
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
+
+const UNKNOWN_ORDER_PAGE: (&str, &str) = (
+    "src/t.11ty.js",
+    "module.exports = { data: { permalink: \"t/\" }, render() { return \"t\"; } };\n",
+);
+const POST_A: (&str, &str) = ("src/p/a.md", "---\ndate: 2020-01-01\ntitle: A\n---\na\n");
+const POST_B: (&str, &str) = ("src/p/b.md", "---\ndate: 2021-01-01\ntitle: B\n---\nb\n");
+
+/// Every callback has the same item: a list kept from an earlier callback sees what a later one
+/// writes, and a write through such a list reaches the pages, also where the add order isn't known.
+#[test]
+fn js_collection_items_are_one_object_for_every_callback() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let memo;
+module.exports = function (c) {
+  c.addCollection("zero", (col) => (memo = col.getFilteredByGlob("src/p/*.md")));
+  c.addCollection("first", (col) => {
+    const all = col.getFilteredByGlob("src/p/*.md");
+    all.forEach((p, i) => { p.data.prev = all[i - 1]; });
+    return all;
+  });
+  c.addCollection("flagged", () => { memo.forEach((p) => { p.data.flag = "F" + p.data.title; }); return memo; });
+  c.addCollection("later", () => memo.map((p) => p.data.prev?.data.flag ?? "-").join("/"));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            UNKNOWN_ORDER_PAGE,
+            POST_A,
+            POST_B,
+            (
+                "src/index.njk",
+                "{% for s in collections.zero %}{{ s.data.title }}={{ s.data.prev.data.title }}{{ s.data.prev.data.flag }}{{ s.data.flag }},{% endfor %}[{{ collections.later | safe }}]",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "A=FA,B=AFAFB,[-/FA]"
+    );
+}
+
+/// A callback that asks for the unknown add order and writes onto its items is refused, whatever
+/// it does with the error, and nothing it wrote reaches a later collection.
+#[test]
+fn js_collection_writes_in_an_unknown_add_order_are_refused() {
+    if !has_node() {
+        return;
+    }
+    for write in [
+        "all.forEach((p) => { p.data.first = all[0].data.title; });",
+        "all.forEach((p) => { p.data.first = p.data.first ?? all[0].data.title; });",
+        "all.forEach((p, i) => { p.data.first = all[i - 1]; });",
+        "try { all[0].data.first = 'x'; } catch {}",
+        "try { all[0].outputPath = './_site/x.html'; } catch {}",
+    ] {
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addCollection("first", (col) => {{
+    const all = col.getAll().filter((p) => p.data.title);
+    {write}
+    return all.sort((a, b) => a.date - b.date);
+  }});
+  c.addCollection("later", (col) => col.getFilteredByGlob("src/p/*.md").map((p) => p.data.first ?? "-").join("/"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                UNKNOWN_ORDER_PAGE,
+                POST_A,
+                POST_B,
+                (
+                    "src/index.njk",
+                    "{% for s in collections.first %}{{ s.data.title }}{% endfor %}",
+                ),
+                ("src/later.njk", "{{ collections.later }}"),
+            ],
+            &[],
+        );
+        let out = text(&o);
+        assert!(!o.status.success(), "{write}: {out}");
+        assert!(
+            out.contains("onto the pages it is given") && out.contains("getFilteredByGlob()"),
+            "{write}: {out}"
+        );
+        assert!(!t.path().join("_site/index.html").exists(), "{out}");
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/later/index.html")).unwrap(),
+            "-/-",
+            "{write}"
+        );
+    }
 }
 
 /// A site whose only config is `brrrty.config.rhai` with `add_plugin("syntaxhighlight")`, as

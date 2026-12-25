@@ -19,6 +19,7 @@ pub mod helpers;
 pub mod ignore_files;
 #[doc(hidden)]
 pub mod io_threads;
+mod item_links;
 pub mod js;
 mod layout;
 mod loader;
