@@ -869,11 +869,12 @@ const STRICT_FORMATS = new Set(["module", "json", "builtin", "wasm", "module-typ
 const NANOID_FILE = /[\\/]node_modules[\\/]nanoid[\\/]index\.c?js$/;
 const NANOID_POOL = [
   ["POOL_SIZE_MULTIPLIER = 128\n", "POOL_SIZE_MULTIPLIER = 1  \n"],
-  ["if (!pool || pool.length < bytes) {\n    pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n", "if (true  || pool.length < bytes) {\n    pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n"],
+  ["if (!pool || pool.length < bytes) {", "if (true  || pool.length < bytes) {"],
 ];
 function withoutPool(file, source) {
   if (typeof file !== "string" || typeof source !== "string" || !NANOID_FILE.test(file)) return source;
-  if (!NANOID_POOL.every(([written]) => source.split(written).length === 2)) return source;
+  const once = (text) => source.split(text).length === 2;
+  if (!once("pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n") || !NANOID_POOL.every(([written]) => once(written))) return source;
   return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
 }
 
