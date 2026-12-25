@@ -1289,7 +1289,9 @@ function configRecorder() {
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
+  let listsRecorded = 0;
   const listsIn = (value) => {
+    listsRecorded++;
     const lists = new Map();
     const seen = new Set();
     const todo = [value];
@@ -1404,6 +1406,30 @@ function configRecorder() {
       },
     };
   };
+  // What a result holds now, to compare with a later one: lists, plain objects (with the order of
+  // their keys), Maps and dates are copied, since a callback may fill the same one again, and
+  // anything else, a collection item included, stands for itself.
+  const copyOf = (value, seen = new Map()) => {
+    const v = unwrapProxy(value);
+    if (v === null || typeof v !== "object" || utilTypes.isProxy(value) || isItem(value)) return { is: v };
+    if (seen.has(v)) return seen.get(v);
+    const copy = {};
+    seen.set(v, copy);
+    const within = (list) => list.map((x) => copyOf(x, seen));
+    if (isDateValue(v)) copy.date = v.getTime();
+    else if (Array.isArray(v)) copy.list = within(v);
+    else if (utilTypes.isMap(v)) copy.map = within([...v].flat());
+    else if (isPlainObject11ty(v)) copy.object = within(Object.entries(v).flat());
+    else copy.is = v;
+    return copy;
+  };
+  const sameCopy = (a, b, met = new Map()) => {
+    if (met.get(a) === b) return true;
+    met.set(a, b);
+    return ["is", "date"].every((k) => Object.is(a[k], b[k]) && k in a === k in b) &&
+      ["list", "map", "object"].every((k) =>
+        a[k] === undefined || b[k] === undefined ? a[k] === b[k] : a[k].length === b[k].length && a[k].every((x, i) => sameCopy(x, b[k][i], met)));
+  };
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1417,7 +1443,9 @@ function configRecorder() {
     }
     collectionNames.add(name);
     collectionsAdded[name] = fn;
-    const run = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+    // Notes what the collection returned, to see a later callback change a list in it.
+    const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+    const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
       // A page Brrrty can't date that a call would return makes its result unknowable: the
       // error carries the page's path back to Brrrty, which refuses only what reads this.
       const checkUndated = (keep, keepItem = () => true) => {
@@ -1487,11 +1515,53 @@ function configRecorder() {
         const writes = follower.done();
         if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
         const sorted = followed(String(name), trial);
-        returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+        // Only the last order's result of a trial is kept, so `inEveryOrder` records that one.
+        if (!trial) record(value);
         return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
       };
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
+    // With `orders` (each the index of every item, in another order they could have been added
+    // in), the callback is tried in each, and its result is given only when all agree: then it
+    // doesn't depend on the order. Trying them here takes one request however many there are.
+    const inEveryOrder = async (orders, items, sorted, tags, unordered, byDate, ...rest) => {
+      // What the trial costs beyond the callback's own work, for the trace: each read of the item
+      // list goes through Brrrty's view of it, so it should be read once, not once per order.
+      const trace = process.env.BRRRTY_JS_TRACE;
+      let reads = 0;
+      const recordedBefore = listsRecorded;
+      if (trace) {
+        items = new Proxy(items, {
+          get(list, key) {
+            if (typeof key === "string" && /^\d/.test(key)) reads++;
+            return list[key];
+          },
+        });
+      }
+      // Brrrty's lists are views that make every read dear, so each is read once, not per order.
+      [items, sorted, tags, byDate] = [items, sorted, tags, byDate].map((list) => Array.from(list));
+      const inOrder = (order) => {
+        const place = [];
+        order.forEach((was, now) => (place[was] = now));
+        const moved = (list) => list.map((i) => place[i]);
+        const at = (list) => order.map((i) => list[i]);
+        return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+      };
+      const usual = items.map((_, i) => i);
+      const first = copyOf(await inOrder(usual));
+      // The usual order again at the end: its result is the one that is kept.
+      let result;
+      for (const order of [...orders, usual]) {
+        result = await inOrder(order);
+        if (!sameCopy(first, copyOf(result))) throw new Error("the result follows the order the pages were added in");
+      }
+      record(result);
+      if (trace) {
+        process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
+      }
+      return result;
+    };
+    const run = (orders, ...input) => (orders ? inEveryOrder(orders, ...input) : once(...input));
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run });
   };
