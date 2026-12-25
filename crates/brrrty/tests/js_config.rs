@@ -14031,6 +14031,101 @@ exports.render = function (d) {
     assert!(out.contains("in a JavaScript layout"), "{out}");
 }
 
+/// eleventy-plugin-webc sets `this.page` to the page's on every helper call, so a filter reads
+/// the open page wherever the expression is: in the page, in a component, in a component with a
+/// `page` attribute, and as `webc.helpers.<name>`. The expected text is 11ty 3.1.8's with
+/// plugin-webc 0.11.2 (corpus `probes/filter-webc-page`).
+#[test]
+fn webc_helpers_read_the_open_page_in_components_too() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addPlugin(HtmlBasePlugin);
+  c.addTemplateFormats("webc");"#;
+    let card = r#"<i @text="locale_url('/about/')"></i>
+<i @text="webc.helpers.htmlBaseUrl('x', 'https://x.org/')"></i>
+"#;
+    let about = r#"<p @text="locale_url('/about/')"></p>
+<p @text="webc.helpers.htmlBaseUrl('x', 'https://x.org/')"></p>
+<p @text="['/about/'].map((u) => locale_url(u)).join()"></p>
+<my-card></my-card>
+<my-card page="attr"></my-card>
+"#;
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("_components/my-card.webc", card),
+            ("src/en/about.webc", about),
+            ("src/fr/about.webc", about),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for lang in ["en", "fr"] {
+        let card = format!("<i>/{lang}/about/</i>\n<i>https://x.org/{lang}/about/x</i>\n\n");
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{lang}/about/index.html"))).unwrap(),
+            format!(
+                "<p>/{lang}/about/</p>\n<p>https://x.org/{lang}/about/x</p>\n\
+                 <p>/{lang}/about/</p>\n{card}{card}"
+            )
+        );
+    }
+}
+
+/// `this` in a filter or shortcode that a WebC expression calls: the open page and `eleventy`
+/// on what it is called on, however it is called, and nothing of the page's data. The expected
+/// text is 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/filter-webc-this`).
+#[test]
+fn webc_helpers_get_the_page_on_whatever_they_are_called_on() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  const tell = function (label) {
+    return [label, this.page?.url, typeof this.eleventy, this.title, this.mark, typeof this.scopedOther].join("|");
+  };
+  c.addFilter("tell", tell);
+  c.addFilter("scopedTell", tell);
+  c.addFilter("scopedOther", (s) => s);
+  c.addShortcode("tellCode", tell);
+  c.addTemplateFormats("webc");"#;
+    let card = r#"<i @text="tell('name')"></i>
+<i @text="['map'].map(tell).join()"></i>
+<i @text="webc.helpers.scopedTell('scoped')"></i>
+<i @text="tell.call({ mark: 'm', page: { url: '/x/' } }, 'object')"></i>
+<i @text="tellCode('shortcode')"></i>
+<i @text="['/about/'].map((u) => locale_url(u)).join()"></i>
+<i @text="locale_url.call({ page: { url: '/en/x/' } }, '/about/')"></i>
+<i @text="[['/about/']].map((a) => locale_url.apply(undefined, a)).join()"></i>
+"#;
+    let about = format!("---\ntitle: T\n---\n{card}<my-card></my-card>\n");
+    let t = plugin_filters_site(
+        config,
+        &[
+            ("_components/my-card.webc", card),
+            ("src/en/about.webc", &about),
+            ("src/fr/about.webc", &about),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let card = "<i>name|/fr/about/|object|||undefined</i>
+<i>map|/fr/about/|object|||undefined</i>
+<i>scoped|/fr/about/|object|||function</i>
+<i>object|/fr/about/|object||m|undefined</i>
+<i>shortcode|/fr/about/|object|||undefined</i>
+<i>/fr/about/</i>
+<i>/fr/about/</i>
+<i>/fr/about/</i>
+";
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/fr/about/index.html")).unwrap(),
+        format!("{card}{card}\n")
+    );
+}
+
 /// `getFilter()` finds a plugin's filters once it has run, and a filter reads the page of what it
 /// is called on: a shortcode's `this`, an object with none, or computed data's `this`, which has
 /// none either. The expected text is 11ty 3.1.8's (corpus `probes/filter-callers-page`).
