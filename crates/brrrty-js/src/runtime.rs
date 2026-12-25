@@ -688,6 +688,9 @@ pub trait JsRuntime: Send {
         node: &[(String, u32)],
         twins: &Twins,
     ) -> JsResult<()>;
+    /// Set up the config's markdown library (`library` renders with it) as 11ty does when it reads
+    /// the first `.md` template: before any page's call, as the site's filters may share it.
+    fn markdown_setup(&mut self, library: FnHandle) -> JsResult<()>;
     /// Import the JavaScript template or layout `file` (absolute) as 11ty
     /// does, make its instance, and read its `data`.
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate>;

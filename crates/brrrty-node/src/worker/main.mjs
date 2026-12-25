@@ -5853,6 +5853,13 @@ async function handle(req) {
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
+    case "markdownSetup":
+      try {
+        getHandle(req.handle).library();
+      } catch {
+        // Each page that renders Markdown says so.
+      }
+      return { ok: null };
     case "templateLoad":
       return loadTemplate(req);
     case "preload": {
