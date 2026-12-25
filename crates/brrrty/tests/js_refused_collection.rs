@@ -258,19 +258,17 @@ fn a_function_that_looks_for_a_refused_collection_is_an_error() {
             "---js\n{ eleventyComputed: { n: (data) => Object.hasOwn(data.collections, 'listed') } }\n---\n{{ n }}".to_string(),
         ),
     ];
-    let trapped = cases.len();
-    // While the collections are made, the object a function gets has no such traps.
+    // While the collections are made, a function gets an object with only the one its template paginates.
     cases.push(paginates("data.collections.listed"));
     cases.push(paginates("Object.hasOwn(data.collections, 'listed')"));
-    let cases: Vec<_> = cases.iter().enumerate().collect();
+    cases.push(paginates("require('node:util').inspect(data.collections)"));
     std::thread::scope(|s| {
         for part in cases.chunks(4) {
             s.spawn(move || {
-                for (i, (rel, body)) in part {
+                for (rel, body) in part {
                     let t = site(LISTS, config, &[(*rel, body.as_str())]);
                     assert_error(&t, body);
-                    let written = t.path().join("_site/r/index.html").exists();
-                    assert!(*i >= trapped || !written, "{body}");
+                    assert!(!t.path().join("_site/r/index.html").exists(), "{body}");
                 }
             });
         }
@@ -374,4 +372,41 @@ fn a_refused_collection_that_reaches_code_in_the_page_data_is_an_error() {
             });
         }
     });
+}
+
+#[test]
+fn a_function_that_reads_another_collection_while_they_are_made_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    // Nothing is refused in the config here: 11ty's order alone decides what is in `post` by then.
+    let paginates = |look: &str| {
+        format!(
+            "---js\n{{ pagination: {{ data: 'collections.all', size: 9, before: (list, data) => [String({look})] }} }}\n---\n{{{{ pagination.items }}}}"
+        )
+    };
+    for (look, written) in [
+        ("data.collections.post", None),
+        ("Object.hasOwn(data.collections, 'post')", None),
+        ("data.collections.all.length", Some("3")),
+    ] {
+        let body = paginates(look);
+        let files = [
+            (
+                "src/a/one.njk",
+                "---\ntags: post\ndate: 2024-01-01\n---\none",
+            ),
+            ("src/r.njk", body.as_str()),
+        ];
+        let t = site("() => []", "", &files);
+        let out = brrrty(&t, &["build"]);
+        let page = fs::read_to_string(t.path().join("_site/r/index.html")).ok();
+        assert_eq!(page.as_deref(), written, "{look}: {}", text(&out));
+        assert_eq!(
+            out.status.success(),
+            written.is_some(),
+            "{look}: {}",
+            text(&out)
+        );
+    }
 }
