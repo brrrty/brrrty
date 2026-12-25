@@ -39,7 +39,24 @@ if (nodeModule.enableCompileCache && !process.env.NODE_COMPILE_CACHE) {
     XDG_CACHE_HOME ||
     (process.platform === "win32" ? LOCALAPPDATA : home && path.join(home, process.platform === "darwin" ? "Library/Caches" : ".cache"));
   const folder = cache && path.isAbsolute(cache) ? outsideProject(path.join(cache, "brrrty", "node-compile-cache")) : null;
-  if (folder) nodeModule.enableCompileCache(folder);
+  if (folder) {
+    nodeModule.enableCompileCache(folder);
+    // The folder of this version of Node, in that one.
+    const directory = nodeModule.getCompileCacheDir();
+    if (directory) emptyIfLarge(directory);
+  }
+}
+
+// Node never removes what it keeps, and a site's own code may import a file under a new URL
+// each time (`./lib.js?t=<now>`), so past a limit the folder starts again.
+function emptyIfLarge(directory) {
+  try {
+    if (fs.readdirSync(directory).length <= 20000) return;
+    fs.rmSync(directory, { recursive: true, force: true });
+    fs.mkdirSync(directory, { recursive: true });
+  } catch {
+    // Not made yet, or another build is using it: it is only a cache.
+  }
 }
 
 // `folder` as it resolves, or null where that is in the project (`XDG_CACHE_HOME` or the home
@@ -3699,12 +3716,18 @@ let nodeFilters = new Map();
 
 // `EleventyImport(inputPath, isEsm ? "esm" : "cjs", { cacheBust: true })`:
 // the engine isn't cacheable, so each template's URL is busted, and the
-// type is the project's, whatever the extension.
+// type is the project's, whatever the extension. 11ty busts it with the
+// time; here it is how many times this worker has imported the file, which
+// is as new, and the same in the next build: Node's compile cache keeps an
+// ES module by its URL.
+const templateImports = new Map();
 function importTemplate(absolutePath) {
   let urlPath;
   try {
     const u = new URL(`file:${absolutePath}`);
-    u.searchParams.set("_cache_bust", String(originalNow.call(OriginalDate)));
+    const times = templateImports.get(absolutePath) ?? 0;
+    templateImports.set(absolutePath, times + 1);
+    u.searchParams.set("_cache_bust", String(times));
     urlPath = u.toString();
   } catch {
     urlPath = absolutePath;
