@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use brrrty_js::Value;
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
-    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Refusal, RuntimeFailure,
-    Settle, TemplateId, This, Waited,
+    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
+    RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use serde_json::{Value as Json, json};
 
@@ -2508,13 +2508,17 @@ impl JsRuntime for Worker {
         }
     }
 
-    fn is_pure(&mut self, f: FnHandle) -> bool {
+    fn purity(&mut self, f: FnHandle) -> Purity {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{}", f.0);
         });
         match self.request(Request::new("isPure", text), "a function's purity") {
-            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
-            _ => false,
+            JsResult::Ok(d) => match &d.value {
+                Value::Bool(true) => Purity::Proven,
+                Value::String(s) if &**s == "declared" => Purity::Declared,
+                _ => Purity::Unknown,
+            },
+            _ => Purity::Unknown,
         }
     }
 

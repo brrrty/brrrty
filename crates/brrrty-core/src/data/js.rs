@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
-    PageId, PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
+    PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
 };
 use brrrty_js::{FnHandle, Value};
 
@@ -493,12 +493,12 @@ pub(crate) struct JsCalls {
     pure: Mutex<PureMemo>,
 }
 
-/// Results of functions the runtime proved pure, by function and plain arguments: the same
+/// Results of functions known to be pure (see [`Purity`]), by function and arguments: the same
 /// call gives the same result and changes nothing, so it isn't sent to the runtime again.
 #[derive(Default)]
 struct PureMemo {
-    /// Whether each function asked about is pure.
-    known: HashMap<FnHandle, bool>,
+    /// What is known of each function asked about.
+    known: HashMap<FnHandle, Purity>,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
@@ -512,13 +512,16 @@ enum PlainArg {
     Bool(bool),
     Number(u64),
     String(Arc<str>),
+    /// A `Date` by its time, which is all of it that crosses.
+    Date(u64),
     /// An array of plain values, in order.
     Array(Vec<PlainArg>),
     /// An object of plain values, in key order.
     Object(Vec<(Arc<str>, PlainArg)>),
 }
 
-fn plain_arg(a: &Value) -> Option<PlainArg> {
+/// `None` for an argument that isn't plain. A `Date` is only with `dates`.
+fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -527,14 +530,15 @@ fn plain_arg(a: &Value) -> Option<PlainArg> {
         Value::String(s) => Some(PlainArg::String(s.clone())),
         Value::Array(items) => items
             .iter()
-            .map(plain_arg)
+            .map(|v| plain_arg(v, dates))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Array),
         Value::Object(map) => map
             .iter()
-            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v)?)))
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v, dates)?)))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Object),
+        Value::Date(d) if dates => Some(PlainArg::Date(d.millis().to_bits())),
         Value::Date(_)
         | Value::Map(_)
         | Value::Function(_)
@@ -544,8 +548,8 @@ fn plain_arg(a: &Value) -> Option<PlainArg> {
     }
 }
 
-fn plain_args(args: &[Value]) -> Option<Vec<PlainArg>> {
-    args.iter().map(plain_arg).collect()
+fn plain_args(args: &[Value], dates: bool) -> Option<Vec<PlainArg>> {
+    args.iter().map(|a| plain_arg(a, dates)).collect()
 }
 
 /// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
@@ -554,7 +558,7 @@ fn plain_result(d: &Decoded) -> bool {
         && !d.safe
         && !d.buffer
         && !matches!(d.value, Value::Undefined)
-        && plain_arg(&d.value).is_some()
+        && plain_arg(&d.value, false).is_some()
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -1245,24 +1249,21 @@ impl Caller for JsCalls {
         // the request carries that, and a call skipped would leave the link broken.
         let context = brrrty_js::functions::peek_context();
         let plain = context.link == Default::default() && context.safe_args.is_empty();
-        let key = plain
-            .then(|| plain_args(args))
-            .flatten()
-            .map(|a| (f, settle == Settle::Await, a));
-        let mut pure = false;
-        if let Some(key) = &key {
-            let known = lock(&self.pure).known.get(&f).copied();
-            pure = match known {
-                Some(p) => p,
-                None => {
-                    let p = lock(&self.runtime).as_mut().is_some_and(|r| r.is_pure(f));
-                    lock(&self.pure).known.insert(f, p);
-                    p
-                }
-            };
-            if pure && let Some(d) = lock(&self.pure).results.get(key) {
-                return Ok(d.value.clone());
-            }
+        let purity = if plain {
+            self.purity(f, args)
+        } else {
+            Purity::Unknown
+        };
+        let key = match purity {
+            Purity::Unknown => None,
+            Purity::Proven => plain_args(args, false),
+            Purity::Declared => plain_args(args, true),
+        }
+        .map(|a| (f, settle == Settle::Await, a));
+        if let Some(key) = &key
+            && let Some(d) = lock(&self.pure).results.get(key)
+        {
+            return Ok(d.value.clone());
         }
         let (mut results, _) = self.run(Op::Call {
             f,
@@ -1277,8 +1278,7 @@ impl Caller for JsCalls {
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
-        if pure
-            && plain_result(&d)
+        if plain_result(&d)
             && let Some(key) = key
         {
             lock(&self.pure).results.insert(key, d.clone());
@@ -1344,6 +1344,22 @@ impl Caller for JsCalls {
 }
 
 impl JsCalls {
+    /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
+    /// could be remembered.
+    fn purity(&self, f: FnHandle, args: &[Value]) -> Purity {
+        if let Some(known) = lock(&self.pure).known.get(&f) {
+            return *known;
+        }
+        if plain_args(args, true).is_none() {
+            return Purity::Unknown;
+        }
+        let purity = lock(&self.runtime)
+            .as_mut()
+            .map_or(Purity::Unknown, |r| r.purity(f));
+        lock(&self.pure).known.insert(f, purity);
+        purity
+    }
+
     /// See [`JsRuntime::skips_check`].
     fn skips_check(&self, f: FnHandle) -> bool {
         if let Some(known) = lock(&self.pure).skipped.get(&f) {
