@@ -1989,12 +1989,21 @@ function configRecorder() {
     // bundle plugin 1.x has none.
     (bundleExportKeys ||= new Map()).set(name, v1 === true ? null : bk === undefined ? "bundle" : bk || null);
   };
-  // 11ty's `getBundleManagers()`: an object keyed by bundle name. Brrrty does not run the
-  // bundles, so `addToPage` accepts and drops its arguments (plugins only register content).
+  // 11ty's `CodeManager.addToPage`: the same lists, sent to Brrrty, which holds the bundles.
+  const addToPage = (name, url, code = [], bucket) => {
+    if (!Array.isArray(code) && code) code = [code];
+    if (code.length === 0) return;
+    const codes = code.map((entry) => entry.trim());
+    // While the config loads, 11ty clears what was added before it builds (`eleventy.before`).
+    if (requestContext.getStore()?.op === "configLoad") return;
+    const buckets = Array.isArray(bucket) ? bucket.map(String) : typeof bucket === "string" ? bucket.split(",") : ["default"];
+    askFilter(`addToPage:${name}`, [url, codes, buckets]);
+  };
+  // 11ty's `getBundleManagers()`: an object keyed by bundle name.
   methods.getBundleManagers = () => {
     const out = {};
     for (const name of values.bundles || []) {
-      out[name] = { addToPage() {}, setHoisted() {}, getBundleExportKey: () => bundleExportKeys?.get(name) ?? null };
+      out[name] = { addToPage: (...args) => addToPage(name, ...args), setHoisted() {}, getBundleExportKey: () => bundleExportKeys?.get(name) ?? null };
     }
     return out;
   };

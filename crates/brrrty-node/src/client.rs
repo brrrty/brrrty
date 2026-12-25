@@ -273,6 +273,8 @@ pub(crate) struct Mux {
     /// Where Brrrty answers the worker's questions (a filter a JavaScript
     /// template calls on `this`).
     answers: Mutex<Option<Box<dyn Write + Send>>>,
+    /// The build's filters, for the questions that write to it ([`brrrty_js::runtime::ADD_TO_PAGE`]).
+    writes: Mutex<Option<Filters>>,
     /// The requests whose replies a [`Ticket`] waits for, by id: where
     /// their frames go. Any other frame goes to the worker itself.
     routes: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
@@ -390,8 +392,14 @@ impl Mux {
             )),
             _ => Err("passes its filter something Brrrty can't read".to_string()),
         };
+        let writes = locked(&self.writes)
+            .clone()
+            .filter(|_| name.starts_with(brrrty_js::runtime::ADD_TO_PAGE));
         let reply: Box<str> = match args.and_then(|(a, caller)| {
-            brrrty_js::functions::with_caller(caller, || filters(&name, &a))
+            brrrty_js::functions::with_caller(caller, || match &writes {
+                Some(f) => f(&name, &a),
+                None => filters(&name, &a),
+            })
         }) {
             Ok(v) => json!({"ok": encode(&v)}),
             Err(why) => json!({"refused": why}),
@@ -824,6 +832,7 @@ impl Worker {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             answers: Mutex::new(answers),
+            writes: Mutex::new(None),
             routes: Mutex::new(HashMap::new()),
             notes: Mutex::new(Box::new(|s| eprintln!("{s}"))),
             note_times: Mutex::new((FIRST_NOTE, NEXT_NOTE)),
@@ -2792,6 +2801,7 @@ impl JsRuntime for Worker {
     }
 
     fn set_filters(&mut self, filters: Filters) {
+        *locked(&self.mux.writes) = Some(filters.clone());
         self.filters = Some(filters);
     }
 
