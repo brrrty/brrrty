@@ -3194,8 +3194,10 @@ fn a_preprocessor_writing_to_page_is_refused_with_its_cause() {
 };
 "#;
     let (_t, o) = build_with(&[("eleventy.config.js", cfg), ("src/q.njk", "q")], &[]);
-    let s = text(&o);
-    assert!(s.contains("changes the data it is given"), "{s}");
+    // The message is wrapped where the worker's path, in the temp folder, puts it.
+    let s = text(&o).replace('│', " ");
+    let unwrapped = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(unwrapped.contains("changes the data it is given"), "{s}");
 }
 
 #[test]
