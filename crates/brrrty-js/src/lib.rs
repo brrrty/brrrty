@@ -8,6 +8,7 @@ pub mod functions;
 mod loader;
 pub mod locale;
 mod number;
+pub mod rerun;
 pub mod runtime;
 pub mod serial;
 pub mod timsort;

@@ -174,16 +174,22 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 
 const root = process.cwd();
 
-// The replay check runs the build's calls again after (or while) the build wrote its output. A
-// function that looks at files there (eleventy-img reuses an image it finds, and then reports
-// the size without its `transform`) must find what the first run found. So in a replay worker the
-// file reads that ask whether something exists, or open it, answer "not there" for a file under
-// the project folder (so the output folder, wherever the config put it) that is newer than the build's start; the working folder, and so every path
-// the code sees, stays the same as the first run's. Hiding starts when the calls do (`callsBegin`), so
-// loading the files is unaffected.
-const hideFiles = { root: null, began: Number(process.env.BRRRTY_BUILD_BEGAN_MS) };
+// The replay check runs the build's calls again after (or while) the build wrote its output, and a
+// build sent back runs again after its first run did. A function that looks at files there
+// (eleventy-img reuses an image it finds, and then reports the size without its `transform`) must
+// find what the first run found. So in those workers the file reads that ask whether something
+// exists, or open it to read, answer "not there" for a file under the project folder (so the
+// output folder, wherever the config put it) written since the build's first run began, and, in a
+// run of the build itself, before this worker started: its own writes are there. The working
+// folder, and so every path the code sees, stays the same as the first run's. A replay starts
+// hiding when the calls do (`callsBegin`), so loading the files is unaffected; a build run again
+// hides from the start, as its data files may look too.
+const reran = Number(process.env.BRRRTY_BUILD_RERAN_MS ?? Infinity);
+const hideFiles = { root: null, began: Number(process.env.BRRRTY_BUILD_BEGAN_MS), until: reran };
 delete process.env.BRRRTY_BUILD_BEGAN_MS;
-if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
+delete process.env.BRRRTY_BUILD_RERAN_MS;
+if ((process.env.BRRRTY_ROLE === "replay" || reran !== Infinity) && Number.isFinite(hideFiles.began)) {
+  if (reran !== Infinity) hideFiles.root = root;
   const lstat = fs.lstatSync.bind(fs);
   const hidden = (p) => {
     if (hideFiles.root === null) return false;
@@ -198,17 +204,20 @@ if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
     if (path.relative(hideFiles.root, abs).split(path.sep).includes(".cache")) return false;
     try {
       const st = lstat(abs);
-      return st.isFile() && st.mtimeMs >= hideFiles.began;
+      return st.isFile() && st.mtimeMs >= hideFiles.began && st.mtimeMs < hideFiles.until;
     } catch {
       return false;
     }
   };
+  // An `open` that creates or truncates is a write, which finds nothing out.
+  const writes = (flags) =>
+    typeof flags === "string" ? /^[wa]/.test(flags) : typeof flags === "number" && (flags & fs.constants.O_CREAT) !== 0;
   const gone = (p, call) =>
     Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
   const wrapSync = (name, ifHidden) => {
     const real = fs[name];
     fs[name] = function (p, ...rest) {
-      if (hidden(p)) return ifHidden(p, name, rest);
+      if (!(name === "openSync" && writes(rest[0])) && hidden(p)) return ifHidden(p, name, rest);
       return real.call(this, p, ...rest);
     };
   };
@@ -222,7 +231,7 @@ if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
     const real = fs[n];
     fs[n] = function (p, ...rest) {
       const cb = rest[rest.length - 1];
-      if (typeof cb === "function" && hidden(p)) return void process.nextTick(cb, gone(p, n));
+      if (typeof cb === "function" && !(n === "open" && writes(rest[0])) && hidden(p)) return void process.nextTick(cb, gone(p, n));
       return real.call(this, p, ...rest);
     };
   }
@@ -236,7 +245,7 @@ if (process.env.BRRRTY_ROLE === "replay" && Number.isFinite(hideFiles.began)) {
   for (const n of ["access", "stat", "lstat", "readFile", "open"]) {
     const real = fs.promises[n];
     fs.promises[n] = function (p, ...rest) {
-      if (hidden(p)) return Promise.reject(gone(p, n));
+      if (!(n === "open" && writes(rest[0])) && hidden(p)) return Promise.reject(gone(p, n));
       return real.call(this, p, ...rest);
     };
   }

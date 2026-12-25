@@ -755,17 +755,26 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        // When the build began: a replay hides files under the project newer than this.
+        // When the build began: a replay hides files under the project newer than this. A
+        // worker of a build run again hides what was written between then and its own start.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        let earlier = brrrty_js::rerun::first_began(root);
         let began_ms = match replay {
             Some(boot) => boot.began_ms,
-            None => std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default(),
+            None => earlier.unwrap_or(now_ms),
         };
+        cmd.env_remove("BRRRTY_BUILD_RERAN_MS");
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
             cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
+        } else if earlier.is_some() {
+            cmd.env("BRRRTY_BUILD_BEGAN_MS", began_ms.to_string());
+            cmd.env("BRRRTY_BUILD_RERAN_MS", now_ms.to_string());
+        } else {
+            cmd.env_remove("BRRRTY_BUILD_BEGAN_MS");
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
