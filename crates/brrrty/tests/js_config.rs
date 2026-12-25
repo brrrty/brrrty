@@ -14174,3 +14174,37 @@ exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.loca
         "computed: https://x.org/x\nrender: /fr/about/\n"
     );
 }
+
+/// brrrty#981: eleventy-plugin-webc loads `@11ty/webc` in an `eleventy.before` handler of its own.
+/// Doctor and `--dry-run` render pages, so they run that handler; the site's own handlers, which
+/// may write into the site, still don't run there.
+#[test]
+fn doctor_and_dry_run_load_webc_as_the_plugin_does() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{}"),
+        (
+            "node_modules/@11ty/eleventy-plugin-webc/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-webc\",\"version\":\"0.11.2\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-webc/index.js",
+            "module.exports = function (c) {\n  c.addTemplateFormats('webc');\n  let _WebC;\n  c.on('eleventy.before', async () => { await null; _WebC = class { constructor(s) { this.s = s; } }; });\n  c.addExtension('webc', { outputFileExtension: 'html', compile: async (input) => { const page = new _WebC(input); return async () => page.s; } });\n};\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const fs = require('node:fs');\nmodule.exports = (c) => {\n  c.addPlugin(require('@11ty/eleventy-plugin-webc'));\n  c.on('eleventy.before', () => fs.writeFileSync('site-handler-ran', ''));\n};\n",
+        ),
+        ("index.webc", "<p>x</p>\n"),
+    ]);
+    for (command, args) in [("doctor", &[][..]), ("build", &["--dry-run"][..])] {
+        let o = run(t.path(), command, args);
+        let s = text(&o);
+        assert!(o.status.success(), "{command}: {s}");
+        assert!(!s.contains("not a constructor"), "{command}: {s}");
+        assert!(!t.path().join("site-handler-ran").exists(), "{command}");
+    }
+}
