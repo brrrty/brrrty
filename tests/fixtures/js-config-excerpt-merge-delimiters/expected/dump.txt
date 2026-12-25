@@ -1,0 +1,9 @@
+/a/ a=[] pe=[] ex=[---
+t: a
+---
+A intro
+---
+A body
+] 
+/b/ a=[] pe=[] ex=[B intro
+] 

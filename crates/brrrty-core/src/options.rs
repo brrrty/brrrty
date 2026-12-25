@@ -37,6 +37,10 @@ pub struct FrontMatterExcerpt {
     pub separator: Option<String>,
     /// `excerpt_alias`, a lodash path (`a.b` sets `b` inside `a`); `None` is `page.excerpt`.
     pub alias: Option<String>,
+    /// `excerpt` as a string: the text to split at, over every separator.
+    pub delimiter: Option<String>,
+    /// The opening front matter delimiter, when the config changed it.
+    pub open: Option<String>,
 }
 
 /// gray-matter's `delimiters` option as `setFrontMatterParsingOptions` sets it: the lines that
@@ -364,6 +368,8 @@ pub struct ConfigOptions {
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
     pub js_date_parsing: Option<JsDateParsing>,
+    /// `addUrlTransform` callbacks from the JS config, run in Node for each page's URL.
+    pub js_url_transforms: Option<JsUrlTransforms>,
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
     /// run in Node around the build.
     pub js_events: Option<JsEvents>,
@@ -839,6 +845,21 @@ impl std::fmt::Debug for JsDateParsing {
     }
 }
 
+/// The `addUrlTransform` callbacks of the JS config.
+#[derive(Clone)]
+pub struct JsUrlTransforms {
+    pub run: UrlTransformFn,
+}
+
+/// `(the output path from the output folder, with a leading slash) -> page.url`.
+pub type UrlTransformFn = std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+impl std::fmt::Debug for JsUrlTransforms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsUrlTransforms").finish_non_exhaustive()
+    }
+}
+
 /// The preprocessors the JS config added with `addPreprocessor`, in the order 11ty runs them.
 #[derive(Clone)]
 pub struct JsPreprocessors {
@@ -1166,6 +1187,9 @@ pub struct UndatedPage {
 pub enum CollectionError {
     /// It failed: the problem says where in the config.
     Failed(Problem),
+    /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where
+    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`.
+    OnlyTheList(Problem),
     /// Its result would hold this page, which Brrrty can't date.
     Undated(String),
 }

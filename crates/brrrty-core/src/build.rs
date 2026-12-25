@@ -31,7 +31,7 @@ use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::order::{OrderEngine, OrderLayout, OrderTemplate};
+use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
@@ -394,6 +394,8 @@ struct Shared<'a> {
     custom_extensions: &'a [crate::options::CustomExtension],
     /// `addPreprocessor` from the JS config.
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
+    /// `addUrlTransform` from the JS config.
+    url_transforms: Option<&'a crate::options::JsUrlTransforms>,
     /// `addDateParsing` from the JS config.
     date_parsing: Option<&'a crate::options::JsDateParsing>,
     /// `setDateTimeZone` from the JS config.
@@ -583,6 +585,7 @@ fn js_filters(
                 .map(|(n, f)| (n.to_string(), f)),
         );
     for (name, f) in args_filters {
+        // A filter that reads `this.page` asks for the caller's (`functions::this_page`).
         let run: Run =
             Arc::new(move |input, args| f(input, args, &brrrty_liquid::FilterCtx::new(Tz::Local)));
         table.insert(name, run);
@@ -670,6 +673,7 @@ fn load_js_templates(
                 &shown,
                 ext,
                 false,
+                config.front_matter_excerpt.as_ref(),
             ) {
                 Ok(Some((JsTemplateLoad::Loaded(t), _))) => Ok(JsTemplate {
                     id: t.id,
@@ -691,6 +695,7 @@ fn load_js_templates(
                     &shown,
                     &c.name,
                     false,
+                    config.front_matter_excerpt.as_ref(),
                 ) {
                     Ok(Some((load, front))) => {
                         // The file's front matter is the template's data.
@@ -767,7 +772,15 @@ fn load_js_templates(
             let shown = crate::options::root_relative(root, &full);
             let r = match &custom {
                 Some(ext) => {
-                    match load_custom_page(js, layouts.front_js(), &full, &shown, ext, true) {
+                    match load_custom_page(
+                        js,
+                        layouts.front_js(),
+                        &full,
+                        &shown,
+                        ext,
+                        true,
+                        config.front_matter_excerpt.as_ref(),
+                    ) {
                         Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
                             js_template_data(&t.data, &shown).map(|own| {
                                 let mut data = front;
@@ -824,6 +837,7 @@ fn load_custom_page(
     shown: &Path,
     ext: &str,
     layout: bool,
+    excerpt: Option<&crate::options::FrontMatterExcerpt>,
 ) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -834,8 +848,15 @@ fn load_custom_page(
             .with_path(shown)
             .with_help("save the file as UTF-8")
     })?;
-    let (front, body) =
+    let (mut front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
+    // 11ty reads a custom format through gray-matter too, so it compiles the excerpted body.
+    let excerpted = excerpt
+        .map(|opts| crate::frontmatter::apply_excerpt(&mut front, &text, body, opts))
+        .transpose()
+        .map_err(|p| p.with_path(shown))?
+        .flatten();
+    let body = excerpted.as_deref().unwrap_or(body);
     match js.load_custom_template(full, shown, ext, body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
@@ -1008,26 +1029,21 @@ fn slash_path(p: &Path) -> String {
         .join("/")
 }
 
-/// Whether 11ty finds a page's date without reading the disk
-/// (`Template.getMappedDate`). It reads the disk (a `stat`, or `git`) for
-/// `Last Modified`, `Created` and the `git` forms, and for a page with no
-/// truthy `date` whose input path has no `YYYY-MM-DD` in it. A date in the
-/// data, or the first such date in the input path (`./posts/2020-03-04-x.md`,
-/// `./2020-03-04/x.md`), needs no disk.
-fn reads_no_file_date(date: Option<&Value>, input_path: &str) -> bool {
+/// Where 11ty finds a page's date (`Template.getMappedDate`): the file's
+/// times for `Last Modified`, `Created`, and a page with no truthy `date`
+/// whose input path has no `YYYY-MM-DD` in it; `git` for the `git` forms. A
+/// date in the data, or the first such date in the input path
+/// (`./posts/2020-03-04-x.md`, `./2020-03-04/x.md`), needs no disk.
+fn page_date(date: Option<&Value>, input_path: &str) -> DateSource {
     match date {
-        Some(Value::String(s)) if !s.is_empty() => {
-            let s = s.to_lowercase();
-            ![
-                "last modified",
-                "created",
-                "git last modified",
-                "git created",
-            ]
-            .contains(&s.as_str())
-        }
-        Some(v) if v.js_truthy() => true,
-        _ => has_path_date(input_path),
+        Some(Value::String(s)) if !s.is_empty() => match s.to_lowercase().as_str() {
+            "last modified" | "created" => DateSource::File,
+            "git last modified" | "git created" => DateSource::Git,
+            _ => DateSource::Known,
+        },
+        Some(v) if v.js_truthy() => DateSource::Known,
+        _ if has_path_date(input_path) => DateSource::Known,
+        _ => DateSource::File,
     }
 }
 
@@ -1459,8 +1475,9 @@ fn load_page_inner(
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
-    let excerpted = match (shared.excerpt, js, virt) {
-        (Some(opts), None, None) => crate::frontmatter::apply_excerpt(&mut front, body, opts),
+    let excerpted = match (shared.excerpt, js) {
+        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
+            .map_err(|p| p.with_path(&shown))?,
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);
@@ -1927,6 +1944,7 @@ fn load_page_inner(
         rel,
         shown: &shown,
         output_shown: &shared.output_shown,
+        url_transforms: shared.url_transforms,
         from: from("permalink"),
         line: front
             .contains_key("permalink")
@@ -2020,14 +2038,21 @@ fn load_page_inner(
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
         layout: order_layouts.first().map(|(n, _)| n.clone()),
+        no_layouts: matches!(&engine, OrderEngine::Extension(name)
+            if shared.custom_extensions.iter().any(|c| c.name == *name && !c.use_layouts)),
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
-        dated: virt.is_some()
-            || unplaced.is_none()
-                && reads_no_file_date(
-                    data.get("date"),
-                    &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
-                ),
+        date: if virt.is_some() {
+            DateSource::Known
+        } else if unplaced.is_some() {
+            // Goes with the pages that wait.
+            DateSource::Git
+        } else {
+            page_date(
+                data.get("date"),
+                &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
+            )
+        },
         added_last: virt.is_some(),
         unplaced,
         engine,
@@ -2541,6 +2566,7 @@ impl Deferred {
             rel: &self.rel,
             shown: &self.shown,
             output_shown: &shared.output_shown,
+            url_transforms: shared.url_transforms,
             from: self.permalink_from.clone(),
             line: self.permalink_line,
             subdir: None,
@@ -3476,17 +3502,15 @@ fn build_once(
     // what they write into the input folder is built. A survey or dry run writes nothing, so
     // it runs none.
     // One decision for both the before and the after events: with handlers registered and
-    // pages to write, they run, or the build is refused by name. Only a dry run or a survey
-    // (which write nothing) skips them.
-    let events = match opts
-        .config
-        .js_events
-        .as_ref()
-        .filter(|_| !mode.dry_run && !mode.survey)
-    {
+    // pages to write, they run, or the build is refused by name. A dry run or a survey (which
+    // write nothing) runs none of the site's handlers. It renders the pages though, so it runs
+    // what a plugin's handler only loads for that (`beforeSurvey`, see the worker's `on`).
+    let writes = !mode.dry_run && !mode.survey;
+    let events = match &opts.config.js_events {
         None => None,
         Some(e) => match &opts.config.js_started {
             Some(started) if opts.js.mode == crate::options::JsData::Node => Some((e, started)),
+            _ if !writes => None,
             _ => {
                 report.problems.push(
                     Problem::error(
@@ -3505,15 +3529,20 @@ fn build_once(
         );
         return finish(report, strict, start);
     }
+    let before: &[&str] = if writes {
+        &["beforeBuild", "eleventy.before"]
+    } else {
+        &["beforeSurvey"]
+    };
     if let Some((e, started)) = events
-        && let Err(why) = (e.run)(&["beforeBuild", "eleventy.before"], None, Some(started))
+        && let Err(why) = (e.run)(before, None, Some(started))
     {
         report
             .problems
             .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
         return finish(report, strict, start);
     }
-    let events = events.map(|(e, _)| e);
+    let events = events.filter(|_| writes).map(|(e, _)| e);
 
     let discovery = match discover(opts) {
         Ok(d) => d,
@@ -4297,6 +4326,7 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
+        url_transforms: opts.config.js_url_transforms.as_ref(),
         late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
             .then(LateExtensions::default),
         date_time_zone: opts
@@ -4414,8 +4444,12 @@ fn build_once(
         Vec::new()
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes =
-        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
+    let entry_indexes = crate::order::entry_order(
+        &order_inputs,
+        &order_layouts,
+        &slash_path(&input_rel),
+        Timing::of(brrrty_js::eleventy_version(&root).major()),
+    );
     if crate::trace::enabled() {
         crate::order::trace_keys(&order_inputs, &entry_indexes);
     }
@@ -4494,6 +4528,7 @@ fn build_once(
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
+    let mut only_the_list: BTreeSet<String> = BTreeSet::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4689,6 +4724,7 @@ fn build_once(
         }
         poisoned = built.poisoned;
         broken = built.broken;
+        only_the_list = built.only_the_list;
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -5786,6 +5822,19 @@ fn build_once(
     // Everything the build writes is there, and the order check is over.
     let output = opts.output_dir().unwrap_or_else(|_| out.clone());
     brrrty_js::rerun::settle(&root, &[&out, &output]);
+    // A collection that is refused, and whose callback did nothing else, shows only where one
+    // looks at `collections`. A page that asks for the name in any way, or lists the names, is
+    // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
+    // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
+    let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
+    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+        for p in &mut report.problems {
+            if p.path == refusal.path && p.message == refusal.message {
+                p.severity = Severity::Warning;
+                p.help = Some("only a page that reads this collection is refused".to_string());
+            }
+        }
+    }
     // `afterBuild` and `eleventy.after`: once every page is written, with the pages (11ty's
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
@@ -6356,6 +6405,22 @@ impl Drop for PartialGuard {
     }
 }
 
+/// The names on JavaScript's `Object.prototype`.
+const OBJECT_MEMBERS: [&str; 12] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+];
+
 struct OpenGuard(usize);
 
 impl OpenGuard {
@@ -6536,7 +6601,7 @@ pub(crate) fn run_transforms(
                 let input_path = page_string("inputPath");
                 crate::plugins::rss::posthtml::parse(&html).and_then(|mut tree| {
                     if let Some(b) = bundles.filter(|_| parts.prune) {
-                        crate::plugins::bundle::prune_tree(&mut tree);
+                        b.prune_tree(&mut tree);
                         if is_html {
                             b.pluck_tree(&page_string("url"), &mut tree);
                         }
@@ -6939,24 +7004,26 @@ mod tests {
         let s = |t: &str| Value::String(t.into());
         let plain = "./src/a.md";
         let dated_path = "./src/posts/2020-03-04-a.md";
-        assert!(reads_no_file_date(Some(&s("2020-01-01")), plain));
-        assert!(reads_no_file_date(None, dated_path));
-        assert!(reads_no_file_date(None, "./2021-05-06/c.html"));
-        assert!(reads_no_file_date(Some(&s("")), dated_path));
-        assert!(reads_no_file_date(Some(&Value::Bool(false)), dated_path));
-        assert!(!reads_no_file_date(None, plain));
-        assert!(!reads_no_file_date(None, "./src/2020-3-04-a.md"));
-        assert!(!reads_no_file_date(Some(&s("")), plain));
-        for special in [
-            "Last Modified",
-            "created",
-            "git Last Modified",
-            "GIT CREATED",
+        for (date, path) in [
+            (Some(s("2020-01-01")), plain),
+            (None, dated_path),
+            (None, "./2021-05-06/c.html"),
+            (Some(s("")), dated_path),
+            (Some(Value::Bool(false)), dated_path),
         ] {
-            assert!(
-                !reads_no_file_date(Some(&s(special)), dated_path),
-                "{special}"
-            );
+            assert_eq!(page_date(date.as_ref(), path), DateSource::Known, "{path}");
+        }
+        for (date, path) in [
+            (None, plain),
+            (None, "./src/2020-3-04-a.md"),
+            (Some(s("")), plain),
+            (Some(s("Last Modified")), dated_path),
+            (Some(s("created")), dated_path),
+        ] {
+            assert_eq!(page_date(date.as_ref(), path), DateSource::File, "{path}");
+        }
+        for special in ["git Last Modified", "GIT CREATED"] {
+            assert_eq!(page_date(Some(&s(special)), dated_path), DateSource::Git);
         }
     }
 

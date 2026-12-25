@@ -503,6 +503,14 @@ pub fn apply(
             ..Default::default()
         };
     }
+    if let Some(e @ Value::Object(_)) = val("frontMatterExcerpt") {
+        config.front_matter_excerpt = Some(brrrty_core::FrontMatterExcerpt {
+            separator: text(get(e, "separator")),
+            alias: text(get(e, "alias")),
+            delimiter: text(get(e, "delimiter")),
+            open: text(get(e, "open")),
+        });
+    }
     config.nunjucks_lex = brrrty_core::LexOptions {
         trim_blocks: matches!(val("nunjucksTrimBlocks"), Some(Value::Bool(true))),
         lstrip_blocks: matches!(val("nunjucksLstripBlocks"), Some(Value::Bool(true))),
@@ -841,11 +849,17 @@ fn add_filters(
         return;
     };
     let version = brrrty_js::eleventy_version(root);
-    let eleventy = Value::from_json(&serde_json::json!({
+    let mut eleventy = Value::from_json(&serde_json::json!({
         "version": version.coerced(),
         "generator": version.generator(),
         "env": { "source": "cli", "runMode": run_mode.as_str(), "root": root.display().to_string() },
     }));
+    // 11ty 3's `eleventy.directories`, last as 11ty lays it out.
+    if version.major() >= 3
+        && let (Value::Object(o), Some(dirs)) = (&mut eleventy, get(v, "directories"))
+    {
+        std::sync::Arc::make_mut(o).insert("directories".to_string(), dirs.clone());
+    }
     let mut transforms: Vec<(String, Transform)> = Vec::new();
     let mut posthtml: Vec<(brrrty_core::JsPosthtmlPlugin, Value, Value)> = Vec::new();
     let mut posthtml_runner = None;
@@ -855,6 +869,7 @@ fn add_filters(
     let mut markdown_runner = None;
     let mut njk_runner = None;
     let mut date_runner = None;
+    let mut url_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
             Some("markdownRunner") => {
@@ -866,6 +881,12 @@ fn add_filters(
             Some("njkRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     njk_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("urlTransformRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    url_runner = Some(*h);
                 }
                 continue;
             }
@@ -1204,6 +1225,16 @@ fn add_filters(
         let run = preprocess_run(runner, shown, fns, stats);
         config.js_preprocessors = Some(brrrty_core::JsPreprocessors { entries, run });
     }
+    if let Some(runner) = url_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
+            "URL transform",
+            "URL transforms",
+        ));
+        config.js_functions.push(stats.clone());
+        config.js_url_transforms = Some(brrrty_core::JsUrlTransforms {
+            run: url_transform_run(runner, shown, stats),
+        });
+    }
     if let Some(runner) = date_runner {
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
             "date parsing",
@@ -1380,6 +1411,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             // is what to change, and the text says how.
             Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
                 Err(CollectionError::Failed(p))
+            }
+            // The callback works in every order and does nothing but return a list that follows
+            // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
+            Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
+                first.map_err(|e| match e {
+                    CollectionError::Failed(refusal) => CollectionError::OnlyTheList(refusal),
+                    other => other,
+                })
             }
             tried => tried.or(first),
         }
@@ -1882,6 +1921,32 @@ fn date_parsing_run(
             }
         },
     )
+}
+
+/// The `addUrlTransform` functions of the config, called in Node with a page's output path.
+fn url_transform_run(
+    runner: brrrty_js::FnHandle,
+    shown: &Path,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::UrlTransformFn {
+    use brrrty_js::functions::{Settle, This};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(move |path: &str| {
+        let fail =
+            |why: String| format!("an addUrlTransform function (from {shown}) failed: {why}");
+        let Some(caller) = brrrty_js::functions::installed() else {
+            return Err(fail("Node isn't running".to_string()));
+        };
+        let args = [Value::String(path.into())];
+        let started = std::time::Instant::now();
+        let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::AsIs);
+        stats.record(started.elapsed());
+        match called.map_err(fail)? {
+            Value::String(s) => Ok(s.to_string()),
+            // value-wildcard-ok: the runner gives a string or throws.
+            other => Err(fail(format!("it gave {}", other.to_js_string()))),
+        }
+    })
 }
 
 /// The preprocessors of the config, called in Node as 11ty's `Template.runPreprocessors` does,

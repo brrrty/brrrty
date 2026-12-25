@@ -1925,28 +1925,23 @@ fn locale_date_string(ms: f64, args: &[Val], ops: Ops) -> R<Val> {
     if !(0..=9999).contains(&f.year) {
         return Err(refuse("for a year outside 0 to 9999"));
     }
-    let out = match (
-        wday_text,
-        month_text,
-        &day_text,
-        &year_text,
-        opts.is_empty(),
-    ) {
-        (None, None, None, None, true) if gb => {
+    // With no date field (only `timeZone`, or nothing) it is the numeric date.
+    let out = match (wday_text, month_text, &day_text, &year_text) {
+        (None, None, None, None) if gb => {
             format!("{:02}/{:02}/{}", f.day, f.month0 + 1, f.year)
         }
-        (None, None, None, None, true) => format!("{}/{}/{}", f.month0 + 1, f.day, f.year),
-        (Some(w), None, None, None, _) => w.to_string(),
-        (None, Some(m), None, None, _) => m.to_string(),
-        (None, None, Some(d), None, _) => d.clone(),
-        (None, None, None, Some(y), _) => y.clone(),
-        (None, Some(m), None, Some(y), _) => format!("{m} {y}"),
-        (None, Some(m), Some(d), None, _) if gb => format!("{d} {m}"),
-        (None, Some(m), Some(d), None, _) => format!("{m} {d}"),
-        (None, Some(m), Some(d), Some(y), _) if gb => format!("{d} {m} {y}"),
-        (None, Some(m), Some(d), Some(y), _) => format!("{m} {d}, {y}"),
-        (Some(w), Some(m), Some(d), None, _) if !gb => format!("{w}, {m} {d}"),
-        (Some(w), Some(m), Some(d), Some(y), _) if !gb => format!("{w}, {m} {d}, {y}"),
+        (None, None, None, None) => format!("{}/{}/{}", f.month0 + 1, f.day, f.year),
+        (Some(w), None, None, None) => w.to_string(),
+        (None, Some(m), None, None) => m.to_string(),
+        (None, None, Some(d), None) => d.clone(),
+        (None, None, None, Some(y)) => y.clone(),
+        (None, Some(m), None, Some(y)) => format!("{m} {y}"),
+        (None, Some(m), Some(d), None) if gb => format!("{d} {m}"),
+        (None, Some(m), Some(d), None) => format!("{m} {d}"),
+        (None, Some(m), Some(d), Some(y)) if gb => format!("{d} {m} {y}"),
+        (None, Some(m), Some(d), Some(y)) => format!("{m} {d}, {y}"),
+        (Some(w), Some(m), Some(d), None) if !gb => format!("{w}, {m} {d}"),
+        (Some(w), Some(m), Some(d), Some(y)) if !gb => format!("{w}, {m} {d}, {y}"),
         _ => return Err(refuse("with this combination of options")),
     };
     Ok(Val::str(out))

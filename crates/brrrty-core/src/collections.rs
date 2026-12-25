@@ -859,6 +859,9 @@ pub(crate) struct Built {
     /// The config's collections that failed, each with its problem. They
     /// are left out of `collections`; a read of one must be refused.
     pub broken: BTreeMap<String, Problem>,
+    /// Those of `broken` whose callback did nothing but fail to give its list
+    /// ([`CollectionError::OnlyTheList`]).
+    pub only_the_list: BTreeSet<String>,
     /// The add order of the templates isn't known and a page has an Invalid Date, whose date
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
@@ -1114,6 +1117,7 @@ pub(crate) fn build(
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     let mut refused: Vec<(usize, String)> = Vec::new();
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
+    let mut only_the_list: BTreeSet<String> = BTreeSet::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
@@ -1170,6 +1174,12 @@ pub(crate) fn build(
                     writes.resend(&mut added);
                     data.shift_remove(&key);
                     poisoned.insert(key, by);
+                }
+                Err(CollectionError::OnlyTheList(problem)) => {
+                    writes.resend(&mut added);
+                    data.shift_remove(&key);
+                    only_the_list.insert(key.clone());
+                    broken.insert(key, problem);
                 }
                 Err(CollectionError::Failed(problem)) => {
                     writes.resend(&mut added);
@@ -1276,6 +1286,7 @@ pub(crate) fn build(
         poisoned,
         refused,
         broken,
+        only_the_list,
     }
 }
 
