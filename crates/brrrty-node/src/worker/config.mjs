@@ -1011,7 +1011,10 @@ function configRecorder() {
       const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
       const called = kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn;
       if (pure) declaredPure.add(called);
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: called });
+      // 11ty keeps transforms in an object, and its `delayed` bundle swap is a plugin queued
+      // before any of the config's, so a transform first added from the queue on runs after it.
+      const late = kind === "transform" && pluginsStarted ? { afterDelayedBundles: true } : {};
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -1022,6 +1025,8 @@ function configRecorder() {
   // (nested) runs the inner plugin at once, so what it adds comes before what the outer plugin
   // adds after the call. Outside, the plugin waits in the queue.
   let executing = false;
+  // Set for good once the queue starts (`eleventy.config` handlers run after it).
+  let pluginsStarted = false;
   const enqueue = (item) => {
     if (!executing) {
       queue.push(item);
@@ -2451,6 +2456,7 @@ function configRecorder() {
       configFolder = configDir;
       await loadPackages(configDir);
       executing = true;
+      pluginsStarted = true;
       calls.pluginsBegin();
       for (let i = 0; i < queue.length; i++) {
         const { namespace } = queue[i];

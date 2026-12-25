@@ -5540,7 +5540,7 @@ fn build_once(
                     p.page_extension(),
                 )
             {
-                if opts.config.js_transforms.iter().any(|t| t.early) {
+                if opts.config.js_transforms.iter().any(|t| t.stage == crate::options::TransformStage::First) {
                     let (what, func) = if opts
                         .config
                         .custom_extensions
@@ -6596,8 +6596,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
-/// config's in Node, then the URL callbacks), then the bundles' last stage and the rest of the
-/// config's transforms. `on` is the page they are for, `extension` its output
+/// config's in Node, then the URL callbacks), then the bundles with a selector, the config's own
+/// transforms, the `delayed` bundles and the plugins' transforms. `on` is the page they are for, `extension` its output
 /// path's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
 /// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
 /// runs last of the URL callbacks.
@@ -6612,6 +6612,7 @@ pub(crate) fn run_transforms(
     base: Option<(&str, Option<&str>)>,
     mut buffer: bool,
 ) -> Result<String, TransformFail> {
+    use crate::options::TransformStage;
     // `buffer`: the content is a Buffer 11ty hands the first transform as it is; what a transform
     // returns is text from then on.
     let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
@@ -6636,7 +6637,13 @@ pub(crate) fn run_transforms(
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
-    for t in config.js_transforms.iter().filter(|t| t.early) {
+    let at = |stage| {
+        config
+            .js_transforms
+            .iter()
+            .filter(move |t| t.stage == stage)
+    };
+    for t in at(TransformStage::First) {
         if bundles.is_some_and(|b| b.has_placeholder(&html)) {
             let mut f = TransformFail::new(
                 codes::JS_DATA_FUNCTION,
@@ -6742,7 +6749,8 @@ pub(crate) fn run_transforms(
     }
     // The bundles' next stage: the code of a bundle with a selector goes in. 11ty has it in
     // before the config's transforms run (they see code, never a placeholder), unless the
-    // bundle is `delayed`: that one goes in after them.
+    // bundle is `delayed`: that one goes in after the config's own transforms and before its
+    // plugins'.
     if let Some(b) = bundles {
         html = if entry {
             b.finish_entry(on.page, html)
@@ -6752,13 +6760,16 @@ pub(crate) fn run_transforms(
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
     }
-    for t in config.js_transforms.iter().filter(|t| !t.early) {
+    for t in at(TransformStage::Config) {
         html = run_js(t, &html)?;
     }
     if let Some(b) = bundles {
         html = b
             .finish_delayed(on.page, html, entry)
             .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    }
+    for t in at(TransformStage::Plugin) {
+        html = run_js(t, &html)?;
     }
     Ok(html)
 }

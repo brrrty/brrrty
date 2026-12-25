@@ -809,14 +809,24 @@ pub struct TransformPage<'a> {
     pub output_path: brrrty_js::Value,
 }
 
+/// Where a config transform runs among Brrrty's native passes, in 11ty's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformStage {
+    /// An integer-like name: 11ty's object puts it ahead of the built-in bundle and HTML
+    /// transforms.
+    First,
+    /// After the built-ins, and before a `delayed` bundle's swap.
+    Config,
+    /// After a `delayed` bundle's swap: first added by a queued plugin, or later.
+    Plugin,
+}
+
 /// A transform the JS config added (`addTransform`): `run(content, page)` calls it in Node with
 /// 11ty's `this` built from the page's `page` data, and gives the text it returns.
 #[derive(Clone)]
 pub struct JsConfigTransform {
     pub name: String,
-    /// An integer-like name: 11ty's object puts it ahead of the built-in bundle and HTML
-    /// transforms, so it runs before Brrrty's native passes.
-    pub early: bool,
+    pub stage: TransformStage,
     pub run: TransformFn,
 }
 
@@ -1042,7 +1052,7 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
-    /// `delayed`: the swap moves after the config's transforms (they see the placeholder). Without
+    /// `delayed`: the swap moves after the config's own transforms (they see the placeholder). Without
     /// it a selector's swap comes after the posthtml pass but before the transforms.
     pub delayed: bool,
     /// The bundle comes from eleventy-plugin-bundle 1.x, which never registers a bundle manager

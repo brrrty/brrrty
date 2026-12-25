@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
-use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, codes};
+use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, TransformStage, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
 
@@ -161,7 +161,6 @@ pub fn apply(
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
     config.js_config_functions = function_signature(&loaded);
-    add_filters(v, &shown, root, run_mode, config);
     let values = get(v, "values");
     let val = |k: &str| values.and_then(|x| get(x, k));
 
@@ -306,6 +305,8 @@ pub fn apply(
         bundle.transform = bundle_transform(v, &name, &shown, config);
         config.js_bundles.push(bundle);
     }
+    // After the bundles: where a transform runs depends on whether one is `delayed`.
+    add_filters(v, &shown, root, run_mode, config);
 
     for name in strings(val("nativePlugins")) {
         match name.as_str() {
@@ -991,15 +992,19 @@ fn add_filters(
                 let stats =
                     std::sync::Arc::new(brrrty_core::JsFunctionStats::new("transform", &name));
                 config.js_functions.push(stats.clone());
-                let t = Transform {
+                let mut t = Transform {
                     h: *h,
                     name: name.clone(),
                     stats,
+                    queued: matches!(get(f, "afterDelayedBundles"), Some(Value::Bool(true))),
                 };
                 // 11ty keeps transforms in an object: a name added again replaces the
                 // function and keeps its place.
                 match transforms.iter_mut().find(|(n, _)| *n == name) {
-                    Some(slot) => slot.1 = t,
+                    Some(slot) => {
+                        t.queued = slot.1.queued;
+                        slot.1 = t;
+                    }
                     None => transforms.push((name, t)),
                 }
             }
@@ -1253,16 +1258,27 @@ fn add_filters(
     }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
     // The integer-named ones run before Brrrty's own passes, each with a check of its own; the
-    // rest follow one another with nothing in between, so a page's run goes to Node together.
+    // rest follow one another, so a page's run goes to Node together. A `delayed` bundle's swap
+    // is the one thing between them: without one, they are all one run.
     let (early, rest): (Vec<_>, Vec<_>) = transforms
         .into_iter()
         .partition(|(n, _)| index(n).is_some());
-    let early = early.into_iter().map(|(_, t)| (true, vec![t]));
-    let rest = (!rest.is_empty()).then(|| (false, rest.into_iter().map(|(_, t)| t).collect()));
+    let delayed = config.js_bundles.iter().any(|b| b.delayed);
+    let (plugins, own): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .map(|(_, t)| t)
+        .partition(|t| delayed && t.queued);
+    let early = early
+        .into_iter()
+        .map(|(_, t)| (TransformStage::First, vec![t]));
+    let rest = [
+        (TransformStage::Config, own),
+        (TransformStage::Plugin, plugins),
+    ];
     config.js_transforms.extend(
         early
-            .chain(rest)
-            .map(|(early, run)| chain(run, early, shown)),
+            .chain(rest.into_iter().filter(|(_, run)| !run.is_empty()))
+            .map(|(stage, run)| chain(run, stage, shown)),
     );
 }
 
@@ -1569,12 +1585,18 @@ struct Transform {
     h: brrrty_js::FnHandle,
     name: String,
     stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+    /// First added once the queued plugins had started.
+    queued: bool,
 }
 
 /// Transforms from the JS config that follow one another, called as 11ty's
 /// `TransformsUtil.runAll` does: each with `this = { inputPath, outputPath, url, page }` and
 /// `(content, outputPath)`, awaited, and handed what the one before gave.
-fn chain(run: Vec<Transform>, early: bool, shown: &Path) -> brrrty_core::JsConfigTransform {
+fn chain(
+    run: Vec<Transform>,
+    stage: TransformStage,
+    shown: &Path,
+) -> brrrty_core::JsConfigTransform {
     use brrrty_js::functions::{ChainStop, Settle, This, times_each_function};
     let shown = shown.display().to_string();
     let name = run
@@ -1638,7 +1660,7 @@ fn chain(run: Vec<Transform>, early: bool, shown: &Path) -> brrrty_core::JsConfi
             Err((at, ChainStop::Failed(why))) => Err(fail(at, why)),
         }
     });
-    brrrty_core::JsConfigTransform { name, early, run }
+    brrrty_core::JsConfigTransform { name, stage, run }
 }
 
 /// The posthtml pass of the config's plugins, called in Node as 11ty's `HtmlTransformer` does:
