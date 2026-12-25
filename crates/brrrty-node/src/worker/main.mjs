@@ -43,7 +43,8 @@ if (nodeModule.enableCompileCache && !process.env.NODE_COMPILE_CACHE) {
     nodeModule.enableCompileCache(folder);
     // The folder of this version of Node, in that one.
     const directory = nodeModule.getCompileCacheDir();
-    if (directory) emptyIfLarge(directory);
+    // Not by the replay check's workers, which start beside the build's own.
+    if (directory && process.env.BRRRTY_ROLE !== "replay") emptyIfLarge(directory);
   }
 }
 

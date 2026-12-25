@@ -318,5 +318,9 @@ fn a_cache_that_has_grown_too_large_is_emptied() {
     assert_eq!(files(&kept), few + 1_000);
     fill(20_001);
     build(t.path(), cache.path(), &[]);
+    // The replay check's worker may have read a file just before it went, and then doesn't
+    // write it again: the next build does.
+    assert!(files(&kept) <= few, "{} files left", files(&kept));
+    build(t.path(), cache.path(), &[]);
     assert_eq!(files(&kept), few);
 }
