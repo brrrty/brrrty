@@ -1284,9 +1284,10 @@ fn bundle_transform(
         {
             return None;
         }
-        match get(f, "fn") {
-            Some(Value::Function(h)) => Some(*h),
-            _ => None,
+        if let Some(Value::Function(h)) = get(f, "fn") {
+            Some(*h)
+        } else {
+            None
         }
     })?;
     let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("bundle transform", name));

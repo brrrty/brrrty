@@ -378,17 +378,21 @@ fn transformed(
     } else {
         Value::String(buckets_arg.into())
     };
-    match (transform.0)(&code, page, buckets)? {
-        Value::String(s) => Ok(s.to_string()),
-        Value::Undefined | Value::Null => Ok(String::new()),
-        v if file && !v.js_truthy() => Ok(String::new()),
-        v if file => Err(format!(
+    let out = (transform.0)(&code, page, buckets)?;
+    if let Value::String(s) = &out {
+        return Ok(s.to_string());
+    }
+    if matches!(out, Value::Undefined | Value::Null) || (file && !out.js_truthy()) {
+        return Ok(String::new());
+    }
+    if file {
+        return Err(format!(
             "the `{}` bundle's `transforms` gave {} for a file, not text, and 11ty can't write that",
             spec.name,
-            v.to_js_string()
-        )),
-        v => Ok(v.to_js_string()),
+            out.to_js_string()
+        ));
     }
+    Ok(out.to_js_string())
 }
 
 /// The first `len` characters of the base64url of `bytes`, as `eleventy-utils`'s `createHash`
@@ -639,6 +643,7 @@ impl Bundles {
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
     /// goes in, hoisting included, and the post keeps it (nothing is forgotten). A placeholder
     /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
+    /// `page` is the post's `page` data.
     pub fn resolve_entry(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace_entry(page, html, Swap::Now)
     }
@@ -649,25 +654,27 @@ impl Bundles {
 
     /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
     /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
-    /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder.
+    /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder. The file's
+    /// transforms see `page` as `this.page`.
     pub fn finish_files(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace(page, html, Swap::AfterTransforms, true, true)
     }
 
     /// After the page's posthtml pass, before the config's transforms: the swap for the bundles
     /// with a selector (not `delayed`). The page keeps what it collected when a `delayed` bundle
-    /// is still to come.
+    /// is still to come. `page` is the page's `page` data.
     pub fn finish(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace(page, html, Swap::AfterPosthtml, false, false)
     }
 
-    /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry).
+    /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry)
+    /// (`page`: the post's).
     pub fn finish_entry(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace_entry(page, html, Swap::AfterPosthtml)
     }
 
     /// The last stage, after the config's transforms: the swap for the `delayed` bundles, and the
-    /// page forgets what it collected.
+    /// page (`page`, its data) forgets what it collected.
     pub fn finish_delayed(
         &self,
         page: &Value,
