@@ -613,13 +613,10 @@ impl Bundles {
     /// `CodeManager` does. Only for the page being rendered: pages render in parallel, so code
     /// for another one could arrive after it is written.
     pub fn add_to_page(&self, name: &str, args: &[Value]) -> Result<(), String> {
-        let (url, codes, buckets) = match args {
-            [url, Value::Array(codes), Value::Array(buckets)] => (url, codes, buckets),
-            _ => {
-                return Err(format!(
-                    "calls `getBundleManagers().{name}.addToPage()` with arguments Brrrty can't read"
-                ));
-            }
+        let [url, Value::Array(codes), Value::Array(buckets)] = args else {
+            return Err(format!(
+                "calls `getBundleManagers().{name}.addToPage()` with arguments Brrrty can't read"
+            ));
         };
         // 11ty keeps code for a URL that isn't text (`permalink: false`), and no page reads it.
         let Value::String(url) = url else {
@@ -629,9 +626,10 @@ impl Bundles {
             .with(|a| a.borrow().clone())
             .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
         if !matches!(&current, Some(Value::String(c)) if c == url) {
-            let during = match &current {
-                Some(Value::String(c)) => format!("while it renders `{c}`"),
-                _ => "outside any page's render".to_string(),
+            let during = if let Some(Value::String(c)) = &current {
+                format!("while it renders `{c}`")
+            } else {
+                "outside any page's render".to_string()
             };
             return Err(format!(
                 "calls `getBundleManagers().{name}.addToPage()` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
