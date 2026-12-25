@@ -1462,9 +1462,9 @@ fn lists_in_orders(v: &Value) -> Option<brrrty_core::ListInOrders> {
     let numbers = |v: &Value| -> Option<Vec<usize>> {
         let Value::Array(list) = v else { return None };
         list.iter()
-            .map(|n| match n {
-                Value::Number(n) => Some(*n as usize),
-                _ => None,
+            .map(|n| {
+                let Value::Number(n) = n else { return None };
+                Some(*n as usize)
             })
             .collect()
     };
