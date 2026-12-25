@@ -34,6 +34,7 @@ fn opts(root: &Path, entries: &[(&str, Option<&str>)]) -> BuildOptions {
         ..Default::default()
     };
     BuildOptions {
+        node_major: None,
         write_to: None,
         configured_output: None,
         run_mode: Default::default(),

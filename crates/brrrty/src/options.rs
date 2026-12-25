@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_core::{
-    BuildOptions, ConfigOptions, JsData, JsDataSource, JsNode, JsNodeMissing, JsOptions, Problem,
-    RunMode,
+    BuildOptions, ConfigOptions, JsData, JsDataSource, JsNode, JsNodeMissing, JsOptions, NodeMajor,
+    Problem, RunMode,
 };
 
 /// The build flags the command line takes.
@@ -96,6 +96,11 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
         strict: flags.strict,
         js: js_options(root, &config, flags.js_data, flags.order_check, cli_dirs),
         config,
+        node_major: Some(NodeMajor(std::sync::Arc::new(|| {
+            brrrty_node::find_node(std::env::var_os("BRRRTY_NODE").as_deref())
+                .ok()
+                .map(|n| n.version.0)
+        }))),
         ..BuildOptions::default()
     })
 }

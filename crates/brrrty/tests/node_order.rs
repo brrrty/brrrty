@@ -76,7 +76,11 @@ fn build(site: &Path, node: &Path) {
 fn node_22_adds_the_pages_in_its_own_order() {
     assert_eq!(
         added_order("v22.22.0"),
-        ["./pages/deep/history.md", "./notes/a.md", "./pages/about.njk"]
+        [
+            "./pages/deep/history.md",
+            "./notes/a.md",
+            "./pages/about.njk"
+        ]
     );
 }
 
@@ -84,6 +88,10 @@ fn node_22_adds_the_pages_in_its_own_order() {
 fn node_24_keeps_the_order_measured_on_it() {
     assert_eq!(
         added_order("v24.22.3"),
-        ["./notes/a.md", "./pages/deep/history.md", "./pages/about.njk"]
+        [
+            "./notes/a.md",
+            "./pages/deep/history.md",
+            "./pages/about.njk"
+        ]
     );
 }

@@ -31,7 +31,7 @@ use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
+use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
@@ -4444,11 +4444,12 @@ fn build_once(
         Vec::new()
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes = crate::order::entry_order(
+    let entry_indexes = crate::order::entry_order_on_node(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
-        Timing::of(brrrty_js::eleventy_version(&root).major()),
+        brrrty_js::eleventy_version(&root).major(),
+        || opts.node_major.as_ref().and_then(|n| (n.0)()),
     );
     if crate::trace::enabled() {
         crate::order::trace_keys(&order_inputs, &entry_indexes);
