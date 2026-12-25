@@ -19,7 +19,7 @@ import filecmp, os, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import site_model  # noqa: E402
-from sim import simulate  # noqa: E402
+import sim  # noqa: E402
 
 
 def rows_of(text):
@@ -46,6 +46,10 @@ def compare_outputs(site, work):
     r = subprocess.run(["node", cli, "--input=.", f"--output={a}"], cwd=site, capture_output=True, text=True)
     if r.returncode != 0:
         return None
+    # Brrrty takes the version from the site's node_modules.
+    pkg = os.path.join(site, "node_modules", "@11ty", "eleventy")
+    os.makedirs(pkg, exist_ok=True)
+    shutil.copy(os.path.join(os.environ["ELEVENTY_DIR"], "package.json"), pkg)
     subprocess.run([os.environ["BRRRTY"], "--input", ".", "--output", b], cwd=site, capture_output=True, text=True)
     want, got = files_under(a), files_under(b)
     diffs = []
@@ -76,18 +80,20 @@ def main():
                 skipped += 1
                 continue
             checked += 1
+            # What a template takes to reach global data with no data files.
+            base_a = 6 if sim.major() >= 4 else 3
             templates, layouts = site_model.parse(site, rows)
             for t in templates:
                 t["order"] = (t["A"], t["start"])
-                want_a = 3 + 3 * site_model.data_files(site, t["path"][2:])
+                want_a = base_a + 3 * site_model.data_files(site, t["path"][2:])
                 if t["A"] != want_a:
                     bad += 1
                     print(f"s{i}: {t['path']} reached global data at {t['A']}, predicted {want_a}")
-            got = simulate(templates, layouts)
+            got = sim.simulate(templates, layouts)
             want = [(g, p) for g, a, s, p in rows]
             # Pages that read their date from the disk finish in the order the
             # disk answers: compare them as a set, after the others.
-            undated = {t["path"] for t in templates if not t["dated"]}
+            undated = {t["path"] for t in templates if sim.waits(t)}
             k = len(want) - len(undated)
             got_paths = [p for _, p in got]
             want_paths = [p for _, p in want]

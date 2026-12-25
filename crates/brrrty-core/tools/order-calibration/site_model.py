@@ -58,7 +58,7 @@ def parse(site, ticks_rows, share=True):
         if ext == "scss":
             lay = None  # gen_site's `useLayouts: false`
         templates.append({"path": path, "ext": ext, "A": a, "start": start,
-                          "layout": lay, "dated": dated(front(os.path.join(site, rel)), path)})
+                          "layout": lay, "date": page_date(front(os.path.join(site, rel)), path)})
     return templates, layouts
 
 
@@ -74,13 +74,13 @@ def data_files(site, rel):
     return n
 
 
-DISK = {"last modified", "created", "git last modified", "git created"}
-
-
-def dated(front_matter, input_path):
-    """11ty's getMappedDate needs no disk: a date in the data, else a
-    YYYY-MM-DD anywhere in the input path."""
-    d = front_matter.get("date", "")
+def page_date(front_matter, input_path):
+    """Where 11ty's getMappedDate finds the date: "known" (in the data, else a
+    YYYY-MM-DD anywhere in the input path), "file" (the file's times) or
+    "git"."""
+    d = front_matter.get("date", "").lower()
     if d:
-        return d.lower() not in DISK
-    return re.search(r"\d{4}-\d{2}-\d{2}", input_path) is not None
+        if d in ("git last modified", "git created"):
+            return "git"
+        return "file" if d in ("last modified", "created") else "known"
+    return "known" if re.search(r"\d{4}-\d{2}-\d{2}", input_path) else "file"

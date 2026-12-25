@@ -92,6 +92,13 @@ These runs were on macOS. 11ty's glob doesn't sort, so on Linux its order
 among templates that settle in the same round may differ; Brrrty's is the
 same on both.
 
+## 11ty 4
+
+The same model with other step counts (`Timing` in `src/order.rs`), picked by
+the version in `ELEVENTY_DIR`. 4.x also reads a file's dates synchronously, so
+only the `git` dates put a page last. Calibrated on 4.0.0-alpha.12 with Node 26
+on Linux (`brrrty/corpus`, the Calibrate workflow).
+
 ## Files
 
 - `events.mjs` patches 11ty's classes in-process and prints each

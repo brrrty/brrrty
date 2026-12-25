@@ -1,4 +1,4 @@
-//! The order 11ty 3.1.8 adds templates to its template map.
+//! The order 11ty 3.1.8, and 4.x, add templates to their template map.
 //!
 //! That one order seeds 11ty's dependency graph, so it decides the order of
 //! `collections` keys, what a collection pagination sees, and the order
@@ -44,6 +44,11 @@
 //! other step counts were measured on 11ty itself: the simulation gives
 //! every template's exact settle time on 79 random sites, and the order
 //! 11ty builds with on 230 more.
+//!
+//! 11ty 4 (measured on 4.0.0-alpha.12) has the same structure with other
+//! step counts ([`Timing`]), and reads a file's dates synchronously: a page
+//! with no date, or `Last Modified` or `Created`, keeps its place, 2
+//! microtasks later. Only the `git` forms still wait.
 //!
 //! What can't be predicted is real I/O. The glob's walk order is the
 //! warm-disk order (a first run on files just written can differ), the
@@ -109,11 +114,11 @@ impl OrderEngine {
     /// `TemplateEngineManager.getEngine(name)` call to its cached promise settling (`import()`
     /// of the already-loaded engine module, then the constructor). Measured with
     /// `tools/order-calibration` (`events.mjs -v`: "call engine" to "settle engine").
-    fn load(&self) -> Load {
+    fn load(&self, timing: &Timing) -> Load {
         match self {
-            OrderEngine::Liquid => Load::Hops(10),
-            OrderEngine::Html | OrderEngine::Nunjucks => Load::Hops(17),
-            OrderEngine::Markdown => Load::Hops(25),
+            OrderEngine::Liquid => Load::Hops(timing.liquid),
+            OrderEngine::Html | OrderEngine::Nunjucks => Load::Hops(timing.html),
+            OrderEngine::Markdown => Load::Hops(timing.markdown),
             // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
             // layout of one is given Markdown's step.
             OrderEngine::JavaScript => Load::Hops(25),
@@ -136,22 +141,77 @@ enum Load {
 /// with `tools/order-calibration ext`, Node 24.
 const CUSTOM_CLASS: usize = 15;
 
-/// `Template.#getData`: from resuming after the template's engine (in
-/// `getTemplateRender`) to calling `layout.getData()`: the rest of reading
-/// its front matter and the second `getTemplateRender`. Measured with
+/// The microtasks between the awaits of one 11ty major, measured with
 /// `tools/order-calibration`.
-const TO_LAYOUT: usize = 13;
-/// `Template.#getData` with no layout: from resuming after the engine to
-/// `TemplateMap.add` pushing the entry (merge, `addPage`, `getMappedDate`,
-/// `getTemplateMapEntries`). Measured with `tools/order-calibration`.
-const PLAIN: usize = 19;
-/// From resuming after `layout.getData()` to `TemplateMap.add` pushing the
-/// entry. Measured with `tools/order-calibration`.
-const AFTER_LAYOUT: usize = 6;
+pub(crate) struct Timing {
+    /// What each built-in engine takes to load, when a template asks first.
+    liquid: usize,
+    html: usize,
+    markdown: usize,
+    /// The same when a layout is the first to ask, if it differs.
+    late_engine: Option<usize>,
+    /// `Template.#getData`: from resuming after the template's engine (in
+    /// `getTemplateRender`) to calling `layout.getData()`: the rest of reading
+    /// its front matter and the second `getTemplateRender`.
+    to_layout: usize,
+    /// `Template.#getData` with no layout: from resuming after the engine to
+    /// `TemplateMap.add` pushing the entry (merge, `addPage`, `getMappedDate`,
+    /// `getTemplateMapEntries`).
+    plain: usize,
+    /// From resuming after `layout.getData()` to `TemplateMap.add` pushing the
+    /// entry.
+    after_layout: usize,
+    /// What reading a file's dates adds ([`DateSource::File`]). `None` when 11ty
+    /// reads them asynchronously: those pages come after all the others.
+    file_date: Option<usize>,
+}
+
+const ELEVENTY_3: Timing = Timing {
+    liquid: 10,
+    html: 17,
+    markdown: 25,
+    late_engine: None,
+    to_layout: 13,
+    plain: 19,
+    after_layout: 6,
+    file_date: None,
+};
+
+/// Only `to_layout + after_layout` is pinned down: the calibration can't tell
+/// the splits between them apart.
+const ELEVENTY_4: Timing = Timing {
+    liquid: 10,
+    html: 10,
+    markdown: 10,
+    late_engine: Some(8),
+    to_layout: 12,
+    plain: 27,
+    after_layout: 15,
+    file_date: Some(2),
+};
+
+impl Timing {
+    /// The timing of the 11ty of this major version.
+    pub(crate) fn of(major: u64) -> &'static Timing {
+        if major >= 4 { &ELEVENTY_4 } else { &ELEVENTY_3 }
+    }
+}
+
 /// `TemplateContent.#getFrontMatterData` of a layout file: from resuming
 /// after the layout's engine to its front matter promise settling (reading
-/// and parsing the file). Measured with `tools/order-calibration`.
+/// and parsing the file). The same in 3.x and 4.x.
 const FRONT_MATTER: usize = 10;
+
+/// Where 11ty finds a page's date (`Template.getMappedDate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DateSource {
+    /// A `date` in its data, or a `YYYY-MM-DD` in its input path: no disk.
+    Known,
+    /// The file's own times: no date at all, `Last Modified` or `Created`.
+    File,
+    /// `git Last Modified` or `git Created`: a `git` process.
+    Git,
+}
 
 /// One template, as the order sees it.
 #[derive(Clone)]
@@ -163,9 +223,7 @@ pub(crate) struct OrderTemplate {
     /// The layout its data names, as written (front matter, then data
     /// files, then global data).
     pub layout: Option<String>,
-    /// 11ty finds its date without reading the disk: a `date` in its data,
-    /// or a `YYYY-MM-DD` in its input path.
-    pub dated: bool,
+    pub date: DateSource,
     /// A virtual template (a feed): 11ty adds them to the glob's list of
     /// files, after every file.
     pub added_last: bool,
@@ -201,6 +259,7 @@ pub(crate) fn entry_order(
     templates: &[OrderTemplate],
     layouts: &HashMap<String, OrderLayout>,
     input_dir: &str,
+    timing: &'static Timing,
 ) -> Vec<usize> {
     let mut barrier: Vec<usize> = (0..templates.len()).collect();
     barrier.sort_by(|&a, &b| {
@@ -209,15 +268,20 @@ pub(crate) fn entry_order(
         let kb = (tb.data_files, tb.added_last, walk_key(&tb.rel));
         ka.cmp(&kb)
     });
-    let mut sim = Sim::new(templates, layouts, input_dir);
+    let mut sim = Sim::new(templates, layouts, input_dir, timing);
     for &t in &barrier {
         let p = sim.new_proc(Kind::Template(t), None);
         sim.advance(p);
     }
+    sim.running = true;
     sim.run();
-    let (dated, undated): (Vec<usize>, Vec<usize>) =
-        sim.done.iter().partition(|&&t| templates[t].dated);
-    dated.into_iter().chain(undated).collect()
+    let waits = |t: usize| match templates[t].date {
+        DateSource::Known => false,
+        DateSource::File => timing.file_date.is_none(),
+        DateSource::Git => true,
+    };
+    let (first, last): (Vec<usize>, Vec<usize>) = sim.done.iter().partition(|&&t| !waits(t));
+    first.into_iter().chain(last).collect()
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -225,12 +289,12 @@ pub(crate) fn entry_order(
 /// many templates have it and where the first and last of them landed in
 /// the order, then the inputs of the first ten templates added.
 pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
-    type Key = (usize, Option<String>, bool, bool, OrderEngine);
+    type Key = (usize, Option<String>, DateSource, bool, OrderEngine);
     let key = |t: &OrderTemplate| -> Key {
         (
             t.data_files,
             t.layout.clone(),
-            t.dated,
+            t.date,
             t.added_last,
             t.engine.clone(),
         )
@@ -246,19 +310,19 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             None => groups.push((k, 1, pos, pos)),
         }
     }
-    for ((files, layout, dated, last, engine), n, first, end) in &groups {
+    for ((files, layout, date, last, engine), n, first, end) in &groups {
         eprintln!(
-            "brrrty: order inputs: data_files={files} layout={layout:?} dated={dated} added_last={last} engine={engine:?}: {n} templates, first at {first}, last at {end} in the order"
+            "brrrty: order inputs: data_files={files} layout={layout:?} date={date:?} added_last={last} engine={engine:?}: {n} templates, first at {first}, last at {end} in the order"
         );
     }
     for &i in order.iter().take(10) {
         let t = &templates[i];
         eprintln!(
-            "brrrty: order entry: {} data_files={} layout={:?} dated={} (order entry)",
+            "brrrty: order entry: {} data_files={} layout={:?} date={:?} (order entry)",
             t.rel.display(),
             t.data_files,
             t.layout,
-            t.dated
+            t.date
         );
     }
 }
@@ -319,6 +383,10 @@ struct Sim<'a> {
     templates: &'a [OrderTemplate],
     layouts: &'a HashMap<String, OrderLayout>,
     input_dir: &'a str,
+    timing: &'static Timing,
+    /// Past the templates' first calls: an engine asked for now is one only a
+    /// layout needs.
+    running: bool,
     queue: VecDeque<Job>,
     procs: Vec<Proc>,
     promises: Vec<Promise>,
@@ -337,11 +405,14 @@ impl<'a> Sim<'a> {
         templates: &'a [OrderTemplate],
         layouts: &'a HashMap<String, OrderLayout>,
         input_dir: &'a str,
+        timing: &'static Timing,
     ) -> Sim<'a> {
         Sim {
             templates,
             layouts,
             input_dir,
+            timing,
+            running: false,
             queue: VecDeque::new(),
             procs: Vec::new(),
             promises: Vec::new(),
@@ -418,6 +489,7 @@ impl<'a> Sim<'a> {
     fn step(&mut self, p: usize) -> Next {
         let step = self.procs[p].step;
         self.procs[p].step += 1;
+        let timing = self.timing;
         match self.procs[p].kind {
             Kind::Template(t) => {
                 let layout = self.templates[t].layout.clone();
@@ -426,21 +498,30 @@ impl<'a> Sim<'a> {
                         let e = self.engine_id(&self.templates[t].engine);
                         Next::Use(Shared::Engine(e))
                     }
-                    (1, None) => Next::Hop(PLAIN),
-                    (1, Some(_)) => Next::Hop(TO_LAYOUT),
+                    (1, None) => Next::Hop(timing.plain),
+                    (1, Some(_)) => Next::Hop(timing.to_layout),
                     (2, Some(name)) => match self.layout(&name) {
                         Some(i) => Next::Use(Shared::Data(i)),
-                        None => Next::Hop(AFTER_LAYOUT),
+                        None => Next::Hop(timing.after_layout),
                     },
-                    (3, Some(_)) => Next::Hop(AFTER_LAYOUT),
-                    _ => {
-                        self.done.push(t);
-                        Next::Done
+                    (3, Some(_)) => Next::Hop(timing.after_layout),
+                    (step, layout) => {
+                        let reading = if layout.is_some() { 4 } else { 2 };
+                        match (self.templates[t].date, timing.file_date) {
+                            (DateSource::File, Some(n)) if step == reading => Next::Hop(n),
+                            _ => {
+                                self.done.push(t);
+                                Next::Done
+                            }
+                        }
                     }
                 }
             }
-            Kind::Engine(e) => match (self.engines[e].load(), step) {
-                (Load::Hops(n), 0) => Next::Hop(n),
+            Kind::Engine(e) => match (self.engines[e].load(timing), step) {
+                (Load::Hops(n), 0) => Next::Hop(match timing.late_engine {
+                    Some(late) if self.running => late,
+                    _ => n,
+                }),
                 (Load::CustomClass, 0) => Next::Use(Shared::CustomClass),
                 (Load::CustomClass, 1) => Next::Hop(1),
                 _ => Next::Done,
@@ -529,7 +610,7 @@ mod tests {
             rel: PathBuf::from(rel),
             data_files,
             layout: layout.map(str::to_string),
-            dated: true,
+            date: DateSource::Known,
             added_last: false,
             unplaced: None,
             engine: OrderEngine::of(rel, &[]),
@@ -552,7 +633,7 @@ mod tests {
     }
 
     fn order(templates: &[OrderTemplate], l: &HashMap<String, OrderLayout>) -> Vec<String> {
-        entry_order(templates, l, ".")
+        entry_order(templates, l, ".", Timing::of(3))
             .into_iter()
             .map(|i| templates[i].rel.display().to_string())
             .collect()
@@ -698,7 +779,7 @@ mod tests {
     fn undated_pages_come_last() {
         let l = layouts(&[]);
         let mut ts = [t("a.liquid", 0, None), t("b.md", 0, None)];
-        ts[0].dated = false;
+        ts[0].date = DateSource::File;
         assert_eq!(order(&ts, &l), ["b.md", "a.liquid"]);
     }
 }
