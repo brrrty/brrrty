@@ -91,6 +91,11 @@ pub fn put_back(root: &Path) {
     }
 }
 
+/// The last run of the build of `root` has made its files.
+pub fn settle(root: &Path, _outputs: &[&Path]) {
+    put_back(root);
+}
+
 /// The build of `root` is over.
 pub fn end(root: &Path) {
     if let Some(mut files) = builds().remove(root) {
@@ -369,6 +374,44 @@ mod tests {
         write(t.path(), "post.md", "final");
         end(t.path());
         assert_eq!(read(t.path(), "post.md").as_deref(), Some("final"));
+    }
+
+    /// Once the last run has made its files, what only an earlier run made is put back, but not
+    /// in the output folder. What is removed after that stays removed.
+    #[test]
+    fn a_settled_build_keeps_what_was_saved_and_no_old_output() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "_site/before.txt", "there before");
+        begin(root);
+        write(root, "_site/1.txt", "first");
+        write(root, "_site/both.txt", "first");
+        write(root, "_sites/saved.txt", "saved");
+        write(root, "gen/s.css", "first");
+        write(root, "posts/new.md", "saved");
+        again(root);
+        write(root, "_site/2.txt", "second");
+        write(root, "_site/both.txt", "second");
+        write(root, "gen/s.css", "second");
+        again(root);
+        write(root, "_site/both.txt", "third");
+        write(root, "gen/s.css", "third");
+
+        settle(root, &[&root.join("_site")]);
+        assert_eq!(
+            read(root, "_site/before.txt").as_deref(),
+            Some("there before")
+        );
+        assert_eq!(read(root, "_site/both.txt").as_deref(), Some("third"));
+        assert_eq!(read(root, "_site/1.txt"), None);
+        assert_eq!(read(root, "_site/2.txt"), None);
+        assert_eq!(read(root, "_sites/saved.txt").as_deref(), Some("saved"));
+        assert_eq!(read(root, "posts/new.md").as_deref(), Some("saved"));
+        assert!(!root.join(FOLDER).exists());
+
+        fs::remove_dir_all(root.join("gen")).unwrap();
+        end(root);
+        assert!(!root.join("gen").exists());
     }
 
     #[test]
