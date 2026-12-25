@@ -532,3 +532,52 @@ fn a_permalink_reading_a_js_data_key_is_refused() {
     assert!(!exists(root, "s/index.html"));
     assert_eq!(read(root, "ok/index.html"), "ok");
 }
+
+/// 11ty refuses a path without an extension from 3.0.0-beta.2 on. Before that it writes the file
+/// as named, paginated or not (probes `ext-plain` and `noext-pages`, 11ty 2.0.1 and 3.0.0-beta.1).
+#[test]
+fn a_permalink_without_an_extension_goes_by_the_installed_version() {
+    let site = |version: Option<&str>| {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        if let Some(v) = version {
+            write(
+                root,
+                "node_modules/@11ty/eleventy/package.json",
+                &format!(r#"{{"version":"{v}"}}"#),
+            );
+        }
+        write(root, "src/post.md", "---\npermalink: /a/b\n---\nhello\n");
+        write(
+            root,
+            "src/paged.liquid",
+            "---\npagination:\n  data: list\n  size: 1\n  alias: x\nlist: [one, two]\npermalink: \"/p/{{ x }}\"\n---\n{{ x }}",
+        );
+        let r = run(root);
+        (t, r)
+    };
+    for version in ["1.0.2", "2.0.1", "3.0.0-alpha.20", "3.0.0-beta.1"] {
+        let (t, r) = site(Some(version));
+        assert!(errors(&r).is_empty(), "{version}: {:?}", r.problems);
+        assert_eq!(read(t.path(), "a/b"), "<p>hello</p>\n", "{version}");
+        assert_eq!(read(t.path(), "p/one"), "one", "{version}");
+        assert_eq!(read(t.path(), "p/two"), "two", "{version}");
+    }
+    for version in [
+        None,
+        Some("3.0.0-beta.2"),
+        Some("3.0.0"),
+        Some("3.1.8"),
+        Some("4.0.0-alpha.1"),
+    ] {
+        let (t, r) = site(version);
+        let refused: Vec<&str> = errors(&r).iter().map(|p| p.code).collect();
+        assert!(
+            !refused.is_empty() && refused.iter().all(|c| *c == codes::PERMALINK_NO_EXTENSION),
+            "{version:?}: {:?}",
+            r.problems
+        );
+        assert!(!exists(t.path(), "a/b"), "{version:?}");
+        assert!(!exists(t.path(), "p/one"), "{version:?}");
+    }
+}

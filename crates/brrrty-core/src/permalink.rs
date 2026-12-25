@@ -36,9 +36,29 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
     )
 }
 
-/// The page's `eleventyAllowMissingExtension`, which 11ty checks with JavaScript truthiness, so
-/// `"yes"` and `1` count too.
-pub(crate) fn allows_missing_extension(data: &Data) -> bool {
+/// Which pages may be written to a path without an extension, by the site's 11ty version.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExtensionCheck {
+    /// That version checks at all.
+    refuses: bool,
+}
+
+impl ExtensionCheck {
+    pub fn of(version: &brrrty_js::EleventyVersion) -> Self {
+        ExtensionCheck {
+            refuses: version.refuses_missing_extensions(),
+        }
+    }
+
+    /// Whether the page with this data may be.
+    pub fn allows(self, data: &Data) -> bool {
+        !self.refuses || allows_missing_extension(data)
+    }
+}
+
+/// The page's `eleventyAllowMissingExtension` flag alone: [`ExtensionCheck::allows`] is what to
+/// ask. 11ty checks it with JavaScript truthiness, so `"yes"` and `1` count too.
+fn allows_missing_extension(data: &Data) -> bool {
     data.get("eleventyAllowMissingExtension")
         .is_some_and(crate::js::js_truthy)
 }
@@ -307,6 +327,7 @@ pub(crate) struct Locator<'a> {
     /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
     /// permalink string.
     pub pre: Option<(String, PathBuf)>,
+    pub extensions: ExtensionCheck,
     /// Where a permalink without an extension is noted instead of refused.
     pub late: Option<&'a LateExtensions>,
 }
@@ -522,7 +543,7 @@ impl Locator<'_> {
                 self.custom,
             )
         };
-        let permalink = match (resolve(allows_missing_extension(data)), self.late) {
+        let permalink = match (resolve(self.extensions.allows(data)), self.late) {
             (Err(p), Some(late)) if p.code == codes::PERMALINK_NO_EXTENSION => {
                 let permalink = self.transformed(resolve(true)?)?;
                 if let Permalink::Write { url, .. } = &permalink {

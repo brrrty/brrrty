@@ -12162,6 +12162,43 @@ fn js_collection_moves_a_flagged_page_to_a_path_without_an_extension() {
     assert!(!t.path().join("_site/flag").exists());
 }
 
+/// Before 3.0.0-beta.2, 11ty has no extension check, for a path a callback set either (probe
+/// `noext-moved`, 11ty 2.0.1 and 3.0.0-beta.1).
+#[test]
+fn js_collection_moves_a_page_to_a_path_without_an_extension_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("w", (col) => {
+    for (const p of col.getFilteredByGlob("src/posts/*.md")) p.outputPath = "./_site/moved";
+    return [];
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"version":"2.0.1"}"#,
+            ),
+            (
+                "src/posts/a.md",
+                "---\npermalink: /a.html\n---\nmoved {{ page.url }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/moved")).unwrap(),
+        "<p>moved /a.html</p>\n"
+    );
+    assert!(!t.path().join("_site/a.html").exists());
+}
+
 /// Up to 3.0.0-alpha.10, 11ty hands transforms the path a callback set, as their argument and as
 /// `this.outputPath`; `this.page.outputPath` stays what the permalink gave. From alpha.11 on all
 /// three are the permalink's (probes `item-outputpath` and `item-outputpath-transform`).

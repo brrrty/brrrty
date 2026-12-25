@@ -35,9 +35,7 @@ use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{
-    LateExtensions, Located, Locator, Permalink, allows_missing_extension, moved_to,
-};
+use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
@@ -401,6 +399,7 @@ struct Shared<'a> {
     /// `setDateTimeZone` from the JS config.
     date_time_zone: Option<&'static brrrty_js::tz::Zone>,
     /// The permalinks without an extension, when the config's collections may move their pages.
+    extensions: ExtensionCheck,
     late_extensions: Option<LateExtensions>,
 }
 
@@ -1965,6 +1964,7 @@ fn load_page_inner(
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
         pre: pre_ext.clone(),
+        extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
     let source = Arc::new(Source {
@@ -2584,6 +2584,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
             pre: self.pre.clone(),
+            extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
         let place = Place {
@@ -4336,6 +4337,7 @@ fn build_once(
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
         url_transforms: opts.config.js_url_transforms.as_ref(),
+        extensions: ExtensionCheck::of(&brrrty_js::eleventy_version(&root)),
         late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
             .then(LateExtensions::default),
         date_time_zone: opts
@@ -4680,7 +4682,7 @@ fn build_once(
                             &p.source.shown,
                             &shared.output_shown,
                             path,
-                            allows_missing_extension(&p.data),
+                            shared.extensions.allows(&p.data),
                         ) {
                             Ok(to) => {
                                 p.moved = p.output_rel.replace(to).map(|from| Moved {
