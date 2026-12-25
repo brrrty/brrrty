@@ -193,12 +193,6 @@ pub fn prune_empty(html: String, output_path: &str) -> Result<String, String> {
     Ok(posthtml::render(&tree, posthtml::Closing::Default))
 }
 
-/// [`prune_empty`] on a page already parsed, so a later plugin of 11ty's one posthtml pass
-/// can share the tree.
-pub fn prune_tree(tree: &mut Vec<Node>) {
-    prune_nodes(tree);
-}
-
 fn text_of(nodes: &[Node]) -> String {
     nodes
         .iter()
@@ -394,6 +388,15 @@ impl Bundles {
     /// registers one (`getBundleManagers()` stays empty).
     pub fn prunes(&self) -> bool {
         self.specs.iter().any(|s| !s.v1)
+    }
+
+    /// [`prune_empty`] on a page already parsed, so a later plugin of 11ty's one posthtml pass
+    /// can share the tree. Does nothing where 11ty's pruning doesn't run
+    /// ([`prunes`](Self::prunes)): the pass may be there for another plugin.
+    pub fn prune_tree(&self, tree: &mut Vec<Node>) {
+        if self.prunes() {
+            prune_nodes(tree);
+        }
     }
 
     /// Where `getBundleFileUrl` files go (the output folder), and whether to write them.
