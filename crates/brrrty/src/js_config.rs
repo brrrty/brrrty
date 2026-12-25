@@ -1361,6 +1361,20 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
                 Err(CollectionError::Failed(p))
             }
+            // The callback works in every order and does nothing but return a list that follows
+            // it (the worker's `inEveryOrder` proves that). A page that reads the collection is
+            // refused with an error of its own; where none does, the site is as 11ty builds it.
+            Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
+                first.map_err(|e| match e {
+                    CollectionError::Failed(mut refusal) => {
+                        refusal.severity = brrrty_core::Severity::Warning;
+                        CollectionError::Failed(
+                            refusal.with_help("only a page that reads this collection is refused"),
+                        )
+                    }
+                    undated => undated,
+                })
+            }
             tried => tried.or(first),
         }
     };

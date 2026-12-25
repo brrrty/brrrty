@@ -1607,7 +1607,10 @@ function configRecorder() {
       let result;
       for (const order of [...orders, usual]) {
         result = await inOrder(order);
-        if (!sameCopy(first, copyOf(result))) throw new Error("the result follows the order the pages were added in");
+        // Both orders ran to the end with no write or shared sort (`once` throws at those). When
+        // the callback also keeps nothing, its result is all that follows the order, and Brrrty
+        // is told so by this name: only a page that reads the collection can show it.
+        if (!sameCopy(first, copyOf(result))) throw new Error(isPureFunction(fn) ? "brrrty-only-the-result" : "the result follows the order the pages were added in");
       }
       record(result);
       if (trace) {
