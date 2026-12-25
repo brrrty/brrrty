@@ -363,9 +363,9 @@ fn unordered_entry(o: &IndexMap<String, Value>) -> Option<(Arc<str>, bool)> {
         .map(|(_, why, partial)| (why.clone(), *partial))
 }
 
-/// Why a name `o` doesn't have can't be read, when `o` was registered with
-/// [`partial`].
-fn partial_reason(o: &IndexMap<String, Value>) -> Option<Arc<str>> {
+/// Why neither a name `o` doesn't have nor a listing of its names can be
+/// given, when `o` was registered with [`partial`].
+pub fn partial_reason(o: &IndexMap<String, Value>) -> Option<Arc<str>> {
     unordered_entry(o).and_then(|(why, partial)| partial.then_some(why))
 }
 

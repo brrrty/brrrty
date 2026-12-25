@@ -253,3 +253,102 @@ fn only_self_contained_functions_are_pure() {
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Collection callbacks, and whether their text proves that they only return a list.
+const COLLECTION_CASES: &[(&str, bool)] = &[
+    ("(api) => api.getAll()", true),
+    ("api => { return api.getSortedByDate(); }", true),
+    (
+        "function (api) { return api.getAll().filter(function (p) { return p.data.draft !== true; }); }",
+        true,
+    ),
+    (
+        "(api) =>\n  api.getAll().filter((item) => item.url && item.url !== false)",
+        true,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => (p.data?.kind === 'a' ? !p.data.draft : typeof p.date === \"object\"),).slice(0, 5).reverse()",
+        true,
+    ),
+    // code of the site's that a page's data reaches: a method, a getter, a conversion to text
+    (
+        "(api) => api.getAll().filter((p) => p.data.g.keep(p.url))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.data.keep(p.url))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.data.g.filter(p.url))",
+        false,
+    ),
+    ("(api) => api.getAll().filter((p) => p.data.g.seen)", false),
+    (
+        "(api) => api.getAll().filter((p) => p.data.text != 'x')",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.data.text < 'x')",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.data.text in {})",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => `${p.data.text}`)",
+        false,
+    ),
+    ("(api) => api.getAll().filter((p) => p.data[p.url])", false),
+    (
+        "(api) => api.getAll().filter((p) => p.templateContent)",
+        false,
+    ),
+    // writes, names from outside, and other forms
+    ("(api) => api.getAll().filter((p) => (p.data.a = 1))", false),
+    ("(api) => api.getAll().filter((p) => kept)", false),
+    ("(api) => api.getAll().filter(kept)", false),
+    ("(api) => kept.getAll()", false),
+    ("(api) => (kept = api.getAll())", false),
+    ("(api) => { kept = api; return api.getAll(); }", false),
+    ("(api) => api.getAll().filter((p) => api)", false),
+    ("(api) => api.getAll().filter((p) => p)", false),
+    ("(api) => { return api.getAll(), kept; }", false),
+    ("(api) => api.getAll().sort((a, b) => 1)", false),
+    ("(api) => api.getAll().slice(kept)", false),
+    ("(api) => api.getAll().push(1)", false),
+    ("(api = kept()) => api.getAll()", false),
+    ("async (api) => api.getAll()", false),
+    ("function* (api) { return api.getAll(); }", false),
+    ("((api) => api.getAll()).bind(null)", false),
+];
+
+#[test]
+fn a_collection_callback_only_lists_when_its_text_proves_it() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = COLLECTION_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => onlyListsPages((0, eval)(\"(\" + s + \")\")));\nArray.prototype.filter = function () {{ return this; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    // A `filter` the site put in the built-in's place is its own code.
+    assert_eq!(got.pop(), Some(false), "a patched `filter`");
+    let wrong: Vec<String> = COLLECTION_CASES
+        .iter()
+        .zip(got)
+        .filter(|((_, want), got)| got != want)
+        .map(|((src, _), got)| format!("only lists = {got}: {src}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

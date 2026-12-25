@@ -1166,6 +1166,9 @@ pub struct UndatedPage {
 pub enum CollectionError {
     /// It failed: the problem says where in the config.
     Failed(Problem),
+    /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where
+    /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`.
+    OnlyTheList(Problem),
     /// Its result would hold this page, which Brrrty can't date.
     Undated(String),
 }
