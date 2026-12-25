@@ -56,8 +56,8 @@ impl ExtensionCheck {
     }
 }
 
-/// The page's `eleventyAllowMissingExtension`, which 11ty checks with JavaScript truthiness, so
-/// `"yes"` and `1` count too.
+/// The page's `eleventyAllowMissingExtension` flag alone: [`ExtensionCheck::allows`] is what to
+/// ask. 11ty checks it with JavaScript truthiness, so `"yes"` and `1` count too.
 fn allows_missing_extension(data: &Data) -> bool {
     data.get("eleventyAllowMissingExtension")
         .is_some_and(crate::js::js_truthy)
