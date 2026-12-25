@@ -214,3 +214,57 @@ fn a_refused_collection_that_does_more_than_return_is_an_error() {
         assert_error(&site(callback, config, &[]), what);
     }
 }
+
+#[test]
+fn a_refused_collection_that_reaches_code_in_the_page_data_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    // Global data `g` keeps what it is given, and the index page shows it.
+    let g = |members: &str| {
+        format!(
+            "const kept = [];\nconst map = new Map();\nmodule.exports = {{ {members}, read: () => kept.join() + [...map.values()].join() }};\n"
+        )
+    };
+    let each = |body: &str| {
+        format!(
+            "(api) => {{ const all = api.getAll(); all.forEach((p) => {{ {body}; }}); return all; }}"
+        )
+    };
+    let keeping = |test: &str| format!("(api) => api.getAll().filter((p) => {test})");
+    let (keep, map) = ("keep: (x) => kept.push(x)", "map");
+    let text = "text: { toString: () => String(kept.push('text')) }";
+    let cases = [
+        (keep, each("p.data.g.keep(p.url)")),
+        (map, each("p.data.g.map.set('last', p.url)")),
+        (keep, keeping("p.data.g.keep(p.url)")),
+        (map, keeping("p.data.g.map.set('last', p.url)")),
+        // A method's name doesn't say whose it is.
+        (
+            "filter: (x) => kept.push(x)",
+            keeping("p.data.g.filter(p.url)"),
+        ),
+        // Code that runs with no call in the text.
+        (
+            "get seen() { return map.set('last', 1); }",
+            keeping("p.data.g.seen"),
+        ),
+        (text, keeping("p.data.g.text != 'x'")),
+        (text, keeping("`${p.data.g.text}`")),
+    ];
+    // Each is a build and a doctor of its own site, so they run side by side.
+    std::thread::scope(|s| {
+        for part in cases.chunks(2) {
+            s.spawn(move || {
+                for (members, callback) in part {
+                    let files = [
+                        ("src/_data/g.cjs", g(members)),
+                        ("src/index.njk", "{{ g.read() }}".to_string()),
+                    ];
+                    let files = files.each_ref().map(|(rel, body)| (*rel, body.as_str()));
+                    assert_error(&site(callback, "", &files), callback);
+                }
+            });
+        }
+    });
+}
