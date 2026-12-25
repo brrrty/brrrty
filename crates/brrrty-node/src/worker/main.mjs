@@ -1650,12 +1650,27 @@ function pageKeyOf(page) {
   return `${d.value}\0${text("url")}\0${text("outputPath")}\0${text("date")}\0${text("outputFileExtension")}\0${text("templateSyntax")}`;
 }
 
+// What `page` says beyond which page it is: its computed keys. A permalink function placing a
+// paginated page sees it before computed data gave it `lang`, and its renders must not get that one.
+function pageSays(page) {
+  return Object.keys(page)
+    .sort()
+    .map((k) => {
+      const d = ownDescriptor(page, k);
+      const v = d && "value" in d ? d.value : undefined;
+      // The page's whole source is left out: `inputPath` already tells which.
+      return k === "rawInput" || v === null || typeof v === "object" ? k : `${JSON.stringify(k)}:${typeof v}:${String(v)}`;
+    })
+    .join("\0");
+}
+
 function pageObject(v) {
   const known = pageObjectOf.get(v);
   if (known !== undefined) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
-  const key = Array.isArray(v) ? null : pageKeyOf(v);
-  if (key === null) return watch(v);
+  const which = Array.isArray(v) ? null : pageKeyOf(v);
+  if (which === null) return watch(v);
+  const key = `${which}\0${pageSays(v)}`;
   let p = pageObjects.get(key);
   if (!p) {
     p = watch(v);
