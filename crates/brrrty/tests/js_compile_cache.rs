@@ -255,3 +255,68 @@ fn serve_does_not_rebuild_for_the_cache_in_an_input_folder_beside_the_project() 
         "{seen:?}"
     );
 }
+
+/// An unchanged site is built again from the cache, so it adds nothing to it: Node keeps an ES
+/// module by its URL, and nothing removes what a URL that is new every time leaves there.
+#[test]
+fn building_an_unchanged_es_module_site_again_adds_nothing_to_the_cache() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::create_dir_all(t.path().join("_includes")).unwrap();
+    fs::create_dir_all(t.path().join("_data")).unwrap();
+    for (rel, body) in [
+        ("package.json", "{\"type\":\"module\"}"),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", "export default (c) => {};\n"),
+        ("_data/d.js", "export default () => ({ a: 1 });\n"),
+        (
+            "_includes/l.11ty.js",
+            "export default class { render(d) { return `[${d.content}]`; } }\n",
+        ),
+        (
+            "index.11ty.js",
+            "export default class { data() { return { layout: 'l.11ty.js' }; } render(d) { return `one${d.d.a}`; } }\n",
+        ),
+        (
+            "two.11ty.js",
+            "export const data = { layout: 'l.11ty.js' };\nexport const render = () => 'two';\n",
+        ),
+    ] {
+        fs::write(t.path().join(rel), body).unwrap();
+    }
+    assert_eq!(build(t.path(), cache.path(), &[]), "[one1]");
+    let kept = paths(cache.path());
+    assert!(!kept.is_empty(), "nothing kept: the test shows nothing");
+    for _ in 0..2 {
+        assert_eq!(build(t.path(), cache.path(), &[]), "[one1]");
+        assert_eq!(paths(cache.path()), kept);
+    }
+}
+
+/// The site's own code may import a file under a new URL each time (`./lib.js?t=<now>`), and
+/// other sites share the folder: past a limit it is emptied, so it never grows without end.
+#[test]
+fn a_cache_that_has_grown_too_large_is_emptied() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    build(t.path(), cache.path(), &[]);
+    let kept = cache.path().join("brrrty/node-compile-cache");
+    let of_node = fs::read_dir(&kept).unwrap().next().unwrap().unwrap().path();
+    let few = files(&kept);
+    let fill = |n: usize| {
+        for i in 0..n {
+            fs::write(of_node.join(format!("old{i}")), "").unwrap();
+        }
+    };
+    // Under the limit it is left as it is.
+    fill(1_000);
+    build(t.path(), cache.path(), &[]);
+    assert_eq!(files(&kept), few + 1_000);
+    fill(20_001);
+    build(t.path(), cache.path(), &[]);
+    assert_eq!(files(&kept), few);
+}
