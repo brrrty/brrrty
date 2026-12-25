@@ -421,6 +421,18 @@ pub(crate) struct Job<'a> {
     pub gap: Option<&'a str>,
 }
 
+impl Job<'_> {
+    /// Whether its content may read the collections where Brrrty doesn't
+    /// see it: a feed, or a JavaScript template, in Node.
+    pub fn may_read_collections_unseen(&self) -> bool {
+        self.feed.is_some()
+            || matches!(
+                self.engines,
+                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+            )
+    }
+}
+
 /// A rendered page and the variables it read that nothing defined.
 pub(crate) struct Output {
     pub html: String,

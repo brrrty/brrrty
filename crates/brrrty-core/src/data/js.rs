@@ -1244,6 +1244,14 @@ impl Caller for JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String> {
+        for v in args {
+            brrrty_js::traps::hand(v);
+        }
+        match this {
+            This::Value(v) | This::Guarded(v, _) => brrrty_js::traps::hand(v),
+            This::Nunjucks(n) if n.vars.is_some() => brrrty_js::traps::hand_all(),
+            This::Nunjucks(_) | This::JavascriptFunctions | This::Opaque(_) => {}
+        }
         // A pure function called with plain arguments gives the same result every time.
         // Not when the call is one end of a link to another call, or hands a `SafeString` over:
         // the request carries that, and a call skipped would leave the link broken.

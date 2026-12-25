@@ -188,6 +188,7 @@ impl Run<'_, '_> {
             result,
             reads,
             more: (highlight, mut drawn),
+            ..
         } = any_order::render(self.names, &page.job, page.places, |job| {
             // Each try is a render of its own to the replay check.
             let _unit = brrrty_js::functions::UnitGuard::enter_page(
@@ -199,22 +200,23 @@ impl Run<'_, '_> {
             let _guard = traps::install(self.live.clone());
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+            let handed = traps::swap_handed(false);
             let result = self.pipeline.content(job);
+            let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
             drop(own);
             let highlight = recording.finish();
+            let drawn = draws.finish();
             Attempt {
                 result,
                 reads: traps::take_item_reads(),
-                more: (highlight, draws.finish()),
+                held: self
+                    .names
+                    .is_some_and(|n| n.shows(&drawn.reads) || unseen && !n.held.is_empty()),
+                more: (highlight, drawn),
             }
         });
         // A feed reads the collections; so may a JavaScript template, in Node.
-        let job = &self.pages[i].job;
-        let may_read = job.feed.is_some()
-            || matches!(
-                job.engines,
-                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
-            );
+        let may_read = self.pages[i].job.may_read_collections_unseen();
         drawn.touched |= may_read;
         drawn.reads.all |= may_read;
 

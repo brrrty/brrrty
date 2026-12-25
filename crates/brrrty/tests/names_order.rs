@@ -22,6 +22,9 @@ const CONFIG: &str = r#"module.exports = function (config) {
   config.addFilter("numberAt", (list, url) => list.find((p) => p.url === url).data.pagination.pageNumber);
   config.addFilter("sorted", (list) => [...list].sort());
   config.addFilter("middle", (list) => list[Math.floor(list.length / 2)]);
+  config.addShortcode("fromCtx", function () {
+    return this.ctx.collections.all.map((p) => p.url).join(" ");
+  });
   config.addShortcode("builtAt", () => new Date().toISOString());
   const seen = new Set();
   config.addFilter("once", (list, key) => (seen.has(key) ? "again" : (seen.add(key), "first")));
@@ -439,6 +442,12 @@ fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
         return;
     }
     for add_all in KEPT {
+        // With only the first page in the list, which one that is shows in a sorted one too.
+        let sorted = if add_all.is_empty() {
+            "{{ collections.all | length }}"
+        } else {
+            "{{ collections.all | sortedUrls }}"
+        };
         let t = site(&[
             (
                 "src/tag-pages.njk",
@@ -449,7 +458,7 @@ fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
                 "{{ collections.all | length }}|{{ content | safe }}",
             ),
             ("src/posts-only.njk", "{{ collections.post | urls }}"),
-            ("src/sorted.njk", "{{ collections.all | sortedUrls }}"),
+            ("src/sorted.njk", sorted),
         ]);
         let (o, out) = build(&t);
         assert!(o.status.success(), "{add_all}{out}");
@@ -460,8 +469,10 @@ fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
         let tags = written(&t, "tags/post/index.html").unwrap();
         assert!(tags.ends_with("|post"), "{tags}");
         let sorted = written(&t, "sorted/index.html").unwrap();
-        let listed = sorted.split(' ').filter(|u| u.starts_with("/tags/")).count();
-        assert_eq!(listed, if add_all.is_empty() { 1 } else { 5 }, "{sorted}");
+        if !add_all.is_empty() {
+            let listed = sorted.split(' ').filter(|u| u.starts_with("/tags/"));
+            assert_eq!(listed.count(), 5, "{sorted}");
+        }
     }
 }
 
@@ -474,14 +485,11 @@ fn a_page_that_shows_the_order_of_the_name_pages_in_a_collection_is_refused() {
         for body in [
             "{{ collections.all | urls }}",
             "{% for p in collections.all %}{{ p.url }} {% endfor %}",
-            "{{ collections.odd | urls }}",
             "{{ collections | allUrls }}",
+            "{% fromCtx %}",
         ] {
             let t = site(&[
-                (
-                    "src/tag-pages.njk",
-                    &kept(add_all, "tags: [odd]\n", "{{ tag }}"),
-                ),
+                ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
                 ("src/shows.njk", body),
                 ("src/fine.njk", "{{ collections.post.length }}"),
             ]);
@@ -520,6 +528,10 @@ fn what_takes_the_order_of_the_name_pages_before_the_pages_render_is_refused() {
             "computed",
             "---\neleventyComputed:\n  first: \"{{ collections.all | urls }}\"\n---\n{{ first }}",
         ),
+        (
+            "function",
+            "---js\n{ eleventyComputed: { first: (data) => (data.collections.all || []).map((p) => p.url).join(' ') } }\n---\n{{ first }}",
+        ),
     ] {
         let t = site(&[
             ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
@@ -531,4 +543,24 @@ fn what_takes_the_order_of_the_name_pages_before_the_pages_render_is_refused() {
         assert_eq!(written(&t, &format!("{name}/index.html")), None, "{name}");
         assert_eq!(written(&t, "paged/0/index.html"), None, "{name}");
     }
+}
+
+#[test]
+fn name_pages_in_the_collections_are_refused_with_a_config_collection() {
+    if !has_node() {
+        return;
+    }
+    // Its function is given the pages in one order, and may keep anything it sees there.
+    let config = CONFIG.replace(
+        "return { dir",
+        "config.addCollection('mine', (api) => api.getAll().map((p) => p.url));\n  return { dir",
+    );
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        ("src/tag-pages.njk", &kept(KEPT[1], "", "{{ tag }}")),
+    ]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("config's collections"), "{out}");
+    assert_eq!(written(&t, "tags/post/index.html"), None);
 }

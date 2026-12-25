@@ -156,6 +156,7 @@ thread_local! {
     static SOURCE: RefCell<Option<Arc<dyn ContentSource>>> = const { RefCell::new(None) };
     static ITEM_READS: RefCell<Vec<(usize, Outcome)>> = const { RefCell::new(Vec::new()) };
     static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_NAMES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
@@ -212,6 +213,34 @@ pub fn unwatch(id: usize) {
 /// and set it to `to`.
 pub fn swap_touched(to: bool) -> bool {
     TOUCHED.with(|t| t.replace(to))
+}
+
+/// Note that a function outside Brrrty was handed `v`: when that is a watched object, or data
+/// holding one as its `collections`, what the function reads of it can't be seen (see
+/// [`swap_handed`]).
+pub fn hand(v: &Value) {
+    if WATCHED_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let Value::Object(o) = v else {
+        return;
+    };
+    let watched =
+        |o: &IndexMap<String, Value>| WATCHED.read().is_ok_and(|w| w.contains(&object_id(o)));
+    if watched(o) || matches!(o.get("collections"), Some(Value::Object(c)) if watched(c)) {
+        hand_all();
+    }
+}
+
+/// [`hand`], for a function handed a template's variables, `collections` among them.
+pub fn hand_all() {
+    HANDED.with(|h| h.set(true));
+}
+
+/// Whether this thread handed a watched object to a function since the flag was last set, and set
+/// it to `to`.
+pub fn swap_handed(to: bool) -> bool {
+    HANDED.with(|h| h.replace(to))
 }
 
 /// A read of `o`: of the property `key`, or (`None`) of all of them.
