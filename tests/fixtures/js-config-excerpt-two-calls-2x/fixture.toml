@@ -1,0 +1,3 @@
+# Built by 11ty 2.0.1: a second call replaces the first.
+eleventy = "2.0.1"
+node = true

@@ -1,0 +1,2 @@
+# Built by 11ty 3.1.8: `excerpt_separator` and `excerpt_alias`, in pages and layouts; a page's own separator only finds the excerpt.
+node = true
