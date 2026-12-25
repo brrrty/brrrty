@@ -271,6 +271,9 @@ type Planned = (Vec<Request<'static>>, Shape, Option<PageId>, &'static str);
 pub(crate) struct Mux {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
+    /// Where lines for stdin go while another thread holds it (the replay check, which writes
+    /// its requests ahead).
+    stdin_lines: Mutex<Option<mpsc::Sender<String>>>,
     /// Where Brrrty answers the worker's questions (a filter a JavaScript
     /// template calls on `this`).
     answers: Mutex<Option<Box<dyn Write + Send>>>,
@@ -407,8 +410,34 @@ impl Mux {
         }
         .to_string()
         .into();
-        self.send_answer(&reply)?;
+        self.deliver(frame, &reply)?;
         Ok(reply)
+    }
+
+    /// Send `reply` to the question `frame` asked: on the answers pipe, where Node blocks for
+    /// it, or, for a question it goes on running beside ([`later`]), on its stdin.
+    fn deliver(&self, frame: &Frame, reply: &str) -> Result<(), String> {
+        let Some(seq) = later(frame) else {
+            return self.send_answer(reply);
+        };
+        let line = format!(
+            "{{\"op\":\"answer\",\"id\":{},\"seq\":{seq},{}",
+            frame.id,
+            reply.strip_prefix('{').unwrap_or(reply)
+        );
+        if let Some(lines) = locked(&self.stdin_lines).as_ref() {
+            return lines
+                .send(line)
+                .map_err(|_| "Node stopped reading requests".to_string());
+        }
+        match locked(&self.stdin).as_mut() {
+            Some(s) => s
+                .write_all(line.as_bytes())
+                .and_then(|_| s.write_all(b"\n"))
+                .and_then(|_| s.flush())
+                .map_err(|e| format!("cannot answer Node: {e}")),
+            None => Err("Node stopped reading requests".to_string()),
+        }
     }
 
     fn send_answer(&self, reply: &str) -> Result<(), String> {
@@ -421,6 +450,12 @@ impl Mux {
             None => Err("Node asked a question it can't be answered on".to_string()),
         }
     }
+}
+
+/// The place in its request of a question Node doesn't block for (`renderTransforms`, whose
+/// transforms run in Node).
+fn later(frame: &Frame) -> Option<u64> {
+    frame.head.get("seq").and_then(Json::as_u64)
 }
 
 /// What `callerPage` in the worker sent: `{page}`, `{unknown: why}`, or neither for a call on
@@ -830,6 +865,7 @@ impl Worker {
         let mux = Arc::new(Mux {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
+            stdin_lines: Mutex::new(None),
             answers: Mutex::new(answers),
             writes: Mutex::new(None),
             routes: Mutex::new(HashMap::new()),
@@ -1842,6 +1878,12 @@ impl Worker {
         locked(&self.mux.stdin).take()
     }
 
+    /// Where an answer that goes on stdin is sent while the caller holds it
+    /// ([`Worker::take_stdin`]); `None` when it no longer does.
+    pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
+        *locked(&self.mux.stdin_lines) = lines;
+    }
+
     /// The next request id, and the line that sends `text` under it, with
     /// the clock and random values `feed` when the replay check hands the
     /// first run's back.
@@ -1887,7 +1929,13 @@ impl Worker {
                     _ => r#"{"refused":"asks for a filter the first run didn't ask for at this point"}"#
                         .into(),
                 };
-                self.mux.send_answer(&reply)?;
+                self.mux.deliver(frame, &reply)?;
+                reply
+            }
+            // This wait holds the worker, which what such a question runs would need.
+            None if later(frame).is_some() => {
+                let reply: Box<str> = r#"{"refused":"is called where Brrrty can't run the transforms while it waits"}"#.into();
+                self.mux.deliver(frame, &reply)?;
                 reply
             }
             None => self.mux.answer(frame, filters)?,
