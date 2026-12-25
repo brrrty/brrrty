@@ -113,7 +113,8 @@ impl OrderEngine {
     /// What the engine waits for while it loads: from the first
     /// `TemplateEngineManager.getEngine(name)` call to its cached promise settling (`import()`
     /// of the already-loaded engine module, then the constructor). Measured with
-    /// `tools/order-calibration` (`events.mjs -v`: "call engine" to "settle engine").
+    /// `tools/order-calibration` (`events.mjs -v`: "call engine" to "settle engine"), per 11ty
+    /// major in `timing`.
     fn load(&self, timing: &Timing) -> Load {
         match self {
             OrderEngine::Liquid => Load::Hops(timing.liquid),
@@ -122,7 +123,7 @@ impl OrderEngine {
             OrderEngine::Markdown => Load::Hops(timing.markdown),
             // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
             // layout of one is given Markdown's step.
-            OrderEngine::JavaScript => Load::Hops(25),
+            OrderEngine::JavaScript => Load::Hops(timing.markdown),
             // An unmeasured one is never placed, so its step doesn't count.
             OrderEngine::Extension(_) | OrderEngine::Unmeasured(_) => Load::CustomClass,
         }
@@ -133,13 +134,13 @@ impl OrderEngine {
 enum Load {
     /// This many microtasks.
     Hops(usize),
-    /// Through the class every config extension shares (`getCustomEngineClass`): 18
+    /// Through the class every config extension shares (`getCustomEngineClass`): on 3.x, 18
     /// microtasks for the first one, 4 once the class has loaded.
     CustomClass,
 }
 
-/// The microtasks between the awaits of one 11ty major, measured with
-/// `tools/order-calibration`.
+/// The microtasks between the awaits of one 11ty major, each measured with
+/// `tools/order-calibration` on that major.
 pub(crate) struct Timing {
     /// What each built-in engine takes to load, when a template asks first.
     liquid: usize,
