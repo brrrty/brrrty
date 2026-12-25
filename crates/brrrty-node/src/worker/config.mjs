@@ -1725,19 +1725,22 @@ function configRecorder() {
   };
   // `setFrontMatterParsingOptions`: gray-matter's `engines.yaml`, `delimiters` and excerpt
   // options. A YAML engine is the config's `parse` (a function or `{ parse }`), run in Node. Any
-  // other option stays recorded as unsupported, naming it. 11ty 3 merges each call into the ones
-  // before; 1.x and 2.x replace them.
-  let frontMatterCalls = {};
-  methods.setFrontMatterParsingOptions = (given) => {
-    let options = { ...given };
-    if (!(writeWrapper.major() < 3)) {
-      const engines = { ...frontMatterCalls.engines, ...options.engines };
-      options = { ...frontMatterCalls, ...options };
-      if (Object.keys(engines).length) options.engines = engines;
-    }
+  // other option stays recorded as unsupported, naming it. 11ty 3 merges each call into its own
+  // defaults with `DeepCopy`; 1.x and 2.x replace the options.
+  const unsupportedEngine = (name) => () => {
+    throw new Error(`Brrrty does not run the front matter \`${name}\` engine`);
+  };
+  const defaultEngines = Object.fromEntries(["yaml", "javascript", "jsLegacy", "node"].map((name) => [name, unsupportedEngine(name)]));
+  let frontMatterCalls = { engines: { ...defaultEngines } };
+  let frontMatterRefused = [];
+  methods.setFrontMatterParsingOptions = (given = {}) => {
+    const options = writeWrapper.major() < 3 ? { ...given } : deepCopy(frontMatterCalls, given);
     frontMatterCalls = options;
-    const unsupported = [];
-    const yaml = options.engines?.yaml;
+    const refused = [];
+    const refuse = (name, how = "") => refused.push(`setFrontMatterParsingOptions (option \`${name}\`${how})`);
+    const engines = options.engines || {};
+    const ownEngines = Object.keys(engines).filter((k) => engines[k] !== defaultEngines[k] || !(k in defaultEngines));
+    const yaml = ownEngines.includes("yaml") ? engines.yaml : undefined;
     const parse = typeof yaml === "function" ? yaml : yaml?.parse;
     frontMatterYaml = null;
     frontMatterOptions = {};
@@ -1745,16 +1748,16 @@ function configRecorder() {
     delete values.frontMatterDelimiters;
     delete values.frontMatterExcerpt;
     // gray-matter: `[].concat(opts.delims || opts.delimiters || "---")`, one delimiter doing for
-    // both fences. Strings only.
+    // both fences and any after the second unread. Strings only.
     const fence = options.delims || options.delimiters;
     let open = null;
     if (fence !== undefined && fence !== null && fence !== "" && !(Array.isArray(fence) && fence.length === 0)) {
-      const list = [].concat(fence);
-      if (list.length > 2 || !list.every((d) => typeof d === "string" && d !== "")) {
-        unsupported.push("delimiters");
+      const list = [].concat(fence).slice(0, 2);
+      if (!list.every((d) => typeof d === "string" && d !== "")) {
+        refuse("delimiters");
       } else if (list.length === 1 || list[0] !== "---" || list[1] !== "---") {
         if (typeof parse === "function") {
-          unsupported.push("delimiters");
+          refuse("delimiters");
         } else {
           open = list[0];
           values.frontMatterDelimiters = [list[0], list[1] ?? list[0]];
@@ -1764,11 +1767,11 @@ function configRecorder() {
     // 11ty: `if (options.excerpt && fm.excerpt)`; without `excerpt`, the other two do nothing.
     const { excerpt, excerpt_separator: separator, excerpt_alias: alias } = options;
     if (excerpt) {
-      const before = unsupported.length;
-      if (typeof excerpt === "function") unsupported.push("excerpt` as a function, `excerpt");
-      if (separator && typeof separator !== "string") unsupported.push("excerpt_separator");
-      if (alias && typeof alias !== "string") unsupported.push("excerpt_alias");
-      if (unsupported.length === before) {
+      const before = refused.length;
+      if (typeof excerpt === "function") refuse("excerpt", " as a function");
+      if (separator && typeof separator !== "string") refuse("excerpt_separator");
+      if (alias && typeof alias !== "string") refuse("excerpt_alias");
+      if (refused.length === before) {
         values.frontMatterExcerpt = {
           separator: separator || null,
           alias: alias || null,
@@ -1779,9 +1782,8 @@ function configRecorder() {
       }
     }
     const known = ["engines", "delims", "delimiters", "excerpt", "excerpt_separator", "excerpt_alias"];
-    unsupported.push(...Object.keys(options).filter((k) => !known.includes(k)));
-    unsupported.push(...Object.keys(options.engines || {}).filter((k) => k !== "yaml").map((k) => `engines.${k}`));
-    if (options.engines?.yaml !== undefined && typeof parse !== "function") unsupported.push("engines.yaml");
+    for (const k of Object.keys(options)) if (!known.includes(k)) refuse(k);
+    for (const k of ownEngines) if (k !== "yaml" || typeof parse !== "function") refuse(`engines.${k}`);
     if (typeof parse === "function") {
       // gray-matter wraps a function engine as `{ parse: fn }` and calls `engine.parse(str, opts)`.
       frontMatterYaml = typeof yaml === "function" ? { parse: yaml } : yaml;
@@ -1792,15 +1794,6 @@ function configRecorder() {
       // Two layers, as upstream. 11ty's defaults `{ yaml, javascript, jsLegacy, node }` take the
       // config's engines in place (`DeepCopy`); gray-matter's `defaults()` then assigns
       // `{ yaml, json, javascript }`, `opts.parsers` and that object, in that order.
-      const unsupportedEngine = (name) => () => {
-        throw new Error(`Brrrty does not run the front matter \`${name}\` engine`);
-      };
-      const elevenDefaults = {
-        yaml: frontMatterYaml,
-        javascript: { parse: unsupportedEngine("javascript") },
-        jsLegacy: { parse: unsupportedEngine("jsLegacy") },
-        node: { parse: unsupportedEngine("node") },
-      };
       const grayMatterDefaults = {
         yaml: frontMatterYaml,
         json: {
@@ -1812,13 +1805,16 @@ function configRecorder() {
         },
         javascript: { parse: unsupportedEngine("javascript") },
       };
-      opts.engines = Object.assign({}, grayMatterDefaults, opts.parsers, Object.assign(elevenDefaults, options.engines));
+      opts.engines = Object.assign({}, grayMatterDefaults, opts.parsers, defaultEngines, engines);
       frontMatterOptions = opts;
       values.frontMatterYaml = true;
     }
-    for (const name of unsupported) {
-      notedAt(`setFrontMatterParsingOptions (option \`${name}\`)`);
-    }
+    // The options so far are checked whole each time, so this call's refusals replace the last
+    // one's; an option refused before keeps the place of the call that set it.
+    const earlier = frontMatterRefused;
+    for (const entry of earlier) unsupported.splice(unsupported.indexOf(entry), 1);
+    frontMatterRefused = refused.map((method) => earlier.find((e) => e.method === method) || { method, at: configPlace() });
+    unsupported.push(...frontMatterRefused);
   };
   // `setLiquidOptions`: Brrrty's Liquid already runs with 11ty's defaults (dynamicPartials and
   // strictFilters on), so those two set to `true` change nothing. `timezoneOffset` as a number
@@ -2321,7 +2317,7 @@ function isPlain(v) {
   const proto = Object.getPrototypeOf(v);
   return !proto || proto === Object.prototype;
 }
-function mergeItem(target, source) {
+function mergeItem(target, source, override) {
   // Shortcut for a frozen plain source when the target is missing: returned as is.
   if (!target && isPlain(source) && Object.isFrozen(source)) return source;
   let fromSource = false;
@@ -2334,8 +2330,8 @@ function mergeItem(target, source) {
   if (isPlain(target)) {
     if (fromSource || isPlain(source)) {
       for (const key in source) {
-        const clean = key.startsWith(OVERRIDE) ? key.slice(OVERRIDE.length) : key;
-        target[clean] = mergeItem(target[key], source[key]);
+        const clean = override && key.startsWith(override) ? key.slice(override.length) : key;
+        target[clean] = mergeItem(target[key], source[key], override);
       }
     }
     return target;
@@ -2352,7 +2348,12 @@ function deepMerge(target, source) {
     }
     target = root;
   }
-  return mergeItem(target, source);
+  return mergeItem(target, source, OVERRIDE);
+}
+// eleventy-utils' `DeepCopy(target, source)`: the same merge without `override:` prefixes. It
+// changes `target`.
+function deepCopy(target, source) {
+  return source ? mergeItem(target, source) : target;
 }
 
 // Calls `f` from a fresh macrotask. A call resumed after an `await` runs as a microtask, and

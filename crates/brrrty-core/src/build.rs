@@ -848,8 +848,11 @@ fn load_custom_page(
     let (mut front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
     // 11ty reads a custom format through gray-matter too, so it compiles the excerpted body.
-    let excerpted =
-        excerpt.and_then(|opts| crate::frontmatter::apply_excerpt(&mut front, &text, body, opts));
+    let excerpted = excerpt
+        .map(|opts| crate::frontmatter::apply_excerpt(&mut front, &text, body, opts))
+        .transpose()
+        .map_err(|p| p.with_path(shown))?
+        .flatten();
     let body = excerpted.as_deref().unwrap_or(body);
     match js.load_custom_template(full, shown, ext, body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
@@ -1470,7 +1473,8 @@ fn load_page_inner(
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
     let excerpted = match (shared.excerpt, js) {
-        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts),
+        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
+            .map_err(|p| p.with_path(&shown))?,
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);

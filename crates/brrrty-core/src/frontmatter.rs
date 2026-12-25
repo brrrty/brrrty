@@ -265,13 +265,14 @@ fn unsupported(lang: &str, first: &str) -> Problem {
 
 /// gray-matter's excerpt, as 11ty applies it (`TemplateContent`): the text of `body` before
 /// the separator is set as data under the alias, and the separator and the line break after
-/// it leave the body. Returns the new body when it changed. `source` is the whole file.
+/// it leave the body. Returns the new body when it changed. `source` is the whole file. An
+/// excerpt that can't be found or set as 11ty does is the file's problem.
 pub fn apply_excerpt(
     data: &mut Data,
     source: &str,
     body: &str,
     opts: &FrontMatterExcerpt,
-) -> Option<String> {
+) -> Result<Option<String>, Problem> {
     let set = |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
     let open = set(&opts.open).unwrap_or_else(|| "---".into());
     // gray-matter gives up on a file that opens with the delimiter and then more of it
@@ -280,33 +281,135 @@ pub fn apply_excerpt(
     if let Some(after) = source.strip_prefix(open.as_str())
         && after.chars().next() == open.chars().last()
     {
-        return None;
+        return Ok(None);
     }
     // gray-matter lets the page's own `excerpt_separator` win for finding the excerpt, but
     // 11ty strips only the configured one.
     let configured = set(&opts.separator).unwrap_or_else(|| "---".into());
-    let found = set(&opts.delimiter).unwrap_or_else(|| match data.get("excerpt_separator") {
-        Some(Value::String(s)) if !s.is_empty() => s.to_string(),
+    let found = match (set(&opts.delimiter), data.get("excerpt_separator")) {
+        (Some(d), _) => d,
+        (None, Some(own)) if own.js_truthy() => separator_text(own).ok_or_else(|| {
+            Problem::error(
+                codes::FRONT_MATTER_UNSUPPORTED,
+                "`excerpt_separator` can't be read as text the way JavaScript does",
+            )
+            .with_help("write it as text, in quotes")
+        })?,
         _ => set(&opts.separator).unwrap_or(open),
-    });
-    let idx = body.find(&found)?;
+    };
+    let Some(idx) = body.find(&found) else {
+        return Ok(None);
+    };
     let excerpt = &body[..idx];
     if excerpt.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let alias = opts.alias.as_deref().unwrap_or("page.excerpt");
-    let path: Vec<String> = alias.split('.').map(str::to_string).collect();
-    let _ = crate::data::set_path(data, &path, Value::String(excerpt.into()));
+    let alias = set(&opts.alias).unwrap_or_else(|| "page.excerpt".into());
+    let path = crate::paginate::lodash_path(&alias, data);
+    lodash_set(data, &path, Value::String(excerpt.into())).map_err(|why| {
+        Problem::error(
+            codes::FRONT_MATTER_UNSUPPORTED,
+            format!("the excerpt's `excerpt_alias` `{alias}` can't be set: {why}"),
+        )
+        .with_help("use a plain name for the alias, like `excerpt`, that the page's front matter doesn't set")
+    })?;
     let marker = format!("{excerpt}{configured}");
-    let rest = body.strip_prefix(&marker)?;
-    Some(match rest.strip_prefix('\n') {
+    let Some(rest) = body.strip_prefix(&marker) else {
+        return Ok(None);
+    };
+    Ok(Some(match rest.strip_prefix('\n') {
         // JavaScript's `trim`.
         Some(after) => format!(
             "{}\n{after}",
             excerpt.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
         ),
         None => format!("{excerpt}{rest}"),
-    })
+    }))
+}
+
+/// `String(v)`, for the values whose text is the same everywhere: a date's depends on the
+/// build's time zone and a function's is its source.
+fn separator_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Array(items) => {
+            for item in items.iter() {
+                separator_text(item)?;
+            }
+            Some(v.to_js_string())
+        }
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Object(_) => Some(v.to_js_string()),
+        _ => None,
+    }
+}
+
+/// `lodash.set`, lists included. `Err` says why when the result has no [`Value`]: a named
+/// property on a list, date or function, or a list with holes.
+fn lodash_set(data: &mut Data, path: &[String], value: Value) -> Result<(), String> {
+    let Some((key, rest)) = path.split_first() else {
+        return Ok(());
+    };
+    if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
+        return Err(format!("lodash doesn't set `{key}`"));
+    }
+    let new = lodash_child(data.get(key), key, rest, value)?;
+    data.insert(key.clone(), new);
+    Ok(())
+}
+
+/// What `old`, the value at `key`, becomes when `rest` is set inside it.
+fn lodash_child(
+    old: Option<&Value>,
+    key: &str,
+    rest: &[String],
+    value: Value,
+) -> Result<Value, String> {
+    let Some(next) = rest.first() else {
+        return Ok(value);
+    };
+    let index = brrrty_js::array_index(next).map(|i| i as usize);
+    let mut list = match old {
+        Some(Value::Object(o)) => {
+            let mut o = o.as_ref().clone();
+            lodash_set(&mut o, rest, value)?;
+            return Ok(Value::Object(Arc::new(o)));
+        }
+        Some(Value::Array(a)) => a.as_ref().clone(),
+        // lodash replaces a missing value or a primitive, by what the next key looks like.
+        None
+        | Some(
+            Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_),
+        ) => {
+            if index.is_none() {
+                let mut o = Data::new();
+                lodash_set(&mut o, rest, value)?;
+                return Ok(Value::Object(Arc::new(o)));
+            }
+            Vec::new()
+        }
+        Some(_) => return Err(format!("`{key}` is not a plain object or a list")),
+    };
+    let Some(i) = index else {
+        return Err(format!(
+            "`{key}` is a list, and `{next}` is not a position in it"
+        ));
+    };
+    if i > list.len() {
+        return Err(format!(
+            "`{key}` would be a list with empty places before {i}"
+        ));
+    }
+    let new = lodash_child(list.get(i), next, &rest[1..], value)?;
+    if i == list.len() {
+        list.push(new);
+    } else {
+        list[i] = new;
+    }
+    Ok(Value::Array(Arc::new(list)))
 }
 
 /// Returns the next line (without its line ending) and the text after it.
