@@ -529,7 +529,7 @@ function fenceNames(source, name) {
 
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
-// then `disable("code")` when it has one, then each `amendLibrary("md", fn)` in the order
+// then `disable("code")` when it has one (not before 11ty 2.0), then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
 function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
@@ -548,7 +548,9 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     // library's `highlight` option first, then `disable("code")`, then the amendments.
     const highlight = findHighlighter?.();
     if (highlight && typeof library.set === "function") library.set({ highlight });
-    if (typeof library.disable === "function") library.disable("code");
+    if (!process.env.BRRRTY_MARKDOWN_INDENTED_CODE && typeof library.disable === "function") {
+      library.disable("code");
+    }
     for (const amend of amendments) amend(library);
     return library;
   };

@@ -335,17 +335,22 @@ fn fix_tree(ast: &mut markdown_it::Node) {
 }
 
 /// The markdown-it port (`markdown-it` 0.6.1) configured like 11ty's `Markdown.js`: CommonMark
-/// without the indented `code` rule, plus tables, strikethrough, and raw HTML. No linkify,
-/// typographer, or smart quotes.
+/// without the indented `code` rule (from 11ty 2.0, see [`MarkdownIt::with_indented_code`]), plus
+/// tables, strikethrough, and raw HTML. No linkify, typographer, or smart quotes.
 pub struct MarkdownIt {
     md: markdown_it::MarkdownIt,
 }
 
 impl MarkdownIt {
+    /// 11ty 2.0's and later, which calls `disable("code")`.
     pub fn new() -> Self {
+        Self::with_indented_code(false)
+    }
+
+    /// 11ty's own, with the indented `code` rule on when `code`: 11ty before 2.0 leaves it on.
+    pub fn with_indented_code(code: bool) -> Self {
         let mut md = new_parser_for(true);
-        // `cmark::add` minus `block::code`: 11ty calls `disable("code")`.
-        add_commonmark(&mut md, false, true);
+        add_commonmark(&mut md, code, true);
         add_html(&mut md);
         emphasis::add_strikethrough(&mut md);
         add_tables(&mut md);

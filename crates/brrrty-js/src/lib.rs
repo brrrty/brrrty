@@ -122,6 +122,17 @@ impl EleventyVersion {
         self.major() >= 2 && canary.is_none_or(|n| n >= 17)
     }
 
+    /// Whether 11ty turns markdown-it's indented `code` rule off, on its own library and on a
+    /// config's: from 2.0.0-canary.12 (read at the 11ty tags; output probed on 0.11.0, 1.0.2 and
+    /// 2.0.1). Before that a line indented 4 or more starts a code block.
+    pub fn disables_indented_code(&self) -> bool {
+        let canary = self
+            .raw
+            .strip_prefix("2.0.0-canary.")
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 2 && canary.is_none_or(|n| n >= 12)
+    }
+
     /// Whether transforms and the HTML pass go by an item's own `outputPath`, which a collection
     /// callback may have set, rather than by `page.outputPath`: up to 3.0.0-alpha.10 (probed on
     /// 1.0.2, 2.0.1 and 3.0.0-alpha.1, .10, .11, .12 and .13).
