@@ -1443,6 +1443,8 @@ function configRecorder() {
     }
     collectionNames.add(name);
     collectionsAdded[name] = fn;
+    // Notes what the collection returned, to see a later callback change a list in it.
+    const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
       // A page Brrrty can't date that a call would return makes its result unknowable: the
       // error carries the page's path back to Brrrty, which refuses only what reads this.
@@ -1513,7 +1515,8 @@ function configRecorder() {
         const writes = follower.done();
         if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
         const sorted = followed(String(name), trial);
-        returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+        // Only the last order's result of a trial is kept, so `inEveryOrder` records that one.
+        if (!trial) record(value);
         return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
       };
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
@@ -1535,6 +1538,8 @@ function configRecorder() {
           },
         });
       }
+      // Brrrty's lists are views that make every read dear, so each is read once, not per order.
+      [items, sorted, tags, byDate] = [items, sorted, tags, byDate].map((list) => Array.from(list));
       const inOrder = (order) => {
         const place = [];
         order.forEach((was, now) => (place[was] = now));
@@ -1550,6 +1555,7 @@ function configRecorder() {
         result = await inOrder(order);
         if (!sameCopy(first, copyOf(result))) throw new Error("the result follows the order the pages were added in");
       }
+      record(result);
       if (trace) {
         process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
       }
