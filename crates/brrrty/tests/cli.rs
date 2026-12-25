@@ -1177,6 +1177,47 @@ fn front_matter_excerpt_applies_to_layouts() {
     assert_eq!(m, "layout pre\n[layout pre\n]<p>no separator</p>\n");
 }
 
+/// The alias is a lodash path here too, and one that can't be set refuses its file: a page, or
+/// the pages of a layout.
+#[test]
+fn front_matter_excerpt_alias_is_a_lodash_path() {
+    let config = "config.set_front_matter_excerpt(#{ alias: \"a[0].b\" });\n";
+    let dir = site(&[
+        ("brrrty.config.rhai", config),
+        ("src/p.md", "In\n---\n[{{ a[0].b }}]\n"),
+    ]);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let p = std::fs::read_to_string(dir.path().join("_site/p/index.html")).unwrap();
+    assert_eq!(p, "<p>In\n[In\n]</p>\n");
+
+    let front = "---\na: 2026-01-02\n---\nIn\n---\nrest\n";
+    for (file, files) in [
+        ("p.md", vec![("src/p.md", front)]),
+        (
+            "base.njk",
+            vec![
+                ("src/_includes/base.njk", front),
+                ("src/p.md", "---\nlayout: base.njk\n---\nhi\n"),
+            ],
+        ),
+    ] {
+        let mut all = vec![("brrrty.config.rhai", config)];
+        all.extend(files);
+        let dir = site(&all);
+        let out = run_in(dir.path(), &["build", "--input", "src"]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains(file), "{err}");
+        assert!(
+            err.contains(
+                "`excerpt_alias` `a[0].b` can't be set: `a` is not a plain object or a list"
+            ),
+            "{err}"
+        );
+    }
+}
+
 /// `webc` is a template format: `add_template_formats("webc")` turns WebC on.
 #[test]
 fn rhai_template_formats_accept_webc() {

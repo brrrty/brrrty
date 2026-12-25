@@ -1,0 +1,7 @@
+/a/ a=[] pe=[A intro
+] ex=[] 
+/b/ a=[] pe=[+++
+t: b
++++
+B intro
+] ex=[] 
