@@ -14179,7 +14179,7 @@ exports.render = function (d) { return `computed: ${d.base}\nrender: ${this.loca
 /// Doctor renders the pages, so it runs that handler; the site's own handlers, which
 /// may write into the site, still don't run there.
 #[test]
-fn doctor_and_dry_run_load_webc_as_the_plugin_does() {
+fn doctor_loads_webc_as_the_plugin_does() {
     if !has_node() {
         return;
     }
