@@ -1515,8 +1515,10 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/d.js",
-            "const fs = require(\"fs\");\nconst again = fs.existsSync(\"marker\");\nfs.writeFileSync(\"marker\", \"1\");\nmodule.exports = async () => { if (again) await new Promise(() => {}); return { f: () => \"x\" }; };\n",
+            "const fs = require(\"fs\");\nconst again = fs.readFileSync(\"marker\", \"utf8\") === \"1\";\nfs.writeFileSync(\"marker\", \"1\");\nmodule.exports = async () => { if (again) await new Promise(() => {}); return { f: () => \"x\" }; };\n",
         ),
+        // There before the build: the order check hides a file the first load made.
+        ("marker", "0"),
         ("src/a.njk", "{{ d.f() }}"),
     ]);
     let started = Instant::now();
