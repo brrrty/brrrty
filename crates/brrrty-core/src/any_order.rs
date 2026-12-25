@@ -164,6 +164,7 @@ pub(crate) fn rearrange(
     *variants = variants.iter().cycle().take(orders).cloned().collect();
     let id = |v: &Value| match v {
         Value::Object(o) => Some(object_id(o)),
+        // value-wildcard-ok: only an object can be a collection item
         _ => None,
     };
     for (n, variant) in variants.iter_mut().enumerate() {
