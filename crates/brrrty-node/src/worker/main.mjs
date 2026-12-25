@@ -234,6 +234,36 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
     const { [promised]: _, ...rest } = Object.getOwnPropertyDescriptors(real);
     obj[name] = Object.defineProperties(made, rest);
   };
+  // A replay runs the `eleventy.before` handlers again while the build's pages read what they
+  // wrote. Writing a file empties it first, so one that would only get what it holds already is
+  // left as it is: a page never reads it half written.
+  if (replay) {
+    const read = fs.readFileSync.bind(fs);
+    const holds = (p, data, options) => {
+      const { encoding, flag } = typeof options === "string" ? { encoding: options } : (options ?? {});
+      if ((flag ?? "w") !== "w" || counted(p) === null) return false;
+      try {
+        const bytes = typeof data === "string" ? Buffer.from(data, encoding ?? "utf8")
+          : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
+        const now = bytes && there(p);
+        return !!now && now.isFile() && now.size === bytes.length && read(p).equals(bytes);
+      } catch {
+        // The write itself says what is wrong.
+        return false;
+      }
+    };
+    replace(fs, "writeFileSync", (real) => function (p, data, options) {
+      if (!holds(p, data, options)) return real.call(this, p, data, options);
+    });
+    replace(fs, "writeFile", (real) => function (p, data, ...rest) {
+      const cb = rest[rest.length - 1];
+      if (typeof cb === "function" && holds(p, data, rest.length > 1 ? rest[0] : undefined)) return void process.nextTick(cb, null);
+      return real.call(this, p, data, ...rest);
+    });
+    replace(fs.promises, "writeFile", (real) => function (p, data, options) {
+      return holds(p, data, options) ? Promise.resolve() : real.call(this, p, data, options);
+    });
+  }
   replace(fs, "existsSync", (real) => function (p) {
     if (hidden(p)) return false;
     const found = real.call(this, p);
