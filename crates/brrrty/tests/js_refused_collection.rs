@@ -221,6 +221,169 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
     }
 }
 
+/// Three sets of data files, so more than two orders, with `eleventyNavigation`-like data.
+fn menu(callback: &str, config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let base = [
+        ("src/c/c.11tydata.js", "module.exports = { from: 'c' };\n"),
+        (
+            "src/a/one.njk",
+            "---\ndate: 2024-01-01\nnav: { in: main, at: 2 }\n---\none",
+        ),
+        (
+            "src/b/two.njk",
+            "---\ndate: 2024-01-02\nnav: { in: main, at: 3 }\n---\ntwo",
+        ),
+        (
+            "src/c/three.njk",
+            "---\ndate: 2024-01-03\nnav: { in: main, at: 1 }\n---\nthree",
+        ),
+        (
+            "src/c/four.njk",
+            "---\ndate: 2024-01-04\nnav: { in: main, at: 1 }\n---\nfour",
+        ),
+    ];
+    let config = format!(
+        "const site = {{ menu: 'main' }};\n  c.addFilter('byAt', (list) => [...list].sort((x, y) => x.data.nav.at - y.data.nav.at));\n  c.addFilter('byUrl', (list) => [...list].sort((x, y) => (x.url < y.url ? -1 : 1)));\n  {config}"
+    );
+    site(callback, &config, &[&base, files].concat())
+}
+
+/// The pages of the menu `main`, as sites write it: the name comes from the config.
+const MENU: &str = "(api) => api.getAll().filter((item) => { return item.data.nav && item.data.nav.in === site.menu; })";
+
+fn written(t: &tempfile::TempDir, rel: &str) -> Option<String> {
+    fs::read_to_string(t.path().join("_site").join(rel)).ok()
+}
+
+#[test]
+fn a_page_that_does_not_show_the_order_of_a_refused_collection_is_written() {
+    if !has_node() {
+        return;
+    }
+    let sorted = "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}";
+    // `three` and `four` are tied, in one set of data files: file order, as 11ty 3.1.8 gives them.
+    let by_at = "/c/four/ /c/three/ /a/one/ /b/two/ ";
+    let paths = "(api) => api.getAll().filter((item) => { const url = item.url || ''; const out = item.data.draft === true || url.startsWith('/x'); return url.endsWith('/') && !out && item.data.nav; })";
+    let cases: Vec<(&str, &str, Vec<(&str, &str)>, &str)> = vec![
+        (
+            "a filter that sorts",
+            MENU,
+            vec![("src/r.njk", sorted)],
+            by_at,
+        ),
+        (
+            "another way to pick the pages",
+            paths,
+            vec![("src/r.njk", sorted)],
+            by_at,
+        ),
+        (
+            "a layout",
+            MENU,
+            vec![
+                (
+                    "src/_includes/l.njk",
+                    "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}{{ content | safe }}",
+                ),
+                ("src/r.njk", "---\nlayout: l.njk\n---\n"),
+            ],
+            by_at,
+        ),
+        (
+            "Liquid",
+            MENU,
+            vec![("src/r.liquid", "{{ collections.listed.size }}")],
+            "4",
+        ),
+        (
+            "a JavaScript template",
+            MENU,
+            vec![(
+                "src/r.11ty.cjs",
+                "module.exports = (data) => data.collections.listed.map((p) => p.url).sort().join();",
+            )],
+            "/a/one/,/b/two/,/c/four/,/c/three/",
+        ),
+        (
+            "two refused collections",
+            MENU,
+            vec![(
+                "src/r.njk",
+                "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}{{ collections.every | byUrl | length }}",
+            )],
+            "/c/four/ /c/three/ /a/one/ /b/two/ 6",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for part in cases.chunks(2) {
+            s.spawn(move || {
+                for (what, callback, files, want) in part {
+                    let every = "c.addCollection('every', (api) => api.getAll().filter((p) => p.data.page && p.fileSlug !== 'r'));";
+                    let t = menu(callback, every, files);
+                    let build = brrrty(&t, &["build"]);
+                    let out = text(&build);
+                    assert_eq!(
+                        written(&t, "r/index.html").as_deref().map(str::trim),
+                        Some(want.trim()),
+                        "{what}: {out}"
+                    );
+                    assert!(build.status.success(), "{what}: {out}");
+                    let doctor = brrrty(&t, &["doctor"]);
+                    assert!(doctor.status.success(), "{what}: {}", text(&doctor));
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn only_the_page_that_shows_the_order_of_a_refused_collection_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let sorted = (
+        "src/sorted.njk",
+        "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}",
+    );
+    let cases = [
+        // In the order it is given.
+        "{% for p in collections.listed %}{{ p.url }} {% endfor %}",
+        // Which page is first, and which is last.
+        "{{ collections.listed[0].url }}",
+        "{{ (collections.listed | last).url }}",
+        // The set that comes first in two opposite orders of three isn't the same, but which of
+        // two values is seen first can be.
+        "{% set seen = '' %}{% for p in collections.listed %}{% if not seen %}{% set seen = 'x' if p.data.from != 'b' else 'y' %}{% endif %}{% endfor %}{{ seen }}",
+        // A sort that leaves ties between sets.
+        "{% for p in collections.listed | tied %}{{ p.url }} {% endfor %}",
+        // Which pages are side by side.
+        "{% for p in collections.listed %}{% if not loop.last and p.data.from != collections.listed[loop.index].data.from %}|{% endif %}{% endfor %}",
+    ];
+    std::thread::scope(|s| {
+        for part in cases.chunks(2) {
+            s.spawn(move || {
+                for body in part {
+                    let tied = "c.addFilter('tied', (list) => [...list].sort((x, y) => (x.data.nav.at > 1) - (y.data.nav.at > 1)));";
+                    let t = menu(MENU, tied, &[sorted, ("src/r.njk", body)]);
+                    let build = brrrty(&t, &["build"]);
+                    let out = text(&build);
+                    assert_eq!(written(&t, "r/index.html"), None, "{body}: {out}");
+                    assert!(!build.status.success(), "{body}: {out}");
+                    assert!(
+                        out.contains("this page reads `collections.listed`") && out.contains(REFUSED),
+                        "{body}: {out}"
+                    );
+                    assert_eq!(
+                        written(&t, "sorted/index.html").as_deref(),
+                        Some("/c/four/ /c/three/ /a/one/ /b/two/ "),
+                        "{body}: {out}"
+                    );
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn a_function_that_looks_for_a_refused_collection_is_an_error() {
     if !has_node() {
