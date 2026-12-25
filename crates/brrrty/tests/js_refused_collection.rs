@@ -887,6 +887,41 @@ fn a_menu_is_made_once_for_all_pages_where_the_data_is_walked() {
     assert!((1000..=2400).contains(&calls), "{calls} calls: {out}");
 }
 
+/// Which page is tried first changes from build to build, and what it called is there for the next
+/// one. A page that needs the first half of that (`same`) and not the second mustn't be refused for
+/// it, as pages at random were.
+#[test]
+fn a_page_is_written_whatever_another_page_called_before_it() {
+    if !has_node() {
+        return;
+    }
+    let config = "let n = 0; c.addFilter('same', (list) => list.filter((p) => p.url)); c.addFilter('tree', (list) => list.map((p) => p.url).sort().join()); c.addFilter('say', (i) => { n++; return i; });";
+    let many = "{% for i in range(0, 6000) %}{{ i | say }}{% endfor %}";
+    let whole = format!("{{{{ collections.listed | same | tree }}}}{many}");
+    let t = menu(
+        MENU,
+        config,
+        &[
+            ("src/s.njk", "{{ collections.listed | same | length }}"),
+            ("src/r.njk", whole.as_str()),
+        ],
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("RAYON_NUM_THREADS", "1")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let page = written(&t, "r/index.html").unwrap_or_default();
+    assert!(
+        page.starts_with("/a/one/,/b/two/,/c/four/,/c/three/012"),
+        "{}",
+        page.chars().take(80).collect::<String>()
+    );
+}
+
 /// The functions before the one that is given the order are called with the same arguments in every
 /// order, and those after it too: what they give may still have changed.
 #[test]
