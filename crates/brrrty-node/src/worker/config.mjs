@@ -488,6 +488,18 @@ function loadPosthtml() {
 }
 async function runPosthtml(html, context, entries) {
   const inst = loadPosthtml()();
+  const images = imagePass(entries);
+  if (images !== null) {
+    let files = null;
+    S().imagePass = true;
+    inst.use((tree) => {
+      files = imagesIn(tree, images, context.page.inputPath);
+    });
+    inst.use(entries[0].fn(Object.assign({}, context)));
+    const { html: made } = await inst.process(html, {});
+    S().imageOnly = imagePassEnded(images, files);
+    return made;
+  }
   for (const { fn, options } of entries) inst.use(fn(Object.assign({}, context, options)));
   const result = await inst.process(html, {});
   return result.html;
@@ -1000,7 +1012,7 @@ function configRecorder() {
       activeNamespace = saved;
     }
   };
-  const runPlugin = (fn, options) => fn(proxy, options);
+  const runPlugin = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
     if (typeof fn !== "function") return notedAt("addPlugin");
@@ -2093,6 +2105,7 @@ function configRecorder() {
       writeLog(prefix ? `${prefix} ${message}` : `${message}`);
     },
   };
+  const loggerWas = { ...logger };
   const target = { ignores, plugins: [], dir: undefined, pathPrefix: undefined, directories, logger };
   // The members the proxy models: `get` and `has` both read these tables, so `key in
   // eleventyConfig` always agrees with `eleventyConfig[key]` (a plugin checks
