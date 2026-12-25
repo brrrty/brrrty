@@ -59,10 +59,11 @@ pub use options::{
     FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions,
-    JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis, JsUnsupported, LateProblems,
-    ListInOrders, MarkdownFn, MarkdownRules, NjkFn, PassthroughEntry, PosthtmlFn, PreprocessFn,
-    Preprocessed, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage,
-    TransformPage, UndatedPage, VirtualTemplate,
+    JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis, JsUnsupported,
+    JsUrlTransforms, LateProblems, ListInOrders, MarkdownFn, MarkdownRules, NjkFn,
+    PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode, SERVE_STAGING_DIR,
+    StartedJs, TemplateEngines, TemplateLanguage, TransformPage, UndatedPage, UrlTransformFn,
+    VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

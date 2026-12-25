@@ -426,6 +426,8 @@ struct Shared<'a> {
     custom_extensions: &'a [crate::options::CustomExtension],
     /// `addPreprocessor` from the JS config.
     preprocessors: Option<&'a crate::options::JsPreprocessors>,
+    /// `addUrlTransform` from the JS config.
+    url_transforms: Option<&'a crate::options::JsUrlTransforms>,
     /// `addDateParsing` from the JS config.
     date_parsing: Option<&'a crate::options::JsDateParsing>,
     /// `setDateTimeZone` from the JS config.
@@ -1974,6 +1976,7 @@ fn load_page_inner(
         rel,
         shown: &shown,
         output_shown: &shared.output_shown,
+        url_transforms: shared.url_transforms,
         from: from("permalink"),
         line: front
             .contains_key("permalink")
@@ -2595,6 +2598,7 @@ impl Deferred {
             rel: &self.rel,
             shown: &self.shown,
             output_shown: &shared.output_shown,
+            url_transforms: shared.url_transforms,
             from: self.permalink_from.clone(),
             line: self.permalink_line,
             subdir: None,
@@ -4332,6 +4336,7 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
+        url_transforms: opts.config.js_url_transforms.as_ref(),
         late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
             .then(LateExtensions::default),
         date_time_zone: opts

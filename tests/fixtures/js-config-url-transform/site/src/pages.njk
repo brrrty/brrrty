@@ -1,0 +1,10 @@
+---
+pagination:
+  data: letters
+  size: 1
+  alias: letter
+  addAllPagesToCollections: true
+letters: [a, b, c]
+permalink: "p/{{ letter }}.html"
+---
+[{{ page.url }}] href={{ pagination.href.next }}|{{ pagination.href.previous }}|{{ pagination.href.first }}|{{ pagination.href.last }} hrefs={% for h in pagination.hrefs %}{{ h }} {% endfor %}links={% for h in pagination.links %}{{ h }} {% endfor %}

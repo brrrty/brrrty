@@ -283,6 +283,8 @@ pub(crate) struct Locator<'a> {
     pub shown: &'a Path,
     /// The output folder as 11ty spells it in `page.outputPath`.
     pub output_shown: &'a str,
+    /// `addUrlTransform`: what changes `page.url`, never where the page is written.
+    pub url_transforms: Option<&'a crate::options::JsUrlTransforms>,
     /// The data file or layout `permalink` comes from, when not the page.
     pub from: Option<String>,
     /// The line of `permalink:` in the page's front matter.
@@ -522,13 +524,13 @@ impl Locator<'_> {
         };
         let permalink = match (resolve(allows_missing_extension(data)), self.late) {
             (Err(p), Some(late)) if p.code == codes::PERMALINK_NO_EXTENSION => {
-                let permalink = resolve(true)?;
+                let permalink = self.transformed(resolve(true)?)?;
                 if let Permalink::Write { url, .. } = &permalink {
                     late.note(self.shown, url, self.placed(p));
                 }
                 permalink
             }
-            (resolved, _) => resolved?,
+            (resolved, _) => self.transformed(resolved?)?,
         };
         let (url, output_path) = match &permalink {
             Permalink::Write { url, output_rel } => {
@@ -549,6 +551,26 @@ impl Locator<'_> {
             url,
             output_path,
             link,
+        })
+    }
+
+    /// `permalink` with its URL as the config's `addUrlTransform` functions give it, from the
+    /// output path, as 11ty's `TemplatePermalink.toHref` does.
+    fn transformed(&self, permalink: Permalink) -> Result<Permalink, Problem> {
+        let (Some(transforms), Permalink::Write { output_rel, .. }) =
+            (self.url_transforms, &permalink)
+        else {
+            return Ok(permalink);
+        };
+        let path: Vec<_> = output_rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect();
+        let url = (transforms.run)(&format!("/{}", path.join("/")))
+            .map_err(|why| Problem::error(codes::PERMALINK_INVALID, why))?;
+        Ok(Permalink::Write {
+            url,
+            output_rel: output_rel.clone(),
         })
     }
 
