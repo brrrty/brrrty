@@ -960,8 +960,10 @@ if (loadHooks) {
   } else if (typeof compile === "function") {
     // Under the walk nothing else is changed: the worker only learns which files ran.
     compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
       imageText(rest[0], content, content);
       const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       return result;
     };
