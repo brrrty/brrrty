@@ -13746,6 +13746,7 @@ locale_links={{ page.url |> locale_links |> json }}
 locale_links_arg={{ "/en/about/" |> locale_links |> json }}
 log={{ "x" |> log }}
 inputpath={{ "./src/en/about.vto" |> inputPathToUrl }}
+htmlbase={{ "x" |> htmlBaseUrl "https://x.org/" }}
 "#;
     let t = site(&[
         (
@@ -13782,7 +13783,8 @@ inputpath={{ "./src/en/about.vto" |> inputPathToUrl }}
             read(&format!("{lang}/about/index.html")),
             format!(
                 "{common}locale_url=/{own}/about/\nlocale_url_fr=/fr/about/\n\
-                 locale_links={links}\nlocale_links_arg={fr}\nlog=x\ninputpath=/en/about/\n"
+                 locale_links={links}\nlocale_links_arg={fr}\nlog=x\ninputpath=/en/about/\n\
+                 htmlbase=https://x.org/{lang}/about/x\n"
             )
         );
     }
