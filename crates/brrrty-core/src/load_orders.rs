@@ -12,8 +12,8 @@
 //! together so that what a page can tell of a list is covered ([`covering_orders`]).
 //!
 //! 11ty's graph then takes the templates in that order and brings the pages of a tag together, which
-//! `collections` does with each order. That can undo what is covered, so with many sets a collection
-//! stays refused where the graph moves a page past one of another set.
+//! `collections` does with each order. That can undo what is covered, so with many sets a list that
+//! follows the order stays refused where the graph moves a page past one of another set.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

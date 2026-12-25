@@ -21,7 +21,8 @@ use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
-    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
+    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, PageOrders,
+    UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -820,8 +821,8 @@ impl std::fmt::Debug for OtherOrders {
 
 impl OtherOrders {
     /// The pages in each order. `None` when it can't be told, as when another order has other pages by
-    /// the time the collection is made, or the orders found don't tell what 11ty's graph can do.
-    pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
+    /// the time the collection is made.
+    pub fn of_pages(&self) -> Option<PageOrders> {
         let before = |v: &'_ Visits| -> Option<Vec<usize>> {
             let (name, times) = &self.node;
             let mut made = v.collections.iter().filter(|(n, _)| n == name);
@@ -837,19 +838,15 @@ impl OtherOrders {
         let known: HashSet<usize> = before(known)?.into_iter().collect();
         let mut seen = HashSet::new();
         let mut orders = Vec::new();
+        let mut cover_lists = true;
         for other in others {
             let entries = before(other)?;
             if entries.len() != known.len() || entries.iter().any(|e| !known.contains(e)) {
                 return None;
             }
-            let with_pages: Vec<usize> = entries
-                .into_iter()
-                .filter(|e| pages.contains_key(e))
-                .collect();
-            if !every && self.orders.moved(other, &with_pages) {
-                return None;
-            }
-            let order: Vec<usize> = with_pages
+            // Of all templates, with pages here or not: one without can still pull others along.
+            cover_lists &= *every || !self.orders.moved(other, &entries);
+            let order: Vec<usize> = entries
                 .iter()
                 .filter_map(|e| pages.get(e))
                 .flatten()
@@ -862,7 +859,10 @@ impl OtherOrders {
                 orders.push(order);
             }
         }
-        Some(orders)
+        Some(PageOrders {
+            orders,
+            cover_lists,
+        })
     }
 }
 
@@ -1623,6 +1623,7 @@ mod tests {
         let tried: BTreeSet<String> = orders
             .of_pages()
             .expect("orders")
+            .orders
             .iter()
             .map(|o| {
                 let names = o.iter().filter_map(|&i| pages[i + 1].0.split_once('.'));
@@ -1651,12 +1652,12 @@ mod tests {
 
     /// The orders put together for many sets, after 11ty's graph, checked against every order there is,
     /// on random sites with tags and templates that paginate one. Where they can't tell all that 11ty
-    /// may give, the collection must be refused.
+    /// may give, they must say so, and still have any two pages both ways round.
     #[test]
     fn what_tags_do_to_a_list_is_covered_or_refused() {
         use load_orders::tests::{numbers, real_and_tried, some_site, told};
-        let mut any = numbers(11);
-        let mut answered = 0;
+        let mut any = numbers(4404);
+        let (mut covered, mut pairs_only) = (0, 0);
         for nth in 0..300 {
             let site = some_site(&mut any);
             let tagged = 1 + any(4);
@@ -1682,13 +1683,27 @@ mod tests {
                 .collect();
             let (real, tried) = real_and_tried(&site);
             let classic = any(4) == 0;
-            let all = Arc::new(AddOrders {
+            let all = AddOrders {
                 site,
                 entries,
                 config: vec!["listed".to_string()],
                 classic,
                 found: OnceLock::new(),
-            });
+            };
+            let found = |orders: Vec<Vec<usize>>, every: bool| {
+                let known = (0..all.entries.len()).collect();
+                let visits = all.visited(std::iter::once(known).chain(orders).collect());
+                let mut site = load_orders::tests::site(&[], &[]);
+                site.sets = all.site.sets.clone();
+                Arc::new(AddOrders {
+                    site,
+                    entries: Vec::new(),
+                    config: Vec::new(),
+                    classic,
+                    found: OnceLock::from(Some(Found { visits, every })),
+                })
+            };
+            let (real, tried) = (found(real, true), found(tried, false));
             for _ in 0..6 {
                 let most = any(4);
                 // The templates that have pages by the time the collection is made.
@@ -1704,38 +1719,34 @@ mod tests {
                     .filter(|_| any(4) >= most)
                     .collect();
                 let kept = vec![true; of.len()];
-                let pages = |orders: &[Vec<usize>], every: bool| {
-                    let known = (0..all.entries.len()).collect();
-                    let mut sets = load_orders::tests::site(&[], &[]);
-                    sets.sets = all.site.sets.clone();
-                    let these = Arc::new(AddOrders {
-                        site: sets,
-                        entries: Vec::new(),
-                        config: Vec::new(),
-                        classic,
-                        found: OnceLock::new(),
-                    });
-                    let visits = all.visited(
-                        std::iter::once(known)
-                            .chain(orders.iter().cloned())
-                            .collect(),
-                    );
-                    assert!(these.found.set(Some(Found { visits, every })).is_ok());
+                let pages = |orders: &Arc<AddOrders>| {
                     let node = (format!("{PREFIX}listed"), 0);
-                    OtherOrders {
-                        orders: these,
-                        node,
-                        of: of.clone(),
-                    }
-                    .of_pages()
+                    let (orders, of) = (orders.clone(), of.clone());
+                    OtherOrders { orders, node, of }.of_pages()
                 };
-                let Some(tried) = pages(&tried, false) else {
+                let Some(tried) = pages(&tried) else {
                     continue;
                 };
-                answered += 1;
-                let real = pages(&real, true)
-                    .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
-                let (real, tried) = (told(&real, &kept), told(&tried, &kept));
+                let real =
+                    pages(&real).unwrap_or_else(|| panic!("{nth}: other pages in some order"));
+                let cover_lists = tried.cover_lists;
+                let what = |orders: &PageOrders| match cover_lists {
+                    true => told(&orders.orders, &kept),
+                    // Which of any two comes first.
+                    false => {
+                        let pairs = |o: &Vec<usize>| -> Vec<Vec<usize>> {
+                            let after = |i: usize| o[i + 1..].iter().map(move |b| vec![o[i], *b]);
+                            (0..o.len()).flat_map(after).collect()
+                        };
+                        orders.orders.iter().flat_map(pairs).collect()
+                    }
+                };
+                *(if cover_lists {
+                    &mut covered
+                } else {
+                    &mut pairs_only
+                }) += 1;
+                let (real, tried) = (what(&real), what(&tried));
                 let missed: Vec<_> = real.difference(&tried).collect();
                 let shown: Vec<_> = of
                     .iter()
@@ -1744,7 +1755,7 @@ mod tests {
                 assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
             }
         }
-        assert!(answered > 300, "{answered}");
+        assert!(covered > 300 && pairs_only > 100, "{covered}, {pairs_only}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its
