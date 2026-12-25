@@ -33,6 +33,10 @@ function freshState() {
   return {
     mentionedMade: false,
     stateFree: false,
+    // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
+    imagePass: false,
+    // It ended, and needs no replay if `imagesHeld`.
+    imageOnly: false,
     wrote: false,
     // Each `Date` the data handed out, with its time when first handed out (a map: a filter
     // may read the same few thousand dates on every page).
@@ -145,7 +149,8 @@ function out(text, hold = false) {
 
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
 // function a call made, "s" for a reply of a call that provably neither
-// read nor changed state other calls share (see `touchesNoState`), "q"
+// read nor changed state other calls share (see `touchesNoState`), "i"
+// for a page's pass of eleventy-img's transform (see `imagesHeld`), "q"
 // for a question of the worker's own. The
 // header carries what differs between two runs of the same request (its
 // id, and the clock and random values it read); the body is the rest, so
@@ -830,6 +835,7 @@ if (loadHooks) {
               const strict = typeof source === "string" && file !== null ? asStrict(source, file) : null;
               if (strict !== null) {
                 navigationText(file, source, strict);
+                imageText(file, source, strict);
                 return { ...r, source: strict };
               }
               cantVouch(`${file !== null ? relFile(file) : url} is not in strict mode, and has code that strict mode changes`);
@@ -868,8 +874,21 @@ if (loadHooks) {
         }
       }
       navigationText(rest[0], written, content);
+      imageText(rest[0], written, content);
       const result = compile.call(this, content, ...rest);
       navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  } else if (typeof compile === "function") {
+    // Under the walk nothing is changed: the worker only learns which files ran.
+    compileStandIn = function (content, ...rest) {
+      imageText(rest[0], content, content);
+      const result = compile.call(this, content, ...rest);
+      imageCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -5337,6 +5356,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
+      beginImages();
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }
     case "loadsChanged": {
@@ -5386,7 +5406,7 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       if (exportChange !== null) return { refused: exportChange, impure: true };
-      if (quickRecords === null) return { ok: null };
+      if (quickRecords === null) return { ok: imagesHeld() };
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
         if (!sameList(recheckRecord(v), loadRecords.get(v))) {
@@ -5399,7 +5419,7 @@ async function handle(req) {
       if (!sameList(protosRecord(), startProtos)) {
         return { refused: "a function from the data changes one of JavaScript's built-in prototypes (`Array.prototype` and the like), which 11ty's templates use and Brrrty's don't", impure: true };
       }
-      return { ok: null };
+      return { ok: imagesHeld() };
     }
     case "isPure":
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
@@ -5734,6 +5754,8 @@ async function handleRequest(req, after) {
     if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
     s.mentionedMade = false;
     s.stateFree = false;
+    s.imagePass = false;
+    s.imageOnly = false;
     activeIds.add(req.id);
     try {
       if (defProblem !== null) {
@@ -5771,7 +5793,11 @@ async function handleRequest(req, after) {
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
-    frame(s.mentionedMade ? "f" : stateFree ? "s" : "r", req.id, reply, clock);
+    // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
+    // follows the time.
+    const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
+    frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
+    if (calling) checkImageOptions();
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
       checkAfterCall(() =>
@@ -5793,6 +5819,8 @@ async function handleRequest(req, after) {
     }
   }
 }
+
+recordImageBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.
