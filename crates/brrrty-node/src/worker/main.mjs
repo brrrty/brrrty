@@ -2843,14 +2843,22 @@ const deepSame = util.isDeepStrictEqual;
 // on, asking Node to compare the list with its copy costs less.
 const LONG_LIST = 16;
 
-// Whether the list `x`, whose items are those of `items`, has `count` keys:
-// no gap where an item was, and no key that isn't an index. Node's comparison
-// sees both without listing the indexes, and as the items are the same it
-// doesn't look inside them. It says no for a list that had such keys from the
-// start, so its no is only a reason to count.
+// How many keys the list `x` has, or `ONLY_INDEXES` when they are its indexes,
+// all of them, and nothing else: an index comes before any other key.
+const ONLY_INDEXES = -1;
+function keyCount(x) {
+  const keys = Object.keys(x);
+  return keys.length === x.length && (x.length === 0 || keys[x.length - 1] === String(x.length - 1)) ? ONLY_INDEXES : keys.length;
+}
+
+// Whether the list `x`, whose items are those of `items`, has as many keys as
+// `keyCount` said. Node's comparison sees a gap and a key that isn't an index
+// without listing the indexes, and as the items are the same it doesn't look
+// inside them. `items` can have a gap but no such key, so it stands for a list
+// of indexes only. A no (a class of list of its own) is only a reason to count.
 function sameKeyCount(x, items, count) {
-  if (items.length >= LONG_LIST && count === items.length && deepSame(x, items)) return true;
-  return Object.keys(x).length === count;
+  if (count === ONLY_INDEXES && items.length >= LONG_LIST && deepSame(x, items)) return true;
+  return keyCount(x) === count;
 }
 
 // Whether going through the keys of the plain object `x` gives `keys`, in
@@ -2884,7 +2892,7 @@ function quickRecord(v, freezing = false) {
     const proto = Object.getPrototypeOf(x);
     const held = freezing && hold(x);
     if (Array.isArray(x)) {
-      if (!held) out.push(x, proto, 0, x.slice(), Object.keys(x).length);
+      if (!held) out.push(x, proto, 0, x.slice(), keyCount(x));
       // A key this walk doesn't follow (a symbol, one that isn't
       // enumerable) may lead to an object that isn't frozen.
       if (freezing && Reflect.ownKeys(x).length !== Object.keys(x).length + 1) out.soft = true;
