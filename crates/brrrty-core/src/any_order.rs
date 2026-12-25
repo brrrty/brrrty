@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_js::traps::{OPEN_PREFIX, ORDER_PREFIX, Outcome, TryGuard};
+use brrrty_js::traps::{OPEN_PREFIX, ORDER_PREFIX, Outcome, Shared, TryGuard, Trying};
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
@@ -417,20 +417,22 @@ fn in_every_order<T>(
 ) -> Attempt<T> {
     let mut asked = Asked::default();
     // The render, and whether it hit a trap that asks for one more of them.
-    let draws = brrrty_js::traps::Draws::default();
-    let sent = std::cell::Cell::new(0);
-    let attempt = |job: &Job<'_>, asked: &mut Asked, reuses: bool, compared: bool| {
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let new_calls = std::cell::Cell::new(0);
+    let strayed = std::cell::Cell::new(false);
+    let attempt = |job: &Job<'_>, asked: &mut Asked, how: Trying| {
         let before = asked.lists.len();
-        let guard = TryGuard::enter(unsettled.traps.clone(), reuses, compared, draws.clone());
+        let guard = TryGuard::enter(unsettled.traps.clone(), how, shared.clone());
         let tried = attempt(job);
         for met in guard.met() {
             let name = met.strip_prefix(OPEN_PREFIX).unwrap_or(&met);
             asked.lists.insert(name.to_string());
         }
-        sent.set(guard.sent());
+        new_calls.set(guard.new_calls());
+        strayed.set(guard.strayed());
         (tried, asked.lists.len() > before)
     };
-    let (first, _) = attempt(job, &mut asked, false, false);
+    let (first, _) = attempt(job, &mut asked, Trying::First);
     first.asks_more(&names.why, unsettled, &mut asked);
     if asked == Asked::default() {
         return first;
@@ -442,6 +444,8 @@ fn in_every_order<T>(
             return first;
         };
         let mut kept: Option<Attempt<T>> = None;
+        // Until one of them asks a function that may keep something what the kept one didn't.
+        let mut follows = true;
         for c in tries.iter() {
             let mut data = job.data.clone();
             if let Some(own) = data.get_mut("collections") {
@@ -452,11 +456,20 @@ fn in_every_order<T>(
                 ..*job
             };
             // The one that is kept makes all its calls. The others are compared with it, and
-            // needn't make one again that gave its answer: see `TryGuard`.
-            let reuses = kept.is_some();
-            let (mut tried, mut more) = attempt(&job, &mut asked, reuses, reuses);
-            if reuses && tried.result.is_err() && !more {
-                (tried, more) = attempt(&job, &mut asked, false, true);
+            // needn't make those that are sure to give the same answer: see `Trying`.
+            let compared = kept.is_some();
+            let how = match (compared, follows) {
+                (false, _) => Trying::Kept,
+                (true, true) => Trying::Follows,
+                (true, false) => Trying::Compared,
+            };
+            let (mut tried, mut more) = attempt(&job, &mut asked, how);
+            if strayed.get() && !more {
+                follows = false;
+                (tried, more) = attempt(&job, &mut asked, Trying::Compared);
+            }
+            if compared && tried.result.is_err() && !more {
+                (tried, more) = attempt(&job, &mut asked, Trying::CallsAll);
             }
             if tried.asks_more(&names.why, unsettled, &mut asked) || more {
                 continue 'asked;
@@ -466,7 +479,7 @@ fn in_every_order<T>(
                 return tried;
             }
             // Told by the calls of one page alone, so it's the same in every build.
-            if reuses && sent.get().saturating_mul(tries.len()) > unsettled.max_calls {
+            if compared && new_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
                 return first;
             }
             match &kept {

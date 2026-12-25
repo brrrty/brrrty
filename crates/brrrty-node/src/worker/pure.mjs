@@ -640,6 +640,20 @@ function readsOfThis(fn) {
   return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
 }
 
+// The template's variables `fn` can tell of: the names it reads as `this.ctx.name`, or null when its
+// text may read them another way. What it reads of `this.page` and `this.eleventy` doesn't matter here.
+function readsOfCtx(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
+  const names = new Set();
+  const rest = Function.prototype.toString.call(fn)
+    .replace(/\bthis\.ctx\??\.([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, (_, name) => {
+      names.add(name);
+      return "";
+    })
+    .replace(/\bthis\.(?:page|eleventy)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, "");
+  return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
+}
+
 // The methods that change what they are called on, and those that give a list no one else has.
 const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
 const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);

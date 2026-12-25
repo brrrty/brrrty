@@ -624,10 +624,11 @@ fn a_page_that_takes_too_many_calls_to_try_stays_refused() {
     if !has_node() {
         return;
     }
-    let config = "c.addFilter('say', function (n) { return this.ctx.title + n; });";
+    // `note` is given the list and may keep it, so the calls after it are made in every order.
+    let config = "let notes = 0; c.addFilter('note', (list) => { notes++; return ''; }); c.addFilter('say', function (n) { return this.ctx.title + n; });";
     let page = |calls: usize| {
         format!(
-            "---\ntitle: t\n---\n{{% for p in collections.listed | byAt %}}{{{{ p.url }}}}{{% endfor %}}{{% for i in range(0, {calls}) %}}{{{{ i | say }}}}{{% endfor %}}"
+            "---\ntitle: t\n---\n{{{{ collections.listed | note }}}}{{% for p in collections.listed | byAt %}}{{{{ p.url }}}}{{% endfor %}}{{% for i in range(0, {calls}) %}}{{{{ i | say }}}}{{% endfor %}}"
         )
     };
     let (few, many) = (page(100), page(6000));

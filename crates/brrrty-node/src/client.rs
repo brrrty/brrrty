@@ -2281,6 +2281,27 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// The names the worker says `f` reads of `what`.
+    fn names_read(&mut self, f: FnHandle, what: &str) -> Option<Vec<String>> {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"{what}\":true", f.0);
+        });
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "what a function reads")
+        else {
+            return None;
+        };
+        let Value::Array(names) = d.value else {
+            return None;
+        };
+        let name = |v: &Value| {
+            let Value::String(s) = v else { return None };
+            Some(s.to_string())
+        };
+        names.iter().map(name).collect()
+    }
+}
+
 impl JsRuntime for Worker {
     fn set_argument(&mut self, arg: &Value) -> JsResult<()> {
         let text = op_text("setArg", |t| {
@@ -2483,21 +2504,11 @@ impl JsRuntime for Worker {
     }
 
     fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
-        let text = op_text("isPure", |t| {
-            let _ = write!(t, ",\"handle\":{},\"ofThis\":true", f.0);
-        });
-        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "what a function reads")
-        else {
-            return None;
-        };
-        let Value::Array(names) = d.value else {
-            return None;
-        };
-        let name = |v: &Value| {
-            let Value::String(s) = v else { return None };
-            Some(s.to_string())
-        };
-        names.iter().map(name).collect()
+        self.names_read(f, "ofThis")
+    }
+
+    fn reads_of_ctx(&mut self, f: FnHandle) -> Option<Vec<String>> {
+        self.names_read(f, "ofCtx")
     }
 
     fn is_pure(&mut self, f: FnHandle) -> bool {

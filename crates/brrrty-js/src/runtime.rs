@@ -403,6 +403,11 @@ pub trait JsRuntime: Send {
     fn reads_of_this(&mut self, _f: FnHandle) -> Option<Vec<String>> {
         None
     }
+    /// The names `f` reads as `this.ctx.name`, when that is all it reads of `this.ctx`. `None` when
+    /// unsure.
+    fn reads_of_ctx(&mut self, _f: FnHandle) -> Option<Vec<String>> {
+        None
+    }
     /// Whether the check that runs calls again in another order leaves this transform's calls
     /// out, as they provably touch no state other calls share. `false` when there is no check.
     fn skips_check(&mut self, _f: FnHandle) -> bool {

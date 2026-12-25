@@ -462,6 +462,53 @@ fn what_a_function_reads_of_this_is_known_from_its_text() {
     }
 }
 
+/// The names a function reads as `this.ctx.name`, or `null` when it may read others.
+const CTX_CASES: &[(&str, &str)] = &[
+    ("(x) => x", "[]"),
+    (
+        "function (k) { return k + this.ctx.lang + this.ctx?.title; }",
+        "[\"lang\",\"title\"]",
+    ),
+    (
+        "function (k) { const l = this.page.lang || this.ctx.lang; return k + l + this.page['url']; }",
+        "[\"lang\"]",
+    ),
+    ("function () { return this.ctx['lang']; }", "null"),
+    ("function () { return this.ctx.read(); }", "null"),
+    (
+        "function () { const { ctx } = this; return ctx.lang; }",
+        "null",
+    ),
+    ("function () { return this.getVariables().lang; }", "null"),
+    ("function () { return helper.call(this); }", "null"),
+    ("function () { return this.pages; }", "null"),
+    ("function () { return this.ctx; }", "null"),
+    ("(function () { return 1; }).bind({})", "null"),
+];
+
+#[test]
+fn what_a_function_reads_of_the_variables_is_known_from_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = CTX_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => JSON.stringify(readsOfCtx((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in CTX_CASES.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
+
 /// Whether a call may be answered with what the same call gave before, though a page of the site's
 /// was among its arguments and others were called in between.
 const REPEATABLE: &[(&str, &str)] = &[
