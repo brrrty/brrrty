@@ -6569,10 +6569,10 @@ pub(crate) fn run_transforms(
     let is_html = extension == "html";
     if let Some(b) = bundles {
         html = if entry {
-            b.resolve_entry(&page_string("url"), html)
+            b.resolve_entry(on.page, html)
                 .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
         } else {
-            b.resolve(&page_string("url"), html)
+            b.resolve(on.page, html)
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
     }
@@ -6639,12 +6639,11 @@ pub(crate) fn run_transforms(
     if let Some((base, prefix, page_url)) = html_base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
-        let page_url_own = page_string("url");
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
             let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
             // A delayed bundle's file URL isn't in yet: it goes in before this callback.
             let u = match bundles.filter(|b| b.has_placeholder(u)) {
-                Some(b) => b.finish_files(&page_url_own, u.to_string())?,
+                Some(b) => b.finish_files(on.page, u.to_string())?,
                 None => u.to_string(),
             };
             crate::plugins::rss::base::transform_url_with(&u, base, prefix, page_url)
@@ -6660,10 +6659,10 @@ pub(crate) fn run_transforms(
     // bundle is `delayed`: that one goes in after them.
     if let Some(b) = bundles {
         html = if entry {
-            b.finish_entry(&page_string("url"), html)
+            b.finish_entry(on.page, html)
                 .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
         } else {
-            b.finish(&page_string("url"), html)
+            b.finish(on.page, html)
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
     }
@@ -6672,7 +6671,7 @@ pub(crate) fn run_transforms(
     }
     if let Some(b) = bundles {
         html = b
-            .finish_delayed(&page_string("url"), html, entry)
+            .finish_delayed(on.page, html, entry)
             .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
     }
     Ok(html)

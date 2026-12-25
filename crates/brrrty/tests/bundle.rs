@@ -857,26 +857,54 @@ fn add_plugin_of_the_bundle_package_with_options_that_change_nothing() {
     }
 }
 
-/// `transforms` changes the bundle's code, which Brrrty doesn't do yet: it is refused by that
-/// name, not by whatever the plugin's own source calls first.
+/// The plugin's `transforms` go to each of its bundles (`addBundle`), where they run over the
+/// bundle's code.
 #[test]
-fn add_plugin_of_the_bundle_package_with_transforms_is_refused_by_name() {
+fn add_plugin_of_the_bundle_package_runs_its_transforms() {
     if !has_node() {
         return;
     }
-    for config in [
-        "c.addPlugin(b, { transforms: [async function (code) { return 'x'; }] });",
-        "c.addPlugin(b, { transforms: [function () { return 'x'; }, function () { return 'y'; }] });",
-        // 11ty throws "Array expected to setTransforms".
-        "c.addPlugin(b, { transforms: function () { return 'x'; } });",
+    for (config, expected) in [
+        (
+            "c.addPlugin(b, { transforms: [async function (code) { return this.type; }] });",
+            "\n<style>css</style><script>js</script>",
+        ),
+        (
+            "c.addPlugin(b, { transforms: [function () { return 'x'; }, function (code) { return code + 'y'; }] });",
+            "\n<style>xy</style><script>xy</script>",
+        ),
+    ] {
+        let (ok, out) = added_bundle_package(config);
+        assert!(ok, "{config}: {out}");
+        assert_eq!(out, expected, "{config}");
+    }
+}
+
+/// 11ty throws "Array expected to setTransforms" for anything but a list, and fails to call an
+/// entry that isn't a function: both are refused by the option's name. A transform that throws
+/// stops the page with its reason.
+#[test]
+fn transforms_11ty_cannot_run_are_refused() {
+    if !has_node() {
+        return;
+    }
+    for (config, expected) in [
+        (
+            "c.addPlugin(b, { transforms: function () { return 'x'; } });",
+            "addBundle (option `transforms`)",
+        ),
+        (
+            "c.addBundle('css', { transforms: ['x'] });",
+            "addBundle (option `transforms`)",
+        ),
+        (
+            "c.addPlugin(b, { transforms: [function () { throw new Error('no minifier'); }] });",
+            "no minifier",
+        ),
     ] {
         let (ok, out) = added_bundle_package(config);
         assert!(!ok, "{config}: {out}");
-        assert!(
-            out.contains("addBundle (option `transforms`)"),
-            "{config}: {out}"
-        );
-        assert!(!out.contains("htmlTransformer"), "{config}: {out}");
+        assert!(out.contains(expected), "{config}: {out}");
     }
 }
 

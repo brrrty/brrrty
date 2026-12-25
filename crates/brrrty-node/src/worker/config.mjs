@@ -1955,6 +1955,12 @@ function configRecorder() {
   methods.addTemplate = (inputPath, content, data) => {
     (values.virtualTemplates ||= []).push({ inputPath: String(inputPath), content: String(content), data: data ?? {} });
   };
+  // 11ty 3.1.8 `CodeManager.runTransforms`: each in turn, awaited, with the same `this`
+  // (`page`, `type`, `buckets`), handed what the one before gave. The list is read at each call.
+  const bundleTransforms = (list) => async function (content) {
+    for (const transform of list) content = await transform.call(this, content);
+    return content;
+  };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   methods.addBundle = (name, o) => {
     name = String(name);
@@ -1968,8 +1974,14 @@ function configRecorder() {
     }
     values.bundles.push(name);
     const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
-    // A falsy `transforms` is never set (`eleventy.bundleManagers.js` in 3.0.7).
-    if (!r.transforms) delete r.transforms;
+    // A falsy `transforms` is never set (`eleventy.bundleManagers.js` in 3.0.7). A list of
+    // functions runs over the bundle's code (`bundleTransforms`); anything else is refused.
+    const list = r.transforms;
+    if (!list) delete r.transforms;
+    else if (Array.isArray(list) && list.every((t) => typeof t === "function")) {
+      delete r.transforms;
+      if (list.length > 0) functions.push({ kind: "bundleTransform", name, fn: bundleTransforms(list) });
+    }
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && (typeof r[k] === "function" || r[k]?.length !== 0) && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
     (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
