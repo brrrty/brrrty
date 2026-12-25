@@ -273,9 +273,11 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
     replace(fs.promises, n, (real) => function (p, ...rest) {
       if (writes(n, rest[0])) return real.call(this, p, ...rest);
       if (hidden(p)) return Promise.reject(gone(p, n === "readFile" ? "open" : n));
-      const found = real.call(this, p, ...rest);
-      found.then(undefined, () => failed(p));
-      return found;
+      // The promise given is the one that fails, so a failure nobody handles is still seen.
+      return real.call(this, p, ...rest).then(undefined, (e) => {
+        failed(p);
+        return Promise.reject(e);
+      });
     });
   }
   replace(fs, "exists", (real) => function (p, cb) {
