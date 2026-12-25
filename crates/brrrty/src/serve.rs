@@ -268,6 +268,13 @@ struct Retired {
     path: PathBuf,
 }
 
+/// Whether `p` is the compile cache the JavaScript worker keeps, or in it: the folder
+/// `brrrty/node-compile-cache` in the user's cache folder, wherever that is.
+fn in_compile_cache(p: &Path) -> bool {
+    p.ancestors()
+        .any(|a| a.ends_with("brrrty/node-compile-cache"))
+}
+
 /// A serve session: the watcher, the staging folder and the builds in it.
 pub struct Session {
     /// Held while the session runs, so `brrrty build` and other sessions leave `staging` be.
@@ -1112,6 +1119,11 @@ impl Session {
     fn counts(&self, p: &Path) -> bool {
         // Writes into the output folder are the build's own.
         if p.starts_with(&self.output) {
+            return false;
+        }
+        // So are Node's into the compile cache, which can be in an input folder outside the
+        // project (one inside it is never used: see the worker's `outsideProject`).
+        if in_compile_cache(p) {
             return false;
         }
         // A file a script read, one in a folder it listed, or a folder on the way to a file
