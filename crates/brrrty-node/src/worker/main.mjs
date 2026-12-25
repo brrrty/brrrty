@@ -159,6 +159,9 @@ function closeOnExec(fd, flags = fs.constants.O_WRONLY) {
 let held = [];
 let heldSince = 0;
 let heldTimer = null;
+// Brrrty times a replay's calls by when their replies come (`BRRRTY_JS_TRACE`), so there each
+// goes out at once: held ones would all count for the first of them.
+const HOLDS = !(REPLAY_ROLE && process.env.BRRRTY_JS_TRACE);
 // The clock and timers as they are before the worker stands in for them.
 const realNow = Date.now.bind(Date);
 const realSetTimeout = setTimeout;
@@ -224,7 +227,7 @@ function frame(kind, id, obj, clock) {
   // A question goes at once: the worker waits for its answer.
   out(
     `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
-    kind !== "q" && queued > 0,
+    HOLDS && kind !== "q" && queued > 0,
   );
 }
 
