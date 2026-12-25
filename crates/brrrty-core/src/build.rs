@@ -31,7 +31,7 @@ use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::order::{OrderEngine, OrderLayout, OrderTemplate};
+use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
@@ -1008,26 +1008,21 @@ fn slash_path(p: &Path) -> String {
         .join("/")
 }
 
-/// Whether 11ty finds a page's date without reading the disk
-/// (`Template.getMappedDate`). It reads the disk (a `stat`, or `git`) for
-/// `Last Modified`, `Created` and the `git` forms, and for a page with no
-/// truthy `date` whose input path has no `YYYY-MM-DD` in it. A date in the
-/// data, or the first such date in the input path (`./posts/2020-03-04-x.md`,
-/// `./2020-03-04/x.md`), needs no disk.
-fn reads_no_file_date(date: Option<&Value>, input_path: &str) -> bool {
+/// Where 11ty finds a page's date (`Template.getMappedDate`): the file's
+/// times for `Last Modified`, `Created`, and a page with no truthy `date`
+/// whose input path has no `YYYY-MM-DD` in it; `git` for the `git` forms. A
+/// date in the data, or the first such date in the input path
+/// (`./posts/2020-03-04-x.md`, `./2020-03-04/x.md`), needs no disk.
+fn page_date(date: Option<&Value>, input_path: &str) -> DateSource {
     match date {
-        Some(Value::String(s)) if !s.is_empty() => {
-            let s = s.to_lowercase();
-            ![
-                "last modified",
-                "created",
-                "git last modified",
-                "git created",
-            ]
-            .contains(&s.as_str())
-        }
-        Some(v) if v.js_truthy() => true,
-        _ => has_path_date(input_path),
+        Some(Value::String(s)) if !s.is_empty() => match s.to_lowercase().as_str() {
+            "last modified" | "created" => DateSource::File,
+            "git last modified" | "git created" => DateSource::Git,
+            _ => DateSource::Known,
+        },
+        Some(v) if v.js_truthy() => DateSource::Known,
+        _ if has_path_date(input_path) => DateSource::Known,
+        _ => DateSource::File,
     }
 }
 
@@ -2020,14 +2015,21 @@ fn load_page_inner(
         rel: rel.to_path_buf(),
         data_files: order_files.len(),
         layout: order_layouts.first().map(|(n, _)| n.clone()),
+        no_layouts: matches!(&engine, OrderEngine::Extension(name)
+            if shared.custom_extensions.iter().any(|c| c.name == *name && !c.use_layouts)),
         // A virtual template never reads the disk for its date; a
         // JavaScript template waits on `import()` whatever its date.
-        dated: virt.is_some()
-            || unplaced.is_none()
-                && reads_no_file_date(
-                    data.get("date"),
-                    &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
-                ),
+        date: if virt.is_some() {
+            DateSource::Known
+        } else if unplaced.is_some() {
+            // Goes with the pages that wait.
+            DateSource::Git
+        } else {
+            page_date(
+                data.get("date"),
+                &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
+            )
+        },
         added_last: virt.is_some(),
         unplaced,
         engine,
@@ -4395,8 +4397,12 @@ fn build_once(
         Vec::new()
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes =
-        crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
+    let entry_indexes = crate::order::entry_order(
+        &order_inputs,
+        &order_layouts,
+        &slash_path(&input_rel),
+        Timing::of(brrrty_js::eleventy_version(&root).major()),
+    );
     if crate::trace::enabled() {
         crate::order::trace_keys(&order_inputs, &entry_indexes);
     }
@@ -6948,24 +6954,26 @@ mod tests {
         let s = |t: &str| Value::String(t.into());
         let plain = "./src/a.md";
         let dated_path = "./src/posts/2020-03-04-a.md";
-        assert!(reads_no_file_date(Some(&s("2020-01-01")), plain));
-        assert!(reads_no_file_date(None, dated_path));
-        assert!(reads_no_file_date(None, "./2021-05-06/c.html"));
-        assert!(reads_no_file_date(Some(&s("")), dated_path));
-        assert!(reads_no_file_date(Some(&Value::Bool(false)), dated_path));
-        assert!(!reads_no_file_date(None, plain));
-        assert!(!reads_no_file_date(None, "./src/2020-3-04-a.md"));
-        assert!(!reads_no_file_date(Some(&s("")), plain));
-        for special in [
-            "Last Modified",
-            "created",
-            "git Last Modified",
-            "GIT CREATED",
+        for (date, path) in [
+            (Some(s("2020-01-01")), plain),
+            (None, dated_path),
+            (None, "./2021-05-06/c.html"),
+            (Some(s("")), dated_path),
+            (Some(Value::Bool(false)), dated_path),
         ] {
-            assert!(
-                !reads_no_file_date(Some(&s(special)), dated_path),
-                "{special}"
-            );
+            assert_eq!(page_date(date.as_ref(), path), DateSource::Known, "{path}");
+        }
+        for (date, path) in [
+            (None, plain),
+            (None, "./src/2020-3-04-a.md"),
+            (Some(s("")), plain),
+            (Some(s("Last Modified")), dated_path),
+            (Some(s("created")), dated_path),
+        ] {
+            assert_eq!(page_date(date.as_ref(), path), DateSource::File, "{path}");
+        }
+        for special in ["git Last Modified", "GIT CREATED"] {
+            assert_eq!(page_date(Some(&s(special)), dated_path), DateSource::Git);
         }
     }
 
