@@ -2646,6 +2646,28 @@ fn a_long_list_is_cheap_to_walk() {
     );
 }
 
+/// A long list with a gap and a key that isn't an index has as many keys as
+/// items. Deleting that key is still a change, though another call puts it
+/// back before the build ends (#909).
+#[test]
+fn a_key_deleted_from_a_long_list_with_a_gap_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const list = Array.from({ length: 16 }, (_, i) => i);\ndelete list[3];\nlist.total = 5;\nmodule.exports = { list, f() { delete list.total; return ''; }, g() { list.total = 5; return ''; }, t() { return String(list.total); } };\n",
+        ),
+        ("src/a.njk", "{{ d.f() }}[{{ d.t() }}]{{ d.g() }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("changes the data"), "{out}");
+}
+
 /// What the walk has to notice besides changed values: in a long list, a key
 /// that isn't an index and a gap where an `undefined` was; in an object, a
 /// key more or less, whatever its value, and the keys in another order.
