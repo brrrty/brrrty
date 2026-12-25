@@ -8111,6 +8111,37 @@ fn a_file_a_before_handler_writes_is_there_for_the_pages() {
     }
 }
 
+/// The order check's workers run the handler too, while the build's pages read what it wrote: a
+/// file they emptied to write the same again would be read empty. A file that can't be written
+/// twice shows whether they do: the handler then leaves a note.
+#[test]
+fn the_order_check_does_not_write_the_same_file_again() {
+    for write in [
+        r#"fs.writeFileSync("gen/s.css", "body{}");"#,
+        r#"await fs.promises.writeFile("gen/s.css", Buffer.from("body{}"));"#,
+        r#"await new Promise((ok, no) => fs.writeFile("gen/s.css", "body{}", "utf8", (e) => e ? no(e) : ok()));"#,
+    ] {
+        let config = format!(
+            r#"  c.on("eleventy.before", async () => {{
+    fs.mkdirSync("gen", {{ recursive: true }});
+    try {{
+      {write}
+      fs.chmodSync("gen/s.css", 0o444);
+    }} catch (e) {{
+      fs.writeFileSync("again.txt", String(e));
+    }}
+  }});"#
+        );
+        let Some((t, pages)) = build_with_a_tool(&config, "{{ \"\" | css }}{{ \"\" | seq }}")
+        else {
+            return;
+        };
+        assert_eq!(pages, ["body{}1", "body{}2", "body{}3"], "{write}");
+        let again = fs::read_to_string(t.path().join("again.txt"));
+        assert!(again.is_err(), "{write}: {again:?}");
+    }
+}
+
 /// A file only the first run wrote is still there when the build is done, as is one that was
 /// there before it.
 #[test]
