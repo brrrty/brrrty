@@ -12,7 +12,8 @@
 //! together so that what a page can tell of a list is covered ([`covering_orders`]).
 //!
 //! 11ty's graph then takes the templates in that order and brings the pages of a tag together, which
-//! `collections` does with each order.
+//! `collections` does with each order. That can undo what is covered, so with many sets a collection
+//! stays refused where the graph moves a page past one of another set.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -49,9 +50,17 @@ pub(crate) enum SetOf {
     Alone(usize),
 }
 
-/// The orders, as indexes into the templates. The first is the opposite of another, which tells most
-/// results that follow the order at once. `None`: there are too many to say what can happen.
-pub(crate) fn load_orders(site: &Site) -> Option<Vec<Vec<usize>>> {
+/// The orders, as indexes into the templates.
+pub(crate) struct Orders {
+    /// The first is the opposite of another, which tells most results that follow the order at once.
+    pub orders: Vec<Vec<usize>>,
+    /// These are all there are. If not, what they cover ([`covering_orders`]) holds only as long as
+    /// 11ty's graph moves no page past one of another set.
+    pub every: bool,
+}
+
+/// The orders to try. `None`: there are too many to say what can happen.
+pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
     let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
     for (i, set) in site.sets.iter().enumerate() {
         sets.entry(*set).or_default().push(i);
@@ -65,10 +74,16 @@ pub(crate) fn load_orders(site: &Site) -> Option<Vec<Vec<usize>>> {
     if placed && sets.len() <= FEW {
         let orders = once_each(every_order(site, &first, &sets));
         if orders.len() <= MANY {
-            return Some(orders);
+            return Some(Orders {
+                orders,
+                every: true,
+            });
         }
     }
-    Some(once_each(covering_orders(site, first, sets)?))
+    Some(Orders {
+        orders: once_each(covering_orders(site, first, sets)?),
+        every: false,
+    })
 }
 
 fn once_each(mut orders: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
@@ -421,7 +436,7 @@ pub(crate) mod tests {
     }
 
     fn all(site: &Site) -> BTreeSet<String> {
-        names(site, &load_orders(site).expect("orders"))
+        names(site, &load_orders(site).expect("orders").orders)
     }
 
     /// The review's fixtures: `b` in the order its engines and layouts load, and in file order.
@@ -665,7 +680,7 @@ pub(crate) mod tests {
     fn any_two_sets_are_side_by_side_in_one_order_and_apart_in_another() {
         for n in (5..=24).chain([33, 40]) {
             let site = plain(n);
-            let orders = load_orders(&site).expect("orders");
+            let orders = load_orders(&site).expect("orders").orders;
             let places: Vec<Vec<usize>> = orders
                 .iter()
                 .map(|o| {
@@ -701,7 +716,7 @@ pub(crate) mod tests {
     /// The rest of the cost is per order, so how many there are is known.
     #[test]
     fn the_orders_grow_with_the_sets_and_no_faster() {
-        let count = |site: Site| load_orders(&site).expect("orders").len();
+        let count = |site: Site| load_orders(&site).expect("orders").orders.len();
         assert_eq!(
             [2, 4, 6, 30, 300].map(|n| count(plain(n))),
             [2, 24, 16, 46, 328]

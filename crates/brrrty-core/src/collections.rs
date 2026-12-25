@@ -19,7 +19,7 @@ use rayon::prelude::*;
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade};
-use crate::load_orders;
+use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
 };
@@ -684,11 +684,19 @@ pub(crate) struct AddOrders {
     config: Vec<String>,
     classic: bool,
     /// Made when first asked for: most sites never do. The first is the one [`build`] goes by.
-    found: OnceLock<Option<Vec<Visits>>>,
+    found: OnceLock<Option<Found>>,
+}
+
+struct Found {
+    visits: Vec<Visits>,
+    /// See [`load_orders::Orders::every`].
+    every: bool,
 }
 
 /// One order.
 struct Visits {
+    /// Each template's place before 11ty's graph.
+    places: Vec<usize>,
     /// The templates.
     entries: Vec<usize>,
     /// The collections, each with how many templates come before it.
@@ -718,13 +726,43 @@ impl AddOrders {
         }
     }
 
-    fn found(&self) -> Option<&[Visits]> {
+    fn found(&self) -> Option<&Found> {
         let find = || {
             let known: Vec<usize> = (0..self.entries.len()).collect();
-            let orders = load_orders::load_orders(&self.site)?;
-            Some(self.visited(std::iter::once(known).chain(orders).collect()))
+            let load_orders::Orders { orders, every } = load_orders::load_orders(&self.site)?;
+            let visits = self.visited(std::iter::once(known).chain(orders).collect());
+            Some(Found { visits, every })
         };
-        self.found.get_or_init(find).as_deref()
+        self.found.get_or_init(find).as_ref()
+    }
+
+    /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
+    /// of another set.
+    ///
+    /// If it does in no order of [`load_orders`], it does in none at all. It moves a template for two
+    /// reasons only. One reads a collection the other is in, so it always comes second: some order
+    /// has them the other way round before the graph. Or two are in one collection, and come together:
+    /// some order has any third one between them.
+    fn moved(&self, v: &Visits, entries: &[usize]) -> bool {
+        // The last place so far, and the last among the templates of the other sets.
+        let mut last: Option<(usize, SetOf)> = None;
+        let mut other: Option<(usize, SetOf)> = None;
+        for &e in entries {
+            let here = (v.places[e], self.site.sets[e]);
+            let past = |l: Option<(usize, SetOf)>| l.is_some_and(|l| l.1 != here.1 && l.0 > here.0);
+            if past(last) || past(other) {
+                return true;
+            }
+            if last.is_none_or(|l| l.0 < here.0) {
+                if last.is_some_and(|l| l.1 != here.1) {
+                    other = last;
+                }
+                last = Some(here);
+            } else if last.is_some_and(|l| l.1 != here.1) && other.is_none_or(|o| o.0 < here.0) {
+                other = Some(here);
+            }
+        }
+        false
     }
 
     /// What 11ty's graph makes of each of the orders `all`.
@@ -749,7 +787,12 @@ impl AddOrders {
                     None => collections.push((node, entries.len())),
                 }
             }
+            let mut places = vec![0; order.len()];
+            for (place, &i) in order.iter().enumerate() {
+                places[i] = place;
+            }
             Visits {
+                places,
                 entries,
                 collections,
             }
@@ -777,7 +820,7 @@ impl std::fmt::Debug for OtherOrders {
 
 impl OtherOrders {
     /// The pages in each order. `None` when it can't be told, as when another order has other pages by
-    /// the time the collection is made.
+    /// the time the collection is made, or the orders found don't tell what 11ty's graph can do.
     pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
         let before = |v: &'_ Visits| -> Option<Vec<usize>> {
             let (name, times) = &self.node;
@@ -789,7 +832,8 @@ impl OtherOrders {
         for (page, &of) in self.of.iter().enumerate() {
             pages.entry(of).or_default().push(page);
         }
-        let (known, others) = self.orders.found()?.split_first()?;
+        let Found { visits, every } = self.orders.found()?;
+        let (known, others) = visits.split_first()?;
         let known: HashSet<usize> = before(known)?.into_iter().collect();
         let mut seen = HashSet::new();
         let mut orders = Vec::new();
@@ -798,7 +842,14 @@ impl OtherOrders {
             if entries.len() != known.len() || entries.iter().any(|e| !known.contains(e)) {
                 return None;
             }
-            let order: Vec<usize> = entries
+            let with_pages: Vec<usize> = entries
+                .into_iter()
+                .filter(|e| pages.contains_key(e))
+                .collect();
+            if !every && self.orders.moved(other, &with_pages) {
+                return None;
+            }
+            let order: Vec<usize> = with_pages
                 .iter()
                 .filter_map(|e| pages.get(e))
                 .flatten()
@@ -1653,21 +1704,23 @@ mod tests {
                     .filter(|_| any(4) >= most)
                     .collect();
                 let kept = vec![true; of.len()];
-                let pages = |orders: &[Vec<usize>]| {
+                let pages = |orders: &[Vec<usize>], every: bool| {
                     let known = (0..all.entries.len()).collect();
+                    let mut sets = load_orders::tests::site(&[], &[]);
+                    sets.sets = all.site.sets.clone();
                     let these = Arc::new(AddOrders {
-                        site: load_orders::tests::site(&[], &[]),
+                        site: sets,
                         entries: Vec::new(),
                         config: Vec::new(),
                         classic,
                         found: OnceLock::new(),
                     });
-                    let found = all.visited(
+                    let visits = all.visited(
                         std::iter::once(known)
                             .chain(orders.iter().cloned())
                             .collect(),
                     );
-                    assert!(these.found.set(Some(found)).is_ok());
+                    assert!(these.found.set(Some(Found { visits, every })).is_ok());
                     let node = (format!("{PREFIX}listed"), 0);
                     OtherOrders {
                         orders: these,
@@ -1676,10 +1729,12 @@ mod tests {
                     }
                     .of_pages()
                 };
-                let Some(tried) = pages(&tried) else { continue };
+                let Some(tried) = pages(&tried, false) else {
+                    continue;
+                };
                 answered += 1;
-                let real =
-                    pages(&real).unwrap_or_else(|| panic!("{nth}: other pages in some order"));
+                let real = pages(&real, true)
+                    .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
                 let (real, tried) = (told(&real, &kept), told(&tried, &kept));
                 let missed: Vec<_> = real.difference(&tried).collect();
                 let shown: Vec<_> = of
