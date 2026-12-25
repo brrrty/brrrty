@@ -414,8 +414,18 @@ fn two_images_that_write_one_output_are_warned_about() {
     }
     let shortcode = "c.addAsyncShortcode(\"s2\", async (src) => { await Image(src, { formats: [\"jpeg\"], widths: [40], filenameFormat: options.filenameFormat, outputDir: \"_site/img\" }); return \"\"; });";
     let pages = [
-        ("the transform", "", "<img src=\"/one/photo.jpeg\" alt=\"\">", "<img src=\"/two/photo.jpeg\" alt=\"\">"),
-        ("a shortcode", shortcode, "{% s2 \"src/one/photo.jpeg\" %}", "{% s2 \"src/two/photo.jpeg\" %}"),
+        (
+            "the transform",
+            "",
+            "<img src=\"/one/photo.jpeg\" alt=\"\">",
+            "<img src=\"/two/photo.jpeg\" alt=\"\">",
+        ),
+        (
+            "a shortcode",
+            shortcode,
+            "{% s2 \"src/one/photo.jpeg\" %}",
+            "{% s2 \"src/two/photo.jpeg\" %}",
+        ),
     ];
     for (what, inside, a, b) in pages {
         for walk in [false, true] {
@@ -454,9 +464,21 @@ fn images_that_cannot_differ_are_not_warned_about() {
     let t = site("", BY_NAME, "");
     write(t.path(), "src/one/photo.jpeg", "80x60 jpeg");
     write(t.path(), "src/two/photo.jpeg", "80x60 jpeg");
-    write(t.path(), "src/a.njk", "<img src=\"/one/photo.jpeg\" alt=\"\">");
-    write(t.path(), "src/b.njk", "<img src=\"/two/photo.jpeg\" alt=\"\">");
-    write(t.path(), "src/c.njk", "<img src=\"one/photo.jpeg\" alt=\"\">");
+    write(
+        t.path(),
+        "src/a.njk",
+        "<img src=\"/one/photo.jpeg\" alt=\"\">",
+    );
+    write(
+        t.path(),
+        "src/b.njk",
+        "<img src=\"/two/photo.jpeg\" alt=\"\">",
+    );
+    write(
+        t.path(),
+        "src/c.njk",
+        "<img src=\"one/photo.jpeg\" alt=\"\">",
+    );
     let (o, all) = build(t.path(), false);
     assert!(o.status.success(), "{all}");
     assert!(warnings(&all).is_empty(), "{all}");
