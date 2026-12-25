@@ -145,6 +145,12 @@ impl EleventyVersion {
         self.major() < 3 || alpha.is_some_and(|n| n <= 10)
     }
 
+    /// Whether 11ty refuses a page written to a path without an extension: from 3.0.0-beta.2
+    /// (read in the published `src/TemplateMap.js` of each version).
+    pub fn refuses_missing_extensions(&self) -> bool {
+        self.major() >= 3 && !self.raw.starts_with("3.0.0-alpha.") && self.raw != "3.0.0-beta.1"
+    }
+
     /// The extra keys 11ty gives a layout holding the child's content, besides
     /// `content`. They are set after the page data, so they win over it.
     /// `layoutContent` before 3.0.0, and `_layoutContent` before 2.0.0
