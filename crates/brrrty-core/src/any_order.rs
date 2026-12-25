@@ -190,6 +190,11 @@ type Collections = Arc<IndexMap<String, Value>>;
 /// More orders than this, and a page that depends on them is refused untried.
 const MAX_TRIES: usize = 64;
 
+/// More calls than this for one page, in all of its tries, and it is refused too: a layout with a
+/// hundred small filters would make millions on a large site. Calls that are answered with what the
+/// same one gave before don't count.
+const MAX_CALLS: usize = 500;
+
 /// The collections whose list follows the order 11ty adds the pages in, and
 /// `collections` with their lists in each order.
 pub(crate) struct Unsettled<'a> {
@@ -409,6 +414,7 @@ fn in_every_order<T>(
     let mut asked = Asked::default();
     // The render, and whether it hit a trap that asks for one more of them.
     let draws = brrrty_js::traps::Draws::default();
+    let sent = std::cell::Cell::new(0);
     let attempt = |job: &Job<'_>, asked: &mut Asked, reuses: bool, compared: bool| {
         let before = asked.lists.len();
         let guard = TryGuard::enter(unsettled.traps.clone(), reuses, compared, draws.clone());
@@ -417,6 +423,7 @@ fn in_every_order<T>(
             let name = met.strip_prefix(OPEN_PREFIX).unwrap_or(&met);
             asked.lists.insert(name.to_string());
         }
+        sent.set(guard.sent());
         (tried, asked.lists.len() > before)
     };
     let (first, _) = attempt(job, &mut asked, false, false);
@@ -453,6 +460,10 @@ fn in_every_order<T>(
             // It waits for other pages' content, or fails whatever the order.
             if tried.result.is_err() || tried.reads.iter().any(|(_, o)| *o == Outcome::Pending) {
                 return tried;
+            }
+            // Told by the calls of one page alone, so it's the same in every build.
+            if reuses && sent.get().saturating_mul(tries.len()) > MAX_CALLS {
+                return first;
             }
             match &kept {
                 None => kept = Some(tried),

@@ -5819,7 +5819,7 @@ fn build_once(
             if p.path == refusal.path && p.message == refusal.message {
                 p.severity = Severity::Warning;
                 let which = if known_lists.contains(name) {
-                    "only a page that shows the order of this collection is refused"
+                    "only a page that shows the order of this collection, or makes too many calls to tell, is refused"
                 } else {
                     "only a page that reads this collection is refused"
                 };

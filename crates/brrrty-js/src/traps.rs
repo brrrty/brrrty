@@ -625,6 +625,11 @@ impl TryGuard {
         TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
     }
 
+    /// How many calls the render has sent to the site's functions.
+    pub fn sent(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.calls.values().sum()))
+    }
+
     /// The wanted traps hit so far.
     pub fn met(&self) -> Vec<String> {
         TRY.with(|t| t.borrow().as_ref().map_or(Vec::new(), |t| t.met.clone()))
