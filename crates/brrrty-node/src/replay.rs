@@ -1173,6 +1173,7 @@ mod difference_tests {
             answers: Vec::new(),
             one_way: false,
             unchecked: false,
+            images: false,
             at: 0,
             stood: 0,
         }

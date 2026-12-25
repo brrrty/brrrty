@@ -40,6 +40,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/navigation.mjs"),
     "\n",
+    include_str!("worker/images.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -177,6 +179,10 @@ pub(crate) struct Frame {
     /// The worker proved that the call neither read nor changed state other
     /// calls share: the replay check has nothing to learn from it.
     pub state_free: bool,
+    /// The call was a page's pass of eleventy-img's transform and nothing
+    /// else: the replay check has nothing to learn from it either, if the
+    /// worker says so when the calls have ended (see `verify`).
+    pub images: bool,
 }
 
 impl Frame {
@@ -240,6 +246,8 @@ pub(crate) struct Record {
     /// It ran after a call sent with it changed a value the worker kept:
     /// what it gave isn't used, and a replay's won't be the same.
     pub unchecked: bool,
+    /// See [`Frame::images`].
+    pub images: bool,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -1298,6 +1306,7 @@ impl Worker {
                         || frame
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
+                    images: frame.as_ref().is_some_and(|f| f.images),
                 });
                 unchecked |= dropped;
             }
@@ -2841,11 +2850,11 @@ impl JsRuntime for Worker {
     fn verify(&mut self) -> JsResult<()> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
-        match self.request(
+        let images_held = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
-            JsResult::Ok(_) => {}
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
             other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
@@ -2854,7 +2863,7 @@ impl JsRuntime for Worker {
                 };
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
-        }
+        };
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
         if self.frozen {
@@ -2867,6 +2876,16 @@ impl JsRuntime for Worker {
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(());
         };
+        if images_held {
+            let all = self.call_log.len();
+            self.call_log.retain(|r| !r.images);
+            if trace() {
+                eprintln!(
+                    "note: the order check leaves out {} passes of eleventy-img's own transform",
+                    all - self.call_log.len()
+                );
+            }
+        }
         let calls = Arc::new(crate::replay::Calls {
             missed,
             records: {
@@ -3343,7 +3362,7 @@ fn read_frames_to(
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
                 let body = it.next()?.parse::<usize>().ok()?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "q"))
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q"))
                     .then_some((kind, id, clock, body))
             });
         let Some((kind, id, clock_len, body_len)) = fields else {
@@ -3387,6 +3406,7 @@ fn read_frames_to(
                 clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
                 made: kind == "f",
                 state_free: kind == "s",
+                images: kind == "i",
             }
         });
         // A frame a ticket waits for goes to it; any other to the worker.

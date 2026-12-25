@@ -41,6 +41,10 @@ These projects are released under the MIT License. Their notices:
   crates/brrrty/tests/data
   Copyright (c) 2019–2025 Zach Leatherman @zachleat
 
+- @11ty/eleventy-img 6.0.4: `img.js` and `src/`, as test data in
+  crates/brrrty/tests/data
+  Copyright (c) 2020 Zach Leatherman @zachleat
+
 - @11ty/eleventy-plugin-syntaxhighlight 5.0.2: fenced code and the
   `{% highlight %}` tag, its language aliases, line highlights and
   attributes
