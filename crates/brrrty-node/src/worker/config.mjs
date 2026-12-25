@@ -183,6 +183,13 @@ function nativePlugin(fn) {
   return null;
 }
 
+// eleventy-plugin-og-image 4, told by its body: its `eleventy.before` handler makes the folder its
+// shortcode writes images to (earlier versions make it in the shortcode).
+function makesImageFolder(fn) {
+  const src = Function.prototype.toString.call(fn);
+  return /["']ogImage["']/.test(src) && src.includes("fs.mkdir(mergedOptions.outputDir");
+}
+
 const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
 // The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
@@ -1016,7 +1023,20 @@ function configRecorder() {
       activeNamespace = saved;
     }
   };
-  const runPlugin = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+  // The folders in the output that plugins make in an `eleventy.before` handler. Doctor runs no
+  // handlers (they may write into the site), so it makes these, in its own scratch folder.
+  const doctorFolders = [];
+  const runPlugin = (fn, options) => {
+    if (process.env.BRRRTY_DOCTOR_SCRATCH && makesImageFolder(fn)) doctorFolders.push(options?.outputDir || "og-images");
+    return runPluginCode(fn, options);
+  };
+  const makeDoctorFolders = () => {
+    for (const folder of doctorFolders) {
+      const made = path.join(directories.output, String(folder));
+      if (`${made}${path.sep}`.startsWith(path.join(directories.output))) fs.mkdirSync(made, { recursive: true });
+    }
+  };
+  const runPluginCode = (fn, options) => runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
     if (typeof fn !== "function") return notedAt("addPlugin");
@@ -1964,6 +1984,7 @@ function configRecorder() {
         extensionMap = realStandIn(real.extensionMap, "eleventy.extensionmap event argument", {});
       }
     }
+    makeDoctorFolders();
     const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
     for (const event of INIT_EVENTS) {
       // 11ty emits the last one without awaiting it.
