@@ -2644,29 +2644,43 @@ fn a_long_list_is_cheap_to_walk() {
     );
 }
 
-/// What the walk of a long list has to notice besides its items: a key that
-/// isn't an index, and a gap where an `undefined` was.
+/// What the walk has to notice besides changed values: in a long list, a key
+/// that isn't an index and a gap where an `undefined` was; in an object, a
+/// key more or less, whatever its value, and the keys in another order.
 #[test]
-fn a_long_list_that_gets_a_key_or_a_gap_stops_the_build() {
+fn a_change_of_keys_in_a_walked_value_stops_the_build() {
     if !has_node() {
         return;
     }
-    for change in ["list.extra = 1", "list.extra = undefined", "delete list[5]"] {
+    for change in [
+        "list.extra = 1",
+        "list.extra = undefined",
+        "delete list[5]",
+        "item.extra = undefined",
+        "delete item.none",
+        "delete item.a, item.a = 1",
+        "bare.extra = undefined",
+        "delete bare.none",
+    ] {
         let data = format!(
-            "const list = Array.from({{ length: 40 }}, (_, i) => (i === 5 ? undefined : {{ i }}));\nmodule.exports = {{ list, f() {{ {change}; return 1; }} }};\n"
+            "const list = Array.from({{ length: 40 }}, (_, i) => (i === 5 ? undefined : {{ i }}));\nconst item = {{ a: 1, n: NaN, none: undefined }};\nconst bare = Object.assign(Object.create(null), {{ a: 1, none: undefined }});\nmodule.exports = {{ list, item, bare, f() {{ {change}; return 1; }}, same() {{ return 2; }} }};\n"
         );
-        let t = site(&[
-            ("brrrty.config.rhai", ON),
-            ("src/_data/d.js", &data),
-            ("src/a.njk", "{{ d.f() }}"),
-        ]);
-        let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
-        let out = text(&o);
-        assert_eq!(o.status.code(), Some(1), "{change}: {out}");
-        assert!(
-            out.contains("changes the data src/_data/d.js gives"),
-            "{change}: {out}"
-        );
+        for (call, code) in [("same", 0), ("f", 1)] {
+            let page = format!("{{{{ d.{call}() }}}}");
+            let t = site(&[
+                ("brrrty.config.rhai", ON),
+                ("src/_data/d.js", &data),
+                ("src/a.njk", &page),
+            ]);
+            let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+            let out = text(&o);
+            assert_eq!(o.status.code(), Some(code), "{change}, {call}: {out}");
+            assert_eq!(
+                out.contains("changes the data src/_data/d.js gives"),
+                code == 1,
+                "{change}, {call}: {out}"
+            );
+        }
     }
 }
 
