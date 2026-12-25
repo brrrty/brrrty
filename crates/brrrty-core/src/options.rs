@@ -27,6 +27,19 @@ pub struct BuildOptions {
     pub run_mode: RunMode,
     /// Whether JavaScript data files run, and in which Node.
     pub js: JsOptions,
+    /// Which Node major 11ty would run on here, for what differs between them; `None`
+    /// when not known, as on Node 24.
+    pub node_major: Option<NodeMajor>,
+}
+
+/// Looks up the Node major when the build needs it.
+#[derive(Clone)]
+pub struct NodeMajor(pub std::sync::Arc<dyn Fn() -> Option<u32> + Send + Sync>);
+
+impl std::fmt::Debug for NodeMajor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeMajor")
+    }
 }
 
 /// gray-matter's excerpt option as `setFrontMatterParsingOptions` sets it: the text before

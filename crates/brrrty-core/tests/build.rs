@@ -9,6 +9,7 @@ fn opts(root: &Path) -> BuildOptions {
 
 fn opts_with_passthrough(root: &Path, pt: &[&str]) -> BuildOptions {
     BuildOptions {
+        node_major: None,
         write_to: None,
         configured_output: None,
         run_mode: Default::default(),

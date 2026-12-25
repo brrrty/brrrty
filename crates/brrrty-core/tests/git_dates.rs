@@ -55,6 +55,7 @@ fn git_keywords_read_commit_dates() {
             strict: false,
             config: Default::default(),
             js: Default::default(),
+            node_major: None,
         },
         &MarkdownIt::new(),
     );

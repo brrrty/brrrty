@@ -635,7 +635,8 @@ impl Bundles {
     }
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
-    /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish).
+    /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish). `page` is
+    /// the page's `page` data, which names that `url`.
     pub fn resolve(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace(page, html, Swap::Now, false, false)
     }
