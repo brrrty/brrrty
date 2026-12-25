@@ -303,6 +303,7 @@ pub fn apply(
         bundle.v1 = bundle_options
             .and_then(|o| get(o, &name))
             .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
+        bundle.transform = bundle_transform(v, &name, &shown, config);
         config.js_bundles.push(bundle);
     }
 
@@ -1263,6 +1264,62 @@ fn add_filters(
             .chain(rest)
             .map(|(early, run)| chain(run, early, shown)),
     );
+}
+
+/// The `transforms` of the bundle `name`, if the config gave any, called as 11ty's
+/// `CodeManager.runTransforms` does.
+fn bundle_transform(
+    v: &Value,
+    name: &str,
+    shown: &Path,
+    config: &mut ConfigOptions,
+) -> Option<brrrty_core::BundleTransform> {
+    use brrrty_js::functions::{Settle, This};
+    let Some(Value::Array(fns)) = get(v, "functions") else {
+        return None;
+    };
+    let h = fns.iter().find_map(|f| {
+        if text(get(f, "kind")).as_deref() != Some("bundleTransform")
+            || text(get(f, "name")).as_deref() != Some(name)
+        {
+            return None;
+        }
+        if let Some(Value::Function(h)) = get(f, "fn") {
+            Some(*h)
+        } else {
+            None
+        }
+    })?;
+    let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("bundle transform", name));
+    config.js_functions.push(stats.clone());
+    let (name, shown) = (name.to_string(), shown.display().to_string());
+    Some(brrrty_core::BundleTransform(std::sync::Arc::new(
+        move |code: &str, page: &Value, buckets: Value| {
+            let failed = |why: &str| {
+                format!(
+                    "the `{name}` bundle's `transforms` (from {shown}) failed: {}",
+                    why.trim_start_matches(brrrty_js::REFUSAL_PREFIX)
+                )
+            };
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err(failed("Node isn't running"));
+            };
+            let mut this = indexmap::IndexMap::new();
+            this.insert("page".to_string(), page.clone());
+            this.insert("type".to_string(), Value::String(name.as_str().into()));
+            this.insert("buckets".to_string(), buckets);
+            let this = Value::Object(std::sync::Arc::new(this));
+            let started = std::time::Instant::now();
+            let called = caller.call(
+                h,
+                This::Value(&this),
+                &[Value::String(code.into())],
+                Settle::Await,
+            );
+            stats.record(started.elapsed());
+            called.map_err(|why| failed(&why))
+        },
+    )))
 }
 
 /// A collection a JS config added: the function runs in Node over the items
