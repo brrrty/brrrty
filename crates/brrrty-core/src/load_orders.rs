@@ -541,22 +541,14 @@ pub(crate) mod tests {
     /// others in 11ty, it does in one of these.
     #[test]
     fn what_can_be_told_of_a_list_is_covered() {
-        let mut seed = 7u64;
-        let mut any = move |n: usize| {
-            for (left, by) in [(true, 13), (false, 7), (true, 17)] {
-                seed ^= if left { seed << by } else { seed >> by };
-            }
-            (seed % n as u64) as usize
-        };
+        let mut any = numbers(7);
         for nth in 0..60 {
             let site = match nth {
                 0 => mix(),
                 1 => languages(4),
                 _ => some_site(&mut any),
             };
-            let (first, sets) = split(&site);
-            let real = every_order(&site, &first, &sets);
-            let tried = covering_orders(&site, first, sets).expect("orders");
+            let (real, tried) = real_and_tried(&site);
             for _ in 0..12 {
                 let most = any(4);
                 let kept: Vec<bool> = site.templates.iter().map(|_| any(4) >= most).collect();
@@ -567,9 +559,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The same numbers below `n` each time, from `seed`.
+    pub(crate) fn numbers(mut seed: u64) -> impl FnMut(usize) -> usize {
+        move |n| {
+            for (left, by) in [(true, 13), (false, 7), (true, 17)] {
+                seed ^= if left { seed << by } else { seed >> by };
+            }
+            (seed % n as u64) as usize
+        }
+    }
+
+    /// Every order there is, and those that are put together for many sets.
+    pub(crate) fn real_and_tried(site: &Site) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+        let (first, sets) = split(site);
+        let real = every_order(site, &first, &sets);
+        (real, covering_orders(site, first, sets).expect("orders"))
+    }
+
     /// What can be told of the pages kept: `[a, b]` one right after the other, `[a, b, c]` in that
     /// order, `[a]` first, and `[a, a]` last.
-    fn told(orders: &[Vec<usize>], kept: &[bool]) -> BTreeSet<Vec<usize>> {
+    pub(crate) fn told(orders: &[Vec<usize>], kept: &[bool]) -> BTreeSet<Vec<usize>> {
         let mut told = BTreeSet::new();
         for order in orders {
             let own: Vec<usize> = order.iter().copied().filter(|t| kept[*t]).collect();
@@ -587,7 +596,7 @@ pub(crate) mod tests {
     }
 
     /// Two to four sets, and maybe pages without data files, of any language, layout and depth.
-    fn some_site(any: &mut impl FnMut(usize) -> usize) -> Site {
+    pub(crate) fn some_site(any: &mut impl FnMut(usize) -> usize) -> Site {
         let layouts = [
             ("base.njk", ""),
             ("post.liquid", "base.njk"),

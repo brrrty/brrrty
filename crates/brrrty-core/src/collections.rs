@@ -722,35 +722,39 @@ impl AddOrders {
         let find = || {
             let known: Vec<usize> = (0..self.entries.len()).collect();
             let orders = load_orders::load_orders(&self.site)?;
-            let index: HashMap<&str, usize> = self
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(i, e)| (e.input_path.as_str(), i))
-                .collect();
-            let visit = |order: &Vec<usize>| {
-                let nodes = visits(
-                    order.iter().map(|&i| &self.entries[i]),
-                    &self.config,
-                    self.classic,
-                );
-                let mut entries = Vec::new();
-                let mut collections = Vec::new();
-                for node in nodes {
-                    match index.get(node.as_str()) {
-                        Some(&i) => entries.push(i),
-                        None => collections.push((node, entries.len())),
-                    }
-                }
-                Visits {
-                    entries,
-                    collections,
-                }
-            };
-            let all: Vec<Vec<usize>> = std::iter::once(known).chain(orders).collect();
-            Some(all.par_iter().map(visit).collect())
+            Some(self.visited(std::iter::once(known).chain(orders).collect()))
         };
         self.found.get_or_init(find).as_deref()
+    }
+
+    /// What 11ty's graph makes of each of the orders `all`.
+    fn visited(&self, all: Vec<Vec<usize>>) -> Vec<Visits> {
+        let index: HashMap<&str, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.input_path.as_str(), i))
+            .collect();
+        let visit = |order: &Vec<usize>| {
+            let nodes = visits(
+                order.iter().map(|&i| &self.entries[i]),
+                &self.config,
+                self.classic,
+            );
+            let mut entries = Vec::new();
+            let mut collections = Vec::new();
+            for node in nodes {
+                match index.get(node.as_str()) {
+                    Some(&i) => entries.push(i),
+                    None => collections.push((node, entries.len())),
+                }
+            }
+            Visits {
+                entries,
+                collections,
+            }
+        };
+        all.par_iter().map(visit).collect()
     }
 }
 
@@ -1592,6 +1596,100 @@ mod tests {
         ];
         let missed: Vec<_> = real.iter().filter(|o| !tried.contains(**o)).collect();
         assert!(missed.is_empty(), "{missed:#?} of {tried:#?}");
+    }
+
+    /// The orders put together for many sets, after 11ty's graph, checked against every order there is,
+    /// on random sites with tags and templates that paginate one. Where they can't tell all that 11ty
+    /// may give, the collection must be refused.
+    #[test]
+    fn what_tags_do_to_a_list_is_covered_or_refused() {
+        use load_orders::tests::{numbers, real_and_tried, some_site, told};
+        let mut any = numbers(11);
+        let mut answered = 0;
+        for nth in 0..300 {
+            let site = some_site(&mut any);
+            let tagged = 1 + any(4);
+            let entries: Vec<Entry> = site
+                .templates
+                .iter()
+                .map(|t| {
+                    let folder = t
+                        .rel
+                        .iter()
+                        .next()
+                        .map(|f| f.to_string_lossy().into_owned());
+                    let own = folder.unwrap_or_default();
+                    // `listed` is the name of the config's collection too.
+                    let tag = ["t", "u", &own, &own, &own, "listed"][any(6)];
+                    let tags: &[&str] = if any(4) < tagged { &[tag] } else { &[] };
+                    let from = ["t", "u", &own][any(3)];
+                    entry(
+                        &t.rel.to_string_lossy(),
+                        m(tags, (any(12) == 0).then_some(from)),
+                    )
+                })
+                .collect();
+            let (real, tried) = real_and_tried(&site);
+            let classic = any(4) == 0;
+            let all = Arc::new(AddOrders {
+                site,
+                entries,
+                config: vec!["listed".to_string()],
+                classic,
+                found: OnceLock::new(),
+            });
+            for _ in 0..6 {
+                let most = any(4);
+                // The templates that have pages by the time the collection is made.
+                let made = all.visited(vec![(0..all.entries.len()).collect()]);
+                let (_, count) = made[0]
+                    .collections
+                    .iter()
+                    .find(|(n, _)| n.ends_with("listed"))
+                    .unwrap();
+                let of: Vec<usize> = made[0].entries[..*count]
+                    .iter()
+                    .copied()
+                    .filter(|_| any(4) >= most)
+                    .collect();
+                let kept = vec![true; of.len()];
+                let pages = |orders: &[Vec<usize>]| {
+                    let known = (0..all.entries.len()).collect();
+                    let these = Arc::new(AddOrders {
+                        site: load_orders::tests::site(&[], &[]),
+                        entries: Vec::new(),
+                        config: Vec::new(),
+                        classic,
+                        found: OnceLock::new(),
+                    });
+                    let found = all.visited(
+                        std::iter::once(known)
+                            .chain(orders.iter().cloned())
+                            .collect(),
+                    );
+                    assert!(these.found.set(Some(found)).is_ok());
+                    let node = (format!("{PREFIX}listed"), 0);
+                    OtherOrders {
+                        orders: these,
+                        node,
+                        of: of.clone(),
+                    }
+                    .of_pages()
+                };
+                let Some(tried) = pages(&tried) else { continue };
+                answered += 1;
+                let real =
+                    pages(&real).unwrap_or_else(|| panic!("{nth}: other pages in some order"));
+                let (real, tried) = (told(&real, &kept), told(&tried, &kept));
+                let missed: Vec<_> = real.difference(&tried).collect();
+                let shown: Vec<_> = of
+                    .iter()
+                    .map(|&t| (&all.entries[t].input_path, &all.entries[t].membership.tags))
+                    .collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+            }
+        }
+        assert!(answered > 300, "{answered}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its

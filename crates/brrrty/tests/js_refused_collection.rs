@@ -1507,3 +1507,47 @@ fn a_tag_brings_pages_of_two_sets_together() {
         assert_eq!(shown(&t, page).as_deref(), want, "{page}: {out}");
     }
 }
+
+/// A tag joins pages of more sets than every order is tried of. With the data files loading in the
+/// order `b d e f a h c g`, 11ty 3.1.8 has `h/1` right after `a/1`, and with all equally fast it
+/// hasn't: https://github.com/brrrty/corpus/actions/runs/51808949166
+#[test]
+fn a_tag_on_pages_of_many_sets_keeps_the_collection_refused() {
+    if !has_node() {
+        return;
+    }
+    let (t, out) = neighbours(&[
+        ("a/1.njk", "s\ntags: t"),
+        ("b/1.njk", "own-b\ntags: t"),
+        ("c/1.njk", "own-c"),
+        ("d/1.njk", "own-d\ntags: t"),
+        ("e/1.njk", "own-e\ntags: t"),
+        ("f/1.njk", "own-f\ntags: t"),
+        ("g/1.njk", "own-g"),
+        ("h/1.njk", "s"),
+    ]);
+    for page in ["a/1", "h/1"] {
+        assert_eq!(shown(&t, page), None, "{page}: {out}");
+    }
+    assert!(out.contains(REFUSED), "{out}");
+}
+
+/// A tag of one set's pages moves nothing past the pages of another, so the pages are still tried.
+#[test]
+fn a_tag_of_one_set_among_many_leaves_the_pages_tried() {
+    if !has_node() {
+        return;
+    }
+    let (t, out) = neighbours(&[
+        ("a/1.njk", "own-a\ntags: t"),
+        ("a/2.njk", "own-a2"),
+        ("a/3.njk", "own-a3\ntags: t"),
+        ("b/1.njk", "own-b\ntags: u"),
+        ("c/1.njk", "own-c"),
+        ("d/1.njk", "own-d"),
+        ("e/1.njk", "own-e"),
+    ]);
+    for page in ["a/1", "a/2", "a/3", "b/1", "c/1"] {
+        assert_eq!(shown(&t, page).as_deref(), Some(""), "{page}: {out}");
+    }
+}
