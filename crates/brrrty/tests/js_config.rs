@@ -8283,6 +8283,178 @@ fn a_build_run_again_leaves_no_output_of_its_first_run() {
     }
 }
 
+/// Every file a build wrote into `dir`, relative to it, sorted.
+fn written(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for e in fs::read_dir(&at).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Build a site that writes images as eleventy-img does, with `config` as the rest of the 11ty
+/// config's body and `rerun` in its three pages. `alone`: there is no place outside the project
+/// for the first run's files.
+fn build_with_images(
+    config: &str,
+    rerun: &str,
+    alone: bool,
+) -> Option<(tempfile::TempDir, String)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+export default function (c) {{
+  let n = 0;
+  c.addFilter("seq", () => ++n);
+  c.addFilter("noisy", () => {{
+    for (let i = 0; i < 600; i++) try {{ null.x; }} catch {{}}
+    return "";
+  }});
+  c.addFilter("height", (name) => {{
+    const out = `_site/img/${{name}}.png`;
+    if (fs.existsSync(out)) return 42;
+    fs.mkdirSync("_site/img", {{ recursive: true }});
+    fs.writeFileSync(out, "x");
+    return 40;
+  }});
+{config}
+}}
+"##
+    );
+    let page = format!("{{{{ page.fileSlug | height }}}} {rerun}\n");
+    let t = site(&[
+        (
+            "site/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("site/package.json", "{\"type\":\"module\"}\n"),
+        ("site/eleventy.config.js", cfg.as_str()),
+        ("site/pics/z.png", "z"),
+        (
+            "site/src/_data/shared.js",
+            "export default { list: [1] };\n",
+        ),
+        ("site/src/a.njk", page.as_str()),
+        ("site/src/b.njk", page.as_str()),
+        ("site/src/c.njk", page.as_str()),
+    ]);
+    let root = t.path().join("site");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    cmd.current_dir(&root)
+        .arg("build")
+        .env_remove("BRRRTY_NODE");
+    if alone {
+        // A home folder in the project is no place outside it, nor is a parent folder that
+        // can't be written to.
+        for var in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA", "USERPROFILE"] {
+            cmd.env(var, &root);
+        }
+        set_writable(t.path(), false);
+    }
+    let o = cmd.output().expect("run brrrty");
+    set_writable(t.path(), true);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "{s}");
+    assert!(!root.join(".brrrty-rerun").exists(), "{s}");
+    Some((t, s))
+}
+
+#[cfg(unix)]
+fn set_writable(dir: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o755 } else { 0o555 };
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_writable(_: &Path, _: bool) {}
+
+/// The first run's files are out of the way where no glob of the site's finds them.
+#[test]
+fn a_build_run_again_copies_nothing_of_its_first_run() {
+    for alone in [false, true] {
+        for (copy, z) in [
+            (r#""**/*.png""#, "pics/z.png"),
+            (r#"{ "**/*.png": "assets" }"#, "assets/z.png"),
+        ] {
+            for (rerun, texts) in RERUNS {
+                let config = format!(
+                    "  c.addPassthroughCopy({copy});\n  return {{ dir: {{ input: \"src\" }} }};"
+                );
+                let Some((t, s)) = build_with_images(&config, rerun, alone) else {
+                    return;
+                };
+                let out = t.path().join("site/_site");
+                let mut want = vec![
+                    "a/index.html",
+                    "b/index.html",
+                    "c/index.html",
+                    "img/a.png",
+                    "img/b.png",
+                    "img/c.png",
+                    z,
+                ];
+                want.sort_unstable();
+                assert_eq!(written(&out), want, "{copy} {rerun} alone: {alone}\n{s}");
+                for (page, text) in ["a", "b", "c"].iter().zip(texts) {
+                    let html = fs::read_to_string(out.join(page).join("index.html")).unwrap();
+                    assert_eq!(html.trim(), format!("40 {text}").trim(), "{copy} {rerun}");
+                }
+            }
+        }
+    }
+}
+
+/// Nor does the site's own code that lists the project's folder.
+#[test]
+fn a_build_run_again_hides_its_first_runs_files_from_the_sites_code() {
+    let config = r#"  c.addFilter("list", () => fs.readdirSync(".", { recursive: true })
+    .filter((f) => f.includes("rerun") || (f.endsWith(".png") && !f.startsWith("_site"))).join());
+  return { dir: { input: "src" } };"#;
+    for (rerun, texts) in RERUNS {
+        let page = format!("{{{{ \"\" | list }}}} {rerun}");
+        let Some((t, s)) = build_with_images(config, &page, false) else {
+            return;
+        };
+        for (page, text) in ["a", "b", "c"].iter().zip(texts) {
+            let html = fs::read_to_string(t.path().join(format!("site/_site/{page}/index.html")));
+            let want = format!("40 pics/z.png {text}");
+            assert_eq!(html.unwrap().trim(), want.trim(), "{rerun}\n{s}");
+        }
+    }
+}
+
+/// With no place outside the project the files stay in it, and copying the whole project passes
+/// them by.
+#[test]
+fn files_kept_in_the_project_are_not_copied_with_it() {
+    let config =
+        "  c.addPassthroughCopy({ \".\": \"all\" });\n  return { dir: { input: \"src\" } };";
+    let Some((t, s)) = build_with_images(config, "{{ \"\" | seq }}", true) else {
+        return;
+    };
+    let files = written(&t.path().join("site/_site"));
+    assert!(
+        files.contains(&"all/pics/z.png".to_string()),
+        "{files:?}\n{s}"
+    );
+    let moved: Vec<_> = files.iter().filter(|f| f.contains("rerun")).collect();
+    assert!(moved.is_empty(), "{moved:?}\n{s}");
+}
+
 /// A build is also run again when a page asks to highlight a language that no file names and
 /// that changes other grammars. Its config and handlers run again like any other's.
 #[test]
