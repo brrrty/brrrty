@@ -194,7 +194,7 @@ const MAX_TRIES: usize = 64;
 /// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
 /// are answered with what the same one gave before don't count.
 pub(crate) fn max_calls(pages: usize) -> usize {
-    (1_000_000 / pages.max(1)).clamp(500, 20_000)
+    (100_000 / pages.max(1)).clamp(200, 20_000)
 }
 
 /// The collections whose list follows the order 11ty adds the pages in, and
@@ -420,6 +420,7 @@ fn in_every_order<T>(
     let shared = Arc::new(Mutex::new(Shared::default()));
     let new_calls = std::cell::Cell::new(0);
     let strayed = std::cell::Cell::new(false);
+    let kept_calls = std::cell::Cell::new(0);
     let attempt = |job: &Job<'_>, asked: &mut Asked, how: Trying| {
         let before = asked.lists.len();
         let guard = TryGuard::enter(unsettled.traps.clone(), how, shared.clone());
@@ -430,6 +431,9 @@ fn in_every_order<T>(
         }
         new_calls.set(guard.new_calls());
         strayed.set(guard.strayed());
+        if how == Trying::Kept {
+            kept_calls.set(guard.kept_calls());
+        }
         (tried, asked.lists.len() > before)
     };
     let (first, _) = attempt(job, &mut asked, Trying::First);
@@ -466,6 +470,10 @@ fn in_every_order<T>(
             let (mut tried, mut more) = attempt(&job, &mut asked, how);
             if strayed.get() && !more {
                 follows = false;
+                // It is to make about as many calls as the kept one, and so are the tries after it.
+                if kept_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
+                    return first;
+                }
                 (tried, more) = attempt(&job, &mut asked, Trying::Compared);
             }
             if compared && tried.result.is_err() && !more {

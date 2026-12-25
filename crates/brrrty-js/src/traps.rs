@@ -750,6 +750,11 @@ impl TryGuard {
         TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.new_calls))
     }
 
+    /// How much the kept render asked of code that may keep something between calls.
+    pub fn kept_calls(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.shared().log.len()))
+    }
+
     /// Whether a render that [`Trying::Follows`] asked something else than the kept one, or less.
     pub fn strayed(&self) -> bool {
         TRY.with(|t| {
