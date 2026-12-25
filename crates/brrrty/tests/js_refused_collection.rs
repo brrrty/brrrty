@@ -713,6 +713,14 @@ fn pages_tried_in_every_order_make_few_calls() {
     ));
     let filters = "c.addFilter('same', function (list) { return list.filter((p) => p.fileSlug !== this.page.lang); });\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
     let t = menu(MENU, filters, &files);
+    let (out, calls) = traced(&t);
+    // Two for each page, and two for each order: two threads may each make those. With no reuse it
+    // is two for each page in each order, 800.
+    assert!((80..=140).contains(&calls), "{calls} calls: {out}");
+}
+
+/// Build with the trace on: what it printed, and the most calls it counted for one function.
+fn traced(t: &tempfile::TempDir) -> (String, usize) {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
         .arg("build")
@@ -723,15 +731,92 @@ fn pages_tried_in_every_order_make_few_calls() {
         .expect("run brrrty");
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    let calls: usize = out
+    let calls = out
         .lines()
         .filter_map(|l| l.split(" times for ").nth(1)?.strip_suffix(" calls"))
         .filter_map(|n| n.parse::<usize>().ok())
         .max()
         .unwrap_or_else(|| panic!("no count of the calls: {out}"));
-    // Two for each page, and two for each order: two threads may each make those. With no reuse it
-    // is two for each page in each order, 800.
-    assert!((80..=140).contains(&calls), "{calls} calls: {out}");
+    (out, calls)
+}
+
+/// A layout calls many small functions that aren't known to keep nothing. As long as they are
+/// called with what they were called with in the render that is kept, no order has reached them.
+#[test]
+fn small_functions_beside_a_menu_are_not_called_again_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let pages: Vec<(String, String)> = (0..20)
+        .map(|n| {
+            (
+                format!("src/a/p{n}.njk"),
+                format!("---\nlayout: l.njk\ntitle: t{n}\n---\n"),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
+    files.push((
+        "src/_includes/l.njk",
+        "{% for p in collections.listed | tree %}{{ p.url | loc }}{% endfor %}{% for i in range(0, 50) %}{{ i | say }}{% endfor %}",
+    ));
+    let filters = "let n = 0;\n  c.addFilter('tree', (list) => list.map((p) => ({ url: p.url })).sort((a, b) => (a.url < b.url ? -1 : 1)));\n  c.addFilter('loc', function (u) { n++; return (this.page.lang || '') + u; });\n  c.addFilter('say', function (i) { n++; return this.ctx.title + i; });";
+    let t = menu(MENU, filters, &files);
+    let (out, calls) = traced(&t);
+    assert_eq!(
+        written(&t, "a/p3/index.html").map(|p| p.contains("t349")),
+        Some(true),
+        "{out}"
+    );
+    // 54 for each page in the render that finds out what it reads, and in the one that is kept.
+    // Made again in each order, it is over 5,000.
+    assert!((1000..=2400).contains(&calls), "{calls} calls: {out}");
+}
+
+/// The functions before the one that is given the order are called with the same arguments in every
+/// order, and those after it too: what they give may still have changed.
+#[test]
+fn a_page_whose_functions_are_reached_by_the_order_midway_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let cases = [
+        (
+            "kept after others were called the same",
+            "let last = ''; c.addFilter('show', (x) => last);",
+            "c.addFilter('keep', (list) => { last = list[0].url; return ''; });",
+            "{{ 1 | show }}{{ collections.listed | keep }}{{ 1 | show }}",
+        ),
+        (
+            "through the template's variables",
+            "let last = ''; c.addFilter('show', (x) => last);",
+            "c.addFilter('keep', function (x) { last = this.ctx.first; return ''; });",
+            "{% set first = collections.listed[0].url %}{{ 1 | keep }}{{ 1 | show }}",
+        ),
+        (
+            "through the variables, by a name that isn't in the text",
+            "let last = ''; c.addFilter('show', (x) => last);",
+            "c.addFilter('keep', function (x) { last = this.ctx[['fi', 'rst'].join('')]; return ''; });",
+            "{% set first = collections.listed[0].url %}{{ 1 | keep }}{{ 1 | show }}",
+        ),
+        (
+            "by a call that is only made in some orders",
+            "let n = 0; c.addFilter('show', (x) => 'n' + n);",
+            "c.addFilter('keep', (x) => { n = x; return ''; });",
+            "{{ 0 | keep }}{% if collections.listed[0].url == '/a/one/' %}{{ 5 | keep }}{% endif %}{{ 1 | show }}",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (what, first, second, body) in cases {
+            s.spawn(move || {
+                let t = menu(MENU, &format!("{first} {second}"), &[("src/r.njk", body)]);
+                let build = brrrty(&t, &["build"]);
+                let out = text(&build);
+                assert!(!build.status.success(), "{what}: {out}");
+                assert_eq!(written(&t, "r/index.html"), None, "{what}: {out}");
+            });
+        }
+    });
 }
 
 /// Each set of data files can come first, so there is a list for each: too many to try pages in.
