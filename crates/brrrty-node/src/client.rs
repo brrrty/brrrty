@@ -2997,7 +2997,10 @@ impl JsRuntime for Worker {
         }
         match a.and(b) {
             Ok(()) => JsResult::Ok(()),
-            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+            Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
+                if trace() {
+                    eprintln!("note: the build is made again, one page at a time: {why}");
+                }
                 // 11ty renders in one order and Brrrty in whichever its
                 // threads reach: the build runs again one page at a time in
                 // 11ty's order, and what still differs then is refused.
