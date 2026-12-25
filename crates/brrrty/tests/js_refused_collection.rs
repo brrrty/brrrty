@@ -24,7 +24,7 @@ const LISTS: &str = "(api) => api.getAll().filter((item) => item.url && item.url
 fn site(callback: &str, config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let text = format!(
-        "import sloppy from './sloppy.cjs';\nexport default function (c) {{\n  {config}\n  c.addCollection('listed', {callback});\n  return {{ dir: {{ input: 'src' }} }};\n}}\n"
+        "import util from 'node:util';\nimport sloppy from './sloppy.cjs';\nexport default function (c) {{\n  {config}\n  c.addCollection('listed', {callback});\n  return {{ dir: {{ input: 'src' }} }};\n}}\n"
     );
     let base = [
         (
@@ -86,13 +86,21 @@ fn a_refused_collection_no_page_reads_is_a_warning() {
         return;
     }
     for config in ["", "c.on('beforeBuild', () => { sloppy(); });"] {
-        let t = site(LISTS, config, &[]);
+        // JavaScript may be handed one collection, as long as it isn't handed them all.
+        let config = format!("{config} c.addFilter('count', (list) => list.length);");
+        let count = [("src/count.njk", "{{ collections.all | count }}")];
+        let t = site(LISTS, &config, &count);
         let build = brrrty(&t, &["build"]);
         let out = text(&build);
         assert!(build.status.success(), "{config}: {out}");
         assert!(out.contains(REFUSED), "{config}: {out}");
         assert!(out.contains("0 errors, 1 warning"), "{config}: {out}");
-        for (page, body) in [("a/one", "one"), ("b/two", "two"), ("", "index")] {
+        for (page, body) in [
+            ("a/one", "one"),
+            ("b/two", "two"),
+            ("", "index"),
+            ("count", "4"),
+        ] {
             let file = t.path().join("_site").join(page).join("index.html");
             assert_eq!(fs::read_to_string(file).unwrap(), body, "{config}: {out}");
         }
@@ -119,7 +127,7 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
     if !has_node() {
         return;
     }
-    let config = "c.addFilter('count', (all) => all.listed ? all.listed.length : 'none');\n  c.addFilter('own', function () { return this.ctx.collections.listed ? 'some' : 'none'; });\n  c.addShortcode('mine', function () { return this.ctx.collections.listed ? 'some' : 'none'; });";
+    let config = "c.addFilter('count', (all) => all.listed ? all.listed.length : 'none');\n  c.addFilter('own', function () { return this.ctx.collections.listed ? 'some' : 'none'; });\n  c.addShortcode('mine', function () { return this.ctx.collections.listed ? 'some' : 'none'; });\n  c.addFilter('has', (all) => all.hasOwnProperty('listed'));";
     for (what, files) in [
         (
             "a loop",
@@ -147,6 +155,24 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
             vec![(
                 "src/r.11ty.cjs",
                 "module.exports = (data) => String(data.collections.listed);",
+            )],
+        ),
+        (
+            "whether it is there",
+            vec![(
+                "src/r.11ty.cjs",
+                "module.exports = (data) => String(Object.hasOwn(data.collections, 'listed'));",
+            )],
+        ),
+        (
+            "whether it is there, in a filter",
+            vec![("src/r.njk", "{{ collections | has }}")],
+        ),
+        (
+            "its descriptor",
+            vec![(
+                "src/r.11ty.cjs",
+                "module.exports = (data) => typeof Object.getOwnPropertyDescriptor(data.collections, 'listed');",
             )],
         ),
         (
@@ -181,6 +207,45 @@ fn a_page_that_reads_a_refused_collection_is_an_error() {
         assert_error(&t, what);
         assert!(!t.path().join("_site/r/index.html").exists(), "{what}");
     }
+}
+
+#[test]
+fn a_refused_collection_is_an_error_where_javascript_gets_them_all() {
+    if !has_node() {
+        return;
+    }
+    // Not every way to look at an object can be trapped (`util.inspect` looks behind a proxy), so
+    // a function handed `collections` may show that `listed` is missing with no read of it.
+    let config = "c.addFilter('shown', (all) => util.inspect(all, { depth: 0 }));";
+    let paginates = |rest: &str| {
+        format!(
+            "---js\n{{ pagination: {{ data: 'collections.all', size: 9{rest} }}\n---\n{{{{ n }}}}{{{{ pagination.items }}}}"
+        )
+    };
+    let cases = [
+        ("src/r.njk", "{{ collections | shown }}".to_string()),
+        (
+            "src/r.11ty.cjs",
+            "const { inspect } = require('node:util');\nmodule.exports = (data) => inspect(data.collections, { customInspect: false, depth: 0 });".to_string(),
+        ),
+        (
+            "src/r.njk",
+            paginates(", before: (list, data) => [String(data.collections.listed)] }"),
+        ),
+        (
+            "src/r.njk",
+            paginates(", before: (list, data) => [Object.hasOwn(data.collections, 'listed')] }"),
+        ),
+        (
+            "src/r.njk",
+            paginates(" }, eleventyComputed: { n: (data) => Object.hasOwn(data.collections, 'listed') }"),
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (rel, body) in &cases {
+            s.spawn(move || assert_error(&site(LISTS, config, &[(*rel, body.as_str())]), body));
+        }
+    });
 }
 
 #[test]
