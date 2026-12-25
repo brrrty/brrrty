@@ -501,6 +501,79 @@ fn functions_of_a_page_tried_in_every_order_give_what_11ty_gives() {
     assert!(!build.status.success(), "{}", text(&build));
 }
 
+/// nanoid takes its ids from a pool of random bytes it keeps between calls. That made every id
+/// follow the order of the calls, and a site that uses one had its pages rendered one at a time, where
+/// none is tried in several orders.
+#[test]
+fn a_site_that_uses_nanoid_has_its_pages_tried() {
+    if !has_node() {
+        return;
+    }
+    let (v3, v3_abc, v5, v5_abc) = (
+        include_str!("data/nanoid-3.3.11/index.cjs"),
+        include_str!("data/nanoid-3.3.11/url-alphabet/index.cjs"),
+        include_str!("data/nanoid-5.1.6/index.js"),
+        include_str!("data/nanoid-5.1.6/url-alphabet/index.js"),
+    );
+    let load = "const { nanoid, random } = createRequire(import.meta.url)('nanoid');\n  c.addNunjucksGlobal('id', () => nanoid());\n  c.addNunjucksGlobal('two', () => { const a = random(4); const was = a.join(); const b = random(4); return a.join() === was && a.join() !== b.join() ? 'apart' : 'shared'; });";
+    let config =
+        format!("const {{ createRequire }} = process.getBuiltinModule('module');\n  {load}");
+    std::thread::scope(|s| {
+        for (version, package, main, body, abc_file, abc) in [
+            (
+                "3.3.11",
+                r#"{"name":"nanoid","main":"index.cjs"}"#,
+                "node_modules/nanoid/index.cjs",
+                v3,
+                "node_modules/nanoid/url-alphabet/index.cjs",
+                v3_abc,
+            ),
+            (
+                "5.1.6",
+                r#"{"name":"nanoid","type":"module","main":"index.js"}"#,
+                "node_modules/nanoid/index.js",
+                v5,
+                "node_modules/nanoid/url-alphabet/index.js",
+                v5_abc,
+            ),
+        ] {
+            let config = &config;
+            s.spawn(move || {
+                let t = menu(
+                    MENU,
+                    config,
+                    &[
+                        ("node_modules/nanoid/package.json", package),
+                        (main, body),
+                        (abc_file, abc),
+                        (
+                            "src/r.njk",
+                            "{% for p in collections.listed | byAt %}{{ p.url }} {% endfor %}",
+                        ),
+                        ("src/id.njk", "{{ id() }} {{ id() }} {{ two() }}"),
+                        ("src/id2.njk", "{{ id() }}"),
+                    ],
+                );
+                let build = brrrty(&t, &["build"]);
+                let out = text(&build);
+                assert!(build.status.success(), "{version}: {out}");
+                assert_eq!(
+                    written(&t, "r/index.html").as_deref().map(str::trim),
+                    Some("/c/four/ /c/three/ /a/one/ /b/two/"),
+                    "{version}: {out}"
+                );
+                let ids = written(&t, "id/index.html").unwrap();
+                let ids: Vec<&str> = ids.split(' ').collect();
+                assert!(
+                    ids[0].len() == 21 && ids[1].len() == 21 && ids[0] != ids[1],
+                    "{version}: {ids:?}"
+                );
+                assert_eq!(ids[2], "apart", "{version}");
+            });
+        }
+    });
+}
+
 /// What one function keeps of the list, another may show, with the same arguments whatever the
 /// order is: that answer can't be taken from the render before.
 #[test]
