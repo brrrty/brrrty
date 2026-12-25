@@ -1366,10 +1366,16 @@ impl Caller for JsCalls {
                 }
                 return Ok(value);
             }
-            // The runtime was to hand over what the call before this one made, which wasn't made:
-            // the render is made again with every call.
+            // The runtime was to hand over what the call before this one made, which wasn't made. A
+            // function known to change nothing it is given does as well with the value itself; for
+            // another, the render is made again with every call.
             if link.owned.is_some_and(traps::was_reused) {
-                return Err("this render reused a call and is made again".to_string());
+                if same.is_none() && !pure {
+                    return Err("this render reused a call and is made again".to_string());
+                }
+                let mut without = context.clone();
+                without.link.owned = None;
+                brrrty_js::functions::restore_context(&without);
             }
         }
         // What the renders compared with this one may be answered. One made to see whether the

@@ -580,6 +580,8 @@ pub struct Shared {
     /// The calls made in any of the renders to functions known to keep nothing, by a hash of the
     /// function and what it was given.
     seen: HashSet<u64>,
+    /// Those of them that the last render was the first to make.
+    newly: Vec<u64>,
 }
 
 /// A call the render that is kept made, and what it gave.
@@ -603,6 +605,16 @@ pub struct Asked {
     pub this: (&'static str, Value),
     /// The template's variables it reads, when it was sent them. (When it wasn't, it read none.)
     pub vars: Option<Vec<(String, Value)>>,
+}
+
+impl Shared {
+    /// The last render was given up and is made again: it counts for nothing, so that how far it
+    /// came, which other pages have a part in, doesn't show.
+    pub fn forget_last(&mut self) {
+        for key in std::mem::take(&mut self.newly) {
+            self.seen.remove(&key);
+        }
+    }
 }
 
 impl Asked {
@@ -725,10 +737,13 @@ impl TryGuard {
         how: Trying,
         shared: Arc<Mutex<Shared>>,
     ) -> TryGuard {
-        if matches!(how, Trying::First | Trying::Kept) {
+        {
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-            shared.draws.clear();
-            shared.log.clear();
+            shared.newly.clear();
+            if matches!(how, Trying::First | Trying::Kept) {
+                shared.draws.clear();
+                shared.log.clear();
+            }
         }
         let new = Try {
             wanted,
@@ -792,7 +807,10 @@ pub fn count_known(key: u64) {
     TRY.with(|t| {
         if let Some(t) = &mut *t.borrow_mut() {
             let new = t.shared().seen.insert(key);
-            t.new_calls += usize::from(new);
+            if new {
+                t.shared().newly.push(key);
+                t.new_calls += 1;
+            }
         }
     });
 }

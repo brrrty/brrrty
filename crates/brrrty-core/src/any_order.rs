@@ -421,6 +421,10 @@ fn in_every_order<T>(
     let new_calls = std::cell::Cell::new(0);
     let strayed = std::cell::Cell::new(false);
     let kept_calls = std::cell::Cell::new(0);
+    let forget_last = || {
+        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.forget_last();
+    };
     let attempt = |job: &Job<'_>, asked: &mut Asked, how: Trying| {
         let before = asked.lists.len();
         let guard = TryGuard::enter(unsettled.traps.clone(), how, shared.clone());
@@ -474,9 +478,11 @@ fn in_every_order<T>(
                 if kept_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
                     return first;
                 }
+                forget_last();
                 (tried, more) = attempt(&job, &mut asked, Trying::Compared);
             }
             if compared && tried.result.is_err() && !more {
+                forget_last();
                 (tried, more) = attempt(&job, &mut asked, Trying::CallsAll);
             }
             if tried.asks_more(&names.why, unsettled, &mut asked) || more {
