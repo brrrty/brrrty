@@ -1,0 +1,6 @@
+---
+t: c
+---
+Txt intro
+<!-- more -->
+Txt body

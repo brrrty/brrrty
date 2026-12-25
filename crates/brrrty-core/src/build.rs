@@ -671,6 +671,7 @@ fn load_js_templates(
                 &shown,
                 ext,
                 false,
+                config.front_matter_excerpt.as_ref(),
             ) {
                 Ok(Some((JsTemplateLoad::Loaded(t), _))) => Ok(JsTemplate {
                     id: t.id,
@@ -692,6 +693,7 @@ fn load_js_templates(
                     &shown,
                     &c.name,
                     false,
+                    config.front_matter_excerpt.as_ref(),
                 ) {
                     Ok(Some((load, front))) => {
                         // The file's front matter is the template's data.
@@ -768,7 +770,15 @@ fn load_js_templates(
             let shown = crate::options::root_relative(root, &full);
             let r = match &custom {
                 Some(ext) => {
-                    match load_custom_page(js, layouts.front_js(), &full, &shown, ext, true) {
+                    match load_custom_page(
+                        js,
+                        layouts.front_js(),
+                        &full,
+                        &shown,
+                        ext,
+                        true,
+                        config.front_matter_excerpt.as_ref(),
+                    ) {
                         Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
                             js_template_data(&t.data, &shown).map(|own| {
                                 let mut data = front;
@@ -825,6 +835,7 @@ fn load_custom_page(
     shown: &Path,
     ext: &str,
     layout: bool,
+    excerpt: Option<&crate::options::FrontMatterExcerpt>,
 ) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
@@ -835,8 +846,15 @@ fn load_custom_page(
             .with_path(shown)
             .with_help("save the file as UTF-8")
     })?;
-    let (front, body) =
+    let (mut front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
+    // 11ty reads a custom format through gray-matter too, so it compiles the excerpted body.
+    let excerpted = excerpt
+        .map(|opts| crate::frontmatter::apply_excerpt(&mut front, &text, body, opts))
+        .transpose()
+        .map_err(|p| p.with_path(shown))?
+        .flatten();
+    let body = excerpted.as_deref().unwrap_or(body);
     match js.load_custom_template(full, shown, ext, body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
@@ -1455,8 +1473,9 @@ fn load_page_inner(
     };
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
-    let excerpted = match (shared.excerpt, js, virt) {
-        (Some(opts), None, None) => crate::frontmatter::apply_excerpt(&mut front, body, opts),
+    let excerpted = match (shared.excerpt, js) {
+        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
+            .map_err(|p| p.with_path(&shown))?,
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);

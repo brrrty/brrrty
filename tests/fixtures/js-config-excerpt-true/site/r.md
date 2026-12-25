@@ -1,0 +1,5 @@
+----
+
+rule first
+<!-- more -->
+after

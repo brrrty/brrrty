@@ -1,0 +1,18 @@
+/a/ a=[] d=[] n=[] p=[]
+/b/ a=[] d=[] n=[] p=[  Intro b  
+
+]
+/c/ a=[] d=[] n=[] p=[]
+/d/ a=[] d=[] n=[] p=[Inline&lt;!-- more --&gt;rest
+]
+/e/ a=[] d=[] n=[] p=[Own intro
+]
+/l/ a=[] d=[] n=[] p=[layout pre
+&lt;!-- more --&gt;
+]
+/m/ a=[] d=[] n=[] p=[layout pre
+&lt;!-- more --&gt;
+]
+/r/ a=[] d=[] n=[] p=[]
+/w/ a=[] d=[] n=[] p=[]
+/z/ a=[] d=[] n=[] p=[]
