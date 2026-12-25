@@ -774,6 +774,43 @@ fn small_functions_beside_a_menu_are_not_called_again_in_every_order() {
     assert!((1000..=2400).contains(&calls), "{calls} calls: {out}");
 }
 
+/// The functions of `eleventyComputed` are no code a page's own data runs: a filter that reads the
+/// value one gave is known to keep nothing. Unless the page data holds that object elsewhere too.
+#[test]
+fn a_filter_that_reads_a_computed_value_is_not_called_again_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let calls = |data: &str| {
+        let pages: Vec<(String, String)> = (0..20)
+            .map(|n| {
+                (
+                    format!("src/a/p{n}.njk"),
+                    format!("---\nlayout: l.njk\ntitle: t{n}\n---\n"),
+                )
+            })
+            .collect();
+        let mut files: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
+        files.push(("src/src.11tydata.js", data));
+        files.push((
+            "src/_includes/l.njk",
+            "{% set all = collections.listed | byTongue %}{{ all.x }}{% for i in range(0, 50) %}{{ i | say }}{% endfor %}",
+        ));
+        let filters = "let n = 0;\n  c.addFilter('byTongue', (all) => { const out = {}; for (const p of all ?? []) if (p.data.tongue) out[p.data.tongue] = 'some'; return out; });\n  c.addFilter('say', function (i) { n++; return this.ctx.title + i; });";
+        traced(&menu(MENU, filters, &files)).1
+    };
+    let (alone, elsewhere) = std::thread::scope(|s| {
+        let alone = s
+            .spawn(|| calls("module.exports = { eleventyComputed: { tongue: (data) => 'x' } };\n"));
+        let elsewhere = s.spawn(|| {
+            calls("const own = Object.freeze({ tongue: (data) => 'x' });\nmodule.exports = { eleventyComputed: own, other: own };\n")
+        });
+        (alone.join().unwrap(), elsewhere.join().unwrap())
+    });
+    assert!((1000..=2400).contains(&alone), "{alone} calls");
+    assert!(elsewhere > 4000, "{elsewhere} calls");
+}
+
 /// The functions before the one that is given the order are called with the same arguments in every
 /// order, and those after it too: what they give may still have changed.
 #[test]
