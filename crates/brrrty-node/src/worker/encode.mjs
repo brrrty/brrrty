@@ -187,8 +187,11 @@ const trapGetters = new WeakSet();
 // value it gave, and no longer shows that reading it ran code.
 const getterKeys = new Set();
 // The keys it had a function under, and whether it had one, or an object of a class, elsewhere.
+// Those inside an `eleventyComputed` count as that one key, the only way to them; the objects in
+// there are noted, since one the data holds elsewhere too is reached another way.
 const codeKeys = new Set();
 let looseCode = false;
+const computedObjects = new WeakSet();
 const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
 
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
@@ -225,6 +228,8 @@ function encodeValue(value, register) {
   const seen = new Map();
   const kept = [];
   let finished = 0;
+  // How many `eleventyComputed` keys the path goes through.
+  let computed = 0;
 
   function done(v, wire, byReference) {
     const id = finished++;
@@ -287,6 +292,8 @@ function encodeValue(value, register) {
       }
       return { $x: "a Proxy" };
     }
+    if (computed > 0) computedObjects.add(v);
+    else if (computedObjects.has(v)) looseCode = true;
     const rid = refHook(v);
     if (rid >= 0) return { $R: rid };
     sentObjects.add(v);
@@ -382,8 +389,10 @@ function encodeValue(value, register) {
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
-            if (desc && typeof desc.value === "function") codeKeys.add(key);
+            if (desc && typeof desc.value === "function") codeKeys.add(computed > 0 ? "eleventyComputed" : key);
+            if (key === "eleventyComputed") computed++;
             item = enc(desc ? desc.value : v[key], byReference);
+            if (key === "eleventyComputed") computed--;
           }
         }
         // A key with a lone surrogate is refused, under a name that can
