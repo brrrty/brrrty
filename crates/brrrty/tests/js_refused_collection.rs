@@ -982,7 +982,7 @@ fn a_collection_with_too_many_orders_stays_refused() {
     if !has_node() {
         return;
     }
-    let sets: Vec<(String, String)> = (0..70)
+    let sets: Vec<(String, String)> = (0..200)
         .flat_map(|n| {
             [
                 (
@@ -996,7 +996,7 @@ fn a_collection_with_too_many_orders_stays_refused() {
     let mut files: Vec<(&str, &str)> = sets.iter().map(|(a, b)| (&**a, &**b)).collect();
     files.push(("src/r.njk", "{{ collections.listed | length }}"));
     let t = site(LISTS, "", &files);
-    assert_error(&t, "70 sets");
+    assert_error(&t, "200 sets");
     assert_eq!(written(&t, "r/index.html"), None);
 }
 

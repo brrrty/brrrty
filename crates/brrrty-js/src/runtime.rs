@@ -320,6 +320,11 @@ pub trait JsRuntime: Send {
     /// Import `file` (absolute) as 11ty does; when `call` and the export is
     /// a function, call it with the argument and await it.
     fn load(&mut self, file: &Path, call: bool) -> JsResult<Decoded>;
+    /// Whether a call of the function `file` exports gave a promise that waited for more than other
+    /// promises (a timer, the disk), in any [`JsRuntime::load`] so far.
+    fn waited(&self, _file: &Path) -> bool {
+        false
+    }
     /// Evaluate the `---js` front matter `code` of `file` as 11ty 3 does: top-level
     /// declarations become the data (a block starting with `{` is an object literal).
     fn front_matter(&mut self, _code: &str, _file: &Path, _input_path: &str) -> JsResult<Decoded> {

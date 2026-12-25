@@ -579,6 +579,8 @@ pub struct Worker {
     /// load's reply said so.
     fixed: std::collections::HashSet<(bool, PathBuf)>,
     last_fixed: bool,
+    /// The data files with a function that waited (see [`JsRuntime::waited`]).
+    waited: std::collections::HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -874,6 +876,7 @@ impl Worker {
             earlier: None,
             fixed: std::collections::HashSet::new(),
             last_fixed: false,
+            waited: std::collections::HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
@@ -1283,6 +1286,11 @@ impl Worker {
                 self.last_fixed = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("fixed").is_some());
+                if let (Some(f), Some(path)) = (&frame, &req.path)
+                    && f.head.get("waited").is_some()
+                {
+                    self.waited.insert(PathBuf::from(path));
+                }
             }
             let body = frame
                 .as_mut()
@@ -2370,6 +2378,10 @@ impl JsRuntime for Worker {
             self.last_loaded.insert(key, d.clone());
         }
         r
+    }
+
+    fn waited(&self, file: &Path) -> bool {
+        self.waited.contains(file)
     }
 
     /// Evaluate the `---js` front matter `code` of `file` the way 11ty 3 does.

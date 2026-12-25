@@ -22,6 +22,7 @@ pub mod io_threads;
 mod item_links;
 pub mod js;
 mod layout;
+mod load_orders;
 mod loader;
 mod minimatch;
 pub mod options;
@@ -41,7 +42,6 @@ mod templates;
 pub mod trace;
 mod yaml;
 
-pub use any_order::orders as orders_to_try;
 pub use brrrty_nunjucks::LexOptions;
 pub use build::{
     BuildReport, WrittenPage, build, content_hash, locale_message, locale_mismatch, survey,

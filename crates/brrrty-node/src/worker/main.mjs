@@ -3699,6 +3699,19 @@ function dataType(absolutePath) {
   return ext === "mjs" || (ext === "js" && isEsm) ? "esm" : "cjs";
 }
 
+// Whether `promise` waits for more than other promises. 11ty runs all of those before anything else,
+// so a data function that needs only them holds each page up as long.
+async function waits(promise) {
+  if (!utilTypes.isPromise(promise)) return true;
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  promise.then(done, done);
+  for (let i = 0; i < 1000 && !settled; i++) await undefined;
+  return !settled;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 async function getDataValue(absolutePath, call, state) {
@@ -3721,7 +3734,11 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = await value(argument || {});
+    value = value(argument || {});
+    if (value !== null && typeof value === "object" && typeof value.then === "function") {
+      state.waited = await waits(value);
+    }
+    value = await value;
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
@@ -5236,6 +5253,7 @@ async function handle(req) {
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
+      if (state.waited) fixed.waited = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);

@@ -1141,6 +1141,16 @@ pub struct CollectionInput {
     /// Why the order pages were added in (`getAll`) isn't known, when it
     /// isn't: then `get_all()` can't be given.
     pub unordered: Option<String>,
+    /// The other orders, when `unordered` is set.
+    pub(crate) orders: Option<crate::collections::OtherOrders>,
+}
+
+impl CollectionInput {
+    /// The orders 11ty may have added `pages` in, as indexes into them, to tell whether a result
+    /// follows the order (see `load_orders`). `None` when they can't be told.
+    pub fn other_orders(&self) -> Option<Vec<Vec<usize>>> {
+        self.orders.as_ref()?.of_pages()
+    }
 }
 
 /// One page of a [`CollectionInput`].
@@ -1152,13 +1162,6 @@ pub struct CollectionPage {
     pub input_path: String,
     /// The tags the page is in (`getIncludedTagNames`).
     pub tags: Vec<String>,
-    /// When [`CollectionInput::unordered`] is set: which set of JavaScript data files covers this
-    /// page (maybe none). 11ty adds the pages of one set in the order it would with a single data
-    /// file; pages of different sets may swap. `None` for a page Brrrty can't place at all.
-    pub load_group: Option<usize>,
-    /// When 11ty adds this page after its data files have loaded. Sets that load early are added
-    /// together, one step after another, so the pages of one set and one step are never parted.
-    pub load_step: usize,
 }
 
 /// A page in a [`CollectionInput`] that Brrrty can't date.

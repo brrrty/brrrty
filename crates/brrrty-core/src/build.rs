@@ -29,6 +29,7 @@ use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
+use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
@@ -317,6 +318,37 @@ fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
         }
     }
     None
+}
+
+/// The templates as `load_orders` sees them, in the order given.
+fn load_site(
+    templates: &[Templ],
+    data: &DirDataIndex,
+    layouts: HashMap<String, OrderLayout>,
+    input_dir: String,
+    timing: &'static Timing,
+) -> Site {
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    files.sort();
+    files.dedup();
+    let set = |(i, t): (usize, &Templ)| {
+        if t.order.unplaced.is_some() || t.js_data.iter().any(|f| data.waits(f)) {
+            SetOf::Alone(i)
+        } else if t.js_data.is_empty() {
+            SetOf::NoFiles
+        } else {
+            files
+                .binary_search(&&t.js_data)
+                .map_or(SetOf::Alone(i), SetOf::Files)
+        }
+    };
+    Site {
+        templates: templates.iter().map(|t| t.order.clone()).collect(),
+        sets: templates.iter().enumerate().map(set).collect(),
+        layouts,
+        input_dir,
+        timing,
+    }
 }
 
 /// The pages of a template: made, or waiting for the collections they
@@ -4402,20 +4434,6 @@ fn build_once(
     } else {
         None
     };
-    // The templates that move together in that order: those one set of data
-    // files covers. One Brrrty can't place moves on its own.
-    let load_groups: Vec<Vec<PathBuf>> = if order_unknown.is_some() {
-        let mut sets: Vec<Vec<PathBuf>> = templates
-            .iter()
-            .filter(|t| t.order.unplaced.is_none())
-            .map(|t| t.js_data.clone())
-            .collect();
-        sets.sort();
-        sets.dedup();
-        sets
-    } else {
-        Vec::new()
-    };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let placed = crate::order::entry_order(
         &order_inputs,
@@ -4424,13 +4442,21 @@ fn build_once(
         Timing::of(brrrty_js::eleventy_version(&root).major()),
     );
     if crate::trace::enabled() {
-        let indexes: Vec<usize> = placed.iter().map(|p| p.index).collect();
-        crate::order::trace_keys(&order_inputs, &indexes);
+        crate::order::trace_keys(&order_inputs, &placed);
     }
-    let (load_steps, templates): (Vec<usize>, Vec<Templ>) = placed
+    let templates: Vec<Templ> = placed
         .into_iter()
-        .filter_map(|p| Some((p.step, by_index[p.index].take()?)))
-        .unzip();
+        .filter_map(|i| by_index[i].take())
+        .collect();
+    let load_site = order_unknown.is_some().then(|| {
+        load_site(
+            &templates,
+            &dir_data,
+            order_layouts,
+            slash_path(&input_rel),
+            Timing::of(brrrty_js::eleventy_version(&root).major()),
+        )
+    });
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -4467,7 +4493,7 @@ fn build_once(
     let mut remade = Remade::default();
     // Every template's input path: 11ty's content map has them all, pages or not.
     let mut template_inputs: Vec<String> = Vec::new();
-    for (load_step, t) in load_steps.into_iter().zip(templates) {
+    for t in templates {
         let input_path = format!("{input_dot}{}", slash_path(&t.rel));
         template_inputs.push(input_path.clone());
         let (pages, slot) = match t.pages {
@@ -4485,11 +4511,6 @@ fn build_once(
         let poison = t.date_problem.is_some();
         report.problems.extend(t.date_problem);
         entries.push(Entry {
-            load_group: match t.order.unplaced {
-                None => load_groups.binary_search(&t.js_data).ok(),
-                Some(_) => None,
-            },
-            load_step,
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,
@@ -4527,11 +4548,16 @@ fn build_once(
     // The pages a config collection's function moved where 11ty can't write.
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
+        let classic = brrrty_js::eleventy_version(&root).orders_with_classic_graphs();
+        let add_orders = load_site.map(|site| {
+            let config = &opts.config.collections;
+            Arc::new(collections::AddOrders::new(site, &entries, config, classic))
+        });
         let built = collections::build(
             entries,
             &opts.config.collections,
-            order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
+            order_unknown.as_deref().zip(add_orders.as_ref()),
+            classic,
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
