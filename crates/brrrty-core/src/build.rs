@@ -4379,6 +4379,20 @@ fn build_once(
     } else {
         None
     };
+    // The templates that move together in that order: those one set of data
+    // files covers. One Brrrty can't place moves on its own.
+    let load_groups: Vec<Vec<PathBuf>> = if order_unknown.is_some() {
+        let mut sets: Vec<Vec<PathBuf>> = templates
+            .iter()
+            .filter(|t| t.order.unplaced.is_none())
+            .map(|t| t.js_data.clone())
+            .collect();
+        sets.sort();
+        sets.dedup();
+        sets
+    } else {
+        Vec::new()
+    };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let entry_indexes =
         crate::order::entry_order(&order_inputs, &order_layouts, &slash_path(&input_rel));
@@ -4441,6 +4455,10 @@ fn build_once(
         let poison = t.date_problem.is_some();
         report.problems.extend(t.date_problem);
         entries.push(Entry {
+            load_group: match t.order.unplaced {
+                None => load_groups.binary_search(&t.js_data).ok(),
+                Some(_) => None,
+            },
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,

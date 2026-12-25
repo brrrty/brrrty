@@ -1148,6 +1148,10 @@ pub struct CollectionPage {
     pub input_path: String,
     /// The tags the page is in (`getIncludedTagNames`).
     pub tags: Vec<String>,
+    /// When [`CollectionInput::unordered`] is set: which set of JavaScript data files covers this
+    /// page (maybe none). 11ty adds the pages of one set in the order it would with a single data
+    /// file; pages of different sets may swap. `None` for a page Brrrty can't place at all.
+    pub load_group: Option<usize>,
 }
 
 /// A page in a [`CollectionInput`] that Brrrty can't date.
