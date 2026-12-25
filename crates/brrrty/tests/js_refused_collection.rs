@@ -833,6 +833,60 @@ fn a_filter_that_reads_a_computed_value_is_not_called_again_in_every_order() {
     assert!(elsewhere > 4000, "{elsewhere} calls");
 }
 
+/// The published `eleventyNavigation` is known to keep nothing also where the build can't run the
+/// site's files as strict code, and walks the data instead.
+#[test]
+fn a_menu_is_made_once_for_all_pages_where_the_data_is_walked() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..20)
+        .map(|n| {
+            (
+                format!("src/a/p{n}.njk"),
+                format!("---\nlayout: l.njk\ntitle: t{n}\n---\n"),
+            )
+        })
+        .collect();
+    for (set, order) in [("a", 2), ("b", 1), ("c", 3)] {
+        files.push((
+            format!("src/{set}/menu.njk"),
+            format!("---\neleventyNavigation: {{ key: {set}, order: {order} }}\n---\n"),
+        ));
+    }
+    let package = "node_modules/@11ty/eleventy-navigation";
+    let own = include_str!("data/eleventy-navigation-1.0.5/eleventy-navigation.js");
+    for (rel, body) in [
+        (format!("{package}/eleventy-navigation.js"), own),
+        (
+            format!("{package}/package.json"),
+            "{ \"name\": \"@11ty/eleventy-navigation\", \"version\": \"1.0.5\" }",
+        ),
+        (
+            "node_modules/dependency-graph/index.js".to_string(),
+            "exports.DepGraph = class {};\n",
+        ),
+        (
+            "src/_includes/l.njk".to_string(),
+            "{% for e in collections.listed | eleventyNavigation %}{{ e.key }}{% endfor %}{% for i in range(0, 50) %}{{ i | say }}{% endfor %}",
+        ),
+    ] {
+        files.push((rel, body.to_string()));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (&**a, &**b)).collect();
+    let config = "sloppy();\n  const nav = process.getBuiltinModule('node:module').createRequire(import.meta.url)('@11ty/eleventy-navigation/eleventy-navigation.js');\n  c.addFilter('eleventyNavigation', nav.findNavigationEntries);\n  let n = 0;\n  c.addFilter('say', function (i) { n++; return this.ctx.title + i; });";
+    let t = menu(
+        "(api) => api.getAll().filter((item) => item.data.eleventyNavigation)",
+        config,
+        &files,
+    );
+    let (out, calls) = traced(&t);
+    assert!(out.contains("are walked after every call"), "{out}");
+    let page = written(&t, "a/p3/index.html").unwrap_or_default();
+    assert!(page.starts_with("bact30t31"), "{page}");
+    assert!((1000..=2400).contains(&calls), "{calls} calls: {out}");
+}
+
 /// The functions before the one that is given the order are called with the same arguments in every
 /// order, and those after it too: what they give may still have changed.
 #[test]
