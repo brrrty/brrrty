@@ -16,6 +16,7 @@
 //   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
 //   refused        {"$x": "<what it is>"}
+//   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
 // This file is concatenated ahead of the worker's main module, so it has no
@@ -208,7 +209,9 @@ const uncheckable = new WeakMap();
 let encodedLive = false;
 
 // Encode `value`. `register(fn)` returns a handle for a function value.
-function encodeValue(value, register) {
+// `keepBuffers` (a template's own `data`): a Buffer stays here under a handle, which Brrrty hands
+// back where JavaScript reads it.
+function encodeValue(value, register, keepBuffers = false) {
   const stack = [];
   const stackPaths = [];
   const path = [];
@@ -391,6 +394,9 @@ function encodeValue(value, register) {
     if (text !== undefined) {
       if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
       return done(v, { $f: register(v), $p: text }, true);
+    }
+    if (keepBuffers && proto === Buffer.prototype) {
+      return done(v, { $x: describeObject(v), $k: register(v) }, true);
     }
     return { $x: describeObject(v) };
   }

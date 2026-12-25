@@ -610,9 +610,11 @@ fn js_filters(
 }
 
 /// A JavaScript template's or layout's data as front matter, or why it
-/// can't be: a part of it that can't cross exactly.
+/// can't be: a part of it that can't cross exactly. A Buffer the worker kept is no such part: a
+/// page is refused only if something outside Node reads it.
 fn js_template_data(d: &brrrty_js::runtime::Decoded, shown: &Path) -> Result<Data, Problem> {
-    if let Some((at, what)) = crate::data::first_unusable(d) {
+    let (value, rest) = crate::data::keep_in_node(d, shown);
+    if let Some((at, what)) = crate::data::first_unusable(&rest) {
         return Err(Problem::error(
             codes::JS_DATA_VALUE,
             format!(
@@ -623,8 +625,8 @@ fn js_template_data(d: &brrrty_js::runtime::Decoded, shown: &Path) -> Result<Dat
         .with_path(shown)
         .with_help("Give `data` plain values there: objects, arrays, strings, numbers, booleans, null or Dates. For a luxon DateTime, use .toJSDate() or a formatted string."));
     }
-    Ok(match &d.value {
-        Value::Object(o) => (**o).clone(),
+    Ok(match value {
+        Value::Object(o) => Arc::unwrap_or_clone(o),
         _ => Data::new(),
     })
 }

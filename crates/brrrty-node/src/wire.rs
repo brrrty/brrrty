@@ -504,7 +504,11 @@ impl Writer<'_> {
         if let Value::Refused(what) = v {
             // Reading it in the function refuses the page, as reading a withheld key does,
             // wherever it sits.
-            trap(out, &refused_reason(what));
+            match what.kept {
+                // The object stayed in the worker, which hands the function that.
+                Some(h) => scalar(out, &Value::Function(h)),
+                None => trap(out, &refused_reason(what)),
+            }
             return Ok(0);
         }
         if let Value::Map(entries) = v {

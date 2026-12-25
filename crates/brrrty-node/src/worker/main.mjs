@@ -2743,8 +2743,8 @@ function recordSurface(root, file) {
 
 // Record `root`, then encode it. Where even its surface is too large to
 // record, every read of it is refused.
-function encodeRoot(root, file) {
-  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register);
+function encodeRoot(root, file, keepBuffers = false) {
+  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register, keepBuffers);
   return { $x: TOO_LARGE_TEXT };
 }
 
@@ -3957,7 +3957,7 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const wire = encodeRoot(root, req.path);
+    const wire = encodeRoot(root, req.path, true);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
@@ -3971,7 +3971,7 @@ async function loadTemplate(req) {
   }
   const { inst, data } = made;
   const root = Object.assign({}, data);
-  const wire = encodeRoot(root, req.path);
+  const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   return { template: templates.length - 1, okText: JSON.stringify(wire) };
 }
