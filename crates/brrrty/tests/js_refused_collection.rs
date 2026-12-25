@@ -451,6 +451,101 @@ fn a_page_that_asks_only_what_no_order_changes_is_written() {
     });
 }
 
+/// The renders that are only compared reuse what a call gave. That changes nothing a page shows.
+#[test]
+fn functions_of_a_page_tried_in_every_order_give_what_11ty_gives() {
+    if !has_node() {
+        return;
+    }
+    let filters = "c.addFilter('copy', (list) => [...list]);\n  c.addFilter('inPlace', (list) => list.sort((x, y) => x.data.nav.at - y.data.nav.at));\n  c.addFilter('others', function (list) { return list.filter((p) => p.url !== this.page.url).length; });\n  c.addFilter('texts', (list) => list.map((p) => p.templateContent.trim()).sort().join());\n  c.addFilter('upTo', (list, at) => list.filter((p) => p.data.nav.at <= at).length);\n  c.addFilter('named', function (list) { return this.ctx.title + list.length; });";
+    let page = |title: &str, at: u8| {
+        format!(
+            "---\nlayout: l.njk\ntitle: {title}\nat: {at}\nnav: {{ in: main, at: {at} }}\n---\n{title}"
+        )
+    };
+    let (one, two, r) = (page("one", 2), page("two", 3), page("r", 1));
+    let layout = "{% for p in collections.listed | copy | inPlace %}{{ p.data.nav.at }}{% endfor %} {{ collections.listed | others }} {{ collections.listed | upTo(at) }} {{ collections.listed | named }}";
+    let files = [
+        ("src/_includes/l.njk", layout),
+        ("src/a/one.njk", one.as_str()),
+        ("src/b/two.njk", two.as_str()),
+        ("src/r.njk", r.as_str()),
+        ("src/texts.njk", "{{ collections.listed | texts }}"),
+    ];
+    let t = menu(MENU, filters, &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    for (page, want) in [
+        ("a/one", "11123 4 4 one5"),
+        ("b/two", "11123 4 5 two5"),
+        ("r", "11123 4 3 r5"),
+    ] {
+        assert_eq!(
+            written(&t, &format!("{page}/index.html")).as_deref(),
+            Some(want),
+            "{page}: {out}"
+        );
+    }
+    assert_eq!(
+        written(&t, "texts/index.html").as_deref(),
+        Some("four,one,r,three,two"),
+        "{out}"
+    );
+
+    // One that counts its calls gives each page something else, in 11ty too.
+    let counts = "let n = 0; c.addFilter('count', (list) => list.length + ++n);";
+    let body = "{{ collections.listed | count }}";
+    let t = menu(MENU, counts, &[("src/r.njk", body), ("src/s.njk", body)]);
+    let build = brrrty(&t, &["build"]);
+    assert!(!build.status.success(), "{}", text(&build));
+}
+
+/// A menu in a layout is made once in each order, not once for each page as well: that took
+/// minutes on a site with 400 pages.
+#[test]
+fn pages_tried_in_every_order_make_few_calls() {
+    if !has_node() {
+        return;
+    }
+    let pages: Vec<(String, String)> = (0..40)
+        .map(|n| {
+            (
+                format!("src/a/p{n}.njk"),
+                format!(
+                    "---\nlayout: l.njk\ndate: 2024-02-01\nnav: {{ in: main, at: {n} }}\n---\n"
+                ),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
+    files.push((
+        "src/_includes/l.njk",
+        "{{ collections.listed | same | tree }}",
+    ));
+    let filters = "c.addFilter('same', (list) => list.filter((p) => p.url));\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
+    let t = menu(MENU, filters, &files);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let calls: usize = out
+        .lines()
+        .filter_map(|l| l.split(" times for ").nth(1)?.strip_suffix(" calls"))
+        .filter_map(|n| n.parse::<usize>().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no count of the calls: {out}"));
+    // Two for each page, and two for each order: two threads may each make those. With no reuse it
+    // is two for each page in each order, 800.
+    assert!((80..=140).contains(&calls), "{calls} calls: {out}");
+}
+
 /// Each set of data files can come first, so there is a list for each: too many to try pages in.
 #[test]
 fn a_collection_with_too_many_orders_stays_refused() {

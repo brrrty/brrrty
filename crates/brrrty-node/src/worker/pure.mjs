@@ -623,6 +623,11 @@ function isPureFunction(fn) {
   return known;
 }
 
+// Whether `fn` can't tell what `this` it is called with: nothing in its text reads one.
+function neverReadsThis(fn) {
+  return typeof fn === "function" && !fn.brrrtyUserFn && !isNative(fn) && !/\b(?:this|super|eval)\b|\[native code\]/.test(Function.prototype.toString.call(fn));
+}
+
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
 // Those that are a text (or `false`, or nothing) are told from `date`, an object.
 const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);

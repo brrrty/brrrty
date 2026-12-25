@@ -397,6 +397,11 @@ pub trait JsRuntime: Send {
     fn is_pure(&mut self, _f: FnHandle) -> bool {
         false
     }
+    /// Whether `f` can't tell what `this` it is called with: its text never reads one. `false`
+    /// when unsure.
+    fn never_reads_this(&mut self, _f: FnHandle) -> bool {
+        false
+    }
     /// Whether the check that runs calls again in another order leaves this transform's calls
     /// out, as they provably touch no state other calls share. `false` when there is no check.
     fn skips_check(&mut self, _f: FnHandle) -> bool {

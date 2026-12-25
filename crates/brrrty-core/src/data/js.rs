@@ -12,7 +12,7 @@ use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Refusal, RuntimeFailure, TemplateId, path_text,
 };
-use brrrty_js::{FnHandle, Value};
+use brrrty_js::{FnHandle, Value, traps};
 
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
@@ -502,6 +502,48 @@ struct PureMemo {
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
+    /// Whether each function asked about reads its `this`.
+    this_free: HashMap<FnHandle, bool>,
+    /// What calls gave while pages were tried with several `collections`
+    /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
+    /// no other value takes their address.
+    tried: HashMap<SameCall, (Vec<Value>, Decoded)>,
+}
+
+/// A call as a key: another with an equal one gets the very same values.
+#[derive(Hash, PartialEq, Eq)]
+struct SameCall {
+    f: FnHandle,
+    awaits: bool,
+    safe_args: Vec<usize>,
+    /// The keys of `this`, empty for a function that never reads it.
+    this: Vec<(String, SameValue)>,
+    args: Vec<SameValue>,
+}
+
+/// A value as a key: a list or an object by its address.
+#[derive(Hash, PartialEq, Eq)]
+enum SameValue {
+    Plain(PlainArg),
+    At(usize),
+}
+
+fn same_value(v: &Value) -> Option<SameValue> {
+    match v {
+        Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
+        Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => plain_arg(v).map(SameValue::Plain),
+    }
 }
 
 /// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
@@ -1240,6 +1282,9 @@ impl Caller for JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> Result<Value, String> {
+        if traps::is_discarded() {
+            return Err("this render lacks a collection and is made again".to_string());
+        }
         // A pure function called with plain arguments gives the same result every time.
         // Not when the call is one end of a link to another call, or hands a `SafeString` over:
         // the request carries that, and a call skipped would leave the link broken.
@@ -1264,6 +1309,35 @@ impl Caller for JsCalls {
                 return Ok(d.value.clone());
             }
         }
+        // One of several renders of a page that are only compared: the same call as before, on the
+        // very same values, isn't made again. The render that is kept makes all of its calls, so
+        // the order check sees a function that would answer the second one differently.
+        let link = context.link;
+        let reuses = traps::reuses_calls();
+        let same = reuses.and_then(|_| self.same_call(f, this, args, settle, &context.safe_args));
+        if reuses == Some(true) {
+            let known = same.as_ref().and_then(|(key, _)| {
+                let pure = lock(&self.pure);
+                pure.tried.get(key).map(|(_, d)| d.clone())
+            });
+            if let Some(d) = known {
+                if let Some(keep) = link.keep {
+                    traps::note_reused(keep);
+                }
+                // As the call does when it takes its request.
+                drop(brrrty_js::functions::take_context());
+                if d.safe {
+                    brrrty_js::functions::mark_safe_result();
+                }
+                return Ok(d.value);
+            }
+            // The runtime was to hand over what the call before this one made, which wasn't made:
+            // the render is made again with every call.
+            if link.owned.is_some_and(traps::was_reused) {
+                return Err("this render reused a call and is made again".to_string());
+            }
+        }
+        let before = traps::recorded();
         let (mut results, _) = self.run(Op::Call {
             f,
             this,
@@ -1282,6 +1356,14 @@ impl Caller for JsCalls {
             && let Some(key) = key
         {
             lock(&self.pure).results.insert(key, d.clone());
+        }
+        // A call that read a page's content, or met a trap, says so again each time.
+        if let Some((key, held)) = same
+            && d.is_exact()
+            && !d.buffer
+            && before == traps::recorded()
+        {
+            lock(&self.pure).tried.insert(key, (held, d.clone()));
         }
         Ok(d.value)
     }
@@ -1344,6 +1426,52 @@ impl Caller for JsCalls {
 }
 
 impl JsCalls {
+    /// The key of a call for [`Pure::tried`], and what it must keep alive. `None` when it is given
+    /// something that has no key.
+    fn same_call(
+        &self,
+        f: FnHandle,
+        this: This<'_>,
+        args: &[Value],
+        settle: Settle,
+        safe_args: &[usize],
+    ) -> Option<(SameCall, Vec<Value>)> {
+        let base = match this {
+            This::Nunjucks(n) if n.vars.is_none() => n.base,
+            This::Guarded(v, _) => v,
+            This::Nunjucks(_) | This::Value(_) | This::JavascriptFunctions | This::Opaque(_) => {
+                return None;
+            }
+        };
+        let known = lock(&self.pure).this_free.get(&f).copied();
+        let free = known.unwrap_or_else(|| {
+            let free = lock(&self.runtime)
+                .as_mut()
+                .is_some_and(|r| r.never_reads_this(f));
+            lock(&self.pure).this_free.insert(f, free);
+            free
+        });
+        let mut held = args.to_vec();
+        let this = match base {
+            _ if free => Vec::new(),
+            Value::Object(o) => {
+                held.extend(o.values().cloned());
+                o.iter()
+                    .map(|(k, v)| Some((k.clone(), same_value(v)?)))
+                    .collect::<Option<_>>()?
+            }
+            _ => return None, // value-wildcard-ok: a config function's `this` is an object
+        };
+        let key = SameCall {
+            f,
+            awaits: settle == Settle::Await,
+            safe_args: safe_args.to_vec(),
+            this,
+            args: args.iter().map(same_value).collect::<Option<_>>()?,
+        };
+        Some((key, held))
+    }
+
     /// See [`JsRuntime::skips_check`].
     fn skips_check(&self, f: FnHandle) -> bool {
         if let Some(known) = lock(&self.pure).skipped.get(&f) {

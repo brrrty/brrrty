@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_js::traps::{OPEN_PREFIX, ORDER_PREFIX, Outcome};
+use brrrty_js::traps::{OPEN_PREFIX, ORDER_PREFIX, Outcome, TryGuard};
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
@@ -196,6 +196,8 @@ pub(crate) struct Unsettled<'a> {
     /// `collections` without them.
     pub base: Collections,
     pub lists: BTreeMap<String, Lists>,
+    /// The trap a read of each of them is.
+    pub traps: Arc<BTreeSet<String>>,
     /// Sets the traps of a `collections` made here, for as long as the build
     /// renders. `whole` is said of one that lacks none of `lists`.
     pub guard: &'a (dyn Fn(&Collections, bool) + Sync),
@@ -348,10 +350,10 @@ pub(crate) fn render<T>(
     };
     let mut refusal = None;
     if places.is_none() {
-        let first = attempt(job);
         if let Some(unsettled) = &names.unsettled {
-            return in_every_order(names, unsettled, first, job, attempt);
+            return in_every_order(names, unsettled, job, attempt);
         }
+        let first = attempt(job);
         if !first.asks_order(&names.why) {
             return first;
         }
@@ -394,17 +396,31 @@ pub(crate) fn render<T>(
     kept.or(refusal).unwrap_or_else(|| attempt(job))
 }
 
-/// [`render`], for a build with unsettled collections: `first` is the page's
-/// render without them.
+/// [`render`], for a build with unsettled collections. The first render lacks
+/// them, to see whether the page asks for one. Once a render has, it is only
+/// good for the refusal, and calls none of the site's functions any more: they
+/// would throw for the missing list.
 fn in_every_order<T>(
     names: &Names<'_>,
     unsettled: &Unsettled<'_>,
-    first: Attempt<T>,
     job: &Job<'_>,
     attempt: impl Fn(&Job<'_>) -> Attempt<T>,
 ) -> Attempt<T> {
     let mut asked = Asked::default();
-    if !first.asks_more(&names.why, unsettled, &mut asked) {
+    // The render, and whether it hit a trap that asks for one more of them.
+    let attempt = |job: &Job<'_>, asked: &mut Asked, reuses: bool| {
+        let before = asked.lists.len();
+        let guard = TryGuard::enter(unsettled.traps.clone(), reuses);
+        let tried = attempt(job);
+        for met in guard.met() {
+            let name = met.strip_prefix(OPEN_PREFIX).unwrap_or(&met);
+            asked.lists.insert(name.to_string());
+        }
+        (tried, asked.lists.len() > before)
+    };
+    let (first, _) = attempt(job, &mut asked, false);
+    first.asks_more(&names.why, unsettled, &mut asked);
+    if asked == Asked::default() {
         return first;
     }
     let _clock = brrrty_js::clock::StopGuard::now();
@@ -419,11 +435,18 @@ fn in_every_order<T>(
             if let Some(own) = data.get_mut("collections") {
                 *own = Value::Object(c.clone());
             }
-            let tried = attempt(&Job {
+            let job = Job {
                 data: &data,
                 ..*job
-            });
-            if tried.asks_more(&names.why, unsettled, &mut asked) {
+            };
+            // The one that is kept makes all its calls. The others are compared with it, and
+            // needn't make one again that gave its answer: see `TryGuard`.
+            let reuses = kept.is_some();
+            let (mut tried, mut more) = attempt(&job, &mut asked, reuses);
+            if reuses && tried.result.is_err() && !more {
+                (tried, more) = attempt(&job, &mut asked, false);
+            }
+            if tried.asks_more(&names.why, unsettled, &mut asked) || more {
                 continue 'asked;
             }
             // It waits for other pages' content, or fails whatever the order.

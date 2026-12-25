@@ -567,7 +567,100 @@ pub fn record(name: String) {
     hit(name);
 }
 
+/// One of several renders of a page, each with other lists in `collections`
+/// (see [`TryGuard`]).
+struct Try {
+    /// The traps after which the render is thrown away.
+    wanted: Arc<BTreeSet<String>>,
+    /// Those that were hit.
+    met: Vec<String>,
+    /// A call may be answered with what the same call gave before.
+    reuses: bool,
+    /// The links of the calls that were ([`crate::functions::Link::keep`]).
+    reused: Vec<u64>,
+}
+
+thread_local! {
+    static TRY: RefCell<Option<Try>> = const { RefCell::new(None) };
+}
+
+/// While it lives, this thread renders a page to see what it reads or gives
+/// with one of several `collections`.
+pub struct TryGuard(Option<Try>);
+
+impl TryGuard {
+    /// `wanted` are the traps whose hit means the render is thrown away and
+    /// made again with what it asked for. `reuses` is for a render that is
+    /// only compared with another.
+    pub fn enter(wanted: Arc<BTreeSet<String>>, reuses: bool) -> TryGuard {
+        let new = Try {
+            wanted,
+            met: Vec::new(),
+            reuses,
+            reused: Vec::new(),
+        };
+        TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
+    }
+
+    /// The wanted traps hit so far.
+    pub fn met(&self) -> Vec<String> {
+        TRY.with(|t| t.borrow().as_ref().map_or(Vec::new(), |t| t.met.clone()))
+    }
+}
+
+impl Drop for TryGuard {
+    fn drop(&mut self) {
+        TRY.with(|t| *t.borrow_mut() = self.0.take());
+    }
+}
+
+/// Whether what renders now is sure to be thrown away (see [`TryGuard`]): a
+/// function of the site's isn't called with values that are missing only here.
+pub fn is_discarded() -> bool {
+    TRY.with(|t| t.borrow().as_ref().is_some_and(|t| !t.met.is_empty()))
+}
+
+/// Whether a render of several is under way, and if so whether its calls may
+/// be answered with what the same calls gave before.
+pub fn reuses_calls() -> Option<bool> {
+    TRY.with(|t| t.borrow().as_ref().map(|t| t.reuses))
+}
+
+/// Note that the call that keeps its result under `link` wasn't made.
+pub fn note_reused(link: u64) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            t.reused.push(link);
+        }
+    });
+}
+
+/// Whether [`note_reused`] was told of `link`: the runtime has no result to
+/// hand over under it.
+pub fn was_reused(link: u64) -> bool {
+    TRY.with(|t| {
+        t.borrow()
+            .as_ref()
+            .is_some_and(|t| t.reused.contains(&link))
+    })
+}
+
+/// How many item content reads and traps this thread has on record.
+pub fn recorded() -> (usize, usize) {
+    (
+        ITEM_READS.with(|r| r.borrow().len()),
+        HITS.with(|h| h.borrow().len()),
+    )
+}
+
 fn hit(name: String) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut()
+            && t.wanted.contains(&name)
+        {
+            t.met.push(name.clone());
+        }
+    });
     HITS.with(|h| {
         h.borrow_mut().insert(name);
     });

@@ -5184,6 +5184,12 @@ fn build_once(
                 .filter(|_| !in_orders.is_empty())
                 .map(|c| any_order::Unsettled {
                     base: c.clone(),
+                    traps: Arc::new(
+                        known_lists
+                            .iter()
+                            .map(|n| format!("{}{n}", traps::OPEN_PREFIX))
+                            .collect(),
+                    ),
                     lists: std::mem::take(&mut in_orders),
                     guard: &guard_tried,
                     made: Mutex::default(),

@@ -2464,6 +2464,19 @@ impl JsRuntime for Worker {
         }
     }
 
+    fn never_reads_this(&mut self, f: FnHandle) -> bool {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"thisFree\":true", f.0);
+        });
+        match self.request(
+            Request::new("isPure", text),
+            "whether a function reads `this`",
+        ) {
+            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            JsResult::Thrown(_) | JsResult::Refused(_) | JsResult::Failed(_) => false,
+        }
+    }
+
     fn is_pure(&mut self, f: FnHandle) -> bool {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{}", f.0);
