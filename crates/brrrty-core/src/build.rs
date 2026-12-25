@@ -3334,6 +3334,7 @@ fn build_once(
     (rerun, is_rerun): (&Arc<std::sync::atomic::AtomicBool>, bool),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
+    brrrty_js::traps::clear_guarded_handed();
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -4475,6 +4476,7 @@ fn build_once(
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
+    let mut only_the_list: BTreeSet<String> = BTreeSet::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4670,6 +4672,7 @@ fn build_once(
         }
         poisoned = built.poisoned;
         broken = built.broken;
+        only_the_list = built.only_the_list;
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -5764,6 +5767,20 @@ fn build_once(
     report.problems.extend(pt.problems);
     report.complete = true;
     report.js_files = std::mem::take(&mut js.files);
+    // A collection that is refused, and whose callback did nothing else, shows only where one
+    // looks at `collections`. A template that reads the name, or lists the names, is refused with
+    // an error of its own. JavaScript has ways to look that no trap sees, so the refusal is an
+    // error until here, and stays one when any function was handed the object.
+    if !brrrty_js::traps::guarded_handed() {
+        for refusal in only_the_list.iter().filter_map(|name| broken.get(name)) {
+            for p in &mut report.problems {
+                if p.path == refusal.path && p.message == refusal.message {
+                    p.severity = Severity::Warning;
+                    p.help = Some("only a page that reads this collection is refused".to_string());
+                }
+            }
+        }
+    }
     // `afterBuild` and `eleventy.after`: once every page is written, with the pages (11ty's
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {

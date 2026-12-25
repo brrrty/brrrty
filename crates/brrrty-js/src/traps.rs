@@ -36,7 +36,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use indexmap::IndexMap;
@@ -270,6 +270,26 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = COLLECTION_LISTS.write() {
         v.clear();
     }
+}
+
+/// Whether JavaScript was handed an object that traps a read or a listing.
+static GUARDED_HANDED: AtomicBool = AtomicBool::new(false);
+
+/// Note that JavaScript is handed an object that traps a read or a listing (`collections`, when
+/// Brrrty can't answer every question about it). The traps there can't cover every way to look at
+/// an object: `util.inspect` looks behind a proxy.
+pub fn note_guarded_handed() {
+    GUARDED_HANDED.store(true, Ordering::SeqCst);
+}
+
+/// Whether [`note_guarded_handed`] was called since [`clear_guarded_handed`].
+pub fn guarded_handed() -> bool {
+    GUARDED_HANDED.load(Ordering::SeqCst)
+}
+
+/// Forget what [`note_guarded_handed`] noted: a build starts.
+pub fn clear_guarded_handed() {
+    GUARDED_HANDED.store(false, Ordering::SeqCst);
 }
 
 /// The collections' lists: pointer, and the collection's name.

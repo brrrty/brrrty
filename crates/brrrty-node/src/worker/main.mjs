@@ -1079,6 +1079,8 @@ function guarded(o, c) {
       return Reflect.ownKeys(t);
     },
     getOwnPropertyDescriptor(t, k) {
+      // `Object.hasOwn`, `hasOwnProperty` and `propertyIsEnumerable` ask here.
+      if (absent(t, k)) throw refuse(String(c.missing).replaceAll("{key}", k));
       const d = reflectOwnDescriptor(t, k);
       if (d && "value" in d && d.configurable) d.value = watch(d.value);
       return d;
