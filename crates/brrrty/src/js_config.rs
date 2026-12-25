@@ -1391,8 +1391,8 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
 ///
 /// What can move is a set of pages: a load group (see [`brrrty_core::CollectionPage::load_group`]), or
 /// a template that can't be placed. The pages of a set keep their order among themselves.
-/// Every order of many sets is too many, so [`set_orders`] gives some, in which any set is first and
-/// last, right after any other, and between any other two.
+/// Every order of many sets is too many, so [`neighbour_rows`] and [`set_orders`] give some, in which
+/// any set is first and last, right after any other, and between any other two.
 ///
 /// Sets that load after 11ty's global data are added whole, one after another. Those that load
 /// before it are added together, one step at a time
@@ -1444,12 +1444,13 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
         }
     };
     add(opposite);
-    for sets in set_orders(groups.len()) {
+    let all: Vec<usize> = (0..groups.len()).collect();
+    add(together(&all));
+    let rows = neighbour_rows(groups.len());
+    for sets in rows.iter().chain(&set_orders(groups.len())) {
         add(sets.iter().flat_map(|&g| &groups[g]).copied().collect());
-        if all_whole {
-            continue;
-        }
-        add(together(&sets));
+    }
+    for sets in rows.iter().filter(|_| !all_whole) {
         // Every two that follow each other, in two orders: the first and second, the third and
         // fourth; and the second and third, the fourth and fifth.
         for from in 0..2 {
@@ -1461,25 +1462,29 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
     orders
 }
 
-/// Orders of `n` sets that together stand for all of them, whichever sets a template then keeps:
-/// - any set comes right after any other in one of them. Among fewer sets it still does.
-/// - any set is between any two others in one of them, so no two are always side by side. That
-///   holds among fewer sets too.
-/// - any set is first in one, and last in one.
+/// Orders of `n` sets in which any set comes right after any other, is first, and is last. Among
+/// fewer sets, whichever a template keeps, that still holds.
 ///
+/// They are the rows of a zigzag, `0, n-1, 1, n-2, ...` with each number added to all of it: every
+/// set starts one, and no two rows have the same set after the same one. That takes an even number,
+/// so an odd one has an extra set that is then left out.
+fn neighbour_rows(n: usize) -> Vec<Vec<usize>> {
+    let even = n.next_multiple_of(2);
+    (0..even)
+        .map(|row| {
+            (0..even)
+                .map(|i| if i % 2 == 0 { i / 2 } else { even - 1 - i / 2 })
+                .map(|set| (set + row) % even)
+                .filter(|set| *set < n)
+                .collect()
+        })
+        .collect()
+}
+
+/// Orders of `n` sets in which any set is between any two others, so that no two are always side by
+/// side. Among fewer sets, whichever a template keeps, that still holds.
 /// [`brrrty_core::orders_to_try`] adds that no slice of the sets always has the same ones.
 fn set_orders(n: usize) -> Vec<Vec<usize>> {
-    // The rows of a zigzag, `0, n-1, 1, n-2, ...` with each number added to all of it: a row for
-    // every set to start, and no two rows have the same set after the same one. That takes an even
-    // number, so an odd one has an extra set that is then left out.
-    let even = n.next_multiple_of(2);
-    let zigzag = |row: usize| {
-        (0..even)
-            .map(move |i| if i % 2 == 0 { i / 2 } else { even - 1 - i / 2 })
-            .map(move |set| (set + row) % even)
-            .filter(|set| *set < n)
-            .collect()
-    };
     // Two sets differ in some bit of their number. With the sets that have it after those that
     // don't, a third set is on the side of one of the two, and between them either as the sets are
     // or with each side reversed.
@@ -1493,10 +1498,7 @@ fn set_orders(n: usize) -> Vec<Vec<usize>> {
     });
     let all: Vec<usize> = (0..n).collect();
     let mut orders = brrrty_core::orders_to_try(&all);
-    orders.extend((0..even).map(zigzag));
     orders.extend(halves);
-    let mut seen = std::collections::HashSet::new();
-    orders.retain(|o| seen.insert(o.clone()));
     orders
 }
 
@@ -2182,5 +2184,51 @@ mod order_tests {
                 }
             }
         }
+    }
+
+    /// Sets that load early are added together, a step at a time, so where their steps meet differs
+    /// from when each is added whole. Any two are tried both ways, with nothing between their pages.
+    #[test]
+    fn any_two_sets_are_added_together_in_one_order_and_whole_in_another() {
+        for n in 2..=12 {
+            // Three steps of two pages in each set.
+            let mut input = input((0..n).flat_map(|set| [set; 6]));
+            for (i, page) in input.pages.iter_mut().enumerate() {
+                page.load_step = i % 6 / 2;
+            }
+            let orders = other_orders(&input);
+            let some = |pages: Vec<usize>| {
+                orders
+                    .iter()
+                    .any(|o| o.windows(pages.len()).any(|w| w == pages))
+            };
+            for x in 0..n {
+                for y in (0..n).filter(|y| *y != x) {
+                    let of = |set: usize, step: usize| [set * 6 + step * 2, set * 6 + step * 2 + 1];
+                    let whole = [x, y].map(|s| [0, 1, 2].map(|step| of(s, step)));
+                    let together = [0, 1, 2].map(|step| [x, y].map(|s| of(s, step)));
+                    assert!(some(whole.concat().concat()), "{x} then {y} of {n}");
+                    assert!(some(together.concat().concat()), "{x} with {y} of {n}");
+                }
+            }
+            // The pages of one set and one step stay side by side, as 11ty adds them.
+            for order in &orders {
+                assert!(order.chunks(2).all(|w| w[0] + 1 == w[1] && w[0] % 2 == 0));
+            }
+        }
+    }
+
+    /// The rest of the cost is per order, so how many there are is known.
+    #[test]
+    fn the_orders_grow_with_the_sets_and_no_faster() {
+        let count = |n: usize, steps: usize| {
+            let mut input = input((0..n).flat_map(|set| [set; 3]));
+            for (i, page) in input.pages.iter_mut().enumerate() {
+                page.load_step = i % 3 % steps;
+            }
+            other_orders(&input).len()
+        };
+        assert_eq!([6, 30, 300].map(|n| count(n, 1)), [16, 46, 328]);
+        assert_eq!([6, 30].map(|n| count(n, 3)), [29, 107]);
     }
 }

@@ -188,7 +188,7 @@ pub(crate) struct Lists {
 type Collections = Arc<IndexMap<String, Value>>;
 
 /// More orders than this, and a page that depends on them is refused untried.
-const MAX_TRIES: usize = 64;
+const MAX_TRIES: usize = 128;
 
 /// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
 /// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
