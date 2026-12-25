@@ -7874,6 +7874,83 @@ export default function (eleventyConfig) {
     assert_eq!(html.trim(), "h=40", "{s}");
 }
 
+/// A build that is run again (sent back for the walk, or to render in 11ty's order) must not
+/// find what its first run wrote: eleventy-img reports an image it finds on disk without its
+/// `transform`, and 11ty builds once. `height` answers as it does.
+fn a_rerun_build(filter: &str, pages: &[(&str, &str)]) -> Option<(tempfile::TempDir, String)> {
+    if !has_node() {
+        return None;
+    }
+    let cfg = format!(
+        r##"import fs from "node:fs";
+export default function (eleventyConfig) {{
+  eleventyConfig.addFilter("height", (name) => {{
+    const out = `_site/img/${{name}}.txt`;
+    if (fs.existsSync(out)) return 42;
+    fs.mkdirSync("_site/img", {{ recursive: true }});
+    fs.writeFileSync(out, "x");
+    return 40;
+  }});
+{filter}
+}}
+"##
+    );
+    let mut files = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", cfg.as_str()),
+        ("_data/shared.js", "export default { list: [1] };\n"),
+    ];
+    files.extend_from_slice(pages);
+    let t = site(&files);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    Some((t, s))
+}
+
+#[test]
+fn a_build_sent_back_does_not_see_what_its_first_run_wrote() {
+    // More thrown errors than the worker watches: the build is sent back to walk the data.
+    let Some((t, s)) = a_rerun_build(
+        r##"  eleventyConfig.addFilter("noisy", () => {
+    for (let i = 0; i < 600; i++) try { null.x; } catch {}
+    return "";
+  });"##,
+        &[(
+            "index.njk",
+            "h={{ \"a\" | height }}{{ shared.list | noisy }}\n",
+        )],
+    ) else {
+        return;
+    };
+    let html = fs::read_to_string(t.path().join("_site/index.html")).expect(&s);
+    assert_eq!(html.trim(), "h=40", "{s}");
+}
+
+#[test]
+fn a_build_run_again_in_order_does_not_see_what_its_first_run_wrote() {
+    // A count of the calls: the order check finds it, and the pages render again in order.
+    let Some((t, s)) = a_rerun_build(
+        r##"  let n = 0;
+  eleventyConfig.addFilter("seq", () => ++n);"##,
+        &[
+            ("a.njk", "h={{ \"a\" | height }} n={{ \"\" | seq }}\n"),
+            ("b.njk", "h={{ \"b\" | height }} n={{ \"\" | seq }}\n"),
+            ("c.njk", "h={{ \"c\" | height }} n={{ \"\" | seq }}\n"),
+        ],
+    ) else {
+        return;
+    };
+    for (page, n) in [("a", 1), ("b", 2), ("c", 3)] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).expect(&s);
+        assert_eq!(html.trim(), format!("h=40 n={n}"), "{s}");
+    }
+}
+
 fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {
     if !has_node() {
         return None;
