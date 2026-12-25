@@ -1289,7 +1289,9 @@ function configRecorder() {
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
+  let listsRecorded = 0;
   const listsIn = (value) => {
+    listsRecorded++;
     const lists = new Map();
     const seen = new Set();
     const todo = [value];
@@ -1520,6 +1522,19 @@ function configRecorder() {
     // in), the callback is tried in each, and its result is given only when all agree: then it
     // doesn't depend on the order. Trying them here takes one request however many there are.
     const inEveryOrder = async (orders, items, sorted, tags, unordered, byDate, ...rest) => {
+      // What the trial costs beyond the callback's own work, for the trace: each read of the item
+      // list goes through Brrrty's view of it, so it should be read once, not once per order.
+      const trace = process.env.BRRRTY_JS_TRACE;
+      let reads = 0;
+      const recordedBefore = listsRecorded;
+      if (trace) {
+        items = new Proxy(items, {
+          get(list, key) {
+            if (typeof key === "string" && /^\d/.test(key)) reads++;
+            return list[key];
+          },
+        });
+      }
       const inOrder = (order) => {
         const place = [];
         order.forEach((was, now) => (place[was] = now));
@@ -1534,6 +1549,9 @@ function configRecorder() {
       for (const order of [...orders, usual]) {
         result = await inOrder(order);
         if (!sameCopy(first, copyOf(result))) throw new Error("the result follows the order the pages were added in");
+      }
+      if (trace) {
+        process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
       }
       return result;
     };

@@ -1843,6 +1843,38 @@ fn get_all_is_allowed_for_a_sorted_tag_list_of_three_sets() {
     assert_eq!(index, "x y", "{out}");
 }
 
+/// Trying a callback in every order must not read the item list, or record the lists in the
+/// result, again for each order: on a site with 1000 JavaScript templates that took longer than
+/// the rest of the build. Counted, since a time limit would depend on the machine.
+#[test]
+fn get_all_tried_in_every_order_reads_the_items_and_records_the_result_once() {
+    if !has_node() {
+        return;
+    }
+    let t = three_sets_site(
+        &[("a/one", "x"), ("b/one", "y"), ("c/one", "x")],
+        "return [...new Set(api.getAll().map((i) => i.data.topic).filter(Boolean))].sort();",
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let note = out
+        .lines()
+        .find(|l| l.starts_with("note: collection result tried in "))
+        .unwrap_or_else(|| panic!("no trial: {out}"));
+    // The three pages and the index; the usual order twice, its opposite, and four rotations.
+    assert_eq!(
+        note,
+        "note: collection result tried in 7 orders: 4 items, 4 item reads, 1 results recorded"
+    );
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
