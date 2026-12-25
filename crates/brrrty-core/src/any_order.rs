@@ -449,7 +449,7 @@ fn in_every_order<T>(
     // Again whenever a try reads another of them, which only adds to `asked`.
     'asked: loop {
         let Some(tries) = unsettled.tries(&asked) else {
-            return first;
+            return refuse_reads(first, &asked);
         };
         let mut kept: Option<Attempt<T>> = None;
         // Until one of them asks a function that may keep something what the kept one didn't.
@@ -476,7 +476,7 @@ fn in_every_order<T>(
                 follows = false;
                 // It is to make about as many calls as the kept one, and so are the tries after it.
                 if kept_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
-                    return first;
+                    return refuse_reads(first, &asked);
                 }
                 forget_last();
                 (tried, more) = attempt(&job, &mut asked, Trying::Compared);
@@ -494,16 +494,28 @@ fn in_every_order<T>(
             }
             // Told by the calls of one page alone, so it's the same in every build.
             if compared && new_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
-                return first;
+                return refuse_reads(first, &asked);
             }
             match &kept {
                 None => kept = Some(tried),
                 Some(k) if same_output(k, &tried) => {}
-                Some(_) => return first,
+                Some(_) => return refuse_reads(first, &asked),
             }
         }
         return kept.unwrap_or(first);
     }
+}
+
+/// `first`, which is refused for what was `asked`. It lacks those collections, and not every engine
+/// notes that when a function fails over it, so they are named here: the build then says why they
+/// are missing, not what that did to the render.
+fn refuse_reads<T>(mut first: Attempt<T>, asked: &Asked) -> Attempt<T> {
+    let undefined = match &mut first.result {
+        Ok(o) => &mut o.undefined,
+        Err((_, undefined)) => undefined,
+    };
+    undefined.extend(asked.lists.iter().map(|n| format!("{OPEN_PREFIX}{n}")));
+    first
 }
 
 fn same_output<T>(a: &Attempt<T>, b: &Attempt<T>) -> bool {
