@@ -15,7 +15,7 @@ export default function (eleventyConfig) {
   // Each of these is used inside an image's template, which 11ty itself renders.
   eleventyConfig.addFilter("shout", (s) => `${String(s).toUpperCase()}!`);
   eleventyConfig.addAsyncFilter("later", async (s) => `${s} later`);
-  eleventyConfig.addShortcode("dot", (color) => `<div style="width:20px;height:20px;background:${color}"></div>`);
+  eleventyConfig.addShortcode("dot", (color) => `<div style="display:flex;width:20px;height:20px;background:${color}"></div>`);
   eleventyConfig.addAsyncShortcode("where", async function () {
     return this.page.url;
   });
