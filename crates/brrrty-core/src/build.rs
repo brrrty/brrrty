@@ -5190,6 +5190,7 @@ fn build_once(
                 .filter(|_| !in_orders.is_empty())
                 .map(|c| any_order::Unsettled {
                     base: c.clone(),
+                    max_calls: any_order::max_calls(prepared.len()),
                     traps: Arc::new(
                         known_lists
                             .iter()

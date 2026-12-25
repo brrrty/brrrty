@@ -630,7 +630,7 @@ fn a_page_that_takes_too_many_calls_to_try_stays_refused() {
             "---\ntitle: t\n---\n{{% for p in collections.listed | byAt %}}{{{{ p.url }}}}{{% endfor %}}{{% for i in range(0, {calls}) %}}{{{{ i | say }}}}{{% endfor %}}"
         )
     };
-    let (few, many) = (page(5), page(400));
+    let (few, many) = (page(100), page(6000));
     let t = menu(
         MENU,
         config,

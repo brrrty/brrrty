@@ -190,10 +190,12 @@ type Collections = Arc<IndexMap<String, Value>>;
 /// More orders than this, and a page that depends on them is refused untried.
 const MAX_TRIES: usize = 64;
 
-/// More calls than this for one page, in all of its tries, and it is refused too: a layout with a
-/// hundred small filters would make millions on a large site. Calls that are answered with what the
-/// same one gave before don't count.
-const MAX_CALLS: usize = 500;
+/// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
+/// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
+/// are answered with what the same one gave before don't count.
+pub(crate) fn max_calls(pages: usize) -> usize {
+    (1_000_000 / pages.max(1)).clamp(500, 20_000)
+}
 
 /// The collections whose list follows the order 11ty adds the pages in, and
 /// `collections` with their lists in each order.
@@ -201,6 +203,8 @@ pub(crate) struct Unsettled<'a> {
     /// `collections` without them.
     pub base: Collections,
     pub lists: BTreeMap<String, Lists>,
+    /// See [`max_calls`].
+    pub max_calls: usize,
     /// The trap a read of each of them is.
     pub traps: Arc<BTreeSet<String>>,
     /// Sets the traps of a `collections` made here, for as long as the build
@@ -462,7 +466,7 @@ fn in_every_order<T>(
                 return tried;
             }
             // Told by the calls of one page alone, so it's the same in every build.
-            if reuses && sent.get().saturating_mul(tries.len()) > MAX_CALLS {
+            if reuses && sent.get().saturating_mul(tries.len()) > unsettled.max_calls {
                 return first;
             }
             match &kept {
