@@ -617,6 +617,39 @@ fn a_random_id_beside_a_menu_is_not_taken_for_the_order() {
     assert_eq!(written(&t, "r/index.html"), None);
 }
 
+/// A function that isn't proven to keep nothing is called again in every try. A page that calls many
+/// would take minutes on a large site, so it stays refused.
+#[test]
+fn a_page_that_takes_too_many_calls_to_try_stays_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addFilter('say', function (n) { return this.ctx.title + n; });";
+    let page = |calls: usize| {
+        format!(
+            "---\ntitle: t\n---\n{{% for p in collections.listed | byAt %}}{{{{ p.url }}}}{{% endfor %}}{{% for i in range(0, {calls}) %}}{{{{ i | say }}}}{{% endfor %}}"
+        )
+    };
+    let (few, many) = (page(5), page(400));
+    let t = menu(
+        MENU,
+        config,
+        &[
+            ("src/few.njk", few.as_str()),
+            ("src/many.njk", many.as_str()),
+        ],
+    );
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(!build.status.success(), "{out}");
+    assert!(written(&t, "few/index.html").is_some(), "{out}");
+    assert_eq!(written(&t, "many/index.html"), None, "{out}");
+    assert!(
+        out.contains("src/many.njk: this page reads `collections.listed`"),
+        "{out}"
+    );
+}
+
 /// What one function keeps of the list, another may show, with the same arguments whatever the
 /// order is: that answer can't be taken from the render before.
 #[test]
