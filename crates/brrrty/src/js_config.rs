@@ -1589,7 +1589,7 @@ struct Transform {
 
 /// Transforms from the JS config that follow one another, called as 11ty's
 /// `TransformsUtil.runAll` does: each with `this = { inputPath, outputPath, url, page }` and
-/// `(content, outputPath)`, awaited, and handed what the one before gave.
+/// `(content, outputPath)`, awaited, and handed what the one before gave. They run at `stage`.
 fn chain(
     run: Vec<Transform>,
     stage: TransformStage,
