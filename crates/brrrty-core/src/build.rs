@@ -560,7 +560,8 @@ fn js_filters(
         }),
     );
     // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
-    // worker asks for them as `bundle:<name>`.
+    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`.
+    let managers = bundles.clone();
     if let Some(b) = bundles {
         for name in b.names() {
             let (b, n) = (b.clone(), name.clone());
@@ -590,6 +591,12 @@ fn js_filters(
         table.insert(name, run);
     }
     Arc::new(move |name: &str, args: &[Value]| {
+        if let Some(bundle) = name.strip_prefix(brrrty_js::runtime::ADD_TO_PAGE) {
+            return match &managers {
+                Some(b) => b.add_to_page(bundle, args).map(|()| Value::Undefined),
+                None => Err("calls `addToPage`, and no bundle is added".to_string()),
+            };
+        }
         let Some(f) = table.get(name) else {
             return Err(format!(
                 "calls `this.{name}`, one of the filters 11ty gives a JavaScript template, which Brrrty doesn't have yet"
@@ -6549,6 +6556,7 @@ pub(crate) fn run_transforms(
     // (pruning, `eleventy:keep`, `eleventy:ignore`, the pluck) and the code its post collected,
     // and what it plucks goes into its post's bundle, ahead of what the post's page adds.
     let entry = base.is_some();
+    let _adding = bundles.map(|_| crate::plugins::bundle::adding_to(on.page.get("url")));
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.

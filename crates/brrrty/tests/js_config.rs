@@ -14919,3 +14919,74 @@ module.exports = (c) => {
         );
     }
 }
+
+const ADD_TO_PAGE_CFG: &str = r#"module.exports = (c) => {
+  c.addBundle("sprites", { hoist: false, delayed: true });
+  const add = (url, code) => c.getBundleManagers().sprites.addToPage(url, code);
+"#;
+
+/// A posthtml plugin's `addToPage` reaches the page before the `delayed` swap, on the page's
+/// own run and on a feed's entry of it (#1113).
+#[test]
+fn add_to_page_from_a_posthtml_plugin_reaches_the_page_and_its_feed_entry() {
+    if !has_node() {
+        return;
+    }
+    let cfg = format!(
+        "{ADD_TO_PAGE_CFG}{}",
+        r#"  c.htmlTransformer.addPosthtmlPlugin("html", function (ctx) {
+    return function (tree) { add(ctx.url, "<symbol>" + ctx.url + "</symbol>"); };
+  });
+  return {};
+};
+"#
+    );
+    let (t, o) = build_with(
+        &with_stub(&[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\" }, metadata: #{ title: \"T\", base: \"https://example.com/\" } });\n",
+            ),
+            ("eleventy.config.js", &cfg),
+            (
+                "p.njk",
+                "---\ntags: posts\n---\n<svg>{% getBundle \"sprites\" %}</svg>\n",
+            ),
+        ]),
+        &[],
+    );
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    let page = fs::read_to_string(t.path().join("_site/p/index.html")).expect(&s);
+    assert!(page.contains("<svg><symbol>/p/</symbol></svg>"), "{page}");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).expect(&s);
+    assert!(feed.contains("&lt;symbol&gt;/p/&lt;/symbol&gt;"), "{feed}");
+}
+
+/// Pages render in parallel, so code added to another page's bundle may arrive after that page
+/// is written: refused by name (#1113).
+#[test]
+fn add_to_page_for_another_page_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let cfg = format!(
+        "{ADD_TO_PAGE_CFG}{}",
+        r#"  c.addShortcode("other", function () { add("/elsewhere/", "<i></i>"); return ""; });
+  return {};
+};
+"#
+    );
+    let (t, o) = build_with(
+        &[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", &cfg),
+            ("p.njk", "{% other %}\n"),
+        ],
+        &[],
+    );
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("addToPage") && s.contains("/elsewhere/"), "{s}");
+    assert!(!t.path().join("_site/p/index.html").exists(), "{s}");
+}

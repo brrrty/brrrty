@@ -1,0 +1,2 @@
+# getBundleManagers()[name].addToPage (#1113), expected output from 11ty 3.1.8.
+node = true

@@ -6065,7 +6065,7 @@ async function handleRequest(req, after) {
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await untilSentBack(() => requestContext.run({ id: req.id, template: req.template, s }, () => handle(req)));
+        reply = await untilSentBack(() => requestContext.run({ id: req.id, op: req.op, template: req.template, s }, () => handle(req)));
       }
     } catch (e) {
       if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
