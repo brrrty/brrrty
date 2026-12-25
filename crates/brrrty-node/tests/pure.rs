@@ -461,3 +461,75 @@ fn what_a_function_reads_of_this_is_known_from_its_text() {
         assert_eq!(got, *want, "{src}");
     }
 }
+
+/// Whether a call may be answered with what the same call gave before, though a page of the site's
+/// was among its arguments and others were called in between.
+const REPEATABLE: &[(&str, &str)] = &[
+    ("(list) => list.filter((p) => p.url)", "[]"),
+    (
+        "function lang(list, o) { const l = o || this.page.lang; return list.filter((e) => e.data.lang === l); }",
+        "[\"lang\"]",
+    ),
+    (
+        "(list) => [...list].sort((a, b) => a.at - b.at).map((p) => p.url).join()",
+        "[]",
+    ),
+    (
+        "(list) => list.map((p) => p.url).sort().reverse().join()",
+        "[]",
+    ),
+    (
+        "(list) => { const out = []; for (const p of list) out.push(p.url); return out; }",
+        "[]",
+    ),
+    // Keeps something, or shows what another kept.
+    ("(list) => { last = list[0].url; return \"\"; }", "null"),
+    ("(x) => last", "null"),
+    ("(x) => kept.url", "null"),
+    ("(list) => { kept.set(1, list); return \"\"; }", "null"),
+    // Changes what it is given.
+    ("(list) => list.sort()", "null"),
+    ("(list) => list.reverse().map((p) => p.url)", "null"),
+    ("(list, p) => { list.push(p); return list; }", "null"),
+    ("(list) => list[0].tags.sort()", "null"),
+    ("(list) => list.filter((p) => p.seen.add(1))", "null"),
+    ("(list) => { list[0].seen = true; return list; }", "null"),
+    // Runs a function the data holds under `go`.
+    ("(list) => list.map((p) => p.go())", "null"),
+    ("(list) => list.map(({ go }) => go())", "null"),
+    (
+        "(list) => list.map((p) => { const f = p.data.go; return f(); })",
+        "null",
+    ),
+    (
+        "(list) => list.map((p) => Object.values(p).map((f) => f()))",
+        "null",
+    ),
+    ("(p, k) => { const f = p[k]; return f(); }", "null"),
+    ("(p) => p.run()", "null"),
+    // Reads more of its `this`.
+    ("function (list) { return this.ctx.title; }", "null"),
+];
+
+#[test]
+fn a_function_that_keeps_or_changes_something_is_called_every_time() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = REPEATABLE.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "const getterKeys = new Set(), codeKeys = new Set(['go']), navigationFns = new WeakSet();\nlet looseCode = false;\n{}\nconst out = {}.map((s) => JSON.stringify(repeatable((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in REPEATABLE.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}

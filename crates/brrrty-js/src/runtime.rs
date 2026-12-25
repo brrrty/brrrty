@@ -397,8 +397,9 @@ pub trait JsRuntime: Send {
     fn is_pure(&mut self, _f: FnHandle) -> bool {
         false
     }
-    /// What `f` can tell of the `this` it is called with: the names it reads as `this.page.name`,
-    /// when its text shows that it reads nothing else of it. `None` when unsure.
+    /// Whether a call of `f` may be answered with what the same call gave before, whatever was
+    /// called in between: then the names it reads as `this.page.name`, all it reads of its `this`.
+    /// `None` when unsure.
     fn reads_of_this(&mut self, _f: FnHandle) -> Option<Vec<String>> {
         None
     }

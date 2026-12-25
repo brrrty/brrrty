@@ -186,6 +186,9 @@ const trapGetters = new WeakSet();
 // The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
 // value it gave, and no longer shows that reading it ran code.
 const getterKeys = new Set();
+// The keys it had a function under, and whether it had one, or an object of a class, elsewhere.
+const codeKeys = new Set();
+let looseCode = false;
 const TRAP_KEYS = new Set(["templateContent", "content", "template", "collections", "rawInput"]);
 
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
@@ -341,6 +344,7 @@ function encodeValue(value, register) {
           continue;
         }
         path.push(i);
+        if (typeof v[i] === "function") looseCode = true;
         out.push(enc(v[i], true));
         path.pop();
       }
@@ -378,6 +382,7 @@ function encodeValue(value, register) {
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
           } else {
+            if (desc && typeof desc.value === "function") codeKeys.add(key);
             item = enc(desc ? desc.value : v[key], byReference);
           }
         }
@@ -393,6 +398,7 @@ function encodeValue(value, register) {
     const text = classInstanceText(v);
     // 11ty passes an instance as it is, so a second path to it is the same object.
     if (text !== undefined) {
+      looseCode = true;
       if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
       return done(v, { $f: register(v), $p: text }, true);
     }

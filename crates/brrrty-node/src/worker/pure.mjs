@@ -346,11 +346,11 @@ function blockEnd(tokens, k) {
 
 const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
 
-function analyzePure(fn) {
+// `src` is its text. `member` is asked about each member it names, when it may be given objects.
+function analyzePure(fn, src = undefined, member = undefined) {
   if (typeof fn !== "function") return false;
-  let src;
   try {
-    src = Function.prototype.toString.call(fn);
+    src ??= Function.prototype.toString.call(fn);
   } catch {
     return false;
   }
@@ -526,6 +526,7 @@ function analyzePure(fn) {
     if (BANNED_NAMES.has(t.v)) return false;
     if (isMember(tokens, k)) {
       if (isPatched(t.v)) return false;
+      if (member !== undefined && !member(tokens, k, isMade)) return false;
       continue;
     }
     if (NEVER.includes(t.v)) return false;
@@ -635,6 +636,55 @@ function readsOfThis(fn) {
   });
   // A bound function's text is only `[native code]`.
   return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
+}
+
+// The methods that change what they are called on, and those that give a list no one else has.
+const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
+const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);
+
+// Whether the member at `k` runs none of the site's code and changes nothing the function was given.
+function harmlessMember(tokens, k, isMade) {
+  const name = tokens[k].v;
+  const called = tokens[k + 1] && tokens[k + 1].t === "p" && ["(", "?."].includes(tokens[k + 1].v);
+  if (!called && !CHANGES.has(name)) return true;
+  if (called && tokens[k + 1].v === "(" && !BUILT_IN_PROTOTYPES.some((p) => name in p)) return PURE_GLOBALS.get(tokens[k - 2].v)?.members?.includes(name) === true;
+  if (!CHANGES.has(name)) return true;
+  // `[...list].sort()`, `list.map(...).sort()`, or a list with a name of its own.
+  const before = tokens[k - 2];
+  if (tokens[k - 1].v !== "." || before === undefined) return false;
+  if (before.t === "id") return isMade(k - 2);
+  if (before.t !== "p" || (before.v !== "]" && before.v !== ")")) return false;
+  const open = pureOpener(tokens, k - 2);
+  const start = tokens[open - 1];
+  if (open < 1) return false;
+  if (before.v === "]") return !(start.t === "x" || (start.t === "id" && !PURE_KEYWORDS.has(start.v)) || (start.t === "p" && (isClose(start) || start.v === "?.")));
+  if (start.t !== "id" || !isMember(tokens, open - 1) || !MAKES_A_LIST.has(start.v)) return false;
+  // `sort` and `reverse` give the list they were called on.
+  return !CHANGES.has(start.v) || harmlessMember(tokens, open - 1, isMade);
+}
+
+// Whether a call of `fn` may be answered with what the same call gave before, though others came
+// between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not.
+// Nothing it does may depend on another call, or be seen by one, so it is asked for the proof of
+// `isPureFunction`. That is about plain arguments; this one is given pages, which hold the site's own
+// objects: none may have code of the site's under a name the function uses.
+function repeatable(fn) {
+  if (navigationFns.has(fn)) return getterKeys.size === 0 && navigationBuiltIns() ? [] : null;
+  const names = readsOfThis(fn);
+  if (names === null || getterKeys.size > 0 || looseCode) return null;
+  if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return null;
+  try {
+    const src = Function.prototype.toString.call(fn).replace(/\bthis\.page\.[A-Za-z_$][\w$]*/g, "0");
+    // A function in the data is reached by its name, or by going over an object's keys.
+    if (codeKeys.size > 0) {
+      const tokens = pureTokens(src);
+      if (tokens === null || tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+      if (tokens.some((t, k) => t.t === "p" && t.v === "[" && k > 0 && (tokens[k - 1].t === "x" || (tokens[k - 1].t === "id" && !PURE_KEYWORDS.has(tokens[k - 1].v)) || (tokens[k - 1].t === "p" && (isClose(tokens[k - 1]) || tokens[k - 1].v === "?."))))) return null;
+    }
+    return analyzePure(fn, src, harmlessMember) ? names : null;
+  } catch {
+    return null;
+  }
 }
 
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.

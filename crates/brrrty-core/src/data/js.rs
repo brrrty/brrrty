@@ -516,7 +516,7 @@ struct SameCall {
     f: FnHandle,
     awaits: bool,
     safe_args: Vec<usize>,
-    /// What the function may read of its `this`: the values of `this.page` it names, or every key.
+    /// What the function reads of its `this`: the values of `this.page` it names.
     this: Vec<(String, SameValue)>,
     args: Vec<SameValue>,
 }
@@ -1427,7 +1427,8 @@ impl Caller for JsCalls {
 
 impl JsCalls {
     /// The key of a call for [`Pure::tried`], and what it must keep alive. `None` when it is given
-    /// something that has no key.
+    /// something that has no key, and for a function that may keep something between calls or read
+    /// what another keeps: a page can show the order through that, so those calls are all made.
     fn same_call(
         &self,
         f: FnHandle,
@@ -1454,14 +1455,9 @@ impl JsCalls {
         let Value::Object(base) = base else {
             return None;
         };
-        let seen: Vec<(String, Value)> = match reads {
-            Some(names) => {
-                let page = base.get("page");
-                let of_page = |name: &String| page.map_or(Value::Undefined, |p| p.get(name));
-                names.iter().map(|n| (n.clone(), of_page(n))).collect()
-            }
-            None => base.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        };
+        let page = base.get("page");
+        let of_page = |name: &String| page.map_or(Value::Undefined, |p| p.get(name));
+        let seen: Vec<(String, Value)> = reads?.iter().map(|n| (n.clone(), of_page(n))).collect();
         let mut held = args.to_vec();
         held.extend(seen.iter().map(|(_, v)| v.clone()));
         let this = seen
