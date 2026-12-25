@@ -13,6 +13,7 @@
 // which is where the step counts in src/order.rs come from.
 // Run it on a site whose pages all have a `date` (an undated page reads the
 // disk, so its B is the cap, 100000).
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -23,7 +24,9 @@ if (!process.env.ELEVENTY_DIR) {
 const E = pathToFileURL(path.join(process.env.ELEVENTY_DIR, "src") + "/").href;
 const { default: TemplateMap } = await import(E + "TemplateMap.js");
 const { default: TemplateData } = await import(E + "Data/TemplateData.js");
-const { default: Eleventy } = await import(E + "Eleventy.js");
+// 4.x renamed the class's file.
+const core = existsSync(path.join(process.env.ELEVENTY_DIR, "src", "Core.js")) ? "Core.js" : "Eleventy.js";
+const { default: Eleventy } = await import(E + core);
 const { default: TemplateLayout } = await import(E + "TemplateLayout.js");
 const events = [];
 const verbose = process.argv[3] === "-v";
