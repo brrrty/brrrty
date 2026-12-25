@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.191 - 2026-12-25
+
+- A config collection that Brrrty refuses but no page reads is now a warning in `build` and `doctor`, not an error, when its callback only returns a list of pages (#1058, #1064).
+- A function that looks for a collection Brrrty doesn't have there is now refused. Before, it could be told the collection doesn't exist, and the page was written that way with no error (#1058, #1064, #1066).
+- On 11ty 4, `collections` now follow 4.x's own order in more cases: an undated page keeps its place instead of going after dated ones. Some configs can still differ. 3.x is unchanged (#834, #1067).
+- `@11ty/eleventy-plugin-bundle` 3 added with a `transform` option, or an empty `transforms`, now builds. Before, it stopped at `htmlTransformer.remove`. A non-empty `transforms` on bundle 3 is refused by name (#974, #1069).
+- Builds with a JavaScript config are faster after the first one: Node's compile cache is kept in your user cache folder, never inside the project (Node 22.1 or later). Pages are unchanged (#699, #1056).
+- The order check no longer encodes images again for `@11ty/eleventy-img` 6.0.0 to 6.0.4's transform, where nothing else is involved. Pages are unchanged (#751, #1055).
+
 ## 0.2.190 - 2026-12-24
 
 - A config collection that links its pages to each other (`prevPost`/`nextPost`, or any item written onto another) now builds as 11ty does. Before, it and every page that read it were refused. A linked item, or one a function kept from a callback, is now the same object pages get. This also fixes cases where such a kept item gave wrong output with no error. A kept list is still not the list pages get (#571, #660).
