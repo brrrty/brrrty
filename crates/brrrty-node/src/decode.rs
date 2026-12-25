@@ -139,6 +139,24 @@ fn value(
             d.functions.push((path.clone(), FnHandle(h, false)));
             Value::Function(FnHandle(h, false))
         }
+        // A Buffer the worker kept (a template's own `data`): refused like any other part that
+        // can't cross, and handed back to JavaScript as itself.
+        Json::Object(o) if o.len() == 2 && o.contains_key("$x") && o.contains_key("$k") => {
+            let (Some(Json::String(what)), Some(h)) = (
+                o.get("$x"),
+                o.get("$k")
+                    .and_then(Json::as_u64)
+                    .and_then(|h| u32::try_from(h).ok()),
+            ) else {
+                return Err(format!("not a wire form: {json}"));
+            };
+            d.refused.push((path.clone(), what.clone()));
+            let kept = brrrty_js::Refused {
+                what: what.as_str().into(),
+                kept: Some(FnHandle(h, true)),
+            };
+            finish(Value::Refused(kept), start, d, seen)
+        }
         Json::Object(o) if o.len() == 2 && o.contains_key("$f") => {
             // A class instance: its handle in the `$f` form every handle reads, and its text.
             let (Some(Json::Number(h)), Some(Json::String(text))) = (o.get("$f"), o.get("$p"))

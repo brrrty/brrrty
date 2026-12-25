@@ -1716,32 +1716,53 @@ pub(crate) fn first_unusable_in(
     }
 }
 
+/// A template's own `data` with each Buffer the worker kept named by its key and file, and `d`
+/// without those refusals, for [`first_unusable`] to judge the rest. A Buffer under a key that
+/// changes how pages are built, or in a `Map`, stays one of the rest.
+pub(crate) fn keep_in_node(d: &Decoded, file: &Path) -> (Value, Decoded) {
+    let mut value = d.value.clone();
+    let mut rest = d.clone();
+    rest.refused.retain(|(path, _)| {
+        let builds = matches!(path.first(), Some(PathPart::Key(k))
+            if super::BUILD_KEYS.contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k)));
+        let Some(Value::Refused(refused)) = part_mut(&mut value, path) else {
+            return true;
+        };
+        if builds || refused.kept.is_none() {
+            return true;
+        }
+        refused.what = refused_text(path, file, refused).into();
+        false
+    });
+    (value, rest)
+}
+
+/// How a page that reads a refused part is told what it is.
+fn refused_text(path: &[PathPart], file: &Path, what: &str) -> String {
+    format!("{} (from {}) is {what}", path_text(path), file.display())
+}
+
+/// The part of `v` at `path`, when the path leads into it.
+fn part_mut<'v>(v: &'v mut Value, path: &[PathPart]) -> Option<&'v mut Value> {
+    let Some((first, rest)) = path.split_first() else {
+        return Some(v);
+    };
+    match (first, v) {
+        (PathPart::Key(k), Value::Object(o)) => part_mut(Arc::make_mut(o).get_mut(k)?, rest),
+        (PathPart::Index(i), Value::Array(a)) => part_mut(Arc::make_mut(a).get_mut(*i)?, rest),
+        // value-wildcard-ok: a path that doesn't lead into the value there can't be followed
+        _ => None,
+    }
+}
+
 /// A global data file's value with each refused part (which [`first_unusable_in`] let through,
 /// with `lazy`) as an opaque [`Value::Refused`]: a page that never touches it builds, and one that
 /// does is refused. `None` when a path can't be followed, so the caller refuses as before.
 pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
-    fn put(v: &mut Value, path: &[PathPart], with: Value) -> bool {
-        match (path.split_first(), v) {
-            (None, v) => {
-                *v = with;
-                true
-            }
-            (Some((PathPart::Key(k), rest)), Value::Object(o)) => Arc::make_mut(o)
-                .get_mut(k)
-                .is_some_and(|x| put(x, rest, with)),
-            (Some((PathPart::Index(i), rest)), Value::Array(a)) => Arc::make_mut(a)
-                .get_mut(*i)
-                .is_some_and(|x| put(x, rest, with)),
-            // value-wildcard-ok: a path that doesn't lead into the value there can't be followed
-            _ => false,
-        }
-    }
     let mut value = d.value.clone();
     for (path, what) in &d.refused {
-        let text = format!("{} (from {}) is {what}", path_text(path), file.display());
-        if !put(&mut value, path, Value::Refused(text.into())) {
-            return None;
-        }
+        let text = refused_text(path, file, what);
+        *part_mut(&mut value, path)? = Value::Refused(text.into());
     }
     Some(value)
 }
