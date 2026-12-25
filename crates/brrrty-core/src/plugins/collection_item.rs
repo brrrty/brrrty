@@ -21,7 +21,7 @@ fn index_of(collection: &Value, page: &Value) -> Option<usize> {
 }
 
 /// The page a call is about: the filter's first argument if it is truthy,
-/// else the page being rendered.
+/// else `this.page` (an error where 11ty can't read it either).
 fn page_of(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(p @ Value::Object(_)) => Ok(p.clone()),

@@ -409,11 +409,15 @@ impl Mux {
 fn caller_page(sent: Option<Value>) -> brrrty_js::functions::CallerPage {
     use brrrty_js::functions::CallerPage;
     let sent = sent.unwrap_or(Value::Undefined);
-    match (sent.get("page"), sent.get("unknown")) {
-        (page @ Value::Object(_), _) => CallerPage::Page(page),
-        (Value::Null, _) => CallerPage::Page(Value::Undefined),
-        (_, Value::String(why)) => CallerPage::Unknown(why.to_string()),
-        _ => CallerPage::Detached,
+    let page = sent.get("page");
+    if matches!(page, Value::Object(_)) {
+        CallerPage::Page(page)
+    } else if matches!(page, Value::Null) {
+        CallerPage::Page(Value::Undefined)
+    } else if let Value::String(why) = sent.get("unknown") {
+        CallerPage::Unknown(why.to_string())
+    } else {
+        CallerPage::Detached
     }
 }
 

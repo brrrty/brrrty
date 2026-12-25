@@ -454,13 +454,11 @@ pub fn page_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
         let map = map_of(&map)?;
         let page = match input {
             p @ Value::Object(_) => p.clone(),
-            _ => match this_page()? {
-                p @ Value::Object(_) => p,
-                _ => {
-                    return Err("Cannot read properties of undefined (reading 'url')".to_string());
-                }
-            },
+            _ => this_page()?,
         };
+        if !matches!(page, Value::Object(_)) {
+            return Err("Cannot read properties of undefined (reading 'url')".to_string());
+        }
         let lang = truthy_text(args.first());
         Ok(map.locale_page(&page, lang.as_deref()))
     })

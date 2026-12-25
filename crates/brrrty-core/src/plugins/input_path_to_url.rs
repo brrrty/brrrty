@@ -49,7 +49,8 @@ impl ContentMap {
     }
 
     /// The suffix (`?query#hash`) and the input path a link names, as both of 11ty's
-    /// callbacks find them; `None` for a full URL, which they return as it is.
+    /// callbacks find them; `None` for a full URL, which they return as it is. `source` is asked
+    /// for only where they read the page's `inputPath`.
     fn resolve(
         &self,
         target: &str,
@@ -87,7 +88,8 @@ impl ContentMap {
     }
 
     /// What the `inputPathToUrl` filter returns for `target` called from the page `source`:
-    /// the transform's answer, but a file that isn't a template's is an error.
+    /// the transform's answer, but a file that isn't a template's is an error (as is a call
+    /// whose `this` has no page).
     fn lookup(
         &self,
         target: &str,
