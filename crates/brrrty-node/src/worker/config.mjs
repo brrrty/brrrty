@@ -1598,7 +1598,7 @@ function configRecorder() {
       });
     });
   // More lists than this from one callback, and the pages that read it would be tried too often.
-  const MAX_LISTS = 192;
+  const MAX_LISTS = 128;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;

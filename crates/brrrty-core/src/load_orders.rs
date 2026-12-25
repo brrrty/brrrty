@@ -18,15 +18,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;
 
-use crate::order::{Loads, OrderLayout, OrderTemplate, Timing, add_batches};
+use crate::order::{DateSource, Loads, OrderLayout, OrderTemplate, Timing, add_batches};
 
 /// Up to this many sets of data files, every order is given.
 const FEW: usize = 4;
 /// Unless there are more orders than this.
 const MANY: usize = 128;
 
-/// More ways than this for the other sets to change the order within one (or two), and there is no
-/// answer.
+/// More ways than this for the other sets to change what one finds loaded, and there is no answer.
 const MOST_WAYS: usize = 64;
 
 /// The templates of a site, and what moves.
@@ -108,15 +107,15 @@ fn early_batch<'a>(
 
 /// The order of `batches`; see [`add_batches`].
 fn added(site: &Site, batches: &[Vec<usize>], apart: bool) -> Vec<usize> {
-    let run = add_batches(
+    add_batches(
         &site.templates,
         &site.layouts,
         &site.input_dir,
         site.timing,
         batches,
         apart,
-    );
-    run.added.into_iter().map(|(t, _)| t).collect()
+    )
+    .added
 }
 
 /// Whether the templates of a set that loads late may come by the number of their data files: a JSON
@@ -170,7 +169,7 @@ fn permutations(of: &[usize]) -> Vec<Vec<usize>> {
 
 /// What the templates of a set do while they load, for those that do the same: pages of one class
 /// wait for the same things as long, so they are always added in their own order.
-type Class = (Option<String>, String, bool, usize, bool, bool);
+type Class = (Option<String>, String, bool, usize, bool, DateSource);
 
 fn class(site: &Site, t: usize) -> Class {
     let t = &site.templates[t];
@@ -179,477 +178,147 @@ fn class(site: &Site, t: usize) -> Class {
         format!("{:?}", t.engine),
         t.no_layouts,
         t.data_files,
-        t.waits(site.timing),
-        matches!(t.date, crate::order::DateSource::Known),
+        t.added_last,
+        t.date,
     )
 }
 
-/// One order the pages of a set can come in among themselves.
-#[derive(Clone)]
-struct Inner {
-    pages: Vec<usize>,
-    /// What others may have loaded when the set loads late and comes out like this. Empty when it
-    /// does so early only.
-    after: Vec<BTreeSet<usize>>,
-}
-
-struct Set {
-    pages: Vec<usize>,
-    /// One page of each class.
-    classes: Vec<usize>,
-    /// What it loads.
-    loads: BTreeSet<usize>,
-    /// It never loads late.
-    first: bool,
-    /// It never loads early, and may be adding its page long after it loaded a layout.
-    unplaced: bool,
-    inner: Vec<Inner>,
-}
+/// Some templates that are added one right after the other in any order: those of one class in a set.
+/// Only when the set loads late can pages of another class come between them, and only of that set.
+type Block = Vec<usize>;
 
 /// Orders of many sets, too many to give all of. No sample proves anything of an arbitrary template,
-/// but in these, whichever sets it keeps:
-/// - any set comes right after any other ([`neighbour_rows`]), in each order the two can have within
-///   themselves then, and is first in one and last in one;
-/// - any set is between any two others in one ([`set_orders`]), so no two are always side by side;
-/// - any two sets that mix when they load early do, in each way they can, whichever has its files
-///   first.
+/// but whichever pages it keeps of a list, in these:
+/// - any block comes right after any other, is first, and is last ([`neighbour_rows`]);
+/// - any block is between any two others ([`set_orders`]), so no two are always side by side;
+/// - a set whose blocks mix when it loads late does so in each way it can ([`late_orders`]). What is
+///   beside it then is also beside the first or the last page of a block.
 ///
-/// One order may join what 11ty does on different days (two pairs that both load early, say), so a
-/// page may be refused for one that 11ty never gives; the other way round isn't possible for the above.
+/// Which blocks of a set are first follows what every other set asks for, and when, so none is taken
+/// as known: a page may be refused for an order 11ty never gives. The other way round isn't possible
+/// for the above.
 fn covering_orders(
     site: &Site,
     first: Vec<usize>,
     sets: Vec<Vec<usize>>,
 ) -> Option<Vec<Vec<usize>>> {
-    let has_first = !first.is_empty();
-    let mut names: HashMap<Loads, usize> = HashMap::new();
-    let mut all: Vec<Set> = Vec::new();
-    for (n, pages) in std::iter::once(first).chain(sets).enumerate() {
-        if pages.is_empty() {
-            continue;
-        }
-        let mut seen = HashSet::new();
-        let classes: Vec<usize> = pages
-            .iter()
-            .copied()
-            .filter(|&t| seen.insert(class(site, t)))
-            .collect();
-        let loads = loads_of(site, &classes, &mut names);
-        all.push(Set {
-            first: n == 0,
-            unplaced: pages.iter().any(|&t| site.templates[t].unplaced.is_some()),
-            pages: started(site, &pages),
-            classes,
-            loads,
-            inner: Vec::new(),
-        });
-    }
-    let early = Early::new(site, &all, &mut names);
-    let inner: Vec<Vec<Inner>> = (0..all.len())
-        .into_par_iter()
-        .map(|s| inner_orders(site, &all, s, has_first, &early))
-        .collect::<Option<_>>()?;
-    for (set, inner) in all.iter_mut().zip(inner) {
-        set.inner = inner;
-    }
-    let n = all.len();
-    let rows = neighbour_rows(n);
+    let sets: Vec<Vec<Block>> = std::iter::once(&first)
+        .chain(&sets)
+        .filter(|s| !s.is_empty())
+        .map(|s| blocks(site, s))
+        .collect();
     let mut orders: Vec<Vec<usize>> = Vec::new();
     // Beside a template that can't be placed, no order is taken as known, so all are reversed.
-    if all.iter().any(|s| s.unplaced) {
+    if site.templates.iter().any(|t| t.unplaced.is_some()) {
         orders.push((0..site.templates.len()).rev().collect());
     }
-    let (none, some): (Vec<&Set>, Vec<&Set>) =
-        all.iter().filter(|s| !s.unplaced).partition(|s| s.first);
-    let none: Vec<usize> = none.iter().flat_map(|s| &s.pages).copied().collect();
-    let batch = early_batch(site, &none, some.iter().map(|s| &s.pages), true);
-    let mut base = added(site, &[batch], false);
-    base.extend(all.iter().filter(|s| s.unplaced).flat_map(|s| &s.pages));
-    orders.push(base);
-    for row in &rows {
-        whole(&all, row, &mut orders);
+    let every: Vec<&Block> = sets.iter().flatten().collect();
+    let rows = neighbour_rows(every.len());
+    for row in rows.iter().rev().chain(&set_orders(every.len())) {
+        orders.push(row.iter().flat_map(|&b| every[b]).copied().collect());
     }
-    for row in set_orders(n) {
-        orders.push(
-            row.iter()
-                .flat_map(|&s| &all[s].inner[0].pages)
-                .copied()
-                .collect(),
-        );
-    }
-    // Every two sets that follow each other in a row, loaded early together: the first and second, the
-    // third and fourth; and the second and third, the fourth and fifth.
-    let pairs: Vec<(usize, usize)> = (0..n)
-        .flat_map(|a| (0..n).map(move |b| (a, b)))
-        .filter(|&(a, b)| a != b && may_mix(&all[a], &all[b]))
-        .collect();
-    let mixed: HashMap<(usize, usize), Vec<Vec<usize>>> = pairs
+    let late: Vec<Vec<Vec<usize>>> = (0..sets.len())
         .into_par_iter()
-        .map(|(a, b)| {
-            let ways = early.ways(site, &all, &[a, b])?;
-            let ways: Vec<Vec<usize>> = ways
-                .into_iter()
-                .filter(|w| parted(w, &all[a].pages))
-                .collect();
-            Some(((a, b), ways))
-        })
-        .filter(|m| m.as_ref().is_none_or(|(_, ways)| !ways.is_empty()))
+        .map(|s| late_orders(site, &sets, s, !first.is_empty()))
         .collect::<Option<_>>()?;
-    for row in &rows {
-        for from in 0..2 {
-            let (alone, rest) = row.split_at(from.min(n));
-            let chunks: Vec<&[usize]> = std::iter::once(alone).chain(rest.chunks(2)).collect();
-            let ways = |chunk: &[usize]| match *chunk {
-                [a, b] => mixed.get(&(a, b)),
-                _ => None,
-            };
-            let most = chunks.iter().filter_map(|c| ways(c)).map(Vec::len).max();
-            for way in 0..most.unwrap_or(0) {
-                let mut order = Vec::new();
-                for chunk in &chunks {
-                    match ways(chunk) {
-                        Some(w) => order.extend(&w[way % w.len()]),
-                        None => {
-                            for &s in *chunk {
-                                let inner = &all[s].inner;
-                                order.extend(&inner[way % inner.len()].pages);
-                            }
-                        }
-                    }
-                }
-                orders.push(order);
-            }
-        }
+    for way in 0..late.iter().map(Vec::len).max().unwrap_or(0) {
+        let sets = late.iter().zip(&sets);
+        let own = sets.flat_map(|(late, set)| match late.get(way % late.len().max(1)) {
+            Some(mixed) => mixed.clone(),
+            None => set.concat(),
+        });
+        orders.push(own.collect());
     }
     Some(orders)
 }
 
-/// What `pages` load, by number.
-fn loads_of(site: &Site, pages: &[usize], names: &mut HashMap<Loads, usize>) -> BTreeSet<usize> {
-    let run = add_batches(
-        &site.templates,
-        &site.layouts,
-        &site.input_dir,
-        site.timing,
-        &[pages.to_vec()],
-        false,
-    );
-    run.loads
-        .into_iter()
-        .map(|l| {
-            let next = names.len();
-            *names.entry(l).or_insert(next)
-        })
-        .collect()
-}
-
-/// Whether the pages of `set` aren't one right after the other in `order`.
-fn parted(order: &[usize], set: &[usize]) -> bool {
-    let set: HashSet<usize> = set.iter().copied().collect();
-    let own = order.iter().map(|t| set.contains(t));
-    let own: Vec<bool> = own.collect();
-    own.windows(2).filter(|w| w[0] != w[1]).count() > 1
-}
-
-/// Whether two sets can be anything but one after the other when they load early.
-fn may_mix(a: &Set, b: &Set) -> bool {
-    if a.unplaced || b.unplaced {
-        return false;
-    }
-    // One class is added in one go.
-    a.classes.len() > 1 || b.classes.len() > 1
-}
-
-/// How other sets that load early change the order of some.
-struct Early {
-    /// The first set, when it has no data files: it loads early with every other.
-    base: Vec<usize>,
-    /// What each class of each set loads, with its page.
-    classes: Vec<Vec<(usize, BTreeSet<usize>)>>,
-    /// The engine each class asks for at once.
-    engines: Vec<Vec<BTreeSet<usize>>>,
-}
-
-impl Early {
-    fn new(site: &Site, all: &[Set], names: &mut HashMap<Loads, usize>) -> Early {
-        let mut classes = Vec::new();
-        let mut engines = Vec::new();
-        for set in all {
-            let mut own = Vec::new();
-            let mut asked = Vec::new();
-            for &t in &set.classes {
-                let loads = loads_of(site, &[t], names);
-                let engine = names
-                    .get(&Loads::Engine(format!("{:?}", site.templates[t].engine)))
-                    .copied();
-                asked.push(engine.into_iter().filter(|e| loads.contains(e)).collect());
-                own.push((t, loads));
-            }
-            classes.push(own);
-            engines.push(asked);
-        }
-        Early {
-            base: all
-                .iter()
-                .find(|s| s.first)
-                .map(|s| s.classes.clone())
-                .unwrap_or_default(),
-            classes,
-            engines,
+/// The templates of `set` by class, each in the order they start.
+fn blocks(site: &Site, set: &[usize]) -> Vec<Block> {
+    let mut blocks: Vec<(Class, Block)> = Vec::new();
+    for t in started(site, set) {
+        let class = class(site, t);
+        match blocks.iter_mut().find(|(c, _)| *c == class) {
+            Some((_, block)) => block.push(t),
+            None => blocks.push((class, vec![t])),
         }
     }
-
-    /// The orders the pages of the sets `of` can come in, all loaded early, their files in that order,
-    /// whatever other sets do.
-    ///
-    /// Another set can only make what these wait for come sooner: a layout, or a layout's engine (a
-    /// page's own engine is asked for at once by the page). So when all the others together change no
-    /// page's turn, none of them does. Else every choice of those that can is tried.
-    fn ways(&self, site: &Site, all: &[Set], of: &[usize]) -> Option<Vec<Vec<usize>>> {
-        // A set with no JavaScript data file starts first in any case.
-        let mut of = of.to_vec();
-        of.sort_by_key(|&s| !all[s].first);
-        let uneven = of.len() > 1 && of.iter().any(|&s| uneven(site, &all[s].pages));
-        let mut ways = self.ways_started(site, all, &of, false)?;
-        if uneven {
-            ways.extend(self.ways_started(site, all, &of, true)?);
-        }
-        Some(once_each(ways))
-    }
-
-    /// [`Early::ways`] with `at_once` as in [`early_batch`].
-    fn ways_started(
-        &self,
-        site: &Site,
-        all: &[Set],
-        of: &[usize],
-        at_once: bool,
-    ) -> Option<Vec<Vec<usize>>> {
-        let own: Vec<usize> = of.iter().flat_map(|&s| &all[s].pages).copied().collect();
-        let (none, some): (Vec<usize>, Vec<usize>) = of.iter().partition(|&&s| all[s].first);
-        let first = if none.is_empty() {
-            &self.base
-        } else {
-            &all[none[0]].pages
-        };
-        let mine: HashSet<usize> = own.iter().copied().collect();
-        let with = |others: &[usize]| -> Vec<(usize, usize)> {
-            let mut batch = early_batch(site, first, some.iter().map(|&s| &all[s].pages), at_once);
-            batch.extend(others);
-            let run = add_batches(
-                &site.templates,
-                &site.layouts,
-                &site.input_dir,
-                site.timing,
-                &[batch],
-                false,
-            );
-            let own = run.added.into_iter().filter(|(t, _)| mine.contains(t));
-            own.collect()
-        };
-        let order = |run: Vec<(usize, usize)>| run.into_iter().map(|(t, _)| t).collect();
-        let alone = with(&[]);
-        if own.len() == 1 {
-            return Some(vec![own]);
-        }
-        let others: Vec<usize> = (0..all.len())
-            .filter(|s| !of.contains(s) && !all[*s].first && !all[*s].unplaced)
-            .collect();
-        let helpers: Vec<usize> = others
-            .iter()
-            .flat_map(|&s| self.classes[s].iter().map(|(t, _)| *t))
-            .collect();
-        if with(&helpers) == alone {
-            return Some(vec![order(alone)]);
-        }
-        // What they wait for, and what those that load it wait for in turn.
-        let asked: BTreeSet<usize> = of
-            .iter()
-            .flat_map(|&s| self.engines[s].iter().flatten().copied())
-            .collect();
-        let mut wanted: BTreeSet<usize> = of
-            .iter()
-            .flat_map(|&s| &all[s].loads)
-            .filter(|l| !asked.contains(l))
-            .copied()
-            .collect();
-        loop {
-            let more: Vec<usize> = others
-                .iter()
-                .flat_map(|&s| &self.classes[s])
-                .filter(|(_, loads)| !loads.is_disjoint(&wanted))
-                .flat_map(|(_, loads)| loads)
-                .filter(|l| !asked.contains(l) && !wanted.contains(l))
-                .copied()
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            wanted.extend(more);
-        }
-        // Sets that do the same to these are one choice.
-        let mut choices: Vec<Vec<usize>> = Vec::new();
-        let mut known: HashSet<BTreeSet<Class>> = HashSet::new();
-        for &s in &others {
-            let able: Vec<usize> = self.classes[s]
-                .iter()
-                .filter(|(_, loads)| !loads.is_disjoint(&wanted))
-                .map(|(t, _)| *t)
-                .collect();
-            if !able.is_empty() && known.insert(able.iter().map(|&t| class(site, t)).collect()) {
-                choices.push(able);
-            }
-        }
-        if 1usize
-            .checked_shl(choices.len() as u32)
-            .is_none_or(|ways| ways > MOST_WAYS)
-        {
-            return None;
-        }
-        let mut ways: Vec<Vec<usize>> = vec![order(alone)];
-        for some in 1..1usize << choices.len() {
-            let chosen = (0..choices.len()).filter(|c| some >> c & 1 == 1);
-            let others: Vec<usize> = chosen.flat_map(|c| &choices[c]).copied().collect();
-            let way = order(with(&others));
-            if !ways.contains(&way) {
-                ways.push(way);
-            }
-        }
-        Some(ways)
-    }
+    blocks.into_iter().map(|(_, block)| block).collect()
 }
 
-/// The orders the pages of set `s` can come in among themselves. When it loads late, that is decided
-/// by which of the things it needs are loaded by then: what each of the sets before it left, together.
-fn inner_orders(
+/// The orders in which set `s` mixes its blocks when it loads late. That is decided by which of the
+/// things it needs are loaded by then: what each of the sets before it left, together.
+fn late_orders(
     site: &Site,
-    all: &[Set],
+    sets: &[Vec<Block>],
     s: usize,
     has_first: bool,
-    early: &Early,
-) -> Option<Vec<Inner>> {
-    let set = &all[s];
-    let mut inner: Vec<Inner> = Vec::new();
-    let mut add = |pages: Vec<usize>, after: Option<&BTreeSet<usize>>| {
-        let at = match inner.iter().position(|i| i.pages == pages) {
-            Some(at) => at,
-            None => {
-                inner.push(Inner {
-                    pages,
-                    after: Vec::new(),
-                });
-                inner.len() - 1
-            }
-        };
-        inner[at].after.extend(after.cloned());
+) -> Option<Vec<Vec<usize>>> {
+    // A set with no JavaScript data file never loads late.
+    if sets[s].len() < 2 || has_first && s == 0 {
+        return Some(Vec::new());
+    }
+    let one_of_each = |set: &Vec<Block>| -> Vec<usize> { set.iter().map(|b| b[0]).collect() };
+    let run = |batches: &[Vec<usize>], apart: bool| {
+        add_batches(
+            &site.templates,
+            &site.layouts,
+            &site.input_dir,
+            site.timing,
+            batches,
+            apart,
+        )
     };
-    if !set.first {
-        // What can be loaded, with sets that load it.
-        let own = |other: &Set| -> BTreeSet<usize> { &other.loads & &set.loads };
-        let mut found: BTreeMap<BTreeSet<usize>, Vec<usize>> = BTreeMap::new();
-        found.insert(
-            if has_first {
-                own(&all[0])
-            } else {
-                BTreeSet::new()
-            },
-            if has_first { vec![0] } else { Vec::new() },
-        );
-        if set.classes.len() > 1 {
-            for (o, other) in all.iter().enumerate() {
-                if o == s || other.first {
-                    continue;
-                }
-                let theirs = own(other);
-                let more: Vec<_> = found
-                    .iter()
-                    .map(|(loaded, by)| {
-                        let mut by = by.clone();
-                        by.push(o);
-                        (loaded | &theirs, by)
-                    })
-                    .collect();
-                for (loaded, by) in more {
-                    found.entry(loaded).or_insert(by);
-                }
-                if found.len() > MOST_WAYS {
-                    return None;
-                }
-            }
+    let loads = |set: &Vec<Block>| -> BTreeSet<Loads> {
+        run(&[one_of_each(set)], false).loads.into_iter().collect()
+    };
+    let needs = loads(&sets[s]);
+    // What can be loaded, with sets that load it.
+    let mut found: BTreeMap<BTreeSet<Loads>, Vec<usize>> = BTreeMap::new();
+    if has_first {
+        found.insert(&loads(&sets[0]) & &needs, vec![0]);
+    } else {
+        found.insert(BTreeSet::new(), Vec::new());
+    }
+    for (o, other) in sets.iter().enumerate() {
+        if o == s || has_first && o == 0 {
+            continue;
         }
-        for (loaded, by) in &found {
-            let mut batches: Vec<Vec<usize>> = by.iter().map(|&o| all[o].classes.clone()).collect();
-            if batches.is_empty() {
-                batches.push(Vec::new());
+        let theirs = &loads(other) & &needs;
+        let more: Vec<_> = found
+            .iter()
+            .map(|(loaded, by)| {
+                let by = by.iter().copied().chain([o]).collect::<Vec<_>>();
+                (loaded | &theirs, by)
+            })
+            .collect();
+        for (loaded, by) in more {
+            found.entry(loaded).or_insert(by);
+        }
+        if found.len() > MOST_WAYS {
+            return None;
+        }
+    }
+    let set = started(site, &sets[s].concat());
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    for by in found.values() {
+        let before: Vec<usize> = by.iter().flat_map(|&o| one_of_each(&sets[o])).collect();
+        let batches = [before, set.clone()];
+        for apart in [false, true] {
+            if apart && !uneven(site, &set) {
+                continue;
             }
-            let before: usize = batches.iter().map(Vec::len).sum();
-            batches.push(set.pages.clone());
-            for apart in [false, true] {
-                if !apart || uneven(site, &set.pages) {
-                    add(added(site, &batches, apart).split_off(before), Some(loaded));
-                }
+            let order = added(site, &batches, apart).split_off(batches[0].len());
+            if sets[s].iter().any(|block| parted(&order, block)) {
+                orders.push(order);
             }
         }
     }
-    if !set.unplaced {
-        for way in early.ways(site, all, &[s])? {
-            add(way, None);
-        }
-    }
-    Some(inner)
+    Some(once_each(orders))
 }
 
-/// The sets of `row` whole, one after another, as often as it takes for each two that follow each other
-/// to be in every order they can have then.
-fn whole(all: &[Set], row: &[usize], orders: &mut Vec<Vec<usize>>) {
-    // Which of its orders `next` can have when it comes after `set`.
-    let after = |set: usize, next: usize| -> Vec<usize> {
-        let (set, next) = (&all[set], &all[next]);
-        let there = &set.loads & &next.loads;
-        let fits =
-            |i: &Inner| next.first || i.after.iter().any(|l| set.unplaced || there.is_subset(l));
-        let fit: Vec<usize> = (0..next.inner.len())
-            .filter(|&i| fits(&next.inner[i]))
-            .collect();
-        if fit.is_empty() { vec![0] } else { fit }
-    };
-    let mut wanted: HashSet<(usize, usize, usize)> = HashSet::new();
-    for (at, w) in row.windows(2).enumerate() {
-        for next in after(w[0], w[1]) {
-            wanted.extend((0..all[w[0]].inner.len()).map(|own| (at, own, next)));
-        }
-    }
-    if row.len() == 1 {
-        let inner = &all[row[0]].inner;
-        orders.extend(inner.iter().map(|i| i.pages.clone()));
-        return;
-    }
-    let order = |chosen: &[usize]| -> Vec<usize> {
-        let sets = row.iter().zip(chosen);
-        sets.flat_map(|(&s, &i)| &all[s].inner[i].pages)
-            .copied()
-            .collect()
-    };
-    // Each time round has at least the first pair that is wanted: nothing before it is, so its first
-    // set is free to be as that pair wants it.
-    while !wanted.is_empty() {
-        let mut chosen: Vec<usize> = Vec::new();
-        for (at, &s) in row.iter().enumerate() {
-            let score = |&i: &usize| {
-                let before = at > 0 && wanted.contains(&(at - 1, chosen[at - 1], i));
-                let next = (0..row.get(at + 1).map_or(0, |&n| all[n].inner.len()))
-                    .any(|n| wanted.contains(&(at, i, n)));
-                (before, next)
-            };
-            // The first of the best.
-            let best = (0..all[s].inner.len()).rev().max_by_key(score);
-            chosen.push(best.unwrap_or(0));
-        }
-        for at in 0..row.len() - 1 {
-            wanted.remove(&(at, chosen[at], chosen[at + 1]));
-        }
-        orders.push(order(&chosen));
-    }
+/// Whether the pages of `block` aren't one right after the other in `order`.
+fn parted(order: &[usize], block: &[usize]) -> bool {
+    !order.windows(block.len()).any(|w| w == block)
 }
 
 /// Orders of `n` sets in which any set comes right after any other, is first, and is last. Among
@@ -695,7 +364,7 @@ fn set_orders(n: usize) -> Vec<Vec<usize>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::order::{DateSource, OrderEngine};
+    use crate::order::OrderEngine;
     use std::path::PathBuf;
 
     /// A site of `pages` (path, layout), each folder a set, with the `layouts` (file, its layout).
@@ -867,57 +536,95 @@ pub(crate) mod tests {
         }
     }
 
-    /// The orders put together for many sets, checked against every order there is: whichever two
-    /// pages a list has, whether one comes right after the other, and which of three is between the
-    /// other two, is as in 11ty in some order for each way it is in 11ty.
+    /// The orders put together for many sets, checked against every order there is: whichever pages a
+    /// template keeps, if one can come right after another, before it, first, last or between two
+    /// others in 11ty, it does in one of these.
     #[test]
     fn what_can_be_told_of_a_list_is_covered() {
-        for site in [mix(), languages(4)] {
-            let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
-            for (i, set) in site.sets.iter().enumerate() {
-                sets.entry(*set).or_default().push(i);
+        let mut seed = 7u64;
+        let mut any = move |n: usize| {
+            for (left, by) in [(true, 13), (false, 7), (true, 17)] {
+                seed ^= if left { seed << by } else { seed >> by };
             }
-            let first = sets.remove(&SetOf::NoFiles).unwrap_or_default();
-            let sets: Vec<Vec<usize>> = sets.into_values().collect();
+            (seed % n as u64) as usize
+        };
+        for nth in 0..60 {
+            let site = match nth {
+                0 => mix(),
+                1 => languages(4),
+                _ => some_site(&mut any),
+            };
+            let (first, sets) = split(&site);
             let real = every_order(&site, &first, &sets);
-            let tried = covering_orders(&site, first.clone(), sets.clone()).expect("orders");
-            // Whichever sets a template keeps.
-            let every: Vec<&Vec<usize>> = std::iter::once(&first).chain(&sets).collect();
-            for keep in 1..1usize << every.len() {
-                let kept: HashSet<usize> = (0..every.len())
-                    .filter(|s| keep >> s & 1 == 1)
-                    .flat_map(|s| every[s])
-                    .copied()
-                    .collect();
-                let told = |orders: &[Vec<usize>]| {
-                    let (mut next, mut order, mut ends) =
-                        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-                    for o in orders {
-                        let own: Vec<usize> =
-                            o.iter().copied().filter(|t| kept.contains(t)).collect();
-                        next.extend(own.windows(2).map(|w| (w[0], w[1])));
-                        ends.extend(own.first().map(|t| (*t, true)));
-                        ends.extend(own.last().map(|t| (*t, false)));
-                        for (i, x) in own.iter().enumerate() {
-                            order.extend(own[i + 1..].iter().map(|y| (*x, *y)));
-                        }
-                    }
-                    (next, order, ends)
-                };
-                let (real, tried) = (told(&real), told(&tried));
-                let shown = |p: Vec<(usize, usize)>| {
-                    names(
-                        &site,
-                        &p.iter().map(|(x, y)| vec![*x, *y]).collect::<Vec<_>>(),
-                    )
-                };
-                let missed = real.0.difference(&tried.0).copied().collect();
-                assert_eq!(shown(missed), BTreeSet::new(), "side by side, {keep:b}");
-                let missed = real.1.difference(&tried.1).copied().collect();
-                assert_eq!(shown(missed), BTreeSet::new(), "before, {keep:b}");
-                assert!(real.2.is_subset(&tried.2), "first or last, {keep:b}");
+            let tried = covering_orders(&site, first, sets).expect("orders");
+            for _ in 0..12 {
+                let most = any(4);
+                let kept: Vec<bool> = site.templates.iter().map(|_| any(4) >= most).collect();
+                let (real, tried) = (told(&real, &kept), told(&tried, &kept));
+                let missed: Vec<_> = real.difference(&tried).collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {kept:?}");
             }
         }
+    }
+
+    /// What can be told of the pages kept: `[a, b]` one right after the other, `[a, b, c]` in that
+    /// order, `[a]` first, and `[a, a]` last.
+    fn told(orders: &[Vec<usize>], kept: &[bool]) -> BTreeSet<Vec<usize>> {
+        let mut told = BTreeSet::new();
+        for order in orders {
+            let own: Vec<usize> = order.iter().copied().filter(|t| kept[*t]).collect();
+            told.extend(own.windows(2).map(<[usize]>::to_vec));
+            told.extend(own.first().map(|t| vec![*t]));
+            told.extend(own.last().map(|t| vec![*t, *t]));
+            for (i, b) in own.iter().enumerate() {
+                for a in &own[..i] {
+                    // Which of the two outer ones is first doesn't count.
+                    told.extend(own[i + 1..].iter().map(|c| vec![*a.min(c), *b, *a.max(c)]));
+                }
+            }
+        }
+        told
+    }
+
+    /// Two to four sets, and maybe pages without data files, of any language, layout and depth.
+    fn some_site(any: &mut impl FnMut(usize) -> usize) -> Site {
+        let layouts = [
+            ("base.njk", ""),
+            ("post.liquid", "base.njk"),
+            ("other.md", "base.njk"),
+            ("deep.html", "post.liquid"),
+        ];
+        let folders = ["", "s0/", "s1/", "s2/", "s3/"];
+        let mut pages: Vec<(String, &str)> = Vec::new();
+        for folder in &folders[any(2)..3 + any(3)] {
+            for i in 0..1 + any(3) {
+                let language = ["md", "njk", "liquid", "html"][any(4)];
+                let layout = ["", "", "base.njk", "post.liquid", "other.md", "deep.html"][any(6)];
+                let sub = if folder.is_empty() {
+                    ""
+                } else {
+                    ["", "", "sub/"][any(3)]
+                };
+                pages.push((format!("{folder}{sub}{i}.{language}"), layout));
+            }
+        }
+        let pages: Vec<(&str, &str)> = pages.iter().map(|(p, l)| (&**p, *l)).collect();
+        let mut site = site(&pages, &layouts);
+        if any(3) == 0 {
+            let t = any(site.templates.len());
+            site.templates[t].data_files += 1;
+        }
+        site
+    }
+
+    /// The templates without data files, and the sets.
+    fn split(site: &Site) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
+        for (i, set) in site.sets.iter().enumerate() {
+            sets.entry(*set).or_default().push(i);
+        }
+        let first = sets.remove(&SetOf::NoFiles).unwrap_or_default();
+        (first, sets.into_values().collect())
     }
 
     /// `n` sets of a page in each of three languages, half of them in the order their engines load.
@@ -1003,7 +710,7 @@ pub(crate) mod tests {
             site.layouts.insert("l.njk".to_string(), layout);
             site
         };
-        assert_eq!([2, 4, 6, 30].map(|n| count(layout(n))), [4, 96, 41, 167]);
-        assert_eq!([2, 4, 6, 30].map(|n| count(languages(n))), [4, 96, 41, 167]);
+        assert_eq!([2, 4, 6, 30].map(|n| count(layout(n))), [4, 96, 34, 112]);
+        assert_eq!([2, 4, 6, 30].map(|n| count(languages(n))), [4, 96, 34, 112]);
     }
 }

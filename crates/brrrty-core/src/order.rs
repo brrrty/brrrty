@@ -294,7 +294,7 @@ pub(crate) fn entry_order(
     let mut every: Vec<usize> = (0..templates.len()).collect();
     every.sort_by(|&a, &b| templates[a].barrier_key().cmp(&templates[b].barrier_key()));
     let run = add_batches(templates, layouts, input_dir, timing, &[every], false);
-    run.added.into_iter().map(|(t, _)| t).collect()
+    run.added
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -345,7 +345,7 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
 const DATA_FILE: usize = 3;
 
 /// What templates load that others then find loaded: an engine, or what is read of a layout.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Loads {
     Engine(String),
     Layout(&'static str, String),
@@ -353,8 +353,8 @@ pub(crate) enum Loads {
 
 /// Some templates as 11ty adds them when their data files load in several goes.
 pub(crate) struct Batches {
-    /// The templates in the order 11ty adds them, with the turn each is added in.
-    pub added: Vec<(usize, usize)>,
+    /// The templates in the order 11ty adds them.
+    pub added: Vec<usize>,
     /// What they loaded.
     pub loads: Vec<Loads>,
 }
@@ -380,9 +380,8 @@ pub(crate) fn add_batches(
     for (n, batch) in batches.iter().enumerate() {
         sim.start(batch, apart && n > 0);
         let done = std::mem::take(&mut sim.done);
-        let (first, last): (Vec<_>, Vec<_>) = done
-            .into_iter()
-            .partition(|(t, _)| !templates[*t].waits(timing));
+        let (first, last): (Vec<_>, Vec<_>) =
+            done.into_iter().partition(|t| !templates[*t].waits(timing));
         added.extend(first.into_iter().chain(last));
     }
     let loads = sim
@@ -462,11 +461,7 @@ struct Sim<'a> {
     /// Past the templates' first calls: an engine asked for now is one only a
     /// layout needs.
     running: bool,
-    /// Each job with its turn, one more than the turn of the job that queued it. First in, first
-    /// out, so turns only grow.
-    queue: VecDeque<(usize, Job)>,
-    /// The turn of the job that runs.
-    now: usize,
+    queue: VecDeque<Job>,
     procs: Vec<Proc>,
     promises: Vec<Promise>,
     shared: HashMap<Shared, usize>,
@@ -477,8 +472,8 @@ struct Sim<'a> {
     instances: Vec<(usize, Option<String>)>,
     /// The name each was asked for by.
     names: Vec<String>,
-    /// Templates, as their data settles, with the turn they do in.
-    done: Vec<(usize, usize)>,
+    /// Templates, in the order their data settles.
+    done: Vec<usize>,
 }
 
 impl<'a> Sim<'a> {
@@ -495,7 +490,6 @@ impl<'a> Sim<'a> {
             timing,
             running: false,
             queue: VecDeque::new(),
-            now: 0,
             procs: Vec::new(),
             promises: Vec::new(),
             shared: HashMap::new(),
@@ -615,7 +609,7 @@ impl<'a> Sim<'a> {
                         match (self.templates[t].date, timing.file_date) {
                             (DateSource::File, Some(n)) if step == reading => Next::Hop(n),
                             _ => {
-                                self.done.push((t, self.now));
+                                self.done.push(t);
                                 Next::Done
                             }
                         }
@@ -688,12 +682,11 @@ impl<'a> Sim<'a> {
     }
 
     fn push(&mut self, job: Job) {
-        self.queue.push_back((self.now + 1, job));
+        self.queue.push_back(job);
     }
 
     fn run(&mut self) {
-        while let Some((at, job)) = self.queue.pop_front() {
-            self.now = at;
+        while let Some(job) = self.queue.pop_front() {
             match job {
                 Job::Delay(1, p) => self.advance(p),
                 Job::Delay(n, p) => self.push(Job::Delay(n - 1, p)),
