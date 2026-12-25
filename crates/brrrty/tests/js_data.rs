@@ -2646,6 +2646,28 @@ fn a_long_list_is_cheap_to_walk() {
     );
 }
 
+/// A long list with a gap and a key that isn't an index has as many keys as
+/// items. Deleting that key is still a change, though another call puts it
+/// back before the build ends (#909).
+#[test]
+fn a_key_deleted_from_a_long_list_with_a_gap_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const list = Array.from({ length: 16 }, (_, i) => i);\ndelete list[3];\nlist.total = 5;\nmodule.exports = { list, f() { delete list.total; return ''; }, g() { list.total = 5; return ''; }, t() { return String(list.total); } };\n",
+        ),
+        ("src/a.njk", "{{ d.f() }}[{{ d.t() }}]{{ d.g() }}"),
+    ]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("changes the data"), "{out}");
+}
+
 /// What the walk has to notice besides changed values: in a long list, a key
 /// that isn't an index and a gap where an `undefined` was; in an object, a
 /// key more or less, whatever its value, and the keys in another order.
@@ -4457,4 +4479,44 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
     assert!(out.contains("2 files run as strict (worker)"), "{out}");
     assert!(out.contains("0 files run as strict (replay)"), "{out}");
     assert!(!out.contains("2 files run as strict (replay)"), "{out}");
+}
+
+/// The trace says what each function cost a replay. The worker sends quick
+/// replies together, so the time once went to whichever function's reply came
+/// first in a batch: here to `quick`, on a real site to a filter that reads a
+/// small file rather than to the transforms (#909).
+#[test]
+fn the_trace_gives_a_replays_time_to_the_function_that_took_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "let n = 0;\nmodule.exports = { slow(i) { n++; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); return i; }, quick(i) { n++; return i; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 30) %}{{ d.slow(i) }}{{ d.quick(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    // Both replays give both functions' times, and the 600 ms are `slow`'s.
+    let took: Vec<(&str, f64)> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("note:   replay: 30 call of function #"))
+        .filter_map(|l| l.strip_suffix(" s")?.split_once(", "))
+        .map(|(handle, secs)| (handle, secs.parse().unwrap()))
+        .collect();
+    let of = |handle| -> Vec<f64> {
+        let mine = took.iter().filter(|(h, _)| *h == handle);
+        mine.map(|(_, secs)| *secs).collect()
+    };
+    let (slow, quick) = (of("0"), of("1"));
+    assert_eq!((slow.len(), quick.len()), (2, 2), "{out}");
+    assert!(slow.iter().all(|s| *s >= 0.5), "{took:?}\n{out}");
+    assert!(quick.iter().all(|s| *s < 0.1), "{took:?}\n{out}");
 }
