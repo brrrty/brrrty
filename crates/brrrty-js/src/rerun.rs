@@ -6,11 +6,12 @@
 //! `transform`, and Tailwind's CLI leaves a file alone that it wouldn't change. No list of who
 //! wrote what can be had (image libraries and tools write by themselves), so a run again starts
 //! from the files the first run began with: [`begin`] lists the project's files, [`again`] moves
-//! what is new since out of the way, and [`end`] puts back, as it was, each file that no later
-//! run made.
+//! what is new since out of the way, and [`settle`] (or [`end`], for a build that stops early) puts
+//! back, as it was, each file that no later run made.
 //!
-//! What was there when the first run began is never touched, and nothing is deleted that isn't
-//! there again: a file someone saves while the first run goes on is only away for the later run.
+//! What was there when the first run began is never touched, and outside the output folder
+//! nothing is deleted that isn't there again: a file someone saves while the first run goes on is
+//! only away for the later run.
 //! Files are renamed within the project (into [`FOLDER`]), so they keep their contents, times and
 //! identity. A process that is killed leaves that folder; the next build puts its files back.
 
@@ -91,9 +92,25 @@ pub fn put_back(root: &Path) {
     }
 }
 
-/// The last run of the build of `root` has made its files.
-pub fn settle(root: &Path, _outputs: &[&Path]) {
-    put_back(root);
+/// The last run of the build of `root` has made its files, and only the `eleventy.after` handlers
+/// are left: put back what it didn't make again, so what they remove stays removed. Except in
+/// `outputs`, the folders the build writes to: what only an earlier run wrote there isn't part of
+/// the site, and is deleted.
+pub fn settle(root: &Path, outputs: &[&Path]) {
+    if let Some(files) = builds().get_mut(root) {
+        if let Some(aside) = &files.aside {
+            for rel in outputs.iter().filter_map(|o| o.strip_prefix(root).ok()) {
+                // The project itself is never an output folder.
+                if rel.as_os_str().is_empty() {
+                    continue;
+                }
+                for n in 1..=aside.times {
+                    let _ = fs::remove_dir_all(aside.dir.join(n.to_string()).join(rel));
+                }
+            }
+        }
+        files.put_back();
+    }
 }
 
 /// The build of `root` is over.
