@@ -58,7 +58,8 @@ function imageRoot(file) {
 // A file is about to run as `text`, which was `written` on disk.
 function imageText(file, written, text) {
   const dir = imagesBroken === null ? imageRoot(file) : null;
-  if (dir === null || typeof written !== "string") return;
+  // Not the packages npm put inside it.
+  if (dir === null || typeof written !== "string" || file.startsWith(`node_modules${path.sep}`, dir.length)) return;
   const hash = imageTexts.get(written) ?? sha256(written);
   if (text !== written) imageTexts.set(text, hash);
   if (!imageFiles.has(dir)) imageFiles.set(dir, new Map());
