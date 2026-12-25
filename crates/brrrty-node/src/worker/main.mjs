@@ -942,6 +942,23 @@ let compileStandIn = null;
 const UNSEEN_BUILTINS = new Set(["node:vm", "node:inspector", "node:inspector/promises", "node:repl", "node:v8", "node:wasi"]);
 const STRICT_FORMATS = new Set(["module", "json", "builtin", "wasm", "module-typescript"]);
 
+// nanoid (3.1 to 5) cuts its ids from a pool of random bytes that it fills for 128 of them at a
+// time, so which bytes an id gets depends on the ids made before it: to the order check a function
+// that keeps state, though no build gives the same id twice. Here each id draws bytes of its own,
+// in a buffer of its own, as nanoid 6 does. That is told by the text, which keeps its length, so
+// that places in stack traces stay.
+const NANOID_FILE = /[\\/]node_modules[\\/]nanoid[\\/]index\.c?js$/;
+const NANOID_POOL = [
+  ["POOL_SIZE_MULTIPLIER = 128\n", "POOL_SIZE_MULTIPLIER = 1  \n"],
+  ["if (!pool || pool.length < bytes) {", "if (true  || pool.length < bytes) {"],
+];
+function withoutPool(file, source) {
+  if (typeof file !== "string" || typeof source !== "string" || !NANOID_FILE.test(file)) return source;
+  const once = (text) => source.split(text).length === 2;
+  if (!once("pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n") || !NANOID_POOL.every(([written]) => once(written))) return source;
+  return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
+}
+
 if (loadHooks) {
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -953,7 +970,10 @@ if (loadHooks) {
     },
     load(url, context, nextLoad) {
       if (url.startsWith("file:")) note(url.split("?")[0]);
-      const r = watchImageModule(url, nextLoad(url, context));
+      let r = watchImageModule(url, nextLoad(url, context));
+      if (r && r.format === "module" && r.source && url.startsWith("file:") && NANOID_FILE.test(url)) {
+        r = { ...r, source: withoutPool(url, typeof r.source === "string" ? r.source : Buffer.from(r.source).toString("utf8")) };
+      }
       // Once there is a reason not to freeze, the data's values are walked, and rewriting
       // more files as strict would only make them slow to load.
       if (!walkOnly && unprovable === null) {
@@ -1011,7 +1031,7 @@ if (loadHooks) {
       }
       navigationText(rest[0], written, content);
       imageText(rest[0], written, content);
-      const result = compile.call(this, content, ...rest);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       return result;
@@ -1020,10 +1040,12 @@ if (loadHooks) {
     Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
     nodeModule.prototype._compile = disguise(compileStandIn, compile);
   } else if (typeof compile === "function") {
-    // Under the walk nothing is changed: the worker only learns which files ran.
+    // Under the walk nothing else is changed: the worker only learns which files ran.
     compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
       imageText(rest[0], content, content);
-      const result = compile.call(this, content, ...rest);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       return result;
     };
@@ -3817,6 +3839,19 @@ function dataType(absolutePath) {
   return ext === "mjs" || (ext === "js" && isEsm) ? "esm" : "cjs";
 }
 
+// Whether `promise` waits for more than other promises. 11ty runs all of those before anything else,
+// so a data function that needs only them holds each page up as long.
+async function waits(promise) {
+  if (!utilTypes.isPromise(promise)) return true;
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  promise.then(done, done);
+  for (let i = 0; i < 1000 && !settled; i++) await undefined;
+  return !settled;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 async function getDataValue(absolutePath, call, state) {
@@ -3839,7 +3874,11 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = await value(argument || {});
+    value = value(argument || {});
+    if (value !== null && typeof value === "object" && typeof value.then === "function") {
+      state.waited = await waits(value);
+    }
+    value = await value;
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
@@ -5354,6 +5393,7 @@ async function handle(req) {
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
+      if (state.waited) fixed.waited = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
@@ -5727,6 +5767,8 @@ async function handle(req) {
     case "isPure":
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
+      if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
+      if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };

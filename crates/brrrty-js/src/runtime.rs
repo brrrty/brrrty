@@ -339,6 +339,11 @@ pub trait JsRuntime: Send {
     /// Import `file` (absolute) as 11ty does; when `call` and the export is
     /// a function, call it with the argument and await it.
     fn load(&mut self, file: &Path, call: bool) -> JsResult<Decoded>;
+    /// Whether a call of the function `file` exports gave a promise that waited for more than other
+    /// promises (a timer, the disk), in any [`JsRuntime::load`] so far.
+    fn waited(&self, _file: &Path) -> bool {
+        false
+    }
     /// Evaluate the `---js` front matter `code` of `file` as 11ty 3 does: top-level
     /// declarations become the data (a block starting with `{` is an object literal).
     fn front_matter(&mut self, _code: &str, _file: &Path, _input_path: &str) -> JsResult<Decoded> {
@@ -413,6 +418,17 @@ pub trait JsRuntime: Send {
     /// Whether the same arguments always give `f`'s same result, and how that is known.
     fn purity(&mut self, _f: FnHandle) -> Purity {
         Purity::Unknown
+    }
+    /// Whether a call of `f` may be answered with what the same call gave before, whatever was
+    /// called in between: then the names it reads as `this.page.name`, all it reads of its `this`.
+    /// `None` when unsure.
+    fn reads_of_this(&mut self, _f: FnHandle) -> Option<Vec<String>> {
+        None
+    }
+    /// The names `f` reads as `this.ctx.name`, when that is all it reads of `this.ctx`. `None` when
+    /// unsure.
+    fn reads_of_ctx(&mut self, _f: FnHandle) -> Option<Vec<String>> {
+        None
     }
     /// Whether the check that runs calls again in another order leaves this transform's calls
     /// out, as they provably touch no state other calls share. `false` when there is no check.

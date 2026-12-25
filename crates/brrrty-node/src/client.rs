@@ -472,6 +472,9 @@ struct Sent {
     on_collection: Vec<String>,
     /// [`Record::stood`].
     stood: usize,
+    /// Which call of its function this is, in one of several renders of a page
+    /// ([`brrrty_js::traps::next_call`]).
+    nth: Option<usize>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -593,6 +596,8 @@ pub struct Worker {
     /// load's reply said so.
     fixed: std::collections::HashSet<(bool, PathBuf)>,
     last_fixed: bool,
+    /// The data files with a function that waited (see [`JsRuntime::waited`]).
+    waited: std::collections::HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -879,6 +884,7 @@ impl Worker {
             earlier: None,
             fixed: std::collections::HashSet::new(),
             last_fixed: false,
+            waited: std::collections::HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
@@ -1152,6 +1158,16 @@ impl Worker {
                 if let Some(ms) = brrrty_js::clock::stopped() {
                     let _ = write!(lines, "\"now\":{ms},");
                 }
+                let mut nth = None;
+                if logged(req.op)
+                    && let Some((n, handed)) =
+                        brrrty_js::traps::next_call(req.op, req.handle.map_or(u64::MAX, u64::from))
+                {
+                    nth = Some(n);
+                    if let Some(drew) = handed {
+                        let _ = write!(lines, "\"feed\":{drew},");
+                    }
+                }
                 lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
                 lines.push('\n');
                 if !req.one_way {
@@ -1168,6 +1184,7 @@ impl Worker {
                     on_collection: req.on_collection,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
+                    nth,
                 });
             }
         }
@@ -1278,12 +1295,21 @@ impl Worker {
                 self.last_fixed = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("fixed").is_some());
+                if let (Some(f), Some(path)) = (&frame, &req.path)
+                    && f.head.get("waited").is_some()
+                {
+                    self.waited.insert(PathBuf::from(path));
+                }
             }
             let body = frame
                 .as_mut()
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            if let (Some(nth), Some(drew)) = (req.nth, &clock) {
+                let f = req.handle.map_or(u64::MAX, u64::from);
+                brrrty_js::traps::note_drawn(req.op, f, nth, drew);
+            }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
@@ -2310,6 +2336,27 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// The names the worker says `f` reads of `what`.
+    fn names_read(&mut self, f: FnHandle, what: &str) -> Option<Vec<String>> {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"{what}\":true", f.0);
+        });
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "what a function reads")
+        else {
+            return None;
+        };
+        let Value::Array(names) = d.value else {
+            return None;
+        };
+        let name = |v: &Value| {
+            let Value::String(s) = v else { return None };
+            Some(s.to_string())
+        };
+        names.iter().map(name).collect()
+    }
+}
+
 impl JsRuntime for Worker {
     fn set_argument(&mut self, arg: &Value) -> JsResult<()> {
         let text = op_text("setArg", |t| {
@@ -2352,6 +2399,10 @@ impl JsRuntime for Worker {
             self.last_loaded.insert(key, d.clone());
         }
         r
+    }
+
+    fn waited(&self, file: &Path) -> bool {
+        self.waited.contains(file)
     }
 
     /// Evaluate the `---js` front matter `code` of `file` the way 11ty 3 does.
@@ -2509,6 +2560,14 @@ impl JsRuntime for Worker {
             JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
             _ => false,
         }
+    }
+
+    fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
+        self.names_read(f, "ofThis")
+    }
+
+    fn reads_of_ctx(&mut self, f: FnHandle) -> Option<Vec<String>> {
+        self.names_read(f, "ofCtx")
     }
 
     fn purity(&mut self, f: FnHandle) -> Purity {
@@ -2976,7 +3035,10 @@ impl JsRuntime for Worker {
         }
         match a.and(b) {
             Ok(()) => JsResult::Ok(()),
-            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+            Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
+                if trace() {
+                    eprintln!("note: the build is made again, one page at a time: {why}");
+                }
                 // 11ty renders in one order and Brrrty in whichever its
                 // threads reach: the build runs again one page at a time in
                 // 11ty's order, and what still differs then is refused.

@@ -29,9 +29,10 @@ use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
+use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate};
+use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
@@ -315,6 +316,37 @@ fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
         }
     }
     None
+}
+
+/// The templates as `load_orders` sees them, in the order given.
+fn load_site(
+    templates: &[Templ],
+    data: &DirDataIndex,
+    layouts: HashMap<String, OrderLayout>,
+    input_dir: String,
+    timing: &'static Timing,
+) -> Site {
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    files.sort();
+    files.dedup();
+    let set = |(i, t): (usize, &Templ)| {
+        if t.order.unplaced.is_some() || t.js_data.iter().any(|f| data.waits(f)) {
+            SetOf::Alone(i)
+        } else if t.js_data.is_empty() {
+            SetOf::NoFiles
+        } else {
+            files
+                .binary_search(&&t.js_data)
+                .map_or(SetOf::Alone(i), SetOf::Files)
+        }
+    };
+    Site {
+        templates: templates.iter().map(|t| t.order.clone()).collect(),
+        sets: templates.iter().enumerate().map(set).collect(),
+        layouts,
+        input_dir,
+        timing,
+    }
 }
 
 /// The pages of a template: made, or waiting for the collections they
@@ -2789,10 +2821,14 @@ fn collections_problem(
                 ));
             }
         } else if let Some(problem) = broken.get(name) {
-            return Some(broken_problem(
-                format!("this page reads `collections.{name}`"),
-                problem,
-            ));
+            let problem = broken_problem(format!("this page reads `collections.{name}`"), problem);
+            let mut tried = undefined.iter();
+            return Some(
+                match tried.find_map(|n| n.strip_prefix(any_order::TRIED_PREFIX)) {
+                    Some(why) => problem.with_help(why),
+                    None => problem,
+                },
+            );
         } else if let Some(by) = poisoned.get(name) {
             return Some(poisoned_problem(
                 format!("this page reads `collections.{name}`"),
@@ -4440,35 +4476,31 @@ fn build_once(
     } else {
         None
     };
-    // The templates that move together in that order: those one set of data
-    // files covers. One Brrrty can't place moves on its own.
-    let load_groups: Vec<Vec<PathBuf>> = if order_unknown.is_some() {
-        let mut sets: Vec<Vec<PathBuf>> = templates
-            .iter()
-            .filter(|t| t.order.unplaced.is_none())
-            .map(|t| t.js_data.clone())
-            .collect();
-        sets.sort();
-        sets.dedup();
-        sets
-    } else {
-        Vec::new()
-    };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes = crate::order::entry_order_on_node(
+    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
+    let placed = crate::order::entry_order_on_node(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
         brrrty_js::eleventy_version(&root).major(),
-        || opts.node_major.as_ref().and_then(|n| (n.0)()),
+        node_major,
     );
     if crate::trace::enabled() {
-        crate::order::trace_keys(&order_inputs, &entry_indexes);
+        crate::order::trace_keys(&order_inputs, &placed);
     }
-    let templates: Vec<Templ> = entry_indexes
+    let templates: Vec<Templ> = placed
         .into_iter()
         .filter_map(|i| by_index[i].take())
         .collect();
+    let load_site = order_unknown.is_some().then(|| {
+        load_site(
+            &templates,
+            &dir_data,
+            order_layouts,
+            slash_path(&input_rel),
+            Timing::on_node(brrrty_js::eleventy_version(&root).major(), node_major),
+        )
+    });
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -4523,10 +4555,6 @@ fn build_once(
         let poison = t.date_problem.is_some();
         report.problems.extend(t.date_problem);
         entries.push(Entry {
-            load_group: match t.order.unplaced {
-                None => load_groups.binary_search(&t.js_data).ok(),
-                Some(_) => None,
-            },
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,
@@ -4541,6 +4569,8 @@ fn build_once(
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
+    // The lists of those that follow the order 11ty adds the pages in.
+    let mut in_orders: BTreeMap<String, any_order::Lists> = BTreeMap::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4562,11 +4592,16 @@ fn build_once(
     // The pages a config collection's function moved where 11ty can't write.
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
+        let classic = brrrty_js::eleventy_version(&root).orders_with_classic_graphs();
+        let add_orders = load_site.map(|site| {
+            let config = &opts.config.collections;
+            Arc::new(collections::AddOrders::new(site, &entries, config, classic))
+        });
         let built = collections::build(
             entries,
             &opts.config.collections,
-            order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
+            order_unknown.as_deref().zip(add_orders.as_ref()),
+            classic,
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
@@ -4737,6 +4772,9 @@ fn build_once(
         poisoned = built.poisoned;
         broken = built.broken;
         only_the_list = built.only_the_list;
+        in_orders = built.in_orders;
+        // Every object answers for these names, so a read of one traps nothing.
+        in_orders.retain(|name, _| !OBJECT_MEMBERS.contains(&name.as_str()));
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -5022,6 +5060,9 @@ fn build_once(
                 remade.update(v);
             }
             let rebuilt = Arc::new(rebuilt);
+            for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
+                remade.update(list);
+            }
             for p in &mut prepared {
                 // Every other holder of an item (`pagination.items`, data
                 // copied from them) takes the late one too.
@@ -5217,12 +5258,41 @@ fn build_once(
     }
     // The orders to try a page in that depends on the order of the names in
     // `collections`, when 11ty's isn't known.
+    let known_lists: BTreeSet<String> = in_orders.keys().cloned().collect();
+    for (name, l) in &in_orders {
+        brrrty_js::traps::add_collection_lists(name, &l.lists);
+    }
+    let tried_guards = Mutex::new(Vec::new());
+    let guard_tried = |c: &Arc<IndexMap<String, Value>>, whole: bool| {
+        // One with every list lacks only what no order gives.
+        let lacks =
+            !whole || !poisoned.is_empty() || broken.keys().any(|n| !known_lists.contains(n));
+        let open = lacks.then(|| open_for(c)).flatten();
+        let unordered = (!whole).then(|| unordered_for(c)).flatten();
+        lock(&tried_guards).push((open, unordered, watched_for(c)));
+    };
     let names = order_unknown
         .as_ref()
         .filter(|_| tries_orders)
         .map(|why| Names {
             why: why.clone(),
             collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+            unsettled: page_collections
+                .as_ref()
+                .filter(|_| !in_orders.is_empty())
+                .map(|c| any_order::Unsettled {
+                    base: c.clone(),
+                    max_calls: any_order::max_calls(prepared.len()),
+                    traps: Arc::new(
+                        known_lists
+                            .iter()
+                            .map(|n| format!("{}{n}", traps::OPEN_PREFIX))
+                            .collect(),
+                    ),
+                    lists: std::mem::take(&mut in_orders),
+                    guard: &guard_tried,
+                    made: Mutex::default(),
+                }),
         });
     let _names_open: Vec<_> = names
         .iter()
@@ -5839,11 +5909,17 @@ fn build_once(
     // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
     // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
     let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
-    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+    let refusals = only_the_list.iter().filter(trapped);
+    for (name, refusal) in refusals.filter_map(|n| Some((n, broken.get(n)?))) {
         for p in &mut report.problems {
             if p.path == refusal.path && p.message == refusal.message {
                 p.severity = Severity::Warning;
-                p.help = Some("only a page that reads this collection is refused".to_string());
+                let which = if known_lists.contains(name) {
+                    "only a page that shows the order of this collection, or makes too many calls to tell, is refused"
+                } else {
+                    "only a page that reads this collection is refused"
+                };
+                p.help = Some(which.to_string());
             }
         }
     }

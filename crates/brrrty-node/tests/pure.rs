@@ -307,7 +307,64 @@ const COLLECTION_CASES: &[(&str, bool)] = &[
     ),
     // writes, names from outside, and other forms
     ("(api) => api.getAll().filter((p) => (p.data.a = 1))", false),
-    ("(api) => api.getAll().filter((p) => kept)", false),
+    // names from outside are read, and never handed a page
+    (
+        "(api) => api.getAll().filter((p) => p.data.kind === settings.menu.key)",
+        true,
+    ),
+    ("(api) => api.getAll().filter((p) => kept)", true),
+    ("(api) => api.getAll().filter((p) => kept(p))", false),
+    (
+        "(api) => api.getAll().filter((p) => kept.has(p.url))",
+        false,
+    ),
+    ("(api) => api.getAll().filter((p) => kept[p.url])", false),
+    ("(api) => api.getAll().filter((p) => this.kept)", false),
+    // a text's own methods, on what is a text for certain
+    (
+        "(api) => api.getAll().filter((p) => { const url = p.url || ''; const out = p.data.draft === true || url.startsWith('/x'); return url.endsWith(\"/\") && !out; })",
+        true,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.inputPath.includes('/a/'))",
+        true,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.includes(p.data.text))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const t = p.data.text; return t.includes('a'); })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => (p.data.text || '').includes('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.date.includes('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.concat('a'))",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p.url.includes('a').valueOf())",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const t = kept(p); return t; })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const undefined = p.data.text; return undefined.includes('a'); })",
+        false,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { let t = p.url; return t; })",
+        false,
+    ),
     ("(api) => api.getAll().filter(kept)", false),
     ("(api) => kept.getAll()", false),
     ("(api) => (kept = api.getAll())", false),
@@ -333,7 +390,7 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     let dir = tempfile::tempdir().unwrap();
     let cases: Vec<&str> = COLLECTION_CASES.iter().map(|(src, _)| *src).collect();
     let script = format!(
-        "{}\nconst out = {}.map((s) => onlyListsPages((0, eval)(\"(\" + s + \")\")));\nArray.prototype.filter = function () {{ return this; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
+        "{}\nconst out = {}.map((s) => onlyListsPages((0, eval)(\"(\" + s + \")\")));\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.data.nav.in), (paths) => paths.join() === \"nav,in\"));\nString.prototype.includes = function () {{ return true; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url.includes(\"a\"))));\nArray.prototype.filter = function () {{ return this; }};\nout.push(onlyListsPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
         include_str!("../src/worker/pure.mjs"),
         serde_json::to_string(&cases).unwrap()
     );
@@ -344,6 +401,9 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
     // A `filter` the site put in the built-in's place is its own code.
     assert_eq!(got.pop(), Some(false), "a patched `filter`");
+    assert_eq!(got.pop(), Some(false), "a patched `includes`");
+    // A deeper read of a page's data is asked about.
+    assert_eq!(got.pop(), Some(true), "data known to be plain");
     let wrong: Vec<String> = COLLECTION_CASES
         .iter()
         .zip(got)
@@ -351,4 +411,252 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
         .map(|((src, _), got)| format!("only lists = {got}: {src}"))
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Functions, and what their text shows they read of `this`.
+const THIS_CASES: &[(&str, &str)] = &[
+    ("(list) => list.length", "[]"),
+    (
+        "function (list, l) { const lang = l || this.page.lang; return list.filter((p) => p.data.lang === lang); }",
+        "[\"lang\"]",
+    ),
+    (
+        "function (a) { return this.page.url.length + this.page.lang + this.page.url; }",
+        "[\"url\",\"lang\"]",
+    ),
+    ("function () { return this.ctx.title; }", "null"),
+    ("function () { return this.page; }", "null"),
+    ("function () { return this.page[0]; }", "null"),
+    ("function () { return this.page.read(); }", "null"),
+    ("function () { return this.page.read (); }", "null"),
+    (
+        "function () { return this.page.lang + Object.keys(this); }",
+        "null",
+    ),
+    ("function () { return this /**/ .page.lang; }", "null"),
+    ("function () { return eval('th' + 'is.page.url'); }", "null"),
+    ("(function () { return 1; }).bind({})", "null"),
+    ("Math.max", "null"),
+];
+
+#[test]
+fn what_a_function_reads_of_this_is_known_from_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = THIS_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => JSON.stringify(readsOfThis((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in THIS_CASES.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
+
+/// The names a function reads as `this.ctx.name`, or `null` when it may read others.
+const CTX_CASES: &[(&str, &str)] = &[
+    ("(x) => x", "[]"),
+    (
+        "function (k) { return k + this.ctx.lang + this.ctx?.title; }",
+        "[\"lang\",\"title\"]",
+    ),
+    (
+        "function (k) { const l = this.page.lang || this.ctx.lang; return k + l + this.page['url']; }",
+        "[\"lang\"]",
+    ),
+    ("function () { return this.ctx['lang']; }", "null"),
+    ("function () { return this.ctx.read(); }", "null"),
+    (
+        "function () { const { ctx } = this; return ctx.lang; }",
+        "null",
+    ),
+    ("function () { return this.getVariables().lang; }", "null"),
+    ("function () { return helper.call(this); }", "null"),
+    ("function () { return this.pages; }", "null"),
+    ("function () { return this.ctx; }", "null"),
+    ("(function () { return 1; }).bind({})", "null"),
+];
+
+#[test]
+fn what_a_function_reads_of_the_variables_is_known_from_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = CTX_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => JSON.stringify(readsOfCtx((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in CTX_CASES.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
+
+/// Whether a call may be answered with what the same call gave before, though a page of the site's
+/// was among its arguments and others were called in between.
+const REPEATABLE: &[(&str, &str)] = &[
+    ("(list) => list.filter((p) => p.url)", "[]"),
+    (
+        "function lang(list, o) { const l = o || this.page.lang; return list.filter((e) => e.data.lang === l); }",
+        "[\"lang\"]",
+    ),
+    (
+        "(list) => [...list].sort((a, b) => a.at - b.at).map((p) => p.url).join()",
+        "[]",
+    ),
+    (
+        "(list) => list.map((p) => p.url).sort().reverse().join()",
+        "[]",
+    ),
+    (
+        "(list) => { const out = []; for (const p of list) out.push(p.url); return out; }",
+        "[]",
+    ),
+    (
+        "(list) => { const kids = (k) => list.filter((p) => p.parent === k).sort((a, b) => a.at - b.at).map((p) => ({ url: p.url, kids: kids(p.key) })); return kids(\"\"); }",
+        "[]",
+    ),
+    // Keeps something, or shows what another kept.
+    (
+        "(list) => list.map((p) => ({ url: last, key: p.url }))",
+        "null",
+    ),
+    ("(list) => list.map((p) => p.url ? last : p)", "null"),
+    ("(list) => { last = list[0].url; return \"\"; }", "null"),
+    ("(x) => last", "null"),
+    ("(x) => kept.url", "null"),
+    ("(list) => { kept.set(1, list); return \"\"; }", "null"),
+    // Changes what it is given.
+    ("(list) => list.sort()", "null"),
+    ("(list) => list.reverse().map((p) => p.url)", "null"),
+    ("(list, p) => { list.push(p); return list; }", "null"),
+    ("(list) => list[0].tags.sort()", "null"),
+    ("(list) => list.filter((p) => p.seen.add(1))", "null"),
+    ("(list) => { list[0].seen = true; return list; }", "null"),
+    // Runs a function the data holds under `go`.
+    ("(list) => list.map((p) => p.go())", "null"),
+    ("(list) => list.map(({ go }) => go())", "null"),
+    (
+        "(list) => list.map((p) => { const f = p.data.go; return f(); })",
+        "null",
+    ),
+    (
+        "(list) => list.map((p) => Object.values(p).map((f) => f()))",
+        "null",
+    ),
+    ("(p, k) => { const f = p[k]; return f(); }", "null"),
+    ("(p) => p.run()", "null"),
+    // Reads more of its `this`.
+    ("function (list) { return this.ctx.title; }", "null"),
+    // Writes to an object it made, under a key the page holds.
+    (
+        "(all, page) => { const out = {}; for (const p of all ?? []) if (p.data.key === page.data.key) out[p.data.lang] = p.url; return out; }",
+        "[]",
+    ),
+    (
+        "(all) => { for (const p of all) p[p.data.lang] = 1; return all; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.key](1); return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; return out[all.key].x; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.key].x = 1; return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[shared.key] = 1; return out; }",
+        "null",
+    ),
+    (
+        "(all) => { const out = {}; out[all.next()] = 1; return out; }",
+        "null",
+    ),
+    (
+        "(all) => { let n = 0; for (const p of all) if (p.key) if (p.url) n = 1; return n; }",
+        "[]",
+    ),
+    // Past the loop, `p` is another one.
+    (
+        "(all) => { for (const p of all) if (p.key) p.url; return p.url; }",
+        "null",
+    ),
+    (
+        "(all) => { const p = {}; for (const p of all) if (p.key) p.url; else p.seen = 1; return p; }",
+        "null",
+    ),
+    (
+        "(all) => { const p = {}; for (const p of all) if (p.key) { p.url; } else p.seen = 1; return p; }",
+        "null",
+    ),
+    // A list it made, made again from itself.
+    (
+        "function flat(items) { let r = []; for (let i of items) { r.push(i); if (i.children) { r = r.concat(flat(i.children)); } } return r; }",
+        "[]",
+    ),
+    (
+        "(items) => { let r = []; r = items.concat([]); r = items; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r = r.concat(items)[0]; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r = r.concat(items) && items; r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = []; r.concat = (x) => x; r = r.concat(items); r.push(1); return r; }",
+        "null",
+    ),
+    (
+        "(items) => { let r = { concat: (x) => x }; r = r.concat(items); r.push(1); return r; }",
+        "null",
+    ),
+];
+
+#[test]
+fn a_function_that_keeps_or_changes_something_is_called_every_time() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = REPEATABLE.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "const getterKeys = new Set(), codeKeys = new Set(['go']), navigationFns = new WeakSet();\nlet looseCode = false;\n{}\nconst out = {}.map((s) => JSON.stringify(repeatable((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in REPEATABLE.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
 }

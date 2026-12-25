@@ -333,9 +333,21 @@ function blockEnd(tokens, k) {
         const head = tokens[open - 1];
         if (open > 0 && head.t === "id" && head.v === "for") {
           // Without braces, only a body that is an expression is followed.
-          const body = tokens[j + 1];
+          let at = j + 1;
+          // `if (...)` before it: the loop reaches to the end of what that guards, when there is
+          // no `else`.
+          let guarded = false;
+          while (tokens[at] && tokens[at].t === "id" && tokens[at].v === "if" && tokens[at + 1] && tokens[at + 1].v === "(") {
+            const close = pureClose(tokens, at + 1);
+            if (close < 0) return -1;
+            guarded = true;
+            at = close + 1;
+          }
+          const body = tokens[at];
           if (!body || (body.t === "id" && PURE_KEYWORDS.has(body.v))) return -1;
-          return bodyEnd(tokens, j + 1);
+          const end = bodyEnd(tokens, at);
+          if (guarded && end >= 0 && [tokens[end], tokens[end + 1]].some((t) => t && t.t === "id" && t.v === "else")) return -1;
+          return end;
         }
       }
       return j;
@@ -346,11 +358,11 @@ function blockEnd(tokens, k) {
 
 const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
 
-function analyzePure(fn) {
+// `src` is its text. `member` is asked about each member it names, when it may be given objects.
+function analyzePure(fn, src = undefined, member = undefined) {
   if (typeof fn !== "function") return false;
-  let src;
   try {
-    src = Function.prototype.toString.call(fn);
+    src ??= Function.prototype.toString.call(fn);
   } catch {
     return false;
   }
@@ -466,11 +478,25 @@ function analyzePure(fn) {
       }
     }
   }
+  // `r = r.concat(...)` for an `r` made as a list right there: `r` is then a new list again, which no
+  // one else has. Not when any object in the function is given a method of that name.
+  const remakesList = (k) => {
+    const [name, same, dot, method] = [tokens[k - 1], tokens[k + 1], tokens[k + 2], tokens[k + 3]];
+    if (!name || name.t !== "id" || isMember(tokens, k - 1) || !same || same.t !== "id" || same.v !== name.v || !dot || dot.v !== "." || !method || method.v !== "concat") return false;
+    const seen = seenAt(name.v, k - 1);
+    if (seen.length === 0 || !seen.every((d) => d.kind === "made" && tokens[d.from + 3].v === "[")) return false;
+    if (tokens.some((t, i) => t.v === "concat" && !(isMember(tokens, i) && tokens[i + 1] && tokens[i + 1].v === "("))) return false;
+    if (!tokens[k + 4] || tokens[k + 4].v !== "(") return false;
+    const close = pureClose(tokens, k + 4);
+    const after = tokens[close + 1];
+    return close > 0 && after !== undefined && after.t === "p" && (after.v === ";" || after.v === "}");
+  };
   // The locals given a new value after their declaration: no longer surely the object made there.
   const reassigned = new Set();
   tokens.forEach((t, k) => {
     if (t.t !== "p" || !ASSIGN_OPS.has(t.v)) return;
     const before = tokens[k - 2];
+    if (t.v === "=" && remakesList(k)) return;
     if (!(before && before.t === "id" && ["const", "let", "var"].includes(before.v))) reassigned.add(tokens[k - 1] && tokens[k - 1].v);
     if (t.v === "++" || t.v === "--") reassigned.add(tokens[k + 1] && tokens[k + 1].v);
   });
@@ -514,6 +540,10 @@ function analyzePure(fn) {
         // Only a number, or one local (a loop index), is followed; a local key may hold any
         // string, so its result is never indexed or called straight away.
         const close = pureClose(tokens, k);
+        // `made[p.data.lang] = ...`: only a write, to an object made here. The key is read as any
+        // other member is.
+        const written = tokens[close + 1];
+        if (close > k + 2 && isMade(k - 1) && written && written.t === "p" && written.v === "=" && next.t === "id" && isDeclared(next.v, k + 1) && tokens.slice(k + 2, close).every((u, i) => (i % 2 === 0 ? u.t === "p" && (u.v === "." || u.v === "?.") : u.t === "id")) && tokens[close - 1].t === "id") continue;
         if (close !== k + 2) return false;
         const numeric = next.t === "x" && next.v === "n";
         if (!numeric && !(next.t === "id" && isDeclared(next.v, k))) return false;
@@ -526,8 +556,11 @@ function analyzePure(fn) {
     if (BANNED_NAMES.has(t.v)) return false;
     if (isMember(tokens, k)) {
       if (isPatched(t.v)) return false;
+      if (member !== undefined && !member(tokens, k, isMade)) return false;
       continue;
     }
+    // A key of an object made here (`{ url: page.url }`) reads nothing.
+    if (member !== undefined && nextIs(":") && prev && prev.t === "p" && (prev.v === "{" || prev.v === ",")) continue;
     if (NEVER.includes(t.v)) return false;
     if (t.v === "of") {
       // A word of the language only in `for (const x of`; anywhere else it's a name.
@@ -633,29 +666,121 @@ function isPureFunction(fn) {
   return known;
 }
 
-// What `onlyListsPages` lets a callback read of a page: values Brrrty sets, and one key of `data`.
-// Nothing deeper, where the site's own objects are and a read can run a getter.
-const PAGE_VALUES = new Set(["url", "date", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
+// What `fn` can tell of the `this` it is called with: the names it reads as `this.page.name`, or null
+// when its text may read anything else of it. (A `this` of a function inside it is another object, or
+// this one: read the same way, it says no more.)
+function readsOfThis(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
+  const names = new Set();
+  const rest = Function.prototype.toString.call(fn).replace(/\bthis\.page\.([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, (_, name) => {
+    names.add(name);
+    return "";
+  });
+  // A bound function's text is only `[native code]`.
+  return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
+}
+
+// The template's variables `fn` can tell of: the names it reads as `this.ctx.name`, or null when its
+// text may read them another way. What it reads of `this.page` and `this.eleventy` doesn't matter here.
+function readsOfCtx(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
+  const names = new Set();
+  const rest = Function.prototype.toString.call(fn)
+    .replace(/\bthis\.ctx\??\.([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, (_, name) => {
+      names.add(name);
+      return "";
+    })
+    .replace(/\bthis\.(?:page|eleventy)(?![\w$]|\s*(?:\(|\?\.\(|`))/g, "");
+  return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
+}
+
+// The methods that change what they are called on, and those that give a list no one else has.
+const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
+const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);
+
+// Whether the member at `k` runs none of the site's code and changes nothing the function was given.
+function harmlessMember(tokens, k, isMade) {
+  const name = tokens[k].v;
+  const called = tokens[k + 1] && tokens[k + 1].t === "p" && ["(", "?."].includes(tokens[k + 1].v);
+  if (!called && !CHANGES.has(name)) return true;
+  if (called && tokens[k + 1].v === "(" && !BUILT_IN_PROTOTYPES.some((p) => name in p)) return PURE_GLOBALS.get(tokens[k - 2].v)?.members?.includes(name) === true;
+  if (!CHANGES.has(name)) return true;
+  // `[...list].sort()`, `list.map(...).sort()`, or a list with a name of its own.
+  const before = tokens[k - 2];
+  if (tokens[k - 1].v !== "." || before === undefined) return false;
+  if (before.t === "id") return isMade(k - 2);
+  if (before.t !== "p" || (before.v !== "]" && before.v !== ")")) return false;
+  const open = pureOpener(tokens, k - 2);
+  const start = tokens[open - 1];
+  if (open < 1) return false;
+  if (before.v === "]") return !(start.t === "x" || (start.t === "id" && !PURE_KEYWORDS.has(start.v)) || (start.t === "p" && (isClose(start) || start.v === "?.")));
+  if (start.t !== "id" || !isMember(tokens, open - 1) || !MAKES_A_LIST.has(start.v)) return false;
+  // `sort` and `reverse` give the list they were called on.
+  return !CHANGES.has(start.v) || harmlessMember(tokens, open - 1, isMade);
+}
+
+// Whether a call of `fn` may be answered with what the same call gave before, though others came
+// between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not.
+// Nothing it does may depend on another call, or be seen by one, so it is asked for the proof of
+// `isPureFunction`. That is about plain arguments; this one is given pages, which hold the site's own
+// objects: none may have code of the site's under a name the function uses.
+function repeatable(fn) {
+  if (navigationFns.has(fn)) return getterKeys.size === 0 && navigationBuiltIns() ? [] : null;
+  const names = readsOfThis(fn);
+  if (names === null || getterKeys.size > 0 || looseCode) return null;
+  if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return null;
+  try {
+    const src = Function.prototype.toString.call(fn).replace(/\bthis\.page\.[A-Za-z_$][\w$]*/g, "0");
+    // A function in the data is reached by its name, or by going over an object's keys.
+    if (codeKeys.size > 0) {
+      const tokens = pureTokens(src);
+      if (tokens === null || tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+      // (`made[key] = value` only writes.)
+      const writes = (k) => { const after = tokens[pureClose(tokens, k) + 1]; return after !== undefined && after.t === "p" && after.v === "="; };
+      if (tokens.some((t, k) => t.t === "p" && t.v === "[" && k > 0 && !writes(k) && (tokens[k - 1].t === "x" || (tokens[k - 1].t === "id" && !PURE_KEYWORDS.has(tokens[k - 1].v)) || (tokens[k - 1].t === "p" && (isClose(tokens[k - 1]) || tokens[k - 1].v === "?."))))) return null;
+    }
+    return analyzePure(fn, src, harmlessMember) ? names : null;
+  } catch {
+    return null;
+  }
+}
+
+// What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
+// Those that are a text (or `false`, or nothing) are told from `date`, an object.
+const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
+// The methods it may call on one of those texts.
+const TEXT_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf"]);
+const LITERALS = new Set(["true", "false", "null", "undefined"]);
+const NOT_NAMES = new Set(["this", "arguments", "super", "import", "class", "await", "async", "yield", "delete", "eval", "let", ...LITERALS]);
 
 // Whether all a collection callback does is return a list of the pages it is given. Those hold the
 // site's own objects, so this proof doesn't look for what is wrong: the whole text has to be
 //   (api) => api.getAll().filter((page) => TEST).slice(1).reverse()
 // with `getAll` or `getSortedByDate`, and any number of the three list methods, which are then known
-// to be called on a new array. TEST is made of literals, `page.url` and the like, `page.data.key`,
-// and operators that never convert a value to text or a number (`==`, `<` and `+` can: that runs
-// an object's `toString`). Nothing in it calls, writes or names anything else.
-function onlyListsPages(fn) {
+// to be called on a new array. A filter may name parts of its test first (`const url = TEST;`). TEST
+// is made of literals, `page.url` and the like, `page.data.key`, and operators that never convert a
+// value to text or a number (`==`, `<` and `+` can: that runs an object's `toString`). It calls
+// nothing but a text's own `startsWith` and the like, and writes nothing.
+//
+// It may also read names from outside (`settings.menu`). They never get a page, nor anything made
+// from one, so no code such a read runs can learn the order the pages are in.
+//
+// `page.data.key.deeper` reads an object of the site's, where a getter would run its code with the
+// page's own object: `held(paths)` says whether each of those paths, on every page, is plain values.
+function onlyListsPages(fn, held = () => false) {
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
   const tokens = pureTokens(Function.prototype.toString.call(fn));
   if (tokens === null) return false;
   let at = 0;
+  const deep = [];
   const is = (v, t = "p") => tokens[at] !== undefined && tokens[at].t === t && tokens[at].v === v;
   const take = (v, t) => is(v, t) && ++at > 0;
   const takeOne = (...vs) => vs.some((v) => take(v));
   const word = () => (tokens[at] && tokens[at].t === "id" ? tokens[at++].v : null);
-  const name = () => (tokens[at] && PURE_KEYWORDS.has(tokens[at].v) ? null : word());
-  // A function of one parameter whose body is one expression, which `body(parameter)` follows.
-  const lambda = (body) => {
+  const name = () => (tokens[at] && (PURE_KEYWORDS.has(tokens[at].v) || NOT_NAMES.has(tokens[at].v)) ? null : word());
+  // A function of one parameter whose body is one expression, which `body(parameter)` follows,
+  // after the statements `before` takes.
+  const lambda = (body, before = () => true) => {
     let param;
     let block = true;
     if (take("function", "id")) {
@@ -667,34 +792,91 @@ function onlyListsPages(fn) {
       block = is("{");
     }
     if (!block) return body(param);
-    if (!take("{") || !take("return", "id") || !body(param)) return false;
+    if (!take("{") || !before(param) || !take("return", "id") || !body(param)) return false;
     take(";");
     return take("}");
   };
+  let api = null;
+  // The `const`s of the filter being followed, and whether each is a primitive for certain.
+  let consts = new Map();
+  // Each of these gives "text" for a value that is a primitive for certain, "any" for another, and
+  // false for what it can't follow.
   const value = (page) => {
-    while (take("!") || take("typeof", "id"));
-    if (take("(")) return test(page) && take(")");
-    if (is("s", "x") || is("n", "x")) return ++at > 0;
-    const w = word();
-    if (["true", "false", "null", "undefined"].includes(w)) return true;
-    if (w !== page || !takeOne(".", "?.")) return false;
-    const member = word();
-    if (member !== "data") return PAGE_VALUES.has(member);
-    return takeOne(".", "?.") && word() !== null;
+    let turned = false;
+    while (take("!") || take("typeof", "id")) turned = true;
+    const kind = operand(page);
+    return kind && (turned ? "text" : kind);
+  };
+  const operand = (page) => {
+    let kind;
+    if (take("(")) {
+      kind = test(page);
+      if (!kind || !take(")")) return false;
+    } else if (is("s", "x") || is("n", "x")) {
+      at++;
+      return "text";
+    } else {
+      const w = word();
+      if (LITERALS.has(w)) return "text";
+      if (w === null || w === api || PURE_KEYWORDS.has(w) || NOT_NAMES.has(w)) return false;
+      if (w === page) {
+        if (!takeOne(".", "?.")) return false;
+        const member = word();
+        if (member === "data") {
+          const path = [];
+          while (takeOne(".", "?.")) path.push(word());
+          if (path.length === 0 || path.includes(null)) return false;
+          if (path.length > 1) deep.push(path);
+          return is("(") ? false : "any";
+        }
+        if (member === "date") return "any";
+        if (!PAGE_TEXTS.has(member)) return false;
+        kind = "text";
+      } else if (consts.has(w)) kind = consts.get(w);
+      else {
+        while (takeOne(".", "?.")) if (word() === null) return false;
+        return is("(") ? false : "any";
+      }
+    }
+    if (!takeOne(".", "?.")) return is("(") ? false : kind;
+    const method = word();
+    if (kind !== "text" || !TEXT_TESTS.has(method) || isPatched(method) || !take("(")) return false;
+    return test(page) === "text" && take(")") && !is(".") && !is("?.") && !is("(") ? "text" : false;
   };
   const test = (page) => {
-    do if (!value(page)) return false;
-    while (takeOne("&&", "||", "??", "===", "!=="));
-    return !take("?") || (test(page) && take(":") && test(page));
+    let kind = "text";
+    do {
+      const next = value(page);
+      if (!next) return false;
+      if (next === "any") kind = "any";
+    } while (takeOne("&&", "||", "??", "===", "!=="));
+    if (!take("?")) return kind;
+    const yes = test(page);
+    const no = yes && take(":") && test(page);
+    return no && (yes === "text" && no === "text" ? "text" : "any");
   };
-  const list = (api) => {
-    if (take("(")) return list(api) && take(")");
+  const constants = (page) => {
+    consts = new Map();
+    while (take("const", "id")) {
+      const called = name();
+      if (called === null || called === page || !take("=")) return false;
+      const kind = test(page);
+      if (!kind) return false;
+      consts.set(called, kind);
+      take(";");
+    }
+    return true;
+  };
+  const list = (param) => {
+    api = param;
+    if (take("(")) return list(param) && take(")");
     if (word() !== api || !take(".") || !["getAll", "getSortedByDate"].includes(word()) || !take("(") || !take(")")) return false;
     while (take(".")) {
       const method = word();
       if (!["filter", "slice", "reverse"].includes(method) || isPatched(method) || !take("(")) return false;
       if (method === "filter") {
-        if (!lambda(test)) return false;
+        consts = new Map();
+        if (!lambda(test, constants)) return false;
         take(",");
       } else if (method === "slice") {
         while (take("-") || take("n", "x") || take(","));
@@ -703,5 +885,5 @@ function onlyListsPages(fn) {
     }
     return true;
   };
-  return lambda(list) && at === tokens.length;
+  return lambda(list) && at === tokens.length && (deep.length === 0 || held(deep));
 }

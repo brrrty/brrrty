@@ -1,7 +1,7 @@
 //! Directory and template data files: every data file that applies to a
 //! template, read once and shared by the pages under it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
@@ -71,6 +71,8 @@ pub(crate) struct DirDataIndex {
     /// Warnings, such as a JavaScript file that gave something other than
     /// an object.
     pub warnings: Vec<Problem>,
+    /// See [`DirDataIndex::waits`].
+    waiting: HashSet<PathBuf>,
 }
 
 impl DirDataIndex {
@@ -124,6 +126,9 @@ impl DirDataIndex {
                 if is_custom(shown, formats.data) {
                     if js.on() {
                         let r = js.load(&full, shown, true);
+                        if js.waited(&full) {
+                            index.waiting.insert(shown.clone());
+                        }
                         let template = input_rel.join(rel);
                         match runs.iter_mut().find(|(f, _)| f == shown) {
                             Some((_, list)) => list.push((template, r)),
@@ -143,6 +148,9 @@ impl DirDataIndex {
                 }
                 if rhai::is_js(&shown.to_string_lossy()) && js.on() {
                     let r = js.load(&full, shown, true);
+                    if js.waited(&full) {
+                        index.waiting.insert(shown.clone());
+                    }
                     let template = input_rel.join(rel);
                     match runs.iter_mut().find(|(f, _)| f == shown) {
                         Some((_, list)) => list.push((template, r)),
@@ -192,6 +200,12 @@ impl DirDataIndex {
     /// that ran in Node.
     pub fn ran(&self, file: &Path) -> bool {
         matches!(self.files.get(file), Some(LocalFile::JsRan(..)))
+    }
+
+    /// Whether `file` exports a function that waits for something (a timer, the disk): 11ty calls it
+    /// for each template, so each is then added when its own call is done.
+    pub fn waits(&self, file: &Path) -> bool {
+        self.waiting.contains(file)
     }
 
     /// The template and directory data files of the template at `rel`,

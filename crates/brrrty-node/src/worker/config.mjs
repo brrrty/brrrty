@@ -1603,6 +1603,29 @@ function configRecorder() {
       ["list", "map", "object"].every((k) =>
         a[k] === undefined || b[k] === undefined ? a[k] === b[k] : a[k].length === b[k].length && a[k].every((x, i) => sameCopy(x, b[k][i], met)));
   };
+  // Whether each of `paths` in the `data` of each of `items` is plain values all the way: no
+  // getter, and nothing else that runs code when it is read.
+  const heldIn = (items) => (paths) =>
+    !paths.flat().some((key) => getterKeys.has(key)) &&
+    items.every((item) => {
+      const data = ownDescriptor(unwrapProxy(item), "data");
+      return data !== undefined && "value" in data && paths.every((path) => {
+        let o = unwrapProxy(data.value);
+        for (const key of path) {
+          if (o === undefined || o === null) return true;
+          if (typeof o === "function" || isPatched(key)) return false;
+          if (typeof o !== "object") return true;
+          if (utilTypes.isProxy(o)) return false;
+          const d = ownDescriptor(o, key);
+          if (d === undefined) return Array.isArray(o) || isPlainObject11ty(o);
+          if (!("value" in d)) return false;
+          o = unwrapProxy(d.value);
+        }
+        return true;
+      });
+    });
+  // More lists than this from one callback, and the pages that read it would be tried too often.
+  const MAX_LISTS = 128;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1710,6 +1733,9 @@ function configRecorder() {
     // With `orders` (each the index of every item, in another order they could have been added
     // in), the callback is tried in each, and its result is given only when all agree: then it
     // doesn't depend on the order. Trying them here takes one request however many there are.
+    // When they don't agree, and the callback does nothing but list pages, Brrrty gets every list:
+    // the pages that read the collection are then tried with each. `lists` holds the different
+    // ones, as indexes into `items`, and `byOrder` which one each order gives, the usual one first.
     const inEveryOrder = async (orders, items, sorted, tags, unordered, byDate, ...rest) => {
       // What the trial costs beyond the callback's own work, for the trace: each read of the item
       // list goes through Brrrty's view of it, so it should be read once, not once per order.
@@ -1734,15 +1760,33 @@ function configRecorder() {
         return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
       };
       const usual = items.map((_, i) => i);
-      const first = copyOf(await inOrder(usual));
+      const firstResult = await inOrder(usual);
+      const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
       for (const order of [...orders, usual]) {
         result = await inOrder(order);
+        if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
-        // the callback also only lists pages, its result is all that follows the order, and Brrrty
-        // is told so by this name: only a page that reads the collection can show it.
-        if (!sameCopy(first, copyOf(result))) throw new Error(onlyListsPages(fn) ? "brrrty-only-the-result" : "the result follows the order the pages were added in");
+        // the callback also only lists pages, its result is all that follows the order: only a
+        // page that reads the collection can show it.
+        if (!onlyListsPages(fn, heldIn(items))) throw new Error("the result follows the order the pages were added in");
+        const at = new Map(items.map((item, i) => [item, i]));
+        const lists = [];
+        const byOrder = [];
+        const known = new Map();
+        const add = (list) => {
+          const places = list.map((item) => at.get(item));
+          const key = places.join();
+          if (!known.has(key)) known.set(key, lists.push(places) - 1);
+          byOrder.push(known.get(key));
+        };
+        add(firstResult);
+        for (const o of orders) {
+          add(await inOrder(o));
+          if (lists.length > MAX_LISTS) throw new Error("brrrty-only-the-result");
+        }
+        return { "brrrty:lists": lists, "brrrty:by-order": byOrder };
       }
       record(result);
       if (trace) {
