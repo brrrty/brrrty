@@ -523,6 +523,10 @@ fn a_site_that_uses_nanoid_has_its_pages_tried() {
         include_str!("data/nanoid-5.1.6/index.js"),
         include_str!("data/nanoid-5.1.6/url-alphabet/index.js"),
     );
+    let (late, late_abc) = (
+        include_str!("data/nanoid-3.3.20/index.cjs"),
+        include_str!("data/nanoid-3.3.20/url-alphabet/index.cjs"),
+    );
     let load = "const { nanoid, random } = createRequire(import.meta.url)('nanoid');\n  c.addNunjucksGlobal('id', () => nanoid());\n  c.addNunjucksGlobal('two', () => { const a = random(4); const was = a.join(); const b = random(4); return a.join() === was && a.join() !== b.join() ? 'apart' : 'shared'; });";
     let config =
         format!("const {{ createRequire }} = process.getBuiltinModule('module');\n  {load}");
@@ -535,6 +539,15 @@ fn a_site_that_uses_nanoid_has_its_pages_tried() {
                 v3,
                 "node_modules/nanoid/url-alphabet/index.cjs",
                 v3_abc,
+            ),
+            // The pool is filled in a `try`.
+            (
+                "3.3.20",
+                r#"{"name":"nanoid","main":"index.cjs"}"#,
+                "node_modules/nanoid/index.cjs",
+                late,
+                "node_modules/nanoid/url-alphabet/index.cjs",
+                late_abc,
             ),
             (
                 "5.1.6",
