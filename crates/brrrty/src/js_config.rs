@@ -1387,16 +1387,19 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
 }
 
 /// Other orders to add the pages of `input` in, as indexes into its pages, to tell whether a result
-/// follows the order. The pages of one template always stay together and in order (11ty).
+/// follows the order.
 ///
-/// A list of the pages differs in two opposite orders if any two of its pages can swap, but a value
-/// made from them needn't: a tag list keeps the first place each tag is seen, and a value every page
-/// overwrites is the last page's, so those can follow a group that is neither first nor last in
-/// both. So each group that moves as one (a load group, see
-/// [`brrrty_core::CollectionPage::load_group`], or a template that can't be placed) is also first in
-/// one order and last in another: every rotation of the groups. [`brrrty_core::orders_to_try`] then
-/// moves every page among any others that are kept, and two last orders deal the pages out from
-/// each group in turn, since the pages of a group needn't come one right after the other.
+/// What can move is a set of pages: a load group (see [`brrrty_core::CollectionPage::load_group`]), or
+/// a template that can't be placed. The pages of a set keep their order among themselves.
+/// Every order of many sets is too many, so [`set_orders`] gives some, in which any set is first and
+/// last, right after any other, and between any other two.
+///
+/// Sets that load after 11ty's global data are added whole, one after another. Those that load
+/// before it are added together, one step at a time
+/// ([`brrrty_core::CollectionPage::load_step`]): with two languages, `a1 b1 c1 a2 b2 c2`. So the
+/// pages of one set and one step are never parted, and where a page of one set is beside a page of
+/// another, it is as when just those two sets load early, or as when both are late: others only
+/// come between them. That is why each two sets that follow each other are also added together.
 fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
     fn gather<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<Vec<usize>> {
         let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -1422,44 +1425,78 @@ fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
         let templates = gather(input.pages.iter().map(|p| p.input_path.as_str()));
         templates.into_iter().rev().flatten().collect()
     };
-    let rotated = (0..groups.len()).map(|first| {
-        let (before, from) = groups.split_at(first);
-        from.iter().chain(before).flatten().copied().collect()
-    });
-    let moved = brrrty_core::orders_to_try(&groups)
-        .into_iter()
-        .map(|order| order.into_iter().flatten().collect());
-    // Dealt by template, as the pages of one stay together.
-    let templates: Vec<Vec<Vec<usize>>> = groups
+    // A set with all its pages in one step is added whole either way.
+    let step = |&i: &usize| input.pages[i].load_step;
+    let all_whole = groups
         .iter()
-        .map(|g| {
-            let mut own = gather(g.iter().map(|&i| input.pages[i].input_path.as_str()));
-            own.iter_mut().flatten().for_each(|at| *at = g[*at]);
-            own
-        })
-        .collect();
-    let longest = templates.iter().map(Vec::len).max().unwrap_or(0);
-    let dealt = |groups: Vec<&Vec<Vec<usize>>>| -> Vec<usize> {
-        (0..longest)
-            .flat_map(|n| groups.iter().filter_map(move |g| g.get(n)))
-            .flatten()
-            .copied()
-            .collect()
+        .all(|g| g.iter().all(|i| step(i) == step(&g[0])));
+    // The pages of `sets`, one step at a time. Stable, so each step has them in the sets' order.
+    let together = |sets: &[usize]| -> Vec<usize> {
+        let mut pages: Vec<usize> = sets.iter().flat_map(|&g| &groups[g]).copied().collect();
+        pages.sort_by_key(step);
+        pages
     };
     let mut orders: Vec<Vec<usize>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for order in std::iter::once(opposite)
-        .chain(rotated)
-        .chain(moved)
-        .chain([
-            dealt(templates.iter().collect()),
-            dealt(templates.iter().rev().collect()),
-        ])
-    {
+    let mut add = |order: Vec<usize>| {
         if seen.insert(order.clone()) {
             orders.push(order);
         }
+    };
+    add(opposite);
+    for sets in set_orders(groups.len()) {
+        add(sets.iter().flat_map(|&g| &groups[g]).copied().collect());
+        if all_whole {
+            continue;
+        }
+        add(together(&sets));
+        // Every two that follow each other, in two orders: the first and second, the third and
+        // fourth; and the second and third, the fourth and fifth.
+        for from in 0..2 {
+            let (alone, rest) = sets.split_at(from.min(sets.len()));
+            let pairs = rest.chunks(2).flat_map(together);
+            add(together(alone).into_iter().chain(pairs).collect());
+        }
     }
+    orders
+}
+
+/// Orders of `n` sets that together stand for all of them, whichever sets a template then keeps:
+/// - any set comes right after any other in one of them. Among fewer sets it still does.
+/// - any set is between any two others in one of them, so no two are always side by side. That
+///   holds among fewer sets too.
+/// - any set is first in one, and last in one.
+///
+/// [`brrrty_core::orders_to_try`] adds that no slice of the sets always has the same ones.
+fn set_orders(n: usize) -> Vec<Vec<usize>> {
+    // The rows of a zigzag, `0, n-1, 1, n-2, ...` with each number added to all of it: a row for
+    // every set to start, and no two rows have the same set after the same one. That takes an even
+    // number, so an odd one has an extra set that is then left out.
+    let even = n.next_multiple_of(2);
+    let zigzag = |row: usize| {
+        (0..even)
+            .map(move |i| if i % 2 == 0 { i / 2 } else { even - 1 - i / 2 })
+            .map(move |set| (set + row) % even)
+            .filter(|set| *set < n)
+            .collect()
+    };
+    // Two sets differ in some bit of their number. With the sets that have it after those that
+    // don't, a third set is on the side of one of the two, and between them either as the sets are
+    // or with each side reversed.
+    let halves = (0..usize::BITS - n.saturating_sub(1).leading_zeros()).flat_map(|bit| {
+        let side = |set: &usize| set >> bit & 1;
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(side);
+        let mut reversed: Vec<usize> = (0..n).rev().collect();
+        reversed.sort_by_key(side);
+        [order, reversed]
+    });
+    let all: Vec<usize> = (0..n).collect();
+    let mut orders = brrrty_core::orders_to_try(&all);
+    orders.extend((0..even).map(zigzag));
+    orders.extend(halves);
+    let mut seen = std::collections::HashSet::new();
+    orders.retain(|o| seen.insert(o.clone()));
     orders
 }
 
@@ -2102,6 +2139,7 @@ mod order_tests {
                     input_path: format!("./{set}/{i}.njk"),
                     tags: Vec::new(),
                     load_group: Some(set),
+                    load_step: 0,
                 })
                 .collect(),
             ..Default::default()

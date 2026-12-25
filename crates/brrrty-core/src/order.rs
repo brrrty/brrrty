@@ -265,6 +265,16 @@ fn walk_key(rel: &Path) -> (usize, &Path) {
     (rel.components().count(), rel)
 }
 
+/// A template's place in [`entry_order`].
+pub(crate) struct Placed {
+    /// Its index in the templates.
+    pub index: usize,
+    /// When 11ty adds it, counted from the barrier: a smaller step is added sooner. Templates of
+    /// one step passed the barrier in one go (they have as many data files) and settle in one turn,
+    /// so they are added one right after the other. Those that wait for the disk come last.
+    pub step: usize,
+}
+
 /// The indexes of `templates` in the order 11ty adds them to its map.
 /// `layouts` resolves every layout name the templates and layouts use;
 /// `input_dir` is the input folder as 11ty spells it (`.`, `src`).
@@ -273,7 +283,7 @@ pub(crate) fn entry_order(
     layouts: &HashMap<String, OrderLayout>,
     input_dir: &str,
     timing: &'static Timing,
-) -> Vec<usize> {
+) -> Vec<Placed> {
     let mut barrier: Vec<usize> = (0..templates.len()).collect();
     barrier.sort_by(|&a, &b| {
         let (ta, tb) = (&templates[a], &templates[b]);
@@ -293,8 +303,22 @@ pub(crate) fn entry_order(
         DateSource::File => timing.file_date.is_none(),
         DateSource::Git => true,
     };
-    let (first, last): (Vec<usize>, Vec<usize>) = sim.done.iter().partition(|&&t| !waits(t));
-    first.into_iter().chain(last).collect()
+    let (first, last): (Vec<_>, Vec<_>) = sim.done.iter().partition(|(t, _)| !waits(*t));
+    let turns = first.into_iter().chain(last);
+    let mut steps: Vec<(bool, usize, usize)> = Vec::new();
+    let placed: Vec<_> = turns
+        .map(|&(t, turn)| (t, (waits(t), turn, templates[t].data_files)))
+        .inspect(|(_, step)| steps.push(*step))
+        .collect();
+    steps.sort_unstable();
+    steps.dedup();
+    placed
+        .into_iter()
+        .map(|(index, step)| Placed {
+            index,
+            step: steps.partition_point(|s| *s < step),
+        })
+        .collect()
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -401,7 +425,11 @@ struct Sim<'a> {
     /// Past the templates' first calls: an engine asked for now is one only a
     /// layout needs.
     running: bool,
-    queue: VecDeque<Job>,
+    /// Each job with its turn, one more than the turn of the job that queued it. First in, first
+    /// out, so turns only grow.
+    queue: VecDeque<(usize, Job)>,
+    /// The turn of the job that runs.
+    now: usize,
     procs: Vec<Proc>,
     promises: Vec<Promise>,
     shared: HashMap<Shared, usize>,
@@ -410,8 +438,8 @@ struct Sim<'a> {
     cache: HashMap<String, usize>,
     /// Layout instances: their engine and the parent name.
     instances: Vec<(usize, Option<String>)>,
-    /// Templates, as their data settles.
-    done: Vec<usize>,
+    /// Templates, as their data settles, with the turn they do in.
+    done: Vec<(usize, usize)>,
 }
 
 impl<'a> Sim<'a> {
@@ -428,6 +456,7 @@ impl<'a> Sim<'a> {
             timing,
             running: false,
             queue: VecDeque::new(),
+            now: 0,
             procs: Vec::new(),
             promises: Vec::new(),
             shared: HashMap::new(),
@@ -527,7 +556,7 @@ impl<'a> Sim<'a> {
                         match (self.templates[t].date, timing.file_date) {
                             (DateSource::File, Some(n)) if step == reading => Next::Hop(n),
                             _ => {
-                                self.done.push(t);
+                                self.done.push((t, self.now));
                                 Next::Done
                             }
                         }
@@ -581,10 +610,10 @@ impl<'a> Sim<'a> {
     /// once until its first await).
     fn advance(&mut self, p: usize) {
         match self.step(p) {
-            Next::Hop(n) => self.queue.push_back(Job::Delay(n, p)),
+            Next::Hop(n) => self.push(Job::Delay(n, p)),
             Next::Use(s) => {
                 let promise = self.shared(s);
-                self.queue.push_back(Job::Thenable(promise, p));
+                self.push(Job::Thenable(promise, p));
             }
             Next::Done => self.settle(p),
         }
@@ -594,24 +623,29 @@ impl<'a> Sim<'a> {
         if let Some(promise) = self.procs[p].promise {
             self.promises[promise].done = true;
             for s in std::mem::take(&mut self.promises[promise].subs) {
-                self.queue.push_back(Job::Reaction(s));
+                self.push(Job::Reaction(s));
             }
         }
     }
 
+    fn push(&mut self, job: Job) {
+        self.queue.push_back((self.now + 1, job));
+    }
+
     fn run(&mut self) {
-        while let Some(job) = self.queue.pop_front() {
+        while let Some((at, job)) = self.queue.pop_front() {
+            self.now = at;
             match job {
                 Job::Delay(1, p) => self.advance(p),
-                Job::Delay(n, p) => self.queue.push_back(Job::Delay(n - 1, p)),
+                Job::Delay(n, p) => self.push(Job::Delay(n - 1, p)),
                 Job::Thenable(promise, p) => {
                     if self.promises[promise].done {
-                        self.queue.push_back(Job::Delay(2, p));
+                        self.push(Job::Delay(2, p));
                     } else {
                         self.promises[promise].subs.push(p);
                     }
                 }
-                Job::Reaction(p) => self.queue.push_back(Job::Delay(1, p)),
+                Job::Reaction(p) => self.push(Job::Delay(1, p)),
             }
         }
     }
@@ -652,7 +686,7 @@ mod tests {
     fn order(templates: &[OrderTemplate], l: &HashMap<String, OrderLayout>) -> Vec<String> {
         entry_order(templates, l, ".", Timing::of(3))
             .into_iter()
-            .map(|i| templates[i].rel.display().to_string())
+            .map(|p| templates[p.index].rel.display().to_string())
             .collect()
     }
 
@@ -811,7 +845,7 @@ mod tests {
         ];
         let order: Vec<String> = entry_order(&ts, &l, ".", Timing::of(4))
             .into_iter()
-            .map(|i| ts[i].rel.display().to_string())
+            .map(|p| ts[p.index].rel.display().to_string())
             .collect();
         assert_eq!(
             order,

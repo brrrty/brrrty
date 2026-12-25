@@ -4398,19 +4398,20 @@ fn build_once(
         Vec::new()
     };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes = crate::order::entry_order(
+    let placed = crate::order::entry_order(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
         Timing::of(brrrty_js::eleventy_version(&root).major()),
     );
     if crate::trace::enabled() {
-        crate::order::trace_keys(&order_inputs, &entry_indexes);
+        let indexes: Vec<usize> = placed.iter().map(|p| p.index).collect();
+        crate::order::trace_keys(&order_inputs, &indexes);
     }
-    let templates: Vec<Templ> = entry_indexes
+    let (load_steps, templates): (Vec<usize>, Vec<Templ>) = placed
         .into_iter()
-        .filter_map(|i| by_index[i].take())
-        .collect();
+        .filter_map(|p| Some((p.step, by_index[p.index].take()?)))
+        .unzip();
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -4447,7 +4448,7 @@ fn build_once(
     let mut remade = Remade::default();
     // Every template's input path: 11ty's content map has them all, pages or not.
     let mut template_inputs: Vec<String> = Vec::new();
-    for t in templates {
+    for (load_step, t) in load_steps.into_iter().zip(templates) {
         let input_path = format!("{input_dot}{}", slash_path(&t.rel));
         template_inputs.push(input_path.clone());
         let (pages, slot) = match t.pages {
@@ -4469,6 +4470,7 @@ fn build_once(
                 None => load_groups.binary_search(&t.js_data).ok(),
                 Some(_) => None,
             },
+            load_step,
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,

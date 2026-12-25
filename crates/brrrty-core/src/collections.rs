@@ -674,6 +674,8 @@ pub(crate) struct Entry {
     pub poison: bool,
     /// See [`CollectionPage::load_group`].
     pub load_group: Option<usize>,
+    /// See [`CollectionPage::load_step`].
+    pub load_step: usize,
 }
 
 /// What the config's collections wrote onto their items. 11ty's are the live pages, shared by all
@@ -894,17 +896,24 @@ fn collection_input(
     sorted: &mut Vec<usize>,
     dirty: &mut bool,
     undated: &[UndatedPage],
-    load_groups: &HashMap<String, usize>,
+    load_places: &HashMap<String, (Option<usize>, usize)>,
 ) -> CollectionInput {
     sort_added(added, sorted, dirty);
     CollectionInput {
         pages: added
             .iter()
-            .map(|p| CollectionPage {
+            .map(|p| {
+                (
+                    p,
+                    load_places.get(&p.input_path).copied().unwrap_or_default(),
+                )
+            })
+            .map(|(p, (load_group, load_step))| CollectionPage {
                 item: p.item.clone(),
                 input_path: p.input_path.clone(),
                 tags: p.tags.iter().filter(|t| *t != "all").cloned().collect(),
-                load_group: load_groups.get(&p.input_path).copied(),
+                load_group,
+                load_step,
             })
             .collect(),
         sorted: sorted.clone(),
@@ -1100,9 +1109,9 @@ pub(crate) fn build(
         .map(|(i, e)| (e.input_path.clone(), i))
         .collect();
 
-    let load_groups: HashMap<String, usize> = entries
+    let load_places: HashMap<String, (Option<usize>, usize)> = entries
         .iter()
-        .filter_map(|e| Some((e.input_path.clone(), e.load_group?)))
+        .map(|e| (e.input_path.clone(), (e.load_group, e.load_step)))
         .collect();
 
     let mut added: Vec<Page> = Vec::new();
@@ -1145,7 +1154,7 @@ pub(crate) fn build(
     macro_rules! run_config {
         ($name:expr) => {{
             let name: &ConfigCollection = $name;
-            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated, &load_groups);
+            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated, &load_places);
             input.unordered = unordered.map(str::to_string);
             let key = name.name.clone();
             // The config's collections are computed in 11ty's order, so state their
@@ -1388,6 +1397,7 @@ mod tests {
             pages: None,
             poison: false,
             load_group: None,
+            load_step: 0,
         }
     }
 
