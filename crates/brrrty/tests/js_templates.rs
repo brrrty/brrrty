@@ -1501,32 +1501,35 @@ fn a_throwing_config_filter_on_this_reports_its_error() {
 }
 
 /// Paginating the whole `collections` object makes a page per key, and the
-/// key order sets each page's number and neighbours, so it is refused with
-/// the order unknown, like listing the names.
+/// key order sets each page's number and neighbours: with the order unknown,
+/// a page that shows one is refused, and one that doesn't builds.
 #[test]
-fn paginating_all_collections_is_refused_with_the_order_unknown() {
+fn paginating_all_collections_is_refused_where_the_order_shows() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", ON),
-        (
-            "src/job.11ty.js",
-            "module.exports = { data: { tags: 'job', date: '2024-02-01', title: 'Js' }, render: () => 'js job' };\n",
-        ),
-        (
-            "src/tags.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
-        ),
-    ]);
-    let o = build(t.path(), &[]);
-    let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("this page paginates the names in `collections`, whose order 11ty decides by file-read timing"),
-        "{out}"
-    );
-    assert!(!t.path().join("_site/tags").exists(), "{out}");
+    for (body, builds) in [("{{ tag }}", true), ("{{ pagination.pageNumber }}", false)] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            (
+                "src/job.11ty.js",
+                "module.exports = { data: { tags: 'job', date: '2024-02-01', title: 'Js' }, render: () => 'js job' };\n",
+            ),
+            (
+                "src/tags.njk",
+                &format!(
+                    "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{{{ tag }}}}/\"\n---\n{body}"
+                ),
+            ),
+        ]);
+        let o = build(t.path(), &[]);
+        let out = text(&o);
+        assert_eq!(o.status.success(), builds, "{body}: {out}");
+        assert_eq!(t.path().join("_site/tags/job").exists(), builds, "{out}");
+        if !builds {
+            assert!(out.contains("whose order 11ty decides"), "{out}");
+        }
+    }
 }
 
 /// A refused template that paginates the names in `collections` but is

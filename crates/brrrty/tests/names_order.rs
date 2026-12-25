@@ -553,7 +553,7 @@ fn name_pages_in_the_collections_are_refused_with_a_config_collection() {
     // Its function is given the pages in one order, and may keep anything it sees there.
     let config = CONFIG.replace(
         "return { dir",
-        "config.addCollection('mine', (api) => api.getAll().map((p) => p.url));\n  return { dir",
+        "config.addCollection('mine', () => [1]);\n  return { dir",
     );
     let t = site(&[
         ("eleventy.config.js", &config),
