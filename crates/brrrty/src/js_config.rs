@@ -1842,9 +1842,17 @@ impl PlainCache {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many values [`is_plain`] looked at.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Data that crosses into Node as itself: no function, URL, class instance or refused part
 /// anywhere inside it.
 fn is_plain(v: &Value) -> bool {
+    #[cfg(test)]
+    VISITS.with(|n| n.set(n.get() + 1));
     match v {
         Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
             true
@@ -2184,5 +2192,24 @@ mod plain_cache_tests {
         assert!(!cache.is_plain(&held));
         assert!(!cache.is_plain(&held));
         assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
+
+    /// A page of a paginated collection holds a list of its own of the collection's items, and each
+    /// item holds the global data.
+    #[test]
+    fn data_shared_deep_inside_what_each_page_holds_is_walked_once() {
+        let cache = PlainCache::default();
+        let global = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let items: Vec<Value> = (0..100)
+            .map(|_| Value::Array(Arc::new(vec![global.clone()])))
+            .collect();
+        VISITS.with(|n| n.set(0));
+        for _ in 0..20 {
+            assert!(cache.is_plain(&Value::Array(Arc::new(items.clone()))));
+        }
+        let visits = VISITS.with(|n| n.get());
+        assert!(visits < 10_000, "{visits} visits");
     }
 }

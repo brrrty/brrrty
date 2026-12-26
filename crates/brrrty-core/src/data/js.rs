@@ -591,8 +591,16 @@ enum PlainArg {
     Object(Vec<(Arc<str>, PlainArg)>),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many values the checks of a call's arguments and result looked at.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `None` for an argument that isn't plain. A `Date` is only with `dates`.
 fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
+    #[cfg(test)]
+    VISITS.with(|n| n.set(n.get() + 1));
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -2126,6 +2134,7 @@ pub(crate) fn first_inexact(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brrrty_js::runtime::*;
 
     #[test]
     fn a_worker_brrrty_stopped_is_not_called_a_bug() {
@@ -2192,5 +2201,275 @@ mod tests {
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// A runtime whose functions have the purity `.0`, count their calls and return the last
+    /// argument.
+    struct Fake(Purity, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl JsRuntime for Fake {
+        fn purity(&mut self, _: FnHandle) -> Purity {
+            self.0
+        }
+        fn call(&mut self, _: FnHandle, _: This<'_>, a: &[Value], _: Settle) -> JsResult<Decoded> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            JsResult::Ok(Decoded {
+                value: a.last().cloned().unwrap_or(Value::Null),
+                functions: Vec::new(),
+                refused: Vec::new(),
+                safe: false,
+                buffer: false,
+            })
+        }
+        fn set_argument(&mut self, _: &Value) -> JsResult<()> {
+            unreachable!()
+        }
+        fn load(&mut self, _: &Path, _: bool) -> JsResult<Decoded> {
+            unreachable!()
+        }
+        fn page_open(
+            &mut self,
+            _: &Value,
+            _: &[(String, String)],
+            _: &[String],
+        ) -> JsResult<PageId> {
+            unreachable!()
+        }
+        fn page_vars(&mut self, _: PageId, _: FnHandle, _: &[String]) -> JsResult<Vec<String>> {
+            unreachable!()
+        }
+        fn page_call(&mut self, _: PageId, _: FnHandle, _: Option<&str>) -> JsResult<Decoded> {
+            unreachable!()
+        }
+        fn page_set(&mut self, _: PageId, _: &str, _: &Value) -> JsResult<()> {
+            unreachable!()
+        }
+        fn page_close(&mut self, _: PageId) {
+            unreachable!()
+        }
+        fn reads(&mut self) -> JsResult<Vec<PathBuf>> {
+            unreachable!()
+        }
+        fn loads_changed(&mut self) -> JsResult<Vec<(PathBuf, Decoded)>> {
+            unreachable!()
+        }
+        fn begin_calls(&mut self) -> JsResult<()> {
+            unreachable!()
+        }
+        fn set_filters(&mut self, _: Filters) {
+            unreachable!()
+        }
+        fn template_setup(&mut self, _: &[String], _: &[(String, u32)], _: &Twins) -> JsResult<()> {
+            unreachable!()
+        }
+        fn markdown_setup(&mut self, _: FnHandle) -> JsResult<()> {
+            unreachable!()
+        }
+        fn load_template(&mut self, _: &Path, _: bool) -> JsResult<LoadedTemplate> {
+            unreachable!()
+        }
+        fn load_custom_template(
+            &mut self,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> JsResult<LoadedTemplate> {
+            unreachable!()
+        }
+        fn render(
+            &mut self,
+            _: TemplateId,
+            _: &Value,
+            _: Option<&Value>,
+            _: &[(String, String)],
+            _: &mut FilterCall<'_>,
+        ) -> JsResult<Decoded> {
+            unreachable!()
+        }
+        fn render_string(
+            &mut self,
+            _: &str,
+            _: &Path,
+            _: Contents<'_>,
+            _: &Value,
+            _: &[(String, String)],
+            _: bool,
+            _: &mut FilterCall<'_>,
+        ) -> JsResult<Decoded> {
+            unreachable!()
+        }
+        fn verify(&mut self) -> JsResult<()> {
+            unreachable!()
+        }
+    }
+
+    struct Called {
+        calls: JsCalls,
+        made: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Called {
+        fn new(purity: Purity) -> Called {
+            let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let calls = JsCalls {
+                runtime: Mutex::new(Some(Box::new(Fake(purity, made.clone())))),
+                root: PathBuf::new(),
+                failed: Mutex::new(None),
+                impure: Mutex::new(Vec::new()),
+                filters: Mutex::new(None),
+                again: Default::default(),
+                next_page: Default::default(),
+                pure: Default::default(),
+            };
+            Called { calls, made }
+        }
+
+        fn call(&self, args: &[Value]) -> Value {
+            self.calls
+                .call(
+                    FnHandle(1, false),
+                    This::Value(&Value::Undefined),
+                    args,
+                    Settle::Await,
+                )
+                .unwrap()
+        }
+
+        fn made(&self) -> usize {
+            self.made.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    fn object(entries: Vec<(&str, Value)>) -> Value {
+        Value::Object(Arc::new(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        ))
+    }
+
+    fn list(items: Vec<Value>) -> Value {
+        Value::Array(Arc::new(items))
+    }
+
+    /// 100 pages, each holding the site's one global data (about 3,000 values), and `more`.
+    fn pages(more: &Value) -> Vec<Value> {
+        let global = list(
+            (0..1000)
+                .map(|i| {
+                    object(vec![
+                        ("id", Value::Number(f64::from(i))),
+                        ("t", Value::String("x".into())),
+                    ])
+                })
+                .collect(),
+        );
+        (0..100)
+            .map(|i| {
+                let data = vec![
+                    ("title", Value::Number(f64::from(i))),
+                    ("site", global.clone()),
+                    ("more", more.clone()),
+                ];
+                object(vec![("data", object(data))])
+            })
+            .collect()
+    }
+
+    /// How many values 20 calls look at, each given a list of its own of the same pages.
+    fn visits_of_calls(purity: Purity, more: Value) -> usize {
+        let called = Called::new(purity);
+        let pages = pages(&more);
+        VISITS.with(|n| n.set(0));
+        for _ in 0..20 {
+            called.call(&[list(pages.clone())]);
+        }
+        VISITS.with(|n| n.get())
+    }
+
+    /// Every item of a collection holds the global data. Looking through it once per item and call
+    /// is 6 million values here.
+    #[test]
+    fn a_call_looks_through_the_data_its_pages_share_once() {
+        for purity in [
+            Purity::Proven,
+            Purity::ProvenDates,
+            Purity::Declared,
+            Purity::Unknown,
+        ] {
+            let visits = visits_of_calls(purity, Value::Null);
+            assert!(visits < 60_000, "{purity:?}: {visits} visits");
+        }
+        // A function in the data: never plain, so nothing is known of the filter at any call.
+        let visits = visits_of_calls(Purity::Proven, Value::Function(FnHandle(9, false)));
+        assert!(visits < 60_000, "not plain: {visits} visits");
+    }
+
+    #[test]
+    fn a_pure_function_given_the_same_large_list_is_called_once() {
+        let called = Called::new(Purity::Proven);
+        let same = list(pages(&Value::Null));
+        for _ in 0..5 {
+            assert!(called.call(std::slice::from_ref(&same)) == same);
+        }
+        assert_eq!(called.made(), 1);
+        // One page of another list differs.
+        let mut other = pages(&Value::Null);
+        other[7] = Value::Null;
+        let other = list(other);
+        assert!(called.call(std::slice::from_ref(&other)) == other);
+        assert_eq!(called.made(), 2);
+    }
+
+    /// A list freed and another made in its place is another call, whatever its address.
+    #[test]
+    fn a_large_list_made_after_another_was_freed_is_another_call() {
+        let called = Called::new(Purity::Proven);
+        for i in 0..50 {
+            let l = list((0..200).map(|n| Value::Number(f64::from(n + i))).collect());
+            assert!(called.call(std::slice::from_ref(&l)) == l);
+        }
+        assert_eq!(called.made(), 50);
+    }
+
+    #[test]
+    fn a_pure_function_given_equal_small_values_is_called_once() {
+        let called = Called::new(Purity::Proven);
+        for _ in 0..5 {
+            called.call(&[object(vec![("a", list(vec![Value::Number(1.0)]))])]);
+        }
+        assert_eq!(called.made(), 1);
+        called.call(&[object(vec![("a", list(vec![Value::Number(-0.0)]))])]);
+        called.call(&[object(vec![("a", list(vec![Value::Number(0.0)]))])]);
+        assert_eq!(called.made(), 3);
+    }
+
+    /// Two `Date`s of one time may be one object or two: a function only proven isn't answered
+    /// from before, also where a large value holds them.
+    #[test]
+    fn two_dates_in_a_large_value_are_not_remembered_for_a_proven_function() {
+        let date = Value::Date(brrrty_js::JsDate::INVALID);
+        let large = |dates: usize| {
+            let mut items: Vec<Value> = (0..200).map(|n| Value::Number(f64::from(n))).collect();
+            items.extend((0..dates).map(|_| date.clone()));
+            list(items)
+        };
+        for (purity, dates, made) in [
+            (Purity::Proven, 0, 1),
+            (Purity::Proven, 1, 3),
+            (Purity::ProvenDates, 1, 1),
+            (Purity::ProvenDates, 2, 3),
+            (Purity::Declared, 2, 1),
+        ] {
+            let called = Called::new(purity);
+            // The last one is what the call returns: a result with a `Date` isn't kept.
+            let args = [large(dates), Value::String("x".into())];
+            for _ in 0..3 {
+                called.call(&args);
+            }
+            assert_eq!(called.made(), made, "{purity:?} with {dates} dates");
+        }
     }
 }
