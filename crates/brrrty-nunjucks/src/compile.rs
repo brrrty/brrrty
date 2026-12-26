@@ -599,12 +599,21 @@ fn refuse(message: impl Into<String>, span: Span) -> Fail {
     }
 }
 
-/// A name the generated loop function already uses, or JavaScript reserves.
+/// Whether `name` can't be the parameter of a loop's JavaScript function: the generated code
+/// uses it for something else, or JavaScript doesn't take it. The names are all those that
+/// Nunjucks 3.2.4's `compiler.js` and `transformer.js` write where a template's expression can
+/// meet them.
 fn taken_parameter(name: &str) -> bool {
     const TAKEN: &[&str] = &[
+        "Error",
+        "Infinity",
+        "Math",
+        "Object",
         "arguments",
         "await",
         "break",
+        "callback",
+        "callerFrame",
         "case",
         "catch",
         "cb",
@@ -634,11 +643,13 @@ fn taken_parameter(name: &str) -> bool {
         "in",
         "instanceof",
         "interface",
+        "kwargs",
         "let",
         "lineno",
         "new",
         "next",
         "null",
+        "output",
         "package",
         "parentTemplate",
         "private",
@@ -649,18 +660,28 @@ fn taken_parameter(name: &str) -> bool {
         "static",
         "super",
         "switch",
+        "tasks",
         "this",
         "throw",
         "true",
         "try",
         "typeof",
+        "undefined",
         "var",
         "void",
         "while",
         "with",
         "yield",
     ];
-    TAKEN.contains(&name) || name.starts_with("t_") || name.starts_with("frame_")
+    // Numbered variables, macro arguments (`l_`), blocks (`b_`), and what `super()` and
+    // asynchronous filters return (`hole_`).
+    const PREFIXES: &[&str] = &["b_", "frame_", "hole_", "l_", "macro_t_", "t_"];
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'))
+        && chars.all(|c| c.is_alphabetic() || c.is_ascii_digit() || matches!(c, '_' | '$'));
+    !identifier || TAKEN.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 fn null_typename() -> Fail {
