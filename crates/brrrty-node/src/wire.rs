@@ -1015,6 +1015,37 @@ mod tests {
         assert!(!changed.lines.iter().any(Line::goes_ahead));
     }
 
+    /// What is in a changed object is new with it, so a definition that refers to a part of it can't
+    /// go ahead of the change either: a replay's worker wouldn't have that part yet.
+    #[test]
+    fn a_list_of_what_a_changed_object_holds_waits_for_it() {
+        use brrrty_js::traps;
+        let id = |v: &Value| ptr_of(v).unwrap();
+        let old = value(json!({"n": 1}));
+        let new = value(json!({"at": {"n": 2}}));
+        let _held = [old.clone(), new.clone()];
+        traps::stand_for(id(&new), [id(&old)].into());
+        let at = traps::all_stand(vec![new.clone()]);
+        let mut t = Table::default();
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(&old, false, &mut out, &mut added).unwrap();
+        let mut changed = Added::default();
+        t.send_changed(&mut changed);
+        let Value::Object(o) = &new else {
+            unreachable!()
+        };
+        let list = Value::Array(Arc::new(vec![o["at"].clone()]));
+        let _held_too = list.clone();
+        t.argument(&list, false, &mut out, &mut changed).unwrap();
+        traps::stand_down(id(&new));
+        traps::forget_standing(at);
+        assert_eq!(
+            changed.lines.last().map(|l| &*l.text),
+            Some(r#"{"op":"def","id":3,"v":[{"$R":2}],"n":1}"#)
+        );
+        assert!(!changed.lines.iter().any(Line::goes_ahead));
+    }
+
     #[test]
     fn a_value_nothing_else_holds_goes_in_the_request() {
         let mut t = Table::default();
