@@ -9157,7 +9157,7 @@ fn js_collection_returning_kept_changed_items_names_the_cause() {
         return;
     }
     let config = r#"let cache;
-const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.url = "/x/"; return p; }));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("first", (c) => all(c));
   eleventyConfig.addCollection("second", (c) => all(c).filter(() => true));
@@ -12325,6 +12325,11 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         "delete p.data.title;",
         "p.data.page.fileSlug = 'x';",
         "p.url = '/x/';",
+        "p.date = new Date(0);",
+        "p.templateContent = 'x';",
+        "p.__proto__ = { n: 1 };",
+        "p.fn = () => 1;",
+        "p.copy = posts[0].data;",
         "p.outputPath = 1;",
         "Object.defineProperty(p.data, 'late', { get: () => 1 });",
     ] {
@@ -12344,6 +12349,77 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         out.contains("getFilteredByGlob()") && out.contains("getSortedByDate()"),
         "{out}"
     );
+}
+
+/// A property a callback sets on its items (`p.year`) is on the live page everywhere it is held.
+/// The expected output is real 11ty 3.1.8's (corpus probe `1165-own`).
+#[test]
+fn js_collection_properties_it_sets_on_its_items_are_read_back() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("dated", (api) => {
+    const list = api.getFilteredByTag("post");
+    for (const p of list) p.label = "L" + p.fileSlug;
+    return list;
+  });
+  c.addCollection("sorted", (api) =>
+    api.getFilteredByGlob("src/p/*.md").sort((a, b) => {
+      a.year = a.date.getUTCFullYear();
+      b.year = b.date.getUTCFullYear();
+      return b.date - a.date;
+    }));
+  c.addCollection("later", (api) =>
+    api.getFilteredByTag("post").map((p) => `${p.label}/${p.year}`));
+  c.addCollection("again", (api) => {
+    const list = api.getFilteredByTag("post");
+    for (const p of list) {
+      p.label += "!";
+      p.meta = { slug: p.fileSlug, tags: ["x", p.year] };
+    }
+    return list;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"type":"commonjs"}"#),
+            ("eleventy.config.js", config),
+            (
+                "src/p/one.md",
+                "---\ntags: post\ndate: 2020-03-01\nlabel: own\n---\n{{ label }}\n",
+            ),
+            (
+                "src/p/two.md",
+                "---\ntags: post\ndate: 2021-03-01\n---\ntwo\n",
+            ),
+            (
+                "src/a.njk",
+                "{% for p in collections.dated %}{{ p.label }} {% endfor %}|{% for p in collections.sorted %}{{ p.year }} {% endfor %}|{% for p in collections.post %}{{ p.label }} {{ p.year }} {{ p.meta.slug }} {{ p.meta.tags | join(\",\") }} {{ p.data.label }};{% endfor %}|{% for p in collections.all %}{{ p.year }},{% endfor %}|{{ collections.later | join(\" \") }}\n",
+            ),
+            (
+                "src/b.liquid",
+                "{% for p in collections.again %}{{ p.label }} {{ p.year }} {{ p.meta.slug }};{% endfor %}\n",
+            ),
+            (
+                "src/pg.njk",
+                "---\npagination:\n  data: collections.dated\n  size: 1\n  alias: it\npermalink: /pg/{{ it.fileSlug }}.txt\n---\n{{ it.label }} {{ it.year }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("a/index.html"),
+        "Lone! Ltwo! |2021 2020 |Lone! 2020 one x,2020 own;Ltwo! 2021 two x,2021 ;|2020,2021,,,,|Lone/2020 Ltwo/2021\n"
+    );
+    assert_eq!(read("b/index.html"), "Lone! 2020 one;Ltwo! 2021 two;\n");
+    assert_eq!(read("pg/one.txt"), "Lone! 2020\n");
+    assert_eq!(read("pg/two.txt"), "Ltwo! 2021\n");
+    assert_eq!(read("p/one/index.html"), "<p>own</p>\n");
 }
 
 /// A value a callback wrote stays the callback's own object: what a later callback does to it is
