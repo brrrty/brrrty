@@ -35,6 +35,7 @@ pub mod plugins;
 pub mod problem;
 pub mod random;
 mod render;
+mod reorders;
 mod scan;
 pub mod serve_lock;
 mod survey;

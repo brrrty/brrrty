@@ -972,6 +972,7 @@ fn add_filters(
                         config.collections.push(brrrty_core::ConfigCollection {
                             name: name.clone(),
                             run: js_collection(*h, &name, shown),
+                            holds_list: get(f, "givesList") != Some(&Value::Bool(true)),
                         });
                     }
                 }

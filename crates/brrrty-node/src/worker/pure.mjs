@@ -745,6 +745,167 @@ function repeatable(fn) {
   }
 }
 
+// The list methods that keep nothing of the list they are called on, with the most parameters a
+// callback of theirs may have before it gets the list itself.
+const LETS_GO = new Map([
+  ...["map", "filter", "forEach", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap"].map((m) => [m, 2]),
+  ...["reduce", "reduceRight"].map((m) => [m, 3]),
+  ...["sort", "toSorted"].map((m) => [m, 2]),
+  ...["slice", "join", "includes", "indexOf", "lastIndexOf", "at", "toReversed", "reverse"].map((m) => [m, 0]),
+]);
+const letsGoCache = new WeakMap();
+
+// Whether `fn` provably keeps nothing of a list it is given as its argument `i`: not the list, that
+// is, but maybe an element. All its text does with that parameter is
+//   list.length, list.map((x) => ...), list.sort((a, b) => ...).slice(0, 3), return list
+// so no other code gets it. What the function does besides doesn't matter: it can't reach the list.
+function letsListsGo(fn, i) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
+  let known = letsGoCache.get(fn);
+  if (known === undefined) letsGoCache.set(fn, (known = []));
+  if (known[i] === undefined) {
+    try {
+      known[i] = letsParameterGo(fn, i);
+    } catch {
+      known[i] = false;
+    }
+  }
+  return known[i];
+}
+
+function letsParameterGo(fn, i) {
+  const source = Function.prototype.toString.call(fn);
+  // The text of a bound function, a proxy or a built-in says nothing of what it does.
+  if (source.includes("[native code]")) return false;
+  const tokens = pureTokens(source);
+  if (tokens === null || tokens.some((t) => t.t === "id" && ["arguments", "eval", "with"].includes(t.v))) return false;
+  const is = (k, v) => tokens[k] !== undefined && tokens[k].t === "p" && tokens[k].v === v;
+  const word = (k, v) => tokens[k] !== undefined && tokens[k].t === "id" && tokens[k].v === v;
+  // `(a, b) =>`, `a =>` or `function name(a, b)`, maybe `async`. A method or a class isn't followed.
+  let at = word(0, "async") && !tokens[1]?.nl ? 1 : 0;
+  const params = [];
+  let bodyAt;
+  if (tokens[at]?.t === "id" && is(at + 1, "=>")) {
+    params.push(at);
+    bodyAt = at + 2;
+  } else {
+    const plain = word(at, "function");
+    if (plain) {
+      at++;
+      if (tokens[at]?.t === "id") at++;
+    }
+    if (!is(at, "(")) return false;
+    const close = pureClose(tokens, at);
+    if (close < 0) return false;
+    for (let k = at + 1; k < close; ) {
+      params.push(k);
+      // Past its default, to the next comma.
+      for (let depth = 0; k < close && !(depth === 0 && is(k, ",")); k++) depth += isOpen(tokens[k]) ? 1 : isClose(tokens[k]) ? -1 : 0;
+      k++;
+    }
+    if (!plain && !is(close + 1, "=>")) return false;
+    bodyAt = close + (plain ? 1 : 2);
+    if (plain && !is(bodyAt, "{")) return false;
+  }
+  const from = params[i];
+  // One it has no name for isn't used; a pattern or `...rest` isn't followed.
+  if (from === undefined) return !params.some((k) => is(k, "..."));
+  if (tokens[from].t !== "id" || PURE_KEYWORDS.has(tokens[from].v)) return false;
+  const name = tokens[from].v;
+  const block = is(bodyAt, "{");
+  // Whether the token at `k` is in a function inside this one: what that returns goes elsewhere.
+  const inner = (k) => tokens.some((t, j) => {
+    if (j < bodyAt || (block && j === bodyAt) || j >= k || !(is(j, "=>") || word(j, "function") || (is(j, "{") && is(j - 1, ")") && !["if", "for", "while", "switch", "catch"].includes(tokens[pureOpener(tokens, j - 1) - 1]?.v)))) return false;
+    const open = word(j, "function") ? tokens.findIndex((u, n) => n > j && is(n, "{")) : is(j, "=>") ? j + 1 : j;
+    const end = bodyEnd(tokens, open);
+    return end < 0 || k < end;
+  });
+  // Whether the callback in the parentheses at `open` can't get the list as one more argument.
+  const takesFew = (open, most) => {
+    const close = pureClose(tokens, open);
+    if (close < 0) return false;
+    if (most === 0 || close === open + 1) return true;
+    let k = open + 1;
+    if (word(k, "async")) k++;
+    if (tokens[k]?.t === "id" && is(k + 1, "=>")) return true;
+    if (word(k, "function")) k += tokens[k + 1]?.t === "id" ? 2 : 1;
+    else if (!(is(k, "(") && is(pureClose(tokens, k) + 1, "=>"))) return ["Boolean", "Number", "String", "parseFloat"].includes(tokens[k]?.v) && is(k + 1, ")") && isNative(globalThis[tokens[k].v]);
+    const end = pureClose(tokens, k);
+    let count = end > k + 1 ? 1 : 0;
+    for (let j = k + 1, depth = 0; j < end; j++) {
+      if (isOpen(tokens[j])) depth++;
+      else if (isClose(tokens[j])) depth--;
+      else if (depth === 0 && is(j, ",") && j + 1 < end) count++;
+      else if (is(j, "...")) return false;
+    }
+    return end > 0 && count <= most;
+  };
+  // Whether the bare name at `k` is only looked at: `!list`, `if (list)`, `Array.isArray(list)`,
+  // `...list` and `for (const x of list)`, which give its elements, or `list[0]`.
+  const looked = (k) => {
+    if (is(k + 1, "[")) return tokens[k + 2]?.v === "n" && tokens[k + 2].t === "x" && is(k + 3, "]");
+    if (is(k - 1, "!") || is(k - 1, "...") || word(k - 1, "typeof")) return [",", ")", "]", "}", "&&", "||", "?", ";"].some((v) => is(k + 1, v));
+    if (word(k - 1, "of")) return is(k + 1, ")") && word(pureOpener(tokens, k + 1) - 1, "for");
+    if (!is(k - 1, "(") || !is(k + 1, ")")) return false;
+    return word(k - 2, "if") || (word(k - 2, "isArray") && is(k - 3, ".") && word(k - 4, "Array") && !isMember(tokens, k - 4) && isNative(Array.isArray));
+  };
+  // Whether the list itself, as the value of what ends before `end` and starts at `start`, is only
+  // returned to Brrrty or dropped.
+  const returned = (start, end) => {
+    const ends = end >= tokens.length || is(end, ";") || is(end, "}") || startsStatement(tokens, end);
+    if (!ends || inner(start)) return false;
+    const before = tokens[start - 1];
+    if (!block) return start === bodyAt;
+    // (`{ list }` is an object that holds it.)
+    if (end === start + 1) return before.t === "id" && before.v === "return";
+    return before.t === "p" ? [";", "{", "}"].includes(before.v) || (before.v === ")" && ["if", "for", "while"].includes(tokens[pureOpener(tokens, start - 1) - 1]?.v)) : before.v === "return" || before.v === "else";
+  };
+  for (let k = from; k < tokens.length; k++) {
+    if (tokens[k].t !== "id" || tokens[k].v !== name || isMember(tokens, k)) continue;
+    if (k === from) continue;
+    // Along `list.sort(...).reverse()`, which is the list still.
+    if (looked(k)) continue;
+    let end = k + 1;
+    for (;;) {
+      if (!is(end, ".") && !is(end, "?.")) {
+        if (!returned(k, end)) return false;
+        break;
+      }
+      const method = tokens[end + 1];
+      if (method?.t !== "id") return false;
+      if (method.v === "length" && !is(end + 2, "=") && !is(end + 2, "(")) break;
+      const most = LETS_GO.get(method.v);
+      if (most === undefined || isPatched(method.v) || !is(end + 2, "(") || !takesFew(end + 2, most)) return false;
+      if (method.v !== "sort" && method.v !== "reverse") break;
+      end = pureClose(tokens, end + 2) + 1;
+    }
+  }
+  return true;
+}
+
+// Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:
+//   (api) => api.getFilteredByGlob("posts/*.md")
+// or the same in a block, by way of one name. Then nothing of the site's holds the list.
+function givesNewList(fn) {
+  if (typeof fn !== "function") return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null) return false;
+  // Names as they come: the parameter is `$0`, the name of the list `$1`.
+  const names = new Map();
+  const words = new Set(["function", "return", "const", "let", "var"]);
+  const text = tokens.map(({ t, v }, k) => {
+    if (t === "x") return v === "s" ? "L" : "X";
+    if (t !== "id" || words.has(v)) return v;
+    const before = tokens[k - 1]?.v;
+    if (before === "." || before === "function") return v;
+    if (!names.has(v)) names.set(v, `$${names.size}`);
+    return names.get(v);
+  }).join(" ");
+  const call = String.raw`\$0 \. (?:getAll|getAllSorted|getFilteredByGlob|getFilteredByTag|getFilteredByTags|getSortedByDate) \( (?:\[ )?(?:L(?: , L)*(?: ,)? )?(?:\] )?\)`;
+  const body = String.raw`\{ (?:return ${call}(?: ;)?|(?:const|let|var) \$1 = ${call}(?: ;)? return \$1(?: ;)?) \}`;
+  return new RegExp(String.raw`^(?:(?:\( \$0 \)|\$0) => (?:${call}|${body})|function (?:\w+ )?\( \$0 \) ${body})$`).test(text);
+}
+
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
 // Those that are a text (or `false`, or nothing) are told from `date`, an object.
 const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
