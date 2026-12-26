@@ -4427,6 +4427,151 @@ fn files_after_one_that_cant_be_strict_load_as_written() {
     );
 }
 
+/// The files of #1097: `lib/sloppy.js` runs as strict, and its `probe` throws an error only
+/// there; `lib/legacy.js` can't run as strict, so the build walks.
+const SLOPPY_THEN_LEGACY: &[(&str, &str)] = &[
+    (
+        "lib/sloppy.js",
+        "exports.mark = function () { return typeof this + arguments.length; };\nexports.probe = function () { try { Object.defineProperty({}, 'a', { get: () => 1 }).a = 2; } catch (e) {} };\n",
+    ),
+    (
+        "lib/legacy.js",
+        "function f(a) { arguments[0] = 2; return a; }\nwith ({ q: 1 }) { exports.q = f(q); }\n",
+    ),
+    ("src/p1.njk", "{{ 'x1' | probe }}"),
+    ("src/p2.njk", "{{ 'x2' | probe }}"),
+];
+
+/// Where a file the config always loads can't run as strict, the build walks. That is known
+/// before the first file loads, so none is loaded as strict, and no page is rendered by a
+/// worker that is then sent back (#1097).
+#[test]
+fn a_build_that_will_walk_isnt_rendered_and_sent_back() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let body = "(c) => {\n  c.addFilter('probe', (v) => { probe(); return mark(v); });\n  return { dir: { input: 'src', output: '_site' } };\n};\n";
+    for (what, extra) in [
+        (
+            "CommonJS",
+            vec![(
+                ".eleventy.js",
+                format!(
+                    "const {{ mark, probe }} = require('./lib/sloppy.js');\nrequire('./lib/legacy.js');\nmodule.exports = {body}"
+                ),
+            )],
+        ),
+        (
+            "through a strict file and a package",
+            vec![
+                (
+                    ".eleventy.js",
+                    format!(
+                        "const {{ mark, probe }} = require('./lib/sloppy.js');\nconst p = require('./lib/strict.js');\nmodule.exports = {body}"
+                    ),
+                ),
+                (
+                    "lib/strict.js",
+                    "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nconst old = __importDefault(require(\"old\"));\nfunction __importDefault(m) { return { default: m }; }\nexports.old = old;\n".to_string(),
+                ),
+                (
+                    "node_modules/old/package.json",
+                    "{\"name\":\"old\",\"main\":\"./main\"}".to_string(),
+                ),
+                (
+                    "node_modules/old/main.js",
+                    "module.exports = require('../../lib/legacy');\n".to_string(),
+                ),
+            ],
+        ),
+        (
+            "ES module",
+            vec![(
+                "eleventy.config.mjs",
+                format!(
+                    "import {{\n  mark,\n  probe,\n}} from './lib/sloppy.js';\nimport './lib/legacy.js';\nexport default {body}"
+                ),
+            )],
+        ),
+    ] {
+        let mut files = SLOPPY_THEN_LEGACY.to_vec();
+        files.extend(extra.iter().map(|(p, s)| (*p, s.as_str())));
+        let t = site(&files);
+        let o = build(
+            t.path(),
+            &["--js-config", "node", "--js-data", "node"],
+            &[TRACE],
+        );
+        let out = text(&o);
+        assert!(o.status.success(), "{what}: {out}");
+        assert_eq!(
+            written(&t, "p1/index.html").as_deref(),
+            Some("object1"),
+            "{what}: {out}"
+        );
+        assert_eq!(
+            out.matches("phase: build done").count(),
+            1,
+            "{what}: rendered more than once: {out}"
+        );
+        assert!(!out.contains("sent back"), "{what}: {out}");
+        assert!(
+            out.contains("legacy.js is not in strict mode"),
+            "{what}: {out}"
+        );
+    }
+}
+
+/// Only files that are sure to load count: one the config names but may never load, or that
+/// only a `require` would find, doesn't make the build walk.
+#[test]
+fn a_file_that_may_never_load_doesnt_make_the_build_walk() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let end = "(c) => {\n  c.addFilter('tag', (s) => '<' + s + '>');\n  return { dir: { input: 'src', output: '_site' } };\n};\n";
+    let legacy = "with ({ q: 1 }) { exports.q = q; }\n";
+    for (config, before) in [
+        (
+            ".eleventy.js",
+            "if (process.env.NEVER_SET) require('./legacy.js');\nconst later = () => require('./legacy.js');\nconst or = true || require('./legacy.js');\nmodule.exports = ",
+        ),
+        (
+            ".eleventy.js",
+            "'use strict';\n/*\nconst old = require('./legacy.js');\n*/\nfunction later() {\n  return require('./legacy.js');\n}\nmodule.exports = ",
+        ),
+        (
+            "eleventy.config.mjs",
+            "import 'dual';\n/*\nimport './legacy.js';\n*/\nconst text = `\nimport './legacy.js';\n`;\nexport default ",
+        ),
+    ] {
+        let t = site(&[
+            (config, &format!("{before}{end}")),
+            ("legacy.js", legacy),
+            (
+                "node_modules/dual/package.json",
+                r#"{"name":"dual","exports":{"import":"./i.mjs","require":"./r.cjs"}}"#,
+            ),
+            ("node_modules/dual/i.mjs", "export default 1;\n"),
+            ("node_modules/dual/r.cjs", legacy),
+            ("src/index.njk", "{{ 'a' | tag | safe }}"),
+        ]);
+        let o = build(
+            t.path(),
+            &["--js-config", "node", "--js-data", "node"],
+            &[TRACE],
+        );
+        let out = text(&o);
+        assert!(o.status.success(), "{before}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{before}: {out}"
+        );
+        assert!(out.contains(FROZEN), "{before}: {out}");
+    }
+}
+
 /// Using it does: code the worker never saw may tell that a file runs as strict.
 #[test]
 fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
