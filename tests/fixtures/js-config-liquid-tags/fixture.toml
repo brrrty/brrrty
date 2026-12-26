@@ -4,3 +4,4 @@
 # shortcodes, loops and collections. Built by 11ty 3.1.8.
 node = true
 input = "src"
+tz = "America/Chicago"
