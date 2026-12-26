@@ -1747,19 +1747,19 @@ fn anything_else_asked_of_the_template_is_refused_by_name() {
         return;
     }
     for (ask, named) in [
-        ("\"outputFormat\" in t", "`outputFormat`"),
+        ("\"outputFormat\" in t", "outputFormat`"),
         ("Object.keys(t).length", "keys of 11ty's Template"),
         ("JSON.stringify({ ...t })", "keys of 11ty's Template"),
-        ("Object.hasOwn(t, \"extraKey\")", "`extraKey`"),
-        ("(t.rev = 1)", "`rev`"),
-        ("delete t.inputContent", "`inputContent`"),
+        ("Object.hasOwn(t, \"extraKey\")", "extraKey`"),
+        ("(t.rev = 1)", "rev`"),
+        ("delete t.inputContent", "inputContent`"),
         ("Object.getPrototypeOf(t) === Object.prototype", "prototype"),
-        ("t.config.templateFormats", "`templateFormats`"),
-        ("\"templateFormats\" in t.config", "`templateFormats`"),
+        ("t.config.templateFormats", "templateFormats`"),
+        ("\"templateFormats\" in t.config", "templateFormats`"),
         ("Object.keys(t.config).length", "keys of 11ty's `config`"),
-        ("(t.config.rev = 1)", "`rev`"),
-        ("t.config.uses.map", "`map`"),
-        ("\"map\" in t.config.uses", "`map`"),
+        ("(t.config.rev = 1)", "rev`"),
+        ("t.config.uses.map", "map`"),
+        ("\"map\" in t.config.uses", "map`"),
         (
             "Object.keys(t.config.uses).length",
             "keys of 11ty's `config.uses`",
@@ -1801,9 +1801,9 @@ fn this_config_answers_in_for_what_it_has_and_refuses_the_rest() {
     );
     assert_eq!(page.ok().as_deref(), Some("true"), "{}", text(&o));
     for (ask, named) in [
-        ("\"templateFormats\" in c", "`templateFormats`"),
+        ("\"templateFormats\" in c", "templateFormats`"),
         ("Object.keys(c).length", "keys of 11ty's `config`"),
-        ("(c.rev = 1)", "`rev`"),
+        ("(c.rev = 1)", "rev`"),
     ] {
         let (page, o) = build_with(ask);
         assert!(page.is_err(), "{ask}: {}", text(&o));

@@ -809,6 +809,8 @@ let frontMatterYaml = null;
 // The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
 let frontMatterOptions = {};
 let customConfig;
+// The config's `addTemplate` calls: `{ inputPath, content, data }`.
+const virtualTemplates = [];
 
 // Finds a wrapper around `write` on the site's installed `@11ty/eleventy`, and whether 11ty calls it.
 //
@@ -2034,7 +2036,9 @@ function configRecorder() {
   };
   // `addTemplate(inputPath, content, data)`: a virtual template, built in Rust.
   methods.addTemplate = (inputPath, content, data) => {
-    (values.virtualTemplates ||= []).push({ inputPath: String(inputPath), content: String(content), data: data ?? {} });
+    const made = { inputPath: String(inputPath), content: String(content), data: data ?? {} };
+    virtualTemplates.push(made);
+    (values.virtualTemplates ||= []).push(made);
   };
   // 11ty 3.1.8 `CodeManager.runTransforms`: each in turn, awaited, with the same `this`
   // (`page`, `type`, `buckets`), handed what the one before gave. The list is read at each call.
