@@ -876,3 +876,78 @@ fn an_engine_that_keeps_an_object_with_no_list_in_it_builds() {
     assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
     assert_eq!(page("c").as_deref(), Some("one,three,two"), "{out}");
 }
+
+/// A page that remembers what it made of a list remembers it from before the reverse in Brrrty's
+/// first render, and from after it in 11ty: never written with the old order.
+#[test]
+fn a_custom_engine_that_remembers_what_it_made_of_a_reordered_list_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let after = "two,three,one";
+    for (what, memo) in [
+        ("text", "(d) => (kept ??= titles(d.collections.post))"),
+        (
+            "text by url",
+            "(d) => (byUrl[d.page.url] ??= titles(d.collections.post))",
+        ),
+        (
+            "titles",
+            "(d) => (kept ??= d.collections.post.map((p) => p.data.title)).join()",
+        ),
+        ("a copy", "(d) => titles(kept ??= [...d.collections.post])"),
+        (
+            "a function",
+            "(d) => { kept ??= ((t) => () => t)(titles(d.collections.post)); return kept(); }",
+        ),
+    ] {
+        let config = engine("let kept; const byUrl = {};", &[REVERSES, ("memo", memo)]);
+        let (page, out) = built(&config, &[("a.tt", "rev"), ("b.tt", "memo")]);
+        expect(page("b"), after, &format!("{what}: {out}"));
+        assert!(page("b").is_none() || page("a").is_some(), "{what}: {out}");
+    }
+}
+
+/// The same where a filter in a Nunjucks page sorts the list.
+#[test]
+fn a_custom_engine_that_remembers_a_list_a_filter_sorted_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "let kept;",
+        &[("memo", "(d) => (kept ??= titles(d.collections.post))")],
+    );
+    let (page, out) = built(&config, &[("a.njk", SORTS), ("b.tt", "memo")]);
+    expect(page("b"), SORTED, &out);
+}
+
+/// A filter that gives a function which remembers the list, called by a page rendered again.
+#[test]
+fn a_function_a_filter_made_from_a_reordered_list_is_never_the_old_one() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "let kept;
+  c.addFilter(\"maker\", (l) => { if (!kept) { const t = l.map((p) => p.data.title).join(); kept = () => t; } return kept; });",
+        &[REVERSES],
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.tt", "rev"),
+            ("b.njk", "{% set f = collections.post | maker %}{{ f() }}"),
+        ],
+    );
+    // 11ty renders the Nunjucks page first.
+    expect(page("b"), "one,three,two", &out);
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.njk", SORTS),
+            ("b.njk", "{% set f = collections.post | maker %}{{ f() }}"),
+        ],
+    );
+    expect(page("b"), SORTED, &out);
+}
