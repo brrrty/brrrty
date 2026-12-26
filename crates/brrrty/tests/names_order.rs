@@ -14,7 +14,14 @@ fn has_node() -> bool {
     ok
 }
 
-const CONFIG: &str = r#"module.exports = function (config) {
+const CONFIG: &str = r#"function eleventyRenderPlugin(c) {
+  let opts = { tagName: "renderTemplate", tagNameFile: "renderFile" };
+  async function _renderStringShortcodeFn() {}
+  c.addNunjucksTag(opts.tagName, () => ({}));
+}
+eleventyRenderPlugin.eleventyPackage = "@11ty/eleventy/render-plugin";
+module.exports = function (config) {
+  config.addPlugin(eleventyRenderPlugin);
   config.addFilter("getKeys", (o) => Object.keys(o));
   config.addFilter("urls", (list) => list.map((p) => p.url).join(" "));
   config.addFilter("sortedUrls", (list) => list.map((p) => p.url).sort().join(" "));
@@ -22,6 +29,9 @@ const CONFIG: &str = r#"module.exports = function (config) {
   config.addFilter("numberAt", (list, url) => list.find((p) => p.url === url).data.pagination.pageNumber);
   config.addFilter("sorted", (list) => [...list].sort());
   config.addFilter("middle", (list) => list[Math.floor(list.length / 2)]);
+  config.addFilter("allUrlsIn", (o) => (o.x || o[0]).all.map((p) => p.url).join(" "));
+  config.addFilter("urlsIn", (o) => o.x.map((p) => p.url).join(" "));
+  config.addShortcode("kw", (o) => o.x.all.map((p) => p.url).join(" "));
   config.addShortcode("fromCtx", function () {
     return this.ctx.collections.all.map((p) => p.url).join(" ");
   });
@@ -458,6 +468,11 @@ fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
                 "{{ collections.all | length }}|{{ content | safe }}",
             ),
             ("src/posts-only.njk", "{{ collections.post | urls }}"),
+            ("src/inside.njk", "{{ {x: collections.post} | urlsIn }}"),
+            (
+                "src/nested.njk",
+                "{% renderTemplate 'njk', collections %}{% for p in post %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+            ),
             ("src/sorted.njk", sorted),
         ]);
         let (o, out) = build(&t);
@@ -465,6 +480,14 @@ fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
         assert_eq!(
             written(&t, "posts-only/index.html").as_deref(),
             Some("/posts/a/ /posts/b/")
+        );
+        assert_eq!(
+            written(&t, "inside/index.html").as_deref(),
+            Some("/posts/a/ /posts/b/")
+        );
+        assert_eq!(
+            written(&t, "nested/index.html").as_deref(),
+            Some("/posts/a/ /posts/b/ ")
         );
         let tags = written(&t, "tags/post/index.html").unwrap();
         assert!(tags.ends_with("|post"), "{tags}");
@@ -487,8 +510,25 @@ fn a_page_that_shows_the_order_of_the_name_pages_in_a_collection_is_refused() {
             "{% for p in collections.all %}{{ p.url }} {% endfor %}",
             "{{ collections | allUrls }}",
             "{% fromCtx %}",
+            // Handed to a function inside another value.
+            "{% kw x=collections %}",
+            "{{ {x: collections} | allUrlsIn }}",
+            "{{ [collections] | allUrlsIn }}",
+            "{% set c = collections %}{{ {x: c} | allUrlsIn }}",
+            // The first call sends the object, the second refers to it.
+            "{{ {x: collections} | allUrlsIn | length }}{{ {x: collections} | allUrlsIn }}",
+            // The data of a nested template, which gets a copy.
+            "{% renderTemplate 'njk', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+            "{% renderTemplate 'liquid', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+            "{% renderTemplate 'njk', {c: collections} %}{% for p in c.all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+            "{% renderFile './src/_includes/all.njk', collections %}",
+            "{{ '{% for p in all %}{{ p.url }} {% endfor %}' | renderContent('njk', collections) }}",
         ] {
             let t = site(&[
+                (
+                    "src/_includes/all.njk",
+                    "{% for p in all %}{{ p.url }} {% endfor %}",
+                ),
                 ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
                 ("src/shows.njk", body),
                 ("src/fine.njk", "{{ collections.post.length }}"),
