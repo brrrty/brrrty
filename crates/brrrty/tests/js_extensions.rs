@@ -1533,3 +1533,59 @@ fn render_transforms_is_callable_from_a_custom_engine_and_a_javascript_template(
         "<a href=\"https://example.com/y/\">y</a><!--t /post/ ./_site/post/index.html-->\n<a href=\"/z/\">z</a><!--t /js.xml ./_site/js.xml--><!--t /js.xml ./_site/js.xml-->"
     );
 }
+
+/// With an override 11ty renders an extension's computed and permalink strings with either engine,
+/// depending on which ran first, and wraps a page in layouts its extension turned off.
+#[test]
+fn an_engine_override_brrrty_cannot_follow_on_an_extension_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats(["cust", "bare", "hook", "tpl.js"]);
+  const compile = (s) => async () => s;
+  c.addExtension("cust", { compile });
+  c.addExtension("bare", { compile, useLayouts: false });
+  c.addExtension("hook", { compile, compileOptions: { permalink: (l) => `/x${l}` } });
+  c.addExtension("tpl.js", { key: "11ty.js" });
+};
+"#;
+    let cases = [
+        (
+            "a.cust",
+            "---\ntemplateEngineOverride: md\neleventyComputed:\n  x: \"{{ page.url }}\"\n---\nb",
+            "a computed string",
+        ),
+        (
+            "a.bare",
+            "---\ntemplateEngineOverride: md\nlayout: l.njk\n---\nb",
+            "`useLayouts: false`",
+        ),
+        (
+            "a.hook",
+            "---\ntemplateEngineOverride: md\npermalink: /a/\n---\nb",
+            "`compileOptions.permalink`",
+        ),
+        (
+            "a.tpl.js",
+            "module.exports = { data: { templateEngineOverride: 'md' }, render: () => 'x' };",
+            "an alias of `11ty.js`",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (name, source, why) in cases {
+            s.spawn(move || {
+                let page = format!("src/{name}");
+                let t = site(&[
+                    ("eleventy.config.js", config),
+                    ("src/_includes/l.njk", "[{{ content | safe }}]"),
+                    (&page, source),
+                ]);
+                let o = build(t.path());
+                let out = text(&o);
+                assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+                assert!(out.contains(why) && out.contains(name), "{name}: {out}");
+            });
+        }
+    });
+}

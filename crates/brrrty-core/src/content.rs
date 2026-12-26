@@ -569,7 +569,12 @@ impl Contents {
         if elsewhere == Some(&YamlBefore::Yes) {
             return Vec::new();
         }
-        let js = |i: usize| matches!(pages[i].job.engines, Engines::Js(_));
+        let js = |i: usize| {
+            matches!(
+                pages[i].job.engines,
+                Engines::Js(_) | Engines::JsMarkdown(_)
+            )
+        };
         let loads = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.loaded_yaml);
         let loaders: Vec<(usize, usize)> = order
             .iter()

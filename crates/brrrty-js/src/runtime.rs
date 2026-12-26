@@ -178,6 +178,8 @@ pub struct TemplateId(pub u64);
 pub struct LoadedTemplate {
     pub id: TemplateId,
     pub data: Decoded,
+    /// The instance turns into text its own way (`toString`, ...), not as `[object Object]`.
+    pub own_text: bool,
 }
 
 /// What `render_string` renders: a string or, for a permalink call on a page with no permalink,

@@ -485,6 +485,7 @@ pub fn apply(
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                     plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
+                    reads_text: matches!(get(e, "readsText"), Some(Value::Bool(true))),
                 })
             })
             .collect(),

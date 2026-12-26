@@ -15,7 +15,7 @@ lead: Brrrty renders the template languages 11ty has built in, configured the wa
 | `.11ty.js`, `.11ty.cjs`, `.11ty.mjs` | JavaScript, in your own Node, with `config.set_js_data("node")` (see [JavaScript templates](#javascript-templates)); refused with `template-unsupported` without it |
 | `.webc`, `.pug`, `.hbs`, `.mustache`, `.ejs`, `.haml`, `.jsx`, `.tsx`, `.mdx` | Skipped with a warning: in 11ty these are templates only when a plugin adds them |
 
-Pages, layouts and includes can be in any mix: a Markdown page in a Nunjucks layout, a Liquid layout around a Nunjucks page. `templateEngineOverride` works as in 11ty. Markdown is a port of markdown-it, set up like 11ty's, with HTML allowed.
+Pages, layouts and includes can be in any mix: a Markdown page in a Nunjucks layout, a Liquid layout around a Nunjucks page. `templateEngineOverride` works as in 11ty. With `11ty.js`, a text page is used as written (`11ty.js,md`: as Markdown, with no template language), and a JavaScript template renders as usual (`11ty.js,md`: then as Markdown). Markdown is a port of markdown-it, set up like 11ty's, with HTML allowed.
 
 ## What works across all of them
 

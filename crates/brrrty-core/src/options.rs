@@ -425,6 +425,9 @@ pub struct CustomExtension {
     /// place in the template order is known: a plain `compile` entry, with no `getData`,
     /// no `read: false` and no alias of `11ty.js`.
     pub plain_data: bool,
+    /// A file's content is its text, as for 11ty's own text formats: not an alias of `11ty.js`
+    /// or an entry that imports its files, whose content is the imported instance.
+    pub reads_text: bool,
 }
 
 impl CustomExtension {

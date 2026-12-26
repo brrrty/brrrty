@@ -41,7 +41,10 @@ use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
-use crate::render::{DataEngine, Engines, Job, Pipeline, body_line, engines_for};
+use crate::render::{
+    DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
+    names_js, override_engines,
+};
 use crate::survey::{Log, Mode};
 use crate::templates::{Compiled, Lang, Langs};
 use brrrty_js::functions::UnitGuard;
@@ -457,6 +460,8 @@ struct JsTemplate {
     /// `htmlTemplateEngine` extension, not a template of its own: its text and front matter are
     /// read as usual.
     pre: Option<Pre>,
+    /// See [`brrrty_js::runtime::LoadedTemplate::own_text`].
+    own_text: bool,
 }
 
 /// Which page format a custom engine runs on.
@@ -825,6 +830,7 @@ fn load_js_templates(
                     id: t.id,
                     data: Data::new(),
                     pre: Some(kind),
+                    own_text: t.own_text,
                 }),
                 Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
                 Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
@@ -867,12 +873,14 @@ fn load_js_templates(
                         id: t.id,
                         data,
                         pre: None,
+                        own_text: t.own_text,
                     }
                 }),
                 None => js_template_data(&t.data, &shown).map(|data| JsTemplate {
                     id: t.id,
                     data,
                     pre: None,
+                    own_text: t.own_text,
                 }),
             },
             Ok((JsTemplateLoad::Failed(p), _)) => Err(p),
@@ -1008,17 +1016,13 @@ fn pre_extension<'a>(
     Some((config.custom_extensions[i].name.as_str(), kind))
 }
 
-/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
-/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
-fn load_custom_page(
-    js: &mut JsSession<'_>,
+/// The text of a file of a custom extension, its front matter, and its body after an excerpt.
+fn read_custom_text(
     front_js: &FrontJs,
     full: &Path,
     shown: &Path,
-    ext: &str,
-    layout: bool,
     excerpt: Option<&crate::options::FrontMatterExcerpt>,
-) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
+) -> Result<(String, Data, String), Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
             .with_path(shown)
@@ -1036,8 +1040,23 @@ fn load_custom_page(
         .transpose()
         .map_err(|p| p.with_path(shown))?
         .flatten();
-    let body = excerpted.as_deref().unwrap_or(body);
-    match js.load_custom_template(full, shown, ext, body, layout) {
+    let body = excerpted.unwrap_or_else(|| body.to_string());
+    Ok((text, front, body))
+}
+
+/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
+/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
+fn load_custom_page(
+    js: &mut JsSession<'_>,
+    front_js: &FrontJs,
+    full: &Path,
+    shown: &Path,
+    ext: &str,
+    layout: bool,
+    excerpt: Option<&crate::options::FrontMatterExcerpt>,
+) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
+    let (_, front, body) = read_custom_text(front_js, full, shown, excerpt)?;
+    match js.load_custom_template(full, shown, ext, &body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
     }
@@ -1836,32 +1855,74 @@ fn load_page_inner(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let over = data.get("templateEngineOverride");
+    let js_import = over.is_some_and(names_js);
+    let loaded_in_node = js.is_some();
+    // With an override 11ty renders a custom extension's file as the text it is, with the
+    // override's engine: the extension's `compile` never runs.
+    let custom = js.and_then(|_| {
+        shared
+            .custom_extensions
+            .iter()
+            .find(|c| rel_has_extension(rel, &c.name))
+    });
+    let custom_text = match (custom, over) {
+        (Some(c), Some(over)) => {
+            check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
+            Some(match virt {
+                Some(f) => (f.content.clone(), f.content.clone()),
+                None => read_custom_text(shared.front_js, &full, &shown, shared.excerpt)
+                    .map(|(text, _, body)| (text, body))?,
+            })
+        }
+        _ => None,
+    };
+    let js = js.filter(|_| custom_text.is_none());
+    let (text, body, source_body_line) = match &custom_text {
+        Some((text, body)) => (
+            text.as_str(),
+            body.as_str(),
+            split_front_matter_js(text, shared.front_js, &full)
+                .map_or(source_body_line, |(_, b)| body_line(text, b)),
+        ),
+        None => (text.as_str(), body, source_body_line),
+    };
     let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
-            key_line(&text, "templateEngineOverride"),
+            key_line(text, "templateEngineOverride"),
         )
     };
-    let (mut engines, syntax) = match js {
-        // 11ty would render the instance object as the override's text.
-        Some(_) if over.is_some() => {
-            return Err(over_problem(
-                Problem::error(
-                    codes::TEMPLATE_ENGINE_UNSUPPORTED,
-                    "`templateEngineOverride` on a JavaScript template: 11ty would render its instance object as a template",
-                )
-                .with_help("Remove `templateEngineOverride` from this template's data."),
-            ));
+    // What 11ty's `getKey` gives for the file, without an override: an extension's own name.
+    let custom_syntax = || custom.map(|c| c.name.clone());
+    let mut js_text = None;
+    let (mut engines, syntax, js_data_engine) = match (js, over) {
+        (Some(t), Some(over)) => {
+            let o = js_override(t.id, t.own_text, over, shared.template_engines)
+                .map_err(over_problem)?;
+            js_text = o.text;
+            (o.engines, o.syntax, Some(o.data_engine))
         }
-        Some(t) => (Engines::Js(t.id), "11ty.js".to_string()),
+        (Some(t), None) => (
+            Engines::Js(t.id),
+            custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
+            Some(DataEngine::raw()),
+        ),
         // `templateEngineOverride` picks 11ty's own engines, not the custom one.
-        None => match pre {
-            Some((id, Pre::Markdown)) if over.is_none() => {
-                (Engines::MarkdownJs(id), "md".to_string())
+        (None, over) => match (pre, over) {
+            (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
+            (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+            (_, Some(over)) if custom.is_some() => {
+                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
+                // 11ty uses the page's permalink as the extension says, or as written.
+                (engines, syntax, Some(DataEngine::raw()))
             }
-            Some((id, Pre::Html)) if over.is_none() => (Engines::HtmlJs(id), "html".to_string()),
-            _ => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
+            _ => {
+                let (engines, syntax) =
+                    engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
+                (engines, syntax, None)
+            }
         },
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
@@ -1916,7 +1977,7 @@ fn load_page_inner(
         Err(p) => {
             let p = p.with_path(&shown);
             let p = if front.get("date").is_some_and(Value::js_truthy) {
-                at(p, key_line(&text, "date"))
+                at(p, key_line(text, "date"))
             } else if let Some(from) = data
                 .get("date")
                 .filter(|v| v.js_truthy())
@@ -1939,14 +2000,18 @@ fn load_page_inner(
         log.lang(
             &shown,
             match engines {
-                Engines::Raw | Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_) => None,
+                Engines::Raw
+                | Engines::Js(_)
+                | Engines::MarkdownJs(_)
+                | Engines::HtmlJs(_)
+                | Engines::JsMarkdown(_) => None,
                 Engines::Template(l) => Some(l),
                 Engines::Markdown { pre } => pre,
             },
         );
     }
-    let data_engine = match js {
-        Some(_) => DataEngine::raw(),
+    let data_engine = match js_data_engine {
+        Some(e) => e,
         None => DataEngine::new(&ext, over, shared.template_engines).map_err(over_problem)?,
     };
     if let Some(log) = shared.survey {
@@ -1954,7 +2019,7 @@ fn load_page_inner(
         for key in ["permalink", "eleventyComputed"] {
             if let Some(v) = data.get(key) {
                 let line = if front.contains_key(key) {
-                    key_line(&text, key)
+                    key_line(text, key)
                 } else {
                     None
                 };
@@ -2047,8 +2112,16 @@ fn load_page_inner(
                 crate::options::JsContent::Same => {
                     preprocessed = js.is_none().then_some(out.content)
                 }
+                crate::options::JsContent::Text(_) if js_text.is_some() => {
+                    return Err(refuse(format!(
+                        "the preprocessor {names} replaced the content of this JavaScript template, whose `templateEngineOverride` runs Liquid on it, which Brrrty doesn't model yet"
+                    )));
+                }
                 crate::options::JsContent::Text(text) => {
-                    engines = Engines::Raw;
+                    engines = match engines {
+                        Engines::JsMarkdown(_) => Engines::Markdown { pre: None },
+                        _ => Engines::Raw,
+                    };
                     js_replaced = true;
                     preprocessed = Some(text);
                 }
@@ -2062,6 +2135,9 @@ fn load_page_inner(
     }
     let unpreprocessed = preprocessed.is_some().then_some(body);
     let body = preprocessed.as_deref().unwrap_or(body);
+    if js.is_none() && virt.is_none() && body.is_empty() && js_import {
+        return Err(empty_js_text("this page has no text").with_path(&shown));
+    }
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
@@ -2107,12 +2183,12 @@ fn load_page_inner(
         computed_plan(
             &with_render_data(&data),
             &shown,
-            &text,
+            text,
             data_engine,
             extension,
         )?
     } else {
-        computed_plan(&data, &shown, &text, data_engine, extension)?
+        computed_plan(&data, &shown, text, data_engine, extension)?
     };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
@@ -2147,7 +2223,7 @@ fn load_page_inner(
         from: from("permalink"),
         line: front
             .contains_key("permalink")
-            .then(|| key_line(&text, "permalink"))
+            .then(|| key_line(text, "permalink"))
             .flatten(),
         subdir: None,
         traps: &traps,
@@ -2162,7 +2238,7 @@ fn load_page_inner(
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
         real: virt.is_none().then(|| full.clone()),
-        body: body.to_string(),
+        body: js_text.unwrap_or(body).to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
         body_line: source_body_line,
@@ -2178,7 +2254,7 @@ fn load_page_inner(
     // into the collection graph yet (`eleventyExcludeFromCollections` it can).
     let computed_tags = plan.as_ref().is_some_and(|p| p.sets_root("tags"));
     let spec = Spec::new(&values, shared.before_gets_functions).map_err(|p| {
-        pagination_problem(p, from("pagination"), key_line(&text, "pagination"), &shown)
+        pagination_problem(p, from("pagination"), key_line(text, "pagination"), &shown)
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
@@ -2220,10 +2296,10 @@ fn load_page_inner(
     let engine = engine_of(shared, rel);
     let unplaced = match &engine {
         OrderEngine::Extension(_) if virt.is_none() => None,
-        OrderEngine::Extension(name) | OrderEngine::Unmeasured(name) if js.is_some() => {
+        OrderEngine::Extension(name) | OrderEngine::Unmeasured(name) if loaded_in_node => {
             Some(format!("a page a config extension compiles (`.{name}`)"))
         }
-        _ if js.is_some() => Some(JS_TEMPLATE.to_string()),
+        _ if loaded_in_node => Some(JS_TEMPLATE.to_string()),
         _ => None,
     }
     .or_else(|| {
@@ -2313,7 +2389,7 @@ fn load_page_inner(
             places: None,
         }]));
     };
-    let pagination_line = key_line(&text, "pagination");
+    let pagination_line = key_line(text, "pagination");
     if membership.pagination.is_some()
         || spec.path.first().map(String::as_str) == Some("collections")
     {
@@ -2831,6 +2907,54 @@ fn with_render_data(data: &Data) -> Data {
     }
     out.insert("eleventyComputed".into(), Value::Object(Arc::new(computed)));
     out
+}
+
+/// What Brrrty can't follow of a `templateEngineOverride` on a file of the custom extension `c`.
+///
+/// 11ty swaps the page's engine for the override's the first time it compiles one of its strings,
+/// so which engine a computed value or permalink gets, and whether the extension's options still
+/// count, depends on what ran before it.
+fn check_custom_override(
+    c: &crate::options::CustomExtension,
+    over: &Value,
+    data: &Data,
+    shared: &Shared<'_>,
+) -> Result<(), Problem> {
+    let refuse = |why: String| {
+        Err(Problem::error(
+            codes::TEMPLATE_ENGINE_UNSUPPORTED,
+            format!("`templateEngineOverride` on a page of the `.{}` extension: {why}, which Brrrty doesn't follow yet", c.name),
+        )
+        .with_help("Remove `templateEngineOverride` from this page's data."))
+    };
+    if !c.reads_text {
+        return refuse(
+            "it is an alias of `11ty.js` or imports its files, so 11ty gives the override's engine an object, not text".to_string(),
+        );
+    }
+    if !c.use_layouts && data.get("layout").is_some_and(Value::js_truthy) {
+        return refuse(
+            "the extension has `useLayouts: false`, and with an override 11ty wraps the page in its layout anyway".to_string(),
+        );
+    }
+    let mut computed = Vec::new();
+    for key in ["eleventyComputed", "renderData"] {
+        if let Some(v) = data.get(key)
+            && (key == "eleventyComputed"
+                || renders_render_data(&shared.global, data.contains_key("pagination")))
+        {
+            template_strings(key, v, None, &mut computed);
+        }
+    }
+    if let Some((key, _, _)) = computed.first() {
+        return refuse(format!("it has a computed string (`{key}`)"));
+    }
+    if c.permalink_fn && DataEngine::new("", Some(over), shared.template_engines)?.is_custom() {
+        return refuse(
+            "the extension has a `compileOptions.permalink` function, and `markdownTemplateEngine` is a custom engine".to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// The page's computed data, if it has any: refused when 11ty would abort,
@@ -5184,7 +5308,10 @@ fn build_once(
             // as a marker it can't read (see `render::js_traps`).
             None if matches!(
                 p.source.engines,
-                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+                Engines::Js(_)
+                    | Engines::MarkdownJs(_)
+                    | Engines::HtmlJs(_)
+                    | Engines::JsMarkdown(_)
             ) || p
                 .layouts()
                 .iter()
@@ -5510,7 +5637,7 @@ fn build_once(
     // render of it keeps as `this.page` for every page.
     let mut first_pages: HashMap<*const Source, &Value> = HashMap::new();
     for p in &prepared {
-        if matches!(p.source.engines, Engines::Js(_))
+        if matches!(p.source.engines, Engines::Js(_) | Engines::JsMarkdown(_))
             && let Some(page) = p.data.get("page")
         {
             first_pages.entry(Arc::as_ptr(&p.source)).or_insert(page);
