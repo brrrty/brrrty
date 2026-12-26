@@ -15034,3 +15034,47 @@ module.exports = (config) => {
         assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
     }
 }
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/formats-1196-virtual`): what a plugin adds with
+/// `addTemplateFormats` and `addTemplate` joins the returned `templateFormats` list, which
+/// `brrrty init` ports into the Rhai config.
+#[test]
+fn a_plugins_formats_and_templates_join_the_ported_template_formats() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "node_modules/css-plugin/index.js",
+            r#"module.exports = (c) => {
+  c.addTemplateFormats("css");
+  c.addExtension("css", { outputFileExtension: "css", compile: async (text) => async () => text.toUpperCase() });
+  c.addTemplate("v.md", "virtual\n", {});
+};
+"#,
+        ),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(require("css-plugin"), {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/b.njk", "n {{ 1 + 1 }}\n"),
+        ("src/c.html", "h\n"),
+        ("src/x.css", "a{}\n"),
+    ]);
+    let o = run(t.path(), "init", &["-y"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let rhai = fs::read_to_string(t.path().join("brrrty.config.rhai")).unwrap();
+    assert!(rhai.contains("templateFormats"), "{rhai}");
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).ok();
+    assert_eq!(out("x.css").as_deref(), Some("A{}\n"), "{}", text(&o));
+    assert_eq!(out("v/index.html").as_deref(), Some("<p>virtual</p>\n"));
+    assert!(out("a/index.html").is_some() && out("b/index.html").is_some());
+    assert!(out("c/index.html").is_none());
+}
