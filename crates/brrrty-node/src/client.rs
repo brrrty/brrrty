@@ -753,13 +753,19 @@ fn reordered(
     lists: &[Option<Arc<Vec<Value>>>],
 ) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
     let list = lists.get(moved.get("arg")?.as_u64()? as usize)?.clone()?;
+    let after = in_order(&list, moved)?;
+    Some((list, after))
+}
+
+/// `list` in the `order` of `moved`.
+fn in_order(list: &[Value], moved: &Json) -> Option<Arc<Vec<Value>>> {
     let after = moved
         .get("order")?
         .as_array()?
         .iter()
         .map(|i| list.get(i.as_u64()? as usize).cloned())
         .collect::<Option<Vec<Value>>>()?;
-    (after.len() == list.len()).then(|| (list, Arc::new(after)))
+    (after.len() == list.len()).then(|| Arc::new(after))
 }
 
 impl<'a> Request<'a> {
@@ -1466,6 +1472,13 @@ impl Worker {
                 }));
             }
             let frame_dropped = frame.head.get("dropShared").is_some();
+            let render = (req.op == "render").then(|| {
+                (
+                    frame.head.get("names").cloned(),
+                    frame.head.get("moves").cloned(),
+                    frame.head.get("changed").cloned(),
+                )
+            });
             let moved = frame.head.get("reordered").cloned();
             let mut r = self.interpret(frame, &what);
             if let Some(moved) = moved
@@ -1480,9 +1493,52 @@ impl Worker {
                             list,
                             after,
                             function: brrrty_js::functions::calling(),
+                            by_render: false,
                         });
                     }
                     None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
+                }
+            }
+            if let Some((names, moves, changed)) = render {
+                match names.as_ref().and_then(Json::as_array) {
+                    Some(names) => brrrty_js::traps::note_reads(
+                        names.iter().filter_map(Json::as_str).map(str::to_string),
+                        false,
+                    ),
+                    None => brrrty_js::traps::note_unnamed(),
+                }
+                let changed: Vec<String> = changed
+                    .as_ref()
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect();
+                if !changed.is_empty()
+                    && let JsResult::Refused(Refusal { why, .. }) = &r
+                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                {
+                    brrrty_js::traps::note_shared_write(page, why, changed, None);
+                }
+                for moved in moves
+                    .as_ref()
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    match self.moved_by_render(moved) {
+                        Some((list, after)) => {
+                            brrrty_js::traps::note_reorder(brrrty_js::traps::Reorder {
+                                list,
+                                after,
+                                function: None,
+                                by_render: true,
+                            });
+                        }
+                        None => {
+                            r = JsResult::Failed(self.fail("a new order for a list never sent"));
+                        }
+                    }
                 }
             }
             if !on_collection.is_empty()
@@ -1855,7 +1911,14 @@ impl Worker {
                     "{{\"op\":\"render\",\"template\":{},\"data\":",
                     template.0
                 );
-                self.table.page_data(data, true, &mut text, &mut added)?;
+                // Its reply says what it read of the collections.
+                let unnamed = brrrty_js::traps::swap_unnamed(false);
+                let sent = self.table.page_data(data, true, &mut text, &mut added);
+                brrrty_js::traps::swap_unnamed(unnamed);
+                sent?;
+                if brrrty_js::traps::follows_reorders() {
+                    text.push_str(",\"follows\":true");
+                }
                 text.push_str(",\"traps\":");
                 pairs(&mut text, traps);
                 if let Some(first) = first {
@@ -1906,6 +1969,17 @@ impl Worker {
                 (vec![req], Shape::List, None, "a custom extension's compile")
             }
         })
+    }
+
+    /// The list one of a render's `moves` is about, and the same in its new order.
+    #[allow(clippy::type_complexity)]
+    fn moved_by_render(&self, moved: &Json) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
+        let id = u32::try_from(moved.get("list")?.as_u64()?).ok()?;
+        let Some(Value::Array(list)) = self.table.object_at(id) else {
+            return None;
+        };
+        let after = in_order(&list, moved)?;
+        Some((list, after))
     }
 
     /// [`Worker::now`], for an operation with one result.

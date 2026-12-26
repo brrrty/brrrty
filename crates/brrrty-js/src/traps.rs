@@ -226,6 +226,7 @@ pub fn is_watched(o: &IndexMap<String, Value>) -> bool {
 /// every value in it.
 pub fn note_handed() {
     HANDED.with(|h| h.set(true));
+    note_unnamed();
 }
 
 /// A copy of `o` to change. Reads of the copy aren't seen, so making it counts as reading all of
@@ -392,6 +393,8 @@ pub struct Reorder {
     pub after: Arc<Vec<Value>>,
     /// What the function is called (`the filter \`by_date\``), when known.
     pub function: Option<String>,
+    /// A whole render did it, on lists of its own: what it read before and after is as in 11ty.
+    pub by_render: bool,
 }
 
 thread_local! {
@@ -407,6 +410,22 @@ pub fn swap_reorders(to: Option<Vec<Reorder>>) -> Option<Vec<Reorder>> {
 /// Whether a call made now may reorder a list (see [`swap_reorders`]).
 pub fn follows_reorders() -> bool {
     REORDERS.with(|r| r.borrow().is_some())
+}
+
+thread_local! {
+    static UNNAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Note that code in Node was handed all of `collections` and didn't say what it read of them
+/// (what it says is noted with [`note_reads`]).
+pub fn note_unnamed() {
+    UNNAMED.with(|r| r.set(true));
+}
+
+/// Whether [`note_unnamed`] was called on this thread since the flag was last set, and set it to
+/// `to`.
+pub fn swap_unnamed(to: bool) -> bool {
+    UNNAMED.with(|r| r.replace(to))
 }
 
 /// How many reorders are noted since [`swap_reorders`].

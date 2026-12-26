@@ -5803,6 +5803,10 @@ fn build_once(
             item: page_item[i],
             places: p.places.as_ref(),
             renderable: content::renderable(&p.data),
+            placed: matches!(
+                engine_of(&shared, &p.source.shown),
+                OrderEngine::Extension(_)
+            ),
         })
         .collect();
     let items_withheld = lock(&shared.items_withheld).reasons.clone();
@@ -5995,7 +5999,7 @@ fn build_once(
                 .iter()
                 .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
             let through = std::cell::RefCell::new(traps::Reads::default());
-            let unseen_reads = std::cell::Cell::new(may_read);
+            let unseen_reads = std::cell::Cell::new(false);
             let run = |job: &Job<'_>, follow: bool| {
                 let mut tries = 0;
                 // Each try is a render of its own to the replay check.
@@ -6010,6 +6014,7 @@ fn build_once(
                 loop {
                     let before = traps::swap_reads(Default::default());
                     let handed = traps::swap_handed(false);
+                    let unnamed = traps::swap_unnamed(false);
                     let others = traps::swap_reorders(follow.then(Vec::new));
                     traps::swap_item_data(turns.is_some());
                     let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
@@ -6023,7 +6028,8 @@ fn build_once(
                     through.borrow_mut().add(traps::swap_item_data(false));
                     let made = traps::swap_reorders(others).unwrap_or_default();
                     let unseen = traps::swap_handed(handed) || may_read;
-                    unseen_reads.set(unseen_reads.get() || unseen);
+                    let unnamed = traps::swap_unnamed(unnamed);
+                    unseen_reads.set(unseen_reads.get() || unnamed);
                     // What this render read, then back with what came before.
                     let mine = traps::swap_reads(Default::default());
                     let held = names.as_ref().is_some_and(|n| {
@@ -6060,6 +6066,7 @@ fn build_once(
                 if made.is_empty() {
                     return first;
                 }
+                let by_render = made.iter().all(|r| r.by_render);
                 let first_added = added();
                 let left = {
                     let mut turns = lock(turns);
@@ -6071,14 +6078,22 @@ fn build_once(
                 };
                 if let Some((moved, data)) = left {
                     let (again, more) = run(&Job { data: &data, ..*job }, true);
-                    if more.is_empty()
-                        && let (Ok(a), Ok(b)) = (&first.result, &again.result)
-                        && a.html == b.html
-                        && a.js == b.js
-                        && first_added == added()
-                    {
+                    let same = more.is_empty()
+                        && matches!((&first.result, &again.result), (Ok(a), Ok(b)) if a.html == b.html && a.js == b.js)
+                        && first_added == added();
+                    if same {
                         lock(&layout_moves).push(moved);
                         return first;
+                    }
+                    // A render whose lists are its own gave what 11ty does, when no other layout
+                    // shows the list.
+                    if by_render {
+                        // The bundles hold what the last render added.
+                        let (last, made) = run(job, true);
+                        if !made.is_empty() {
+                            lock(&layout_moves).push(moved.once());
+                        }
+                        return last;
                     }
                 }
                 run(job, false).0
@@ -6098,10 +6113,12 @@ fn build_once(
                 render,
             );
             let mut drawn = draws.finish();
+            let seen = drawn.reads.clone();
             drawn.touched |= may_read;
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
+                seen,
                 unseen: unseen_reads.get(),
                 through: through.take(),
                 reads: reads
@@ -6382,11 +6399,8 @@ fn build_once(
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let content_reads = |name: &str| {
-                prepared[i].drawn.reads.reads(name)
-                    || contents.unseen(i)
-                    || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
-            };
+            let content_reads =
+                |name: &str| prepared[i].drawn.reads.reads(name) || contents.shows(i, name);
             let content = View {
                 data: &prepared[i].data,
                 reads: &content_reads,
@@ -6732,6 +6746,8 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
 #[derive(Debug, Default)]
 struct LayoutDrawn {
     drawn: Drawn,
+    /// What they read of the `collections`, as far as is known: a custom extension's layout says so.
+    seen: traps::Reads,
     /// They may have read the collections where Brrrty doesn't see it.
     unseen: bool,
     /// The lists and objects they read from collection items' data.
@@ -6742,7 +6758,7 @@ struct LayoutDrawn {
 impl LayoutDrawn {
     /// Whether they read the collection `name`, or may have.
     fn shows(&self, name: &str) -> bool {
-        self.unseen || self.drawn.reads.reads(name)
+        self.unseen || self.seen.reads(name)
     }
 }
 

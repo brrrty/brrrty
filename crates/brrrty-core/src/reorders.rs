@@ -237,6 +237,8 @@ pub(crate) struct Seen<'a> {
     pub made: &'a [Reorder],
     /// A JavaScript template, whose place among the others isn't known.
     pub unplaced: bool,
+    /// The site's Node renders it, and may keep the lists it is given.
+    pub in_node: bool,
     /// 11ty starts its render, gives up and starts again: what it reorders, it may twice.
     pub twice: bool,
 }
@@ -321,6 +323,7 @@ impl<'a> Reorders<'a> {
             page,
             left,
             lists,
+            once: false,
             function: made.first().and_then(|r| r.function.clone()),
         })
     }
@@ -441,10 +444,16 @@ pub(crate) struct LayoutMove {
     pub left: Orders,
     /// Where each one's list is, and its names.
     lists: Vec<(usize, Vec<String>)>,
+    /// They would do something else the second time (`list.reverse()`).
+    once: bool,
     pub function: Option<String>,
 }
 
 impl LayoutMove {
+    pub fn once(self) -> LayoutMove {
+        LayoutMove { once: true, ..self }
+    }
+
     /// The first of these collections that the layouts of another `page` can show and don't leave
     /// in the same order; `own` is what they reorder.
     pub fn differs(
@@ -454,7 +463,10 @@ impl LayoutMove {
         reach: &mut Reach,
     ) -> Option<&str> {
         let same = |l: &(usize, Vec<String>)| {
-            own.is_some_and(|o| o.lists.contains(l) && o.left.agree(&self.left, l.0))
+            !self.once
+                && own.is_some_and(|o| {
+                    !o.once && o.lists.contains(l) && o.left.agree(&self.left, l.0)
+                })
         };
         self.lists
             .iter()
@@ -511,6 +523,10 @@ pub(crate) struct Turns<'a> {
     pub reorders: Reorders<'a>,
     stage: Stage,
     rounds: usize,
+    /// The pages Node renders were rendered while it looked for lists a render kept. It does from
+    /// the first one on that a render reordered: a page before that may have kept one, and let go
+    /// of it since.
+    looked: bool,
     /// The lists each page starts with.
     starts: Vec<Orders>,
     /// Its data with those, when they aren't as made.
@@ -530,6 +546,7 @@ impl<'a> Turns<'a> {
             reorders: Reorders::new(followed),
             stage: Stage::Settling,
             rounds: 0,
+            looked: false,
             starts: vec![Orders::default(); pages],
             data: vec![None; pages],
             refused: vec![false; pages],
@@ -609,6 +626,26 @@ impl<'a> Turns<'a> {
                     self.stage = Stage::Settling;
                     return again;
                 }
+                if !self.looked && pages.iter().any(|p| p.made.iter().any(|r| r.by_render)) {
+                    self.looked = true;
+                    let mut lists = Vec::new();
+                    for r in pages.iter().flat_map(|p| p.made) {
+                        lists.extend(self.reorders.known(r));
+                    }
+                    let reach = &mut self.reorders.reach;
+                    let again: Vec<usize> = (0..pages.len())
+                        .filter(|&i| {
+                            pages[i].in_node
+                                && lists
+                                    .iter()
+                                    .any(|k| reach.shows(&pages[i].view, at(&k.made), &k.names))
+                        })
+                        .collect();
+                    if !again.is_empty() {
+                        self.stage = Stage::Settling;
+                        return again;
+                    }
+                }
                 let bad: Vec<usize> = changers
                     .iter()
                     .copied()
@@ -626,7 +663,11 @@ impl<'a> Turns<'a> {
                     return self.refuse(&bad, pages);
                 }
                 let mut before = Vec::new();
+                // A render whose lists are its own showed each as it was at that moment.
                 for i in changers {
+                    if pages[i].made.iter().all(|r| r.by_render) {
+                        continue;
+                    }
                     before.push((i, given(i)));
                     if let Some(left) = self.reorders.after(&self.starts[i], pages[i].made) {
                         self.start(i, left, pages[i].view.data);

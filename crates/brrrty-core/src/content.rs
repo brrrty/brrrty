@@ -45,6 +45,8 @@ pub(crate) struct ContentPage<'a> {
     pub places: Option<&'a Places>,
     /// 11ty renders it: false for a `permalink` map without `build`.
     pub renderable: bool,
+    /// A custom extension's `compile` renders it, at a known place in 11ty's order.
+    pub placed: bool,
 }
 
 impl ContentPage<'_> {
@@ -171,8 +173,8 @@ pub(crate) struct Contents {
 struct Left {
     /// The lists it reordered in place.
     made: Vec<Reorder>,
-    /// It handed all of `collections` to the site's code: what that read of them isn't known.
-    unseen: bool,
+    /// What it read of the `collections`, as far as is known: a custom extension's render says so.
+    seen: Reads,
     /// The lists and objects it read from collection items' data.
     through: Reads,
 }
@@ -224,6 +226,7 @@ impl Run<'_, '_> {
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
+            let unnamed = traps::swap_unnamed(false);
             let others = traps::swap_reorders(follows.then(Vec::new));
             traps::swap_item_data(self.turns.is_some());
             let adding = self.with.bundles.map(|b| b.start(Render::Content(i)));
@@ -232,14 +235,17 @@ impl Run<'_, '_> {
             let through = traps::swap_item_data(false);
             let made = traps::swap_reorders(others).unwrap_or_default();
             let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
-            *lock(&self.left[i]) = Left {
-                made,
-                unseen,
-                through,
-            };
+            let unnamed = traps::swap_unnamed(unnamed) || job.feed.is_some();
             drop(own);
             let highlight = recording.finish();
             let drawn = draws.finish();
+            let mut seen = drawn.reads.clone();
+            seen.all |= unnamed;
+            *lock(&self.left[i]) = Left {
+                made,
+                seen,
+                through,
+            };
             Attempt {
                 result,
                 reads: traps::take_item_reads(),
@@ -581,9 +587,9 @@ impl Contents {
         }
     }
 
-    /// Whether page `i`'s render may have read the collections where Brrrty doesn't see it.
-    pub fn unseen(&self, i: usize) -> bool {
-        self.left[i].unseen
+    /// Whether page `i`'s render read the collection `name`, or may have.
+    pub fn shows(&self, i: usize, name: &str) -> bool {
+        self.left[i].seen.reads(name)
     }
 
     /// The lists and objects page `i`'s render read from collection items' data.
@@ -831,9 +837,7 @@ impl Contents {
             .zip(&self.left)
             .map(|(s, left)| -> Shows<'_> {
                 match s {
-                    State::Done { drawn, .. } => {
-                        Box::new(|name| left.unseen || drawn.reads.reads(name))
-                    }
+                    State::Done { .. } => Box::new(|name| left.seen.reads(name)),
                     State::Unrendered => Box::new(|_| false),
                     _ => Box::new(|_| true),
                 }
@@ -850,7 +854,12 @@ impl Contents {
                 },
                 made: &self.left[i].made,
                 unplaced: p.renderable
-                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_)),
+                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_))
+                    && !p.placed,
+                in_node: matches!(
+                    p.job.engines,
+                    Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+                ),
                 twice: self.twice[i],
             })
             .collect();

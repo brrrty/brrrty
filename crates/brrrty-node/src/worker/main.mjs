@@ -21,6 +21,7 @@ import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { Worker as Thread } from "node:worker_threads";
+import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1507,8 +1508,9 @@ let defProblem = null;
 // proxy's traps at its target, and would show the object without the missing name. It reads the target's
 // `Symbol.toStringTag` first, whatever its options, and nothing else reaches the decoy's.
 const guardTarget = new WeakMap();
+const guardedAs = new WeakMap();
 
-function guarded(o, c, decoyed = false) {
+function guarded(o, c, decoyed = false, see = watch, read = null) {
   const absent = (k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(o, k) && !(k in Object.prototype);
   const refuseAbsent = (k) => {
     if (absent(k)) throw refuse(String(c.missing).replaceAll("{key}", k));
@@ -1524,7 +1526,8 @@ function guarded(o, c, decoyed = false) {
   const p = new Proxy(decoyed ? decoy : o, {
     get(_t, k, r) {
       refuseAbsent(k);
-      return watch(Reflect.get(o, k, r));
+      read?.(k);
+      return see(Reflect.get(o, k, r));
     },
     has(_t, k) {
       refuseAbsent(k);
@@ -1538,7 +1541,8 @@ function guarded(o, c, decoyed = false) {
     getOwnPropertyDescriptor(_t, k) {
       refuseAbsent(k);
       const d = reflectOwnDescriptor(o, k);
-      if (d && "value" in d && d.configurable) d.value = watch(d.value);
+      read?.(k);
+      if (d && "value" in d && d.configurable) d.value = see(d.value);
       return d;
     },
     set(_t, k, v) {
@@ -1559,6 +1563,7 @@ function guarded(o, c, decoyed = false) {
     },
   });
   guardTarget.set(p, o);
+  guardedAs.set(p, { c, decoyed });
   return p;
 }
 
@@ -1595,7 +1600,9 @@ const targetOf = new WeakMap();
 
 
 function unwrapProxy(v) {
-  return (v !== null && typeof v === "object" && targetOf.get(v)) || v;
+  const t = v !== null && typeof v === "object" ? targetOf.get(v) : undefined;
+  if (t === undefined) return v;
+  return ownLists.has(t) ? listOf(t) : t;
 }
 unwrapHook = unwrapProxy;
 
@@ -1632,10 +1639,10 @@ function listSearch(native, t, r) {
   };
 }
 
-function listMethod(k, v, t, r) {
-  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
+function listMethod(k, v, t, r, see = watch) {
+  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r, see);
   if (LIST_SEARCHES.get(k) === v) return listSearch(v, t, r);
-  if (LIST_REORDERS.get(k) === v) return listReorder(v, t, r);
+  if (LIST_REORDERS.get(k) === v) return listReorder(v, t, r, see);
   return v;
 }
 
@@ -1645,19 +1652,25 @@ function listMethod(k, v, t, r) {
 // order the list had (see `reorderOf`), and for any other it is a write.
 const LIST_REORDERS = new Map(["sort", "reverse"].map((n) => [n, Array.prototype[n]]));
 
-function listReorder(native, t, r) {
+function listReorder(native, t, r, see) {
   return function () {
     // Borrowed for another list, or one with holes, which `sort` moves to the end: as it is.
     if (this !== r) return Reflect.apply(native, this, arguments);
     for (let i = 0; i < t.length; i++) if (!Object.prototype.hasOwnProperty.call(t, i)) return Reflect.apply(native, this, arguments);
     if ((readMeter.n += t.length) > readMeter.max) throw readMeter.over();
     const before = t.slice();
-    const copy = before.map((x) => watch(x));
+    const copy = before.map((x) => see(x));
     Reflect.apply(native, copy, arguments);
     const after = copy.map((x) => unwrapProxy(x));
     if (after.every((x, i) => Object.is(x, t[i]))) return r;
     const { reordered } = S();
-    if (reordered === null) noteWrite();
+    const own = ownLists.get(t);
+    if (own !== undefined) {
+      reordersSeen = true;
+      // Too late to tell of it.
+      if (own.scope.over) noteWrite();
+    }
+    else if (reordered === null) noteWrite();
     else if (!reordered.has(t)) reordered.set(t, before);
     for (let i = 0; i < after.length; i++) t[i] = after[i];
     return r;
@@ -1705,45 +1718,48 @@ function holds(value, list) {
   return false;
 }
 
-function listWalk(name, native, t, r) {
+function listWalk(name, native, t, r, see) {
   return function (cb, thisArg) {
     // Borrowed for another list (`list.filter.call(other, f)`), or nothing to call: as it is.
     if (this !== r || typeof cb !== "function") return Reflect.apply(native, this, arguments);
     const each = (x, i) => {
       if (++readMeter.n > readMeter.max) throw readMeter.over();
-      return cb.call(thisArg, watch(x), i, r);
+      return cb.call(thisArg, see(x), i, r);
     };
     if (name === "filter") {
       const out = [];
       native.call(t, (x, i) => {
-        if (each(x, i)) out.push(watch(x));
+        if (each(x, i)) out.push(see(x));
       });
       return out;
     }
     if (name === "find") {
       let found;
-      native.call(t, (x, i) => (each(x, i) ? ((found = watch(x)), true) : false));
+      native.call(t, (x, i) => (each(x, i) ? ((found = see(x)), true) : false));
       return found;
     }
     return native.call(t, each);
   };
 }
 
+// A read of `k` through the membrane around `t`; `see` wraps what it gives.
+function readThrough(t, k, r, see) {
+  if (++readMeter.n > readMeter.max) throw readMeter.over();
+  const v = Reflect.get(t, k, r);
+  if (v === null || typeof v !== "object") {
+    return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r, see) : v;
+  }
+  const d = reflectOwnDescriptor(t, k);
+  if (d && !d.configurable && "value" in d && !d.writable) return v;
+  // A collection item's `data` is that page's data, and its `page` the
+  // page's one `page` object.
+  if (k === "data" && isItem(t)) return dataOfItem(v);
+  if (k === "page") return pageObject(v);
+  return see(v);
+}
+
 const membrane = {
-  get(t, k, r) {
-    if (++readMeter.n > readMeter.max) throw readMeter.over();
-    const v = Reflect.get(t, k, r);
-    if (v === null || typeof v !== "object") {
-      return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
-    }
-    const d = reflectOwnDescriptor(t, k);
-    if (d && !d.configurable && "value" in d && !d.writable) return v;
-    // A collection item's `data` is that page's data, and its `page` the
-    // page's one `page` object.
-    if (k === "data" && isItem(t)) return dataOfItem(v);
-    if (k === "page") return pageObject(v);
-    return watch(v);
-  },
+  get: (t, k, r) => readThrough(t, k, r, watch),
   getOwnPropertyDescriptor(t, k) {
     const d = reflectOwnDescriptor(t, k);
     if (d && "value" in d && d.configurable) d.value = watch(d.value);
@@ -1771,6 +1787,209 @@ const membrane = {
     return Reflect.preventExtensions(t);
   },
 };
+
+// --- The lists one render of a custom engine is given. ---
+//
+// 11ty gives every render the same lists, so one that reverses or sorts a list in place changes it
+// for the pages after it. Such a render (`addExtension`'s `compile`) gets wrappers of its own, for
+// `collections` and for each list in the page's data, around copies of the lists: what it does to
+// their order is then its own, however long it waits, and Brrrty is told of it (`movesOf`) and hands
+// the new order to the pages 11ty would show it to.
+//
+// That is right only while no later render has the list another way than from Brrrty, so what the
+// site's code keeps must be known. A read through a wrapper whose render is over shows it. A list
+// that is only compared, or is the key of a map, is never read: for that the wrappers of the renders
+// that are over are looked for once the garbage collector ran (`findKept`), from the first reorder on.
+
+// The lists of the renders, by the copy the render has: `{ of, scope }`.
+const ownLists = new WeakMap();
+let reordersSeen = false;
+// What `RenderScope.hold` went through.
+const heldThrough = new WeakSet();
+// The renders that were given a list and are over, by a reference that doesn't keep their wrappers.
+let overScopes = [];
+
+// The list Brrrty defined where a render left its copy in that order, else the copy.
+function listOf(copy) {
+  const { of, scope } = ownLists.get(copy);
+  if (scope.over) scope.late();
+  return copy.length === of.length && copy.every((x, i) => Object.is(x, of[i])) ? of : copy;
+}
+
+class RenderScope {
+  constructor(data) {
+    this.over = false;
+    this.data = data;
+    // Its wrappers, and its copies of the lists, by the value Brrrty defined.
+    this.wrappers = new Map();
+    this.copies = new Map();
+    // The collections it read.
+    this.names = new Set();
+    // The name and list of every one of `collections`, once it was given that.
+    this.within = null;
+    const scope = this;
+    this.see = (v) => scope.watch(v);
+    this.handler = {
+      ...membrane,
+      get(t, k, r) {
+        if (scope.over) scope.late();
+        return readThrough(t, k, r, scope.see);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        if (scope.over) scope.late();
+        const d = reflectOwnDescriptor(t, k);
+        if (d && "value" in d && d.configurable) d.value = scope.see(d.value);
+        return d;
+      },
+    };
+    this.collectionsHandler = {
+      ...this.handler,
+      get(t, k, r) {
+        scope.names.add(k);
+        return scope.handler.get(t, k, r);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        scope.names.add(k);
+        return scope.handler.getOwnPropertyDescriptor(t, k);
+      },
+    };
+  }
+
+  // The site's code may have kept a wrapper of this render, and with it any list of its data. What is
+  // in a collection item isn't the render's own (see `watch`).
+  hold() {
+    const todo = [this.data];
+    while (todo.length > 0) {
+      const v = todo.pop();
+      const o = guardTarget.get(v) ?? v;
+      if (!isObject(o) || heldThrough.has(o) || (o === v && utilTypes.isProxy(o))) continue;
+      heldThrough.add(o);
+      if (Array.isArray(o)) noteHeldList(o);
+      else if (!isPlainObject11ty(o) || isItem(o)) continue;
+      for (const k of Object.keys(o)) {
+        const d = reflectOwnDescriptor(o, k);
+        if (d && isObject(d.value)) todo.push(d.value);
+      }
+    }
+  }
+
+  // A read after the render ended: the code that kept the wrapper sees the list in the order the
+  // render left it, which is 11ty's only while no page reorders one.
+  late() {
+    this.hold();
+    if (!reordersSeen) return;
+    if (requestContext.getStore() === undefined || S().closed) noteWrite();
+    throw refuse("reads a list or the data that an earlier render was given, which pages have since sorted or reversed in place");
+  }
+
+  watch(v) {
+    if (this.over) this.late();
+    if (v === null || typeof v !== "object") return v;
+    const known = this.wrappers.get(v);
+    if (known !== undefined) return known;
+    if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
+    let p;
+    if (Array.isArray(v)) {
+      // Only a list Brrrty defined can be told of, and a trap in one stays one.
+      if (!idOf.has(v) || trappedLists.has(v)) return watch(v);
+      const copy = v.slice();
+      this.copies.set(v, copy);
+      ownLists.set(copy, { of: v, scope: this });
+      p = new Proxy(copy, this.handler);
+      targetOf.set(p, copy);
+    } else {
+      // An item is one for every page, and so is what is read through it.
+      if (v instanceof OriginalDate || !isPlainObject11ty(v) || isItem(v)) return watch(v);
+      p = new Proxy(v, this.handler);
+      targetOf.set(p, v);
+    }
+    this.wrappers.set(v, p);
+    return p;
+  }
+
+  // The page's `collections`; `fresh`: a new wrapper each time, as a paginated page has.
+  collections(v, fresh) {
+    if (this.over) this.late();
+    const known = fresh ? undefined : this.wrappers.get(v);
+    if (known !== undefined) return known;
+    const as = guardedAs.get(v);
+    if (as === undefined && (targetOf.has(v) || utilTypes.isProxy(v) || !isPlainObject11ty(v))) return null;
+    const o = as === undefined ? v : guardTarget.get(v);
+    this.within ??= Object.keys(o).flatMap((k) => {
+      const d = reflectOwnDescriptor(o, k);
+      return d && Array.isArray(d.value) ? [[k, d.value]] : [];
+    });
+    let p;
+    if (as === undefined) {
+      p = new Proxy(o, this.collectionsHandler);
+      targetOf.set(p, o);
+    } else {
+      p = guarded(o, as.c, as.decoyed, this.see, (k) => this.names.add(k));
+    }
+    this.wrappers.set(v, p);
+    return p;
+  }
+
+  // The render is over: what it did to the order of each list, by the list's id. `null` when that
+  // can't be told.
+  end() {
+    const moves = [];
+    for (const [of, copy] of this.copies) {
+      if (copy.length === of.length && copy.every((x, i) => Object.is(x, of[i]))) continue;
+      const places = new Map();
+      of.forEach((x, i) => (places.has(x) ? places.get(x).push(i) : places.set(x, [i])));
+      const order = copy.map((x) => places.get(x)?.shift());
+      const list = idOf.get(of);
+      if (list === undefined || copy.length !== of.length || order.includes(undefined)) return null;
+      moves.push({ list, order });
+    }
+    return moves;
+  }
+
+  // The collections whose list the render left different.
+  changed() {
+    return (this.within ?? [])
+      .filter(([, of]) => {
+        const copy = this.copies.get(of);
+        return copy !== undefined && (copy.length !== of.length || copy.some((x, i) => !Object.is(x, of[i])));
+      })
+      .map(([name]) => name);
+  }
+
+  close() {
+    this.over = true;
+    if (!REPLAY_ROLE) overScopes.push({ ref: new WeakRef(this), lists: this.copies.size > 0 });
+  }
+}
+
+// Node's own garbage collector, run to the end.
+let collectGarbage;
+let finding = null;
+const realSetImmediate = setImmediate;
+
+// Look for wrappers of the renders that are over which the site's code still has, and note the lists
+// they give. Requests that ask at the same time share one look.
+function findKept() {
+  finding ??= new Promise((resolve, reject) => {
+    // A reference that was just made or read keeps its object until the turn ends.
+    realSetImmediate(() => {
+      finding = null;
+      try {
+        if (collectGarbage === undefined) {
+          v8.setFlagsFromString("--expose-gc");
+          collectGarbage = vm.runInNewContext("gc");
+        }
+        collectGarbage();
+        for (const { ref } of overScopes) ref.deref()?.hold();
+        overScopes = [];
+        resolve();
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+  return finding;
+}
 
 // What a call may change: the copy of a list or object that a filter in the same expression
 // returned. Writes to it aren't noted; what is inside it is watched as ever.
@@ -2134,6 +2353,12 @@ const ownHandler = {
   preventExtensions: membrane.preventExtensions,
   // The view of the value at `k`.
   child(k, v) {
+    const scope = this.scope;
+    const see = scope === null ? watch : scope.see;
+    if (scope !== null && this.root && k === "collections") {
+      const own = scope.collections(v, this.paged);
+      if (own !== null) return own;
+    }
     // An item's data holds a data file's list in the order it was made in: Brrrty is told what a
     // call read of it.
     if (this.item) S().itemKeys.add(k);
@@ -2143,7 +2368,7 @@ const ownHandler = {
       if (this.paged && k === "collections" && typeof k === "string") return freshView(v, false);
       return v;
     }
-    if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
+    if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return see(v);
     if (this.root && k === "page") return pageObject(v);
     // A collection item is the live page, put there after 11ty's merge (a config collection linked
     // the page to it, a computed function returned it): no page has its own copy.
@@ -2151,12 +2376,13 @@ const ownHandler = {
     if (this.root) {
       if (k === "eleventy" || k === "pkg") iceReserved(v);
       if (this.paged) {
-        if (SAME_WHEN_PAGED.has(k) || this.same.has(k)) return watch(v);
-        return freshView(v, k !== "pagination");
+        if (SAME_WHEN_PAGED.has(k)) return watch(v);
+        if (this.same.has(k)) return see(v);
+        return freshView(v, k !== "pagination", scope);
       }
       if (SHARED_AT_ROOT.has(k)) return watch(v);
     } else if (this.fresh) {
-      return freshView(v, true);
+      return freshView(v, true, scope);
     }
     // What the calling template handed the function is the page's own
     // (see `liveOwn`): the same object here as there.
@@ -2165,7 +2391,7 @@ const ownHandler = {
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
-    const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top });
+    const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top, scope });
     kids.set(k, { t: v, p });
     return p;
   },
@@ -2192,17 +2418,19 @@ function view(v, handler) {
 
 // A wrapper nothing else has: with `deep`, what is read through it is
 // new each time as well; without, it is the values themselves.
-function freshView(v, deep) {
+function freshView(v, deep, scope = null) {
+  if (scope !== null) return view(v, deep ? { __proto__: FRESH, scope } : scope.handler);
   return view(v, deep ? FRESH : membrane);
 }
 // Nothing is kept for a view like that, so they share one handler.
-const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, same: null, kids: null, top: null };
+const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, same: null, kids: null, top: null, scope: null };
 
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
 // `item`: it is a collection item's.
-function rootView(data, same, plain = false, item = false) {
+// `scope`: the render it is for has lists of its own.
+function rootView(data, same, plain = false, item = false, scope = null) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -2220,7 +2448,7 @@ function rootView(data, same, plain = false, item = false) {
       if (cv !== null && typeof cv === "object") for (const k of Object.keys(cv)) keys.add(k);
     }
   }
-  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item };
+  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item, scope };
   handler.top = handler;
   return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
 }
@@ -4422,7 +4650,8 @@ async function loadTemplate(req) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     const wire = encodeRoot(root, req.path, true);
-    templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
+    const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
+    templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
   const early = preloaded.get(req.path);
@@ -5010,13 +5239,24 @@ const LAYOUT_PAGE =
 // `eleventy` added to the instance unless it has them (so `this.page` is
 // the first page's: Brrrty sends page 0's page as `first`), the filters
 // assigned, then `render` called and awaited.
-async function renderTemplate(t, data, first) {
+// `follows`: Brrrty follows what it does to the order of a list; else that is a write. A custom
+// engine's render has lists of its own either way (see `RenderScope`).
+async function renderTemplate(t, data, first, follows = false) {
   const st = S();
   st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
+  const scope = t.ownLists === true && !plainReads ? new RenderScope(data) : null;
+  try {
+    return await renderWith(t, data, first, scope, follows);
+  } finally {
+    scope?.close();
+  }
+}
+
+async function renderWith(t, data, first, scope, follows) {
   const inst = t.inst;
-  const wdata = rootView(data, null);
+  const wdata = rootView(data, null, false, false, scope);
   const before = S().liveRoot;
   setLiveRoot({ key: dataKeyOf(data), view: wdata });
   let value;
@@ -5050,12 +5290,12 @@ async function renderTemplate(t, data, first) {
     }
   } catch (e) {
     setLiveRoot(before);
-    const failed = renderRefusal(inst);
+    const failed = renderRefusal(inst, scope);
     if (failed) return failed;
     throw e;
   }
   setLiveRoot(before);
-  const failed = renderRefusal(inst);
+  const failed = renderRefusal(inst, scope);
   if (failed) return failed;
   let text;
   try {
@@ -5065,7 +5305,15 @@ async function renderTemplate(t, data, first) {
     if (e && e.brrrtyRefusal) return { refused: `${describeRender(inst)} returns something that ${e.brrrtyRefusal}` };
     throw e;
   }
-  return { okText: text };
+  if (scope === null) return { okText: text };
+  const moves = scope.end();
+  if (moves === null || (moves.length > 0 && !follows)) {
+    noteWrite();
+    return renderRefusal(inst, scope);
+  }
+  const reply = { okText: text, names: [...scope.names].filter((k) => typeof k === "string").sort() };
+  if (moves.length > 0) reply.moves = moves;
+  return reply;
 }
 
 // 11ty's `addExportsToBundles` (src/Engines/JavaScript.js): the template's `bundle` export (the
@@ -5099,7 +5347,7 @@ function describeRender(inst) {
 }
 
 // Why a render that just ran can't be used, if it can't.
-function renderRefusal(inst) {
+function renderRefusal(inst, scope = null) {
   const wroteData = takeWrote();
   if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
   if (wroteData) {
@@ -5107,6 +5355,7 @@ function renderRefusal(inst) {
     return {
       refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
       dropShared: true,
+      changed: scope?.changed(),
     };
   }
   return null;
@@ -6506,7 +6755,7 @@ async function handle(req) {
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
       const first = req.first === undefined ? undefined : fromWire(req.first);
-      return renderTemplate(t, data, first);
+      return renderTemplate(t, data, first, req.follows === true);
     }
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
@@ -6748,6 +6997,7 @@ async function handleRequest(req, after) {
       reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
       s.itemKeys.clear();
     }
+    if (reordersSeen && overScopes.some((o) => o.lists)) await findKept();
     if (newlyHeld.length) {
       if (!REPLAY_ROLE) reply.held = newlyHeld;
       newlyHeld = [];

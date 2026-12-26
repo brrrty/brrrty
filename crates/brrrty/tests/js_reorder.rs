@@ -597,6 +597,39 @@ fn a_reverse_of_a_list_a_custom_engine_kept_is_refused() {
     }
 }
 
+/// A page that only reads the list isn't written in the order before a change Brrrty refuses.
+#[test]
+fn a_page_after_a_refused_change_by_a_custom_engine_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "",
+        &[
+            (
+                "adds",
+                "(d) => String(d.collections.post.push(d.collections.post[0]))",
+            ),
+            SHOWS,
+            ("plain", "() => \"p\""),
+        ],
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.tt", "adds"),
+            ("b.tt", "shows"),
+            ("c.njk", READS),
+            ("d.tt", "plain"),
+        ],
+    );
+    assert_eq!(page("b"), None, "{out}");
+    // 11ty renders it before the extension's pages.
+    assert_eq!(page("c").as_deref(), Some("one,three,two"), "{out}");
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("d").as_deref(), Some("p"), "{out}");
+}
+
 /// The list is used after its render: in a timer, or by a promise nothing waited for.
 #[test]
 fn a_list_a_custom_engine_uses_after_its_render_is_refused() {
