@@ -17,7 +17,7 @@ use serde_json::Value as Json;
 use brrrty_js::clock::StopGuard;
 
 use crate::any_order::{self, Attempt, Names, Places};
-use crate::collections::{self, Entry, Membership, Page};
+use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
     AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
@@ -151,6 +151,8 @@ struct Source {
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
+    /// How `eleventyExcludeFromCollections` is read.
+    excludes: ExcludeRule,
     /// Whether the page uses layouts at all (`page_uses_layouts`).
     uses_layouts: bool,
     /// Keys left out of the data because Brrrty can't supply their value.
@@ -238,6 +240,7 @@ impl Prepared {
                 self.page_number,
                 self.source.unpreprocessed.as_deref(),
                 &self.source.raw_front,
+                self.source.excludes,
             );
         }
         let mut data = self.data.clone();
@@ -252,6 +255,7 @@ impl Prepared {
             self.page_number,
             self.source.unpreprocessed.as_deref(),
             &self.source.raw_front,
+            self.source.excludes,
         )
     }
 
@@ -402,6 +406,8 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
+    /// How the site's 11ty reads `eleventyExcludeFromCollections`.
+    excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
     before_gets_functions: bool,
     langs: &'a Langs<'a>,
@@ -2105,7 +2111,7 @@ fn load_page_inner(
     // computed values. It is filled in once every page is placed; until then
     // reading it counts as undefined.
     values.insert("collections".into(), Value::Undefined);
-    let membership = Membership::of(&values);
+    let membership = Membership::of(&values, shared.excludes);
 
     // The permalink renders with the page's data, before `page.url` and
     // `page.outputPath` exist. With computed data, 11ty runs it as the
@@ -2145,6 +2151,7 @@ fn load_page_inner(
         late: shared.late_extensions.as_ref(),
     };
     let source = Arc::new(Source {
+        excludes: shared.excludes,
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
         real: virt.is_none().then(|| full.clone()),
@@ -2244,11 +2251,11 @@ fn load_page_inner(
         engine,
     };
     let templ = |pages: Pages| {
-        let raw = membership.exclude == Some(collections::Exclude::All);
+        let raw = membership.left_out();
         let all_excluded = match &pages {
-            Pages::Ready(p) if !values_paginated => p.first().map_or(raw, |first| {
-                collections::exclude_of(&first.data) == Some(collections::Exclude::All)
-            }),
+            Pages::Ready(p) if !values_paginated => p
+                .first()
+                .map_or(raw, |first| shared.excludes.leaves_out(&first.data)),
             _ => raw,
         };
         Ok(Loaded::Template(Box::new(Templ {
@@ -2307,7 +2314,6 @@ fn load_page_inner(
         check_collection_target(
             &spec,
             &membership,
-            &values,
             from("pagination"),
             pagination_line,
             &shown,
@@ -2350,7 +2356,6 @@ fn load_page_inner(
 fn check_collection_target(
     spec: &Spec,
     membership: &Membership,
-    values: &Data,
     from: Option<String>,
     line: Option<usize>,
     shown: &Path,
@@ -2367,7 +2372,7 @@ fn check_collection_target(
         ));
     }
     // 11ty's own check, which only knows the dotted spelling.
-    for tag in collections::included_tags(values) {
+    for tag in membership.publishes_tags() {
         if key == format!("collections.{tag}") {
             return Err(fail(Problem::error(
                 codes::PAGINATION_INVALID,
@@ -4580,6 +4585,7 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
         before_gets_functions: brrrty_js::eleventy_version(&root)
             .pagination_before_gets_functions(),
         langs: &langs,

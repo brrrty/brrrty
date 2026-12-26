@@ -1003,3 +1003,163 @@ fn a_raw_exclusion_on_a_paginated_template_keeps_it_out_of_all() {
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(read(t.path(), "n.html"), "all=/n.html post=0");
 }
+
+/// Probed with 11ty 0.12.1, 1.0.2 and 2.0.1, and with 3.0.0 and 3.1.8
+/// (https://github.com/brrrty/corpus/actions/runs/51923971461 and the four
+/// runs after it): before 3.0 any truthy `eleventyExcludeFromCollections`
+/// keeps a page out of every collection; from 3.0 only `true` does, and a
+/// list or a string names the tags to keep it out of.
+#[test]
+fn which_values_exclude_a_page_follows_the_11ty_version() {
+    let values = [
+        ("btrue", "true"),
+        ("bfalse", "false"),
+        ("strue", "\"true\""),
+        ("sfalse", "\"false\""),
+        ("scomma", "true,"),
+        ("sempty", "\"\""),
+        ("nnull", "null"),
+        ("none", "1"),
+        ("nzero", "0"),
+        ("aempty", "[]"),
+        ("atag", "[t]"),
+        ("aother", "[x]"),
+        ("stag", "t"),
+        ("slist", "t,u"),
+        ("oempty", "{}"),
+    ];
+    let truthy = "all: bfalse nnull nzero sempty\nt: bfalse nnull nzero sempty";
+    let listed = "all: aempty aother atag bfalse nnull none nzero oempty scomma sempty sfalse slist stag strue\nt: aempty aother bfalse nnull none nzero oempty scomma sempty sfalse strue";
+    for (version, expected) in [
+        ("0.12.1", truthy),
+        ("1.0.2", truthy),
+        ("2.0.1", truthy),
+        ("3.0.0", listed),
+        ("3.1.8", listed),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        for (name, value) in values {
+            write(
+                root,
+                &format!("src/{name}.md"),
+                &format!("---\ntags: [t]\neleventyExcludeFromCollections: {value}\n---\n{name}\n"),
+            );
+        }
+        write(
+            root,
+            "src/list.njk",
+            "---\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\nall:{% for p in collections.all | sort(false, false, \"inputPath\") %} {{ p.fileSlug }}{% endfor %}\nt:{% for p in collections.t | sort(false, false, \"inputPath\") %} {{ p.fileSlug }}{% endfor %}",
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+        assert_eq!(read(root, "list.txt"), expected, "11ty {version}");
+    }
+}
+
+/// Probed with 11ty 0.12.1, 1.0.2, 2.0.1 and 3.1.8
+/// (https://github.com/brrrty/corpus/actions/runs/51929027791 and the three
+/// runs after it). Computed data reaches each page of a paginated template
+/// but not the template itself, which decides whether its pages are added.
+/// Before 3.0 an added page is in the collection of every tag it has; from
+/// 3.0 its own `eleventyExcludeFromCollections` still takes tags away.
+#[test]
+fn a_paginated_page_excluded_by_computed_data_keeps_its_tags_before_3_0() {
+    // The page's name, more `pagination` keys, and the front matter after it.
+    let computed =
+        |value: &str| format!("eleventyComputed:\n  eleventyExcludeFromCollections: {value}\n");
+    let pages = [
+        ("cstr", "", computed("\"{{ 'x' }}\"")),
+        ("cfalse", "", computed("\"{{ false }}\"")),
+        (
+            "addall",
+            "  addAllPagesToCollections: true\n",
+            computed("\"{{ 'x' }}\""),
+        ),
+        ("ctrue", "", computed("true")),
+        ("ctag", "", computed("\"t\"")),
+        // The template's own value, which computed data can't undo.
+        (
+            "rover",
+            "",
+            format!(
+                "eleventyExcludeFromCollections: \"no\"\n{}",
+                computed("\"\"")
+            ),
+        ),
+        (
+            "rstr",
+            "",
+            "eleventyExcludeFromCollections: \"true,\"\n".to_string(),
+        ),
+    ];
+    let before = "all: /addall/0/ /addall/1/ /cfalse/0/ /cstr/0/ /ctag/0/ /ctrue/0/\nt: /addall/0/ /addall/1/ /cfalse/0/ /cstr/0/ /ctag/0/ /ctrue/0/";
+    let since = "all: /addall/0/ /addall/1/ /cfalse/0/ /cstr/0/ /ctag/0/ /ctrue/0/ /rover/0/ /rstr/0/\nt: /addall/0/ /addall/1/ /cfalse/0/ /cstr/0/ /rover/0/ /rstr/0/";
+    for (version, expected) in [
+        ("0.12.1", before),
+        ("1.0.2", before),
+        ("2.0.1", before),
+        ("3.1.8", since),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(root, "src/_data/items.json", "[\"a\",\"b\"]");
+        for (name, pagination, front) in &pages {
+            write(
+                root,
+                &format!("src/{name}.njk"),
+                &format!(
+                    "---\npagination:\n  data: items\n  size: 1\n{pagination}tags: [t]\npermalink: \"{name}/{{{{ pagination.pageNumber }}}}/\"\n{front}---\nx\n"
+                ),
+            );
+        }
+        write(
+            root,
+            "src/list.njk",
+            "---\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\nall:{% for p in collections.all | sort(false, false, \"url\") %} {{ p.url }}{% endfor %}\nt:{% for p in collections.t | sort(false, false, \"url\") %} {{ p.url }}{% endfor %}",
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+        assert_eq!(read(root, "list.txt"), expected, "11ty {version}");
+    }
+}
+
+/// Probed with 11ty 2.0.1 and 3.1.8
+/// (https://github.com/brrrty/corpus/actions/runs/51929032930 and
+/// 51929035540): a template that paginates the collection it publishes to
+/// stops the build, unless it is excluded, which before 3.0 any truthy value
+/// does.
+#[test]
+fn a_circular_pagination_is_allowed_for_an_excluded_template() {
+    for (version, builds) in [("2.0.1", true), ("3.1.8", false)] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(root, "src/a.md", "---\ntags: [t]\n---\na\n");
+        write(
+            root,
+            "src/c.njk",
+            "---\npagination:\n  data: collections.t\n  size: 1\ntags: [t]\neleventyExcludeFromCollections: \"yes\"\npermalink: \"c/{{ pagination.pageNumber }}/\"\n---\nx\n",
+        );
+        let r = run(root);
+        let circular = errors(&r)
+            .iter()
+            .any(|p| p.message.starts_with("pagination circular reference"));
+        assert_eq!(circular, !builds, "11ty {version}: {:#?}", r.problems);
+        assert_eq!(root.join("_site/c/0/index.html").exists(), builds);
+    }
+}
