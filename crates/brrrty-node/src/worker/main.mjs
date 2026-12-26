@@ -949,7 +949,7 @@ const lookedAt = new Map();
 // Sloppy CommonJS source as strict, when that changes nothing in silence
 // (see above); null when it must stay as written.
 function asStrict(source, file) {
-  if (!canStrictify || noStrictify) return null;
+  if (!canStrictify || noStrictify || tooLarge(source, file)) return null;
   const acorn = acornParser();
   if (acorn === null) return null;
   try {
@@ -1097,6 +1097,14 @@ function moduleFolder(dir) {
 // What strict mode may change in silence and the text can show. Looser than `strictEdits`, which
 // has the last word: a comment may have one of them. A function in a block isn't seen here.
 const MAY_DIFFER = /\b(?:arguments|eval)\b|\bwith\s*\(/;
+// A package's file this large isn't parsed where the text says it may differ: that takes longer
+// than most builds, and nearly always finds that it does. (Not the site's own files: one may be
+// data, which is worth freezing.) To walk is always right.
+const LARGE = 1 << 20;
+const PACKAGE_FILE = /[\\/]node_modules[\\/]/;
+function tooLarge(source, file) {
+  return source.length > LARGE && typeof file === "string" && PACKAGE_FILE.test(file) && MAY_DIFFER.test(source);
+}
 // `REQUIRES` for a file that isn't strict: these often load several files in one `var`.
 const SLOPPY_REQUIRES = /(?:^|[;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
 
@@ -1114,8 +1122,8 @@ function lookAhead(config) {
     if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, SCRIPT)));
     return tree;
   };
-  const rulesOut = (step) => {
-    if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and has code that strict mode changes`);
+  const rulesOut = (step, why = "has code that strict mode changes") => {
+    if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
     return [];
   };
   // First by the text, which takes a small part of the time parsing does. Most sites that walk have
@@ -1123,6 +1131,7 @@ function lookAhead(config) {
   followLoads(config, textOf, (step, source) => {
     const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
     if (!MAY_DIFFER.test(source)) return names;
+    if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
     const ast = treeOf(step.file, source);
     if (strictEdits(ast) === null) return rulesOut(step);
     step.parsed = true;
@@ -1130,6 +1139,7 @@ function lookAhead(config) {
   });
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
+      if (tooLarge(source, step.file)) return [];
       const ast = treeOf(step.file, source);
       const made = strictText(source, ast);
       if (made === null) return rulesOut(step);
