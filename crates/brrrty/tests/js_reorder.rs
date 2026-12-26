@@ -844,3 +844,35 @@ fn the_content_of_a_page_rendered_again_is_never_the_old_one() {
     assert_eq!(page("b").as_deref(), Some(SORTED), "{out}");
     assert_eq!(page("c").as_deref(), Some(SORTED), "{out}");
 }
+
+/// What an engine keeps of a render's data is what counts, not all the render was given: its
+/// `page`, or another object with no list in it, shows no order.
+#[test]
+fn an_engine_that_keeps_an_object_with_no_list_in_it_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "let kept = [];",
+        &[
+            (
+                "rev",
+                "(d) => { kept = [d.page, d.eleventy, d.site]; return titles(d.collections.post.reverse()); }",
+            ),
+            SHOWS,
+        ],
+    );
+    // A paginated page's data gives a new wrapper of each object on every read.
+    let paged = "---\npagination:\n  data: of\n  size: 1\nof: [1]\nsite:\n  name: x\n---\nrev";
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.tt", paged),
+            ("b.tt", "---\nsite:\n  name: y\n---\nrev"),
+            ("c.tt", "shows"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one"), "{out}");
+    assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
+    assert_eq!(page("c").as_deref(), Some("one,three,two"), "{out}");
+}
