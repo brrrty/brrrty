@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use brrrty_js::by_address::{ByAddress, LARGE, address};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
@@ -522,7 +523,11 @@ struct PureMemo {
     known: HashMap<FnHandle, Purity>,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
-    results: HashMap<(FnHandle, bool, Vec<PlainArg>), Decoded>,
+    /// With the arguments, when the key names a part of them by its address: they stay alive and
+    /// unchanged, so that no other value takes it.
+    results: HashMap<PureCall, (Decoded, Vec<Value>)>,
+    /// What the large values among the arguments and results hold.
+    looks: ByAddress<Look>,
     /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
     of_this: HashMap<FnHandle, Option<Vec<String>>>,
     /// Which of a template's variables each function asked about reads (see
@@ -533,6 +538,10 @@ struct PureMemo {
     /// no other value takes their address.
     tried: HashMap<SameCall, (Vec<Value>, Decoded)>,
 }
+
+/// A call of a pure function as a key: the function, whether its promise is awaited, and the
+/// arguments.
+type PureCall = (FnHandle, bool, Vec<PlainArg>);
 
 /// A call as a key: another with an equal one gets the very same values.
 #[derive(Hash, PartialEq, Eq)]
@@ -561,17 +570,15 @@ fn same_value(v: &Value) -> Option<SameValue> {
     match v {
         Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
         Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
-        Value::Undefined
-        | Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Date(_)
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            plain_key(v, &ByAddress::default()).map(SameValue::Plain)
+        }
+        Value::Date(_)
         | Value::Map(_)
         | Value::Function(_)
         | Value::Url(_)
         | Value::Printable(_)
-        | Value::Refused(_) => plain_arg(v, false).map(SameValue::Plain),
+        | Value::Refused(_) => None,
     }
 }
 
@@ -589,6 +596,9 @@ enum PlainArg {
     Array(Vec<PlainArg>),
     /// An object of plain values, in key order.
     Object(Vec<(Arc<str>, PlainArg)>),
+    /// A [`LARGE`] array or object of plain values, by its address: every item of a collection
+    /// holds the site's whole data, which is too much to copy for a key.
+    At(usize),
 }
 
 #[cfg(test)]
@@ -597,10 +607,98 @@ thread_local! {
     static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `None` for an argument that isn't plain. A `Date` is only with `dates`.
-fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
+/// What a value holds.
+#[derive(Clone, Copy)]
+struct Look {
+    /// How many values, itself included; one held twice counts twice.
+    values: usize,
+    /// How many of them are `Date`s.
+    dates: usize,
+    /// Whether all of them are plain or `Date`s. The counts end at the first that isn't.
+    plain: bool,
+}
+
+impl Look {
+    const NOTHING: Look = Look {
+        values: 0,
+        dates: 0,
+        plain: true,
+    };
+
+    fn and(self, other: Look) -> Look {
+        Look {
+            values: self.values.saturating_add(other.values),
+            dates: self.dates.saturating_add(other.dates),
+            plain: self.plain && other.plain,
+        }
+    }
+}
+
+/// Look through `v`, and only once through each large value in it for as long as that lives.
+fn look(v: &Value, looks: &mut ByAddress<Look>) -> Look {
     #[cfg(test)]
     VISITS.with(|n| n.set(n.get() + 1));
+    let one = Look {
+        values: 1,
+        ..Look::NOTHING
+    };
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            one
+        }
+        Value::Date(_) => Look { dates: 1, ..one },
+        Value::Array(items) => look_inside(v, items.iter(), looks),
+        Value::Object(map) => look_inside(v, map.values(), looks),
+        Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => Look {
+            plain: false,
+            ..one
+        },
+    }
+}
+
+fn look_inside<'a>(
+    v: &Value,
+    values: impl Iterator<Item = &'a Value>,
+    looks: &mut ByAddress<Look>,
+) -> Look {
+    if let Some(known) = address(v).and_then(|at| looks.get(at)) {
+        return *known;
+    }
+    let mut all = Look {
+        values: 1,
+        ..Look::NOTHING
+    };
+    for x in values {
+        all = all.and(look(x, looks));
+        if !all.plain {
+            break;
+        }
+    }
+    if all.values >= LARGE {
+        looks.keep(v, all);
+    }
+    all
+}
+
+fn look_through(args: &[Value], looks: &mut ByAddress<Look>) -> Look {
+    args.iter()
+        .fold(Look::NOTHING, |all, a| all.and(look(a, looks)))
+}
+
+/// `a` as a key, its large parts (those [`look`] kept an answer for) by address. `None` when it
+/// isn't plain or a `Date`.
+fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
+    #[cfg(test)]
+    VISITS.with(|n| n.set(n.get() + 1));
+    if let Some(at) = address(a)
+        && looks.get(at).is_some()
+    {
+        return Some(PlainArg::At(at));
+    }
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -609,17 +707,16 @@ fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
         Value::String(s) => Some(PlainArg::String(s.clone())),
         Value::Array(items) => items
             .iter()
-            .map(|v| plain_arg(v, dates))
+            .map(|v| plain_key(v, looks))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Array),
         Value::Object(map) => map
             .iter()
-            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v, dates)?)))
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_key(v, looks)?)))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Object),
-        Value::Date(d) if dates => Some(PlainArg::Date(d.millis().to_bits())),
-        Value::Date(_)
-        | Value::Map(_)
+        Value::Date(d) => Some(PlainArg::Date(d.millis().to_bits())),
+        Value::Map(_)
         | Value::Function(_)
         | Value::Url(_)
         | Value::Printable(_)
@@ -627,41 +724,13 @@ fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
     }
 }
 
-/// How many `Date`s plain arguments hold, in lists and objects too.
-fn dates_in(args: &[Value]) -> usize {
-    args.iter()
-        .map(|a| match a {
-            Value::Date(_) => 1,
-            Value::Array(items) => dates_in(items),
-            Value::Object(map) => map
-                .iter()
-                .map(|(_, v)| dates_in(std::slice::from_ref(v)))
-                .sum(),
-            Value::Undefined
-            | Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Map(_)
-            | Value::Function(_)
-            | Value::Url(_)
-            | Value::Printable(_)
-            | Value::Refused(_) => 0,
-        })
-        .sum()
-}
-
-fn plain_args(args: &[Value], dates: bool) -> Option<Vec<PlainArg>> {
-    args.iter().map(|a| plain_arg(a, dates)).collect()
-}
-
 /// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
-fn plain_result(d: &Decoded) -> bool {
-    d.is_exact()
-        && !d.safe
-        && !d.buffer
-        && !matches!(d.value, Value::Undefined)
-        && plain_arg(&d.value, false).is_some()
+fn plain_result(d: &Decoded, looks: &mut ByAddress<Look>) -> bool {
+    if !d.is_exact() || d.safe || d.buffer || matches!(d.value, Value::Undefined) {
+        return false;
+    }
+    let found = look(&d.value, looks);
+    found.plain && found.dates == 0
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -1369,18 +1438,11 @@ impl Caller for JsCalls {
         } else {
             Purity::Unknown
         };
-        let key = match purity {
-            Purity::Unknown => None,
-            Purity::Proven => plain_args(args, false),
-            // Two `Date`s of the same time may be one object or two, which the key doesn't say.
-            Purity::ProvenDates => plain_args(args, dates_in(args) < 2),
-            Purity::Declared => plain_args(args, true),
-        }
-        .map(|a| (f, settle == Settle::Await, a));
+        let (key, dates) = self.pure_call(f, purity, args, settle);
         // The answer follows these arguments alone.
         let pure = key.is_some();
         if let Some(key) = &key
-            && let Some(d) = lock(&self.pure).results.get(key)
+            && let Some((d, _)) = lock(&self.pure).results.get(key)
         {
             return Ok(d.value.clone());
         }
@@ -1448,7 +1510,7 @@ impl Caller for JsCalls {
         let reorders = traps::reorders_noted();
         // (A site's own promise isn't a proof: it answers for the time zone itself.)
         brrrty_js::functions::set_remembers_date(
-            pure && purity == Purity::ProvenDates && dates_in(args) > 0,
+            pure && purity == Purity::ProvenDates && dates > 0,
         );
         let (mut results, _) = self.send(Op::Call {
             f,
@@ -1481,11 +1543,13 @@ impl Caller for JsCalls {
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
-        if !reordered
-            && plain_result(&d)
-            && let Some(key) = key
-        {
-            lock(&self.pure).results.insert(key, d.clone());
+        if !reordered && let Some(key) = key {
+            let mut pure = lock(&self.pure);
+            if plain_result(&d, &mut pure.looks) {
+                let held = args.iter().filter(|a| address(a).is_some());
+                let held = held.cloned().collect();
+                pure.results.insert(key, (d.clone(), held));
+            }
         }
         // A call that read a page's content, or met a trap, says so again each time. The first of
         // two pages to make a call gives both their value, so that what they hand it to next is
@@ -1667,7 +1731,7 @@ impl JsCalls {
         if let Some(known) = lock(&self.pure).known.get(&f) {
             return *known;
         }
-        if plain_args(args, true).is_none() {
+        if !look_through(args, &mut lock(&self.pure).looks).plain {
             return Purity::Unknown;
         }
         let purity = lock(&self.runtime)
@@ -1675,6 +1739,34 @@ impl JsCalls {
             .map_or(Purity::Unknown, |r| r.purity(f));
         lock(&self.pure).known.insert(f, purity);
         purity
+    }
+
+    /// The key of a call of a function of this `purity`, when what it gives may be remembered, and
+    /// how many `Date`s the arguments hold.
+    fn pure_call(
+        &self,
+        f: FnHandle,
+        purity: Purity,
+        args: &[Value],
+        settle: Settle,
+    ) -> (Option<PureCall>, usize) {
+        if purity == Purity::Unknown {
+            return (None, 0);
+        }
+        let mut pure = lock(&self.pure);
+        let found = look_through(args, &mut pure.looks);
+        let dates_ok = match purity {
+            Purity::Unknown => false,
+            Purity::Proven => found.dates == 0,
+            // Two `Date`s of the same time may be one object or two, which the key doesn't say.
+            Purity::ProvenDates => found.dates < 2,
+            Purity::Declared => true,
+        };
+        let key = (found.plain && dates_ok)
+            .then(|| args.iter().map(|a| plain_key(a, &pure.looks)).collect())
+            .flatten()
+            .map(|args| (f, settle == Settle::Await, args));
+        (key, found.dates)
     }
 
     /// See [`JsRuntime::skips_check`].
