@@ -5550,7 +5550,8 @@ fn build_once(
             };
             wrote |= writes.is_some();
             let result = result.and_then(|()| {
-                let Some(writes) = writes else {
+                // Empty but for the last call's.
+                let Some(writes) = writes.filter(|w| !w.is_empty()) else {
                     return Ok(());
                 };
                 let shown = prepared[i].source.shown.clone();
