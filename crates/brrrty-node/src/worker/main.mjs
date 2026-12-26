@@ -4662,58 +4662,11 @@ async function renderPermalinkValue(ext, file, value, data) {
 // (eleventy-sass does, to hand its hook the template for a revision hash): then the replacement
 // makes the call, with what of 11ty's Template Brrrty has as its `this`.
 async function permalinkCaller(entry, inputPath) {
-  const replaced = await replacedRenderFunction();
+  // 11ty makes a `Template`, which inherits the method from `TemplateContent`.
+  const replaced = (await replacedMethodEvenUnseen("Template", "_renderFunction")) ?? (await replacedMethodEvenUnseen("TemplateContent", "_renderFunction"));
   if (!replaced) return (fn, ...args) => fn.call(filtersThis(false), ...args);
   const template = templateStandIn(entry, inputPath);
   return (fn, ...args) => replaced.call(template, fn, ...args);
-}
-
-// The site's own 11ty: its folder and `package.json`, or null. Not a read of the site's code, so
-// it isn't recorded as one.
-let siteEleventyFound;
-function siteEleventy() {
-  if (siteEleventyFound !== undefined) return siteEleventyFound;
-  try {
-    let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
-    const read = () => {
-      try {
-        return readFileRaw(path.join(dir, "package.json"), "utf8");
-      } catch (e) {
-        if (path.dirname(dir) === dir) throw e;
-      }
-    };
-    let text;
-    while ((text = read()) === undefined) dir = path.dirname(dir);
-    siteEleventyFound = { dir, pkg: JSON.parse(text) };
-  } catch {
-    siteEleventyFound = null;
-  }
-  return siteEleventyFound;
-}
-
-// With no 11ty installed, the latest's way.
-function eleventyMajor() {
-  return parseInt(siteEleventy()?.pkg.version, 10) || 3;
-}
-
-// The site's `TemplateContent.prototype._renderFunction`, if it isn't the one in 11ty's own file.
-// Only a copy of 11ty the site's code has loaded can be changed, and asking doesn't load one.
-async function replacedRenderFunction() {
-  const eleventy = siteEleventy();
-  if (!eleventy) return;
-  const file = path.join(eleventy.dir, "src", "TemplateContent.js");
-  let exports = requireHere.cache[file]?.exports;
-  if (exports === undefined) {
-    // An ES module (11ty 3) is not in `require`'s cache.
-    if (loadHooks ? !reads.has(file) : eleventy.pkg.type !== "module") return;
-    try {
-      exports = (await import(pathToFileURL(file).href)).default;
-    } catch {
-      return;
-    }
-  }
-  const fn = exports?.prototype?._renderFunction;
-  if (typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn))) return fn;
 }
 
 // The `this` of a replaced `_renderFunction`: 11ty's Template, as far as Brrrty has it. Anything

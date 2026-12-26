@@ -117,16 +117,78 @@ function configPlace() {
   return "the config";
 }
 
-// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
-// the worker can't tell, so it says yes.
-function eleventyLoaded() {
-  if (!loadHooks) return true;
+// The site's own 11ty: `{ dir, version, esm }`, or null. Not a read of the site's code, so it isn't
+// recorded as one.
+let siteEleventyFound;
+function siteEleventy() {
+  if (siteEleventyFound !== undefined) return siteEleventyFound;
+  siteEleventyFound = null;
   try {
     // The package's folder: its main file may be in a folder below it.
     let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
     while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-    for (const file of reads) if (file.startsWith(dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
+    const { version, type } = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8"));
+    siteEleventyFound = { dir, version: String(version), esm: type === "module" };
   } catch {}
+  return siteEleventyFound;
+}
+
+// With no 11ty installed, the latest's way.
+function eleventyMajor() {
+  return parseInt(siteEleventy()?.version, 10) || 3;
+}
+
+// The one way to ask whether the site's code replaced a method of a class of its installed 11ty
+// (`src/<name>.js`): the replacement, or undefined. Only a copy of 11ty the site's code has loaded
+// can be changed, and asking doesn't load one. It may have been loaded by `require()` or `import`,
+// and be CommonJS (the class is the exports) or an ES module (the class is the default export).
+function replacedMethod(name, method) {
+  const file = eleventyFile(name);
+  if (!file || !eleventyFileSeen(file)) return;
+  try {
+    const m = requireHere(file);
+    return replacedOn(m?.default ?? m, file, method);
+  } catch {}
+}
+
+// The same where the answer can wait, so an ES module 11ty is imported, which works where
+// `require()` of one doesn't. Without load hooks the worker can't see whether the site's code
+// imported it, so then this may load it.
+async function replacedMethodEvenUnseen(name, method) {
+  const file = eleventyFile(name);
+  if (!file) return;
+  if (!siteEleventy().esm) return replacedMethod(name, method);
+  if (loadHooks && !eleventyFileSeen(file)) return;
+  try {
+    return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
+  } catch {}
+}
+
+function eleventyFile(name) {
+  const found = siteEleventy();
+  return found && path.join(found.dir, "src", `${name}.js`);
+}
+
+function eleventyFileSeen(file) {
+  return Boolean(requireHere.cache[file]) || (loadHooks && reads.has(file));
+}
+
+// 11ty's own method is in its file, word for word; a replacement isn't, however it is spelled. One
+// the class only inherits is not a replacement on it.
+function replacedOn(Class, file, method) {
+  const proto = Class?.prototype;
+  if (!proto || !Object.hasOwn(proto, method)) return;
+  const fn = proto[method];
+  return typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn)) ? fn : undefined;
+}
+
+// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
+// the worker can't tell, so it says yes.
+function eleventyLoaded() {
+  if (!loadHooks) return true;
+  const found = siteEleventy();
+  if (!found) return false;
+  for (const file of reads) if (file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
   return false;
 }
 
@@ -828,35 +890,9 @@ const virtualTemplates = [];
 //   `addDataExtension` file, asynchronously. It also always checks the input folder that way: on
 //   1.0.0 that alone lets a late wrapper in on about half the builds, on 1.0.2 on none.
 function eleventyWriteWrapper() {
-  let pkg;
-  const eleventy = () => {
-    if (pkg !== undefined) return pkg;
-    pkg = null;
-    try {
-      let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
-      while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-      const file = path.join(dir, "src", "Eleventy.js");
-      const { version } = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8"));
-      pkg = { file, source: readFileRaw(file, "utf8"), version: String(version) };
-    } catch {}
-    return pkg;
-  };
-  const major = () => parseInt(eleventy()?.version, 10);
-  const wrapperOn = (Eleventy) => {
-    const write = Eleventy?.prototype?.write;
-    // 11ty's own `write` is in its file, word for word; a wrapper isn't, however it is spelled.
-    return typeof write === "function" && !eleventy().source.includes(Function.prototype.toString.call(write)) ? write : undefined;
-  };
-  // The wrapper there is now. Only a copy of 11ty the site's code has loaded can have one, and
-  // asking doesn't load it.
-  const current = () => {
-    const found = eleventy();
-    if (!found || !(requireHere.cache[found.file] || (loadHooks && reads.has(found.file)))) return;
-    try {
-      const m = requireHere(found.file);
-      return wrapperOn(m?.default ?? m);
-    } catch {}
-  };
+  const major = () => parseInt(siteEleventy()?.version, 10);
+  // The wrapper there is now.
+  const current = () => replacedMethod("Eleventy", "write");
   const turns = () => performance.nodeTiming.uvMetricsInfo?.loopCount;
   // The wrapper 11ty calls for certain, if any.
   let inTime;
@@ -922,16 +958,13 @@ function eleventyWriteWrapper() {
     globalData: (f) => (major() === 1 ? step(true, f) : f()),
     // `{ write }`, or `{ refused }`: what to say when 11ty may or may not call it.
     async find(returned, dataDir) {
-      const found = eleventy();
+      const found = siteEleventy();
       if (!found) return;
       // Plugins wrap it in a `setImmediate`: let those queued while the config loaded run.
       await new Promise((resolve) => setImmediate(resolve));
       let last = current();
-      if (!loadHooks && major() >= 3 && !requireHere.cache[found.file]) {
-        // Without load hooks the worker can't see that an ES module config imported 11ty.
-        try {
-          last = wrapperOn((await import(pathToFileURL(found.file).href)).default);
-        } catch {}
+      if (!last && !loadHooks) {
+        last = await replacedMethodEvenUnseen("Eleventy", "write");
         if (last) return { refused: "a plugin that wraps Eleventy's `write` from an ES module (Node 22.15 or later is needed to run it)" };
       }
       if (last === inTime) return inTime && { write: inTime };
