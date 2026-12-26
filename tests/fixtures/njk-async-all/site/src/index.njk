@@ -3,7 +3,7 @@ items: [b, a, c]
 pairs: [[x, 1], [y, 2]]
 obj: {m: 1, n: 2}
 sized: {length: 3}
-none: []
+nothing: []
 word: ""
 ---
 <h1>loop</h1>
@@ -15,7 +15,7 @@ word: ""
 {% asyncAll name in items %}{% include "seen.njk" %}{% endall %}
 {% asyncAll item in items %}{% from "row.njk" import row with context %}{{ row("r") }};{% endall %}
 <h1>else</h1>
-{% asyncAll item in none %}{{ item }}{% else %}empty array{% endall %}
+{% asyncAll item in nothing %}{{ item }}{% else %}empty array{% endall %}
 {% asyncAll item in items %}{{ item }}{% else %}not empty{% endall %}
 {% asyncAll k, v in obj %}{{ k }}{% else %} and else for an object{% endall %}
 {% asyncAll k, v in sized %}{{ k }}{% else %} no else when the object has a length{% endall %}
@@ -30,7 +30,7 @@ word: ""
 {% asyncAll item in items %}{% asyncAll n in [1, 2] %}{{ item }}{{ n }}.{{ loop.index }} {% endall %}{{ loop.index }};{% endall %}
 {% for i in [1, 2] %}{{ i }}:{% asyncAll item in items %}{{ item }}{% endall %}{{ loop.index }} {% else %}none{% endfor %}
 {% for k, v in pairs %}{% include "seen.njk" %}{% asyncAll item in items %}{{ item }}{% endall %}{% endfor %}
-{% for i in none %}{% asyncAll item in items %}{{ item }}{% endall %}{% else %}for else{% endfor %}
-{% if items %}{% asyncAll item in items %}{{ item }}{% endall %}{% elif none %}no{% endif %} after if
+{% for i in nothing %}{% asyncAll item in items %}{{ item }}{% endall %}{% else %}for else{% endfor %}
+{% if items %}{% asyncAll item in items %}{{ item }}{% endall %}{% elif nothing %}no{% endif %} after if
 {% set captured %}{% asyncAll item in items %}{{ item }}{% endall %}!{% endset %}{{ captured }}
 {% macro list(xs) %}{% asyncAll x in xs %}<{{ x }}>{% endall %}{% endmacro %}{{ list(items) }}
