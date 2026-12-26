@@ -5810,9 +5810,14 @@ fn build_once(
     };
     let _ = shared_map.set(content_map_built);
     if let Some(o) = &opts.config.i18n {
-        let pages: Vec<(String, String)> = prepared
+        // In 11ty's order, not the sources': the last `permalink: false` page
+        // is the one its URL map keeps.
+        let mut ordered: Vec<(usize, &Prepared)> =
+            page_template.iter().copied().zip(&prepared).collect();
+        ordered.sort_by_key(|(place, _)| *place);
+        let pages: Vec<(String, String)> = ordered
             .iter()
-            .filter_map(|p| {
+            .filter_map(|(_, p)| {
                 let page = p.data.get("page")?;
                 let Value::String(input_path) = page.get("inputPath") else {
                     return None;

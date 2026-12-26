@@ -1,0 +1,4 @@
+{% set hidden = collections.hidden[0] %}
+<a href="{{ hidden.url | locale_url }}">own</a>
+<a href="{{ hidden.url | locale_url("es") }}">es</a>
+<a href="{{ hidden.url | locale_url or "https://example.com/" }}">or</a>
