@@ -262,6 +262,15 @@ pub(crate) struct Record {
     pub stood: usize,
 }
 
+impl Record {
+    /// Whether the request drew from `Math.random` (see `ambient` in the worker).
+    fn drew_random(&self) -> bool {
+        self.clock
+            .as_deref()
+            .is_some_and(|c| c.contains("[\"random\","))
+    }
+}
+
 /// Where notes about a slow request go.
 type Notes = Box<dyn Fn(&str) + Send>;
 
@@ -507,6 +516,8 @@ struct Sent {
     dynamic: Vec<u32>,
     /// The collections whose lists a call was handed.
     on_collection: Vec<String>,
+    /// See [`Request::lists`].
+    lists: Vec<Option<Arc<Vec<Value>>>>,
     /// [`Record::stood`].
     stood: usize,
     /// Which call of its function this is, in one of several renders of a page
@@ -730,6 +741,25 @@ struct Request<'a> {
     one_way: bool,
     /// The collections whose lists a call was handed.
     on_collection: Vec<String>,
+    /// The arguments that are lists, by place, for a call that may reorder one
+    /// ([`brrrty_js::traps::Reorder`]).
+    lists: Vec<Option<Arc<Vec<Value>>>>,
+}
+
+/// The list a reply's `reordered` is about, and the same in its new order.
+#[allow(clippy::type_complexity)]
+fn reordered(
+    moved: &Json,
+    lists: &[Option<Arc<Vec<Value>>>],
+) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
+    let list = lists.get(moved.get("arg")?.as_u64()? as usize)?.clone()?;
+    let after = moved
+        .get("order")?
+        .as_array()?
+        .iter()
+        .map(|i| list.get(i.as_u64()? as usize).cloned())
+        .collect::<Option<Vec<Value>>>()?;
+    (after.len() == list.len()).then(|| (list, Arc::new(after)))
 }
 
 impl<'a> Request<'a> {
@@ -742,6 +772,7 @@ impl<'a> Request<'a> {
             path: None,
             one_way: false,
             on_collection: Vec::new(),
+            lists: Vec::new(),
         }
     }
 }
@@ -759,17 +790,23 @@ impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
     pub fn start(node: &NodeInfo, root: &Path, run_mode: RunMode) -> Result<Worker, WorkerError> {
-        Worker::start_as(node, root, run_mode, None)
+        Worker::start_as(&node.path, root, run_mode, None)
     }
 
     /// [`Worker::start`]; `replay` for one of the replay check's workers.
     pub(crate) fn start_as(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true, None)
+    }
+
+    /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
+    /// may not be Node at all (see [`crate::ask_node`]).
+    pub fn discard(self) {
+        let _ = locked(&self.mux.child).kill();
     }
 
     /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
@@ -793,7 +830,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, None, order_check, None)
+        Worker::start_checked(&node.path, root, run_mode, None, order_check, None)
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -803,8 +840,11 @@ impl Worker {
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
     /// Only the time depends on this guess: the worker decides by what the config registers.
+    ///
+    /// `node` is the program alone, which may not have said yet that it is Node (see
+    /// [`crate::ask_node`]): wait for that before the first request.
     pub fn start_for_config(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         order_check: bool,
@@ -816,7 +856,7 @@ impl Worker {
     }
 
     fn start_checked(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
@@ -830,10 +870,10 @@ impl Worker {
             None => walk_roots().starting(root).or(walk),
         };
         let cannot =
-            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
+            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.display()));
         let source =
             SourceFile::new(&tempfile::env::temp_dir(), &worker_source()).map_err(cannot)?;
-        let mut cmd = Command::new(&node.path);
+        let mut cmd = Command::new(node);
         cmd.arg(source.path())
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
@@ -894,7 +934,7 @@ impl Worker {
         // The replay check's Node starts now, while this one loads.
         let replays = (replay.is_none() && order_check).then(|| {
             let boot = || crate::replay::Boot {
-                node: node.clone(),
+                node: node.to_path_buf(),
                 root: root.to_path_buf(),
                 run_mode,
                 walk: walk.clone(),
@@ -1220,6 +1260,7 @@ impl Worker {
                     made: req.added.made,
                     dynamic: req.added.dynamic,
                     on_collection: req.on_collection,
+                    lists: req.lists,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
@@ -1288,6 +1329,7 @@ impl Worker {
         let mut asked = asked.into_iter();
         for req in sent {
             let on_collection = req.on_collection;
+            let lists = req.lists;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -1424,7 +1466,25 @@ impl Worker {
                 }));
             }
             let frame_dropped = frame.head.get("dropShared").is_some();
-            let r = self.interpret(frame, &what);
+            let moved = frame.head.get("reordered").cloned();
+            let mut r = self.interpret(frame, &what);
+            if let Some(moved) = moved
+                && let JsResult::Ok(d) = &mut r
+            {
+                match reordered(&moved, &lists) {
+                    Some((list, after)) => {
+                        if moved.get("same").and_then(Json::as_bool) == Some(true) {
+                            d.value = Value::Array(after.clone());
+                        }
+                        brrrty_js::traps::note_reorder(brrrty_js::traps::Reorder {
+                            list,
+                            after,
+                            function: brrrty_js::functions::calling(),
+                        });
+                    }
+                    None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
+                }
+            }
             if !on_collection.is_empty()
                 && frame_dropped
                 && let JsResult::Refused(Refusal { why, .. }) = &r
@@ -1631,6 +1691,9 @@ impl Worker {
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
+                if context.remembers_date {
+                    text.push_str(",\"remembersDate\":true");
+                }
                 let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");
@@ -1657,9 +1720,26 @@ impl Worker {
                     text.push_str(",\"guard\":");
                     self.table.argument(&list, false, &mut text, &mut added)?;
                 }
+                let follows = brrrty_js::traps::follows_reorders()
+                    && args.iter().any(|a| matches!(a, Value::Array(_)));
+                if follows {
+                    text.push_str(",\"follows\":true");
+                }
                 text.push('}');
+                let list_of = |a: &Value| {
+                    if let Value::Array(l) = a {
+                        Some(l.clone())
+                    } else {
+                        None
+                    }
+                };
+                let lists = match follows {
+                    true => args.iter().map(list_of).collect(),
+                    false => Vec::new(),
+                };
                 let req = Request {
                     added,
+                    lists,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2059,6 +2139,27 @@ impl Worker {
             return JsResult::Failed(self.fail(&format!("the worker refused a request: {p}")));
         }
         self.note_item_reads(&reply);
+        for key in reply
+            .get("itemKeys")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_item_key(key);
+            }
+        }
+        for id in reply
+            .get("held")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
+            if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
+                brrrty_js::traps::note_held_list(&l);
+            }
+        }
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
@@ -2151,6 +2252,22 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// End this run and have the build made again one page at a time, in 11ty's order:
+    /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
+    /// what follows that order.
+    fn again_serially(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!("note: the build is made again, one page at a time: {why}");
+        }
+        brrrty_js::serial::request(&self.root);
+        let mut f = self.fail(&format!(
+            "{why}, so the pages are rendered one at a time in 11ty's order"
+        ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
     }
 
     /// The worker can't go on: say why, with Node's exit status when it
@@ -2633,6 +2750,8 @@ impl JsRuntime for Worker {
             Purity::Proven
         } else if matches!(&d.value, Value::String(s) if &**s == "declared") {
             Purity::Declared
+        } else if matches!(&d.value, Value::String(s) if &**s == "dates") {
+            Purity::ProvenDates
         } else {
             Purity::Unknown
         }
@@ -3042,6 +3161,16 @@ impl JsRuntime for Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
+        // The corpus harness's seeded `Math.random` (see `seededRandom` in the worker) gives
+        // each call the next number, so which page gets which follows the order of the calls,
+        // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
+        // each call the numbers it drew the first time.
+        if !self.serial
+            && std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
+            && self.call_log.iter().any(Record::drew_random)
+        {
+            return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+        }
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(());
         };
@@ -3105,18 +3234,13 @@ impl JsRuntime for Worker {
             Ok(()) => JsResult::Ok(()),
             Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
-                    eprintln!("note: the build is made again, one page at a time: {why}");
+                    eprintln!("note: the replay check found {why}");
                 }
-                // 11ty renders in one order and Brrrty in whichever its
-                // threads reach: the build runs again one page at a time in
-                // 11ty's order, and what still differs then is refused.
-                brrrty_js::serial::request(&self.root);
-                let mut f = self.fail(
-                    "a function's result depends on the order of the pages' calls, so the pages are rendered one at a time in 11ty's order",
-                );
-                f.again = true;
-                self.failed = Some(f.clone());
-                JsResult::Failed(f)
+                JsResult::Failed(
+                    self.again_serially(
+                        "a function's result depends on the order of the pages' calls",
+                    ),
+                )
             }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries

@@ -1,0 +1,29 @@
+---
+date: 2020-02-01
+pagination:
+  data: collections
+  size: 1
+  alias: tag
+  filter: [all, posts, cats]
+permalink: "keysx-njk/{{ tag | slugme }}.txt"
+eleventyExcludeFromCollections: true
+eleventyComputed:
+  n: "{{ collections[tag] | length }}"
+  u: "{{ collections[tag] | urls }}"
+  a: "{{ collections['all'] | urls }}"
+  c: "{{ collections['cats'] | urls }}"
+  p: "{{ collections['posts'] | length }}"
+  own: "{{ collections['own'] | urls }}"
+  k: "{{ collections | names }}"
+  d: "{{ collections.Red | urls }}"
+  after: "{{ n }}+{{ d }}"
+---
+n={{ n }}
+u={{ u }}
+a={{ a }}
+c={{ c }}
+p={{ p }}
+own={{ own }}
+k={{ k }}
+d={{ d }}
+after={{ after }}

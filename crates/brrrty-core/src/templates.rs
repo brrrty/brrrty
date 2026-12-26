@@ -206,8 +206,9 @@ impl TplError {
     /// What the render read that nothing defined before it failed.
     pub fn undefined(&self) -> &[String] {
         match self {
-            TplError::Liquid(_) | TplError::Webc { .. } => &[],
+            TplError::Liquid(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
             TplError::Nunjucks(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
+            TplError::Webc { .. } => &[],
         }
     }
 
@@ -357,6 +358,7 @@ impl Langs<'_> {
                 line: 1,
                 column: 1,
                 help: Some(JS_LIQUID_GAP_HELP.to_string()),
+                undefined: None,
             }));
         }
         Ok(r)
@@ -569,6 +571,7 @@ impl Langs<'_> {
                 line,
                 column,
                 help: Some(help.to_string()),
+                undefined: None,
             }
         };
         let file = w.path.as_ref().map(|p| p.display().to_string());

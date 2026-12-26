@@ -1,0 +1,10 @@
+---
+pagination:
+  data: collections
+  size: 1
+  alias: tag
+  filter: [all, posts, cats]
+permalink: "perm-njk/{{ tag | slugme }}-{{ collections[tag] | length }}-{{ collections.Red | length }}.txt"
+eleventyExcludeFromCollections: true
+---
+{{ page.url }}

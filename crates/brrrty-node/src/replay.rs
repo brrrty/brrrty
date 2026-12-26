@@ -44,13 +44,12 @@ use brrrty_js::runtime::RuntimeFailure;
 use serde_json::{Value as Json, json};
 
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
-use crate::find::NodeInfo;
 use crate::wire::{DynamicDef, Line};
 
 /// What a replay's worker needs to start Node, known before the first run
 /// has loaded anything: its Node starts then, while the first run loads.
 pub(crate) struct Boot {
-    pub node: NodeInfo,
+    pub node: PathBuf,
     pub root: PathBuf,
     pub run_mode: RunMode,
     /// Why the build's own worker walks, when Brrrty asked it to: the
@@ -1028,6 +1027,9 @@ fn result(body: &str) -> Json {
     if let Json::Object(o) = &mut j {
         o.remove("itemReads");
         o.remove("itemTraps");
+        o.remove("itemKeys");
+        // Told once each, by the build's worker alone.
+        o.remove("held");
     }
     j
 }

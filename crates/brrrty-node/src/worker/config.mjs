@@ -1830,7 +1830,7 @@ function configRecorder() {
     };
     const run = (orders, ...input) => (orders ? inEveryOrder(orders, ...input) : once(...input));
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
-    functions.push({ kind: "collection", name: String(name), fn: run });
+    functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
   // template; `compile(content, inputPath)` makes its render function. The extension is
@@ -2601,6 +2601,7 @@ async function loadConfig(file, cli) {
   let fn;
   let exported;
   const rec = configRecorder();
+  const started = rawNow();
   try {
     fn = await rec.writeWrapper.loading(() => dynamicImportAbsolutePath(file, dataType(file)));
   } catch (e) {
@@ -2614,6 +2615,7 @@ async function loadConfig(file, cli) {
   if (typeof fn !== "function") {
     throw new Error(`The config ${relFile(file)} must export a function, as 11ty's does`);
   }
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config's files loaded in ${Math.round(rawNow() - started)} ms\n`);
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);

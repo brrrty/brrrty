@@ -754,10 +754,13 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_printable("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
-        Val::V(Value::Refused(what)) => {
-            brrrty_js::functions::used_refused(what, "reads a property of");
-            return Ok(Prop::Value(Val::undef()));
-        }
+        Val::V(Value::Refused(what)) => match what.read(key) {
+            Some(v) => Some(Val::V(v)),
+            None => {
+                brrrty_js::functions::used_refused(what, "reads a property of");
+                return Ok(Prop::Value(Val::undef()));
+            }
+        },
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -773,6 +776,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             }
         }
         Val::Obj(o) => o.get(key),
+        // A macro's function has only what every function has, so any other
+        // name reads as `undefined`, as under a macro that shares its name
+        // with data.
+        Val::Func(f) if is_macro(f) && !on_every_function(key) => None,
         Val::Func(_) => {
             return Err(unsupported(format!(
                 "Brrrty can't read `.{key}` of a function"
@@ -793,6 +800,34 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
         return Ok(Prop::Function);
     }
     Ok(Prop::Value(Val::undef()))
+}
+
+/// Whether `f` is a macro, held directly or read from a namespace or object.
+fn is_macro(f: &Func) -> bool {
+    match f {
+        Func::Macro { .. } => true,
+        Func::Method {
+            this: Val::Obj(o),
+            name,
+        } => matches!(o.get(name), Some(Val::Func(f)) if is_macro(&f)),
+        _ => false,
+    }
+}
+
+/// Whether a function has `key`, its own or inherited.
+fn on_every_function(key: &str) -> bool {
+    const FUNCTION: &[&str] = &[
+        "length",
+        "name",
+        "prototype",
+        "caller",
+        "arguments",
+        "apply",
+        "bind",
+        "call",
+        "__proto__",
+    ];
+    FUNCTION.contains(&key) || OBJECT_PROTO.contains(&key)
 }
 
 fn string_own(s: &str, key: &str) -> R<Option<Val>> {
@@ -993,6 +1028,11 @@ pub(crate) fn in_operator(key: &Val, val: &Val, ops: Ops) -> R<bool> {
         Val::V(Value::Object(_)) | Val::Obj(_) => {
             let k = property_key(key, ops)?;
             Ok(has_own(val, &k)? || OBJECT_PROTO.contains(&&*k) || &*k == "__proto__")
+        }
+        // An instance of a site's class: its own and inherited names both count.
+        Val::V(Value::Refused(what)) if what.fields.is_some() => {
+            let k = property_key(key, ops)?;
+            Ok(what.has(&k) == Some(true))
         }
         // A SafeString is an object whose prototype is String.prototype.
         Val::Safe(_) => {

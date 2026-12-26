@@ -29,7 +29,9 @@
 // lists, per language, the patterns that differ. A pattern whose `inside` is
 // there in one order and missing in another (markdown's front matter, which
 // is YAML only once yaml is loaded) is recorded for the tokenizer to refuse
-// where it matters; any other difference fails the generator.
+// where it matters, and so is a whole token a language's grammar has only in
+// some orders (pug's filters for less, markdown and sass), whose patterns
+// are marked "optional". Any other difference fails the generator.
 //
 // "baseKeys" are the grammars Prism.languages has before any language is
 // loaded (Prism's core, then the plugin's diff), and "keysByLanguage" the
@@ -257,12 +259,21 @@ function differences(sa, a, sb, b) {
     const gx = sa.grammars[x];
     const gy = sb.grammars[y];
     const names = (g) => g.tokens.map(([n, ps]) => n + '*' + ps.length).join(' ');
-    if (names(gx) !== names(gy)) return out.push(`${at || '(root)'}: tokens`);
+    // `y` may lack whole tokens `x` has (pug's filters for the languages
+    // loaded so far); anything else different in the tokens is one finding.
+    const have = gy.tokens.map(([n, ps]) => n + '*' + ps.length);
+    let next = 0;
+    const pairs = [];
+    for (const [n, ps] of gx.tokens) {
+      if (have[next] === n + '*' + ps.length) pairs.push([n, ps, gy.tokens[next++][1]]);
+      else out.push(`${at ? at + ' > ' : ''}${n}: optional`);
+    }
+    if (next !== have.length) return out.push(`${at || '(root)'}: tokens`);
     if ((gx.rest === null) !== (gy.rest === null)) return out.push(`${at || '(root)'}: rest`);
     if (gx.rest !== null) walk(gx.rest, gy.rest, at + ' > rest');
-    gx.tokens.forEach(([n, ps], t) => {
+    pairs.forEach(([n, ps, qs]) => {
       ps.forEach((p, i) => {
-        const q = gy.tokens[t][1][i];
+        const q = qs[i];
         const here = (at ? at + ' > ' : '') + n + '/' + i;
         for (const k of ['source', 'flags', 'lookbehind', 'greedy', 'alias']) {
           if (JSON.stringify(p[k]) !== JSON.stringify(q[k])) out.push(`${here}: ${k}`);
@@ -445,9 +456,15 @@ function main(nm, outFile) {
   // language that embeds an optional one) is recorded: the tokenizer can
   // refuse code where that pattern matches. Any other difference fails,
   // and nothing is written.
+  // A whole token of the language's own grammar that another order lacks
+  // is marked "optional": the tokenizer refuses code it matches.
   for (const [lang, ds] of Object.entries(orderDependent)) {
     for (const d of ds) {
-      if (!d.endsWith(': inside')) {
+      const optional = /^([^ >]+): optional$/.exec(d);
+      if (optional) {
+        const [, patterns] = state.grammars[rootOf(state, lang)].tokens.find(([n]) => n === optional[1]);
+        for (const p of patterns) p.optional = true;
+      } else if (!d.endsWith(': inside')) {
         console.error(`${lang} depends on load order: ${d}`);
         process.exit(1);
       }

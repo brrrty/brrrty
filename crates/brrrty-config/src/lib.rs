@@ -534,6 +534,7 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         .map(|(name, (f, at))| brrrty_core::ConfigCollection {
             run: collections::make(runtime.clone(), name.clone(), f, at),
             name,
+            holds_list: true,
         })
         .collect();
     let markdown_rules = state

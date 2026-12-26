@@ -18,7 +18,9 @@ mod js;
 mod jskeys;
 mod rhai;
 pub(crate) use cascade::{clean_tags, frozen_keys, page_data};
-pub(crate) use computed::{AfterCollections, Plan as ComputedPlan, run_deferred, set_path};
+pub(crate) use computed::{
+    AfterCollections, Plan as ComputedPlan, run_deferred, scope_with, set_path,
+};
 pub(crate) use dir::{DirDataIndex, Local, frozen_problem, js_help};
 pub(crate) use global::{GlobalData, load_global};
 pub use js::JsFileState;

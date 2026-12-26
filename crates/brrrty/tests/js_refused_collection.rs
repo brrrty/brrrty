@@ -1047,7 +1047,8 @@ fn a_function_that_looks_for_a_refused_collection_is_an_error() {
         ("src/r.njk", "{{ collections | shown }}".to_string()),
         (
             "src/r.njk",
-            "---js\n{ eleventyComputed: { n: (data) => Object.hasOwn(data.collections, 'listed') } }\n---\n{{ n }}".to_string(),
+            // Naming `all` makes it wait for the collections, as in 11ty.
+            "---js\n{ eleventyComputed: { n: (data) => data.collections.all.length && Object.hasOwn(data.collections, 'listed') } }\n---\n{{ n }}".to_string(),
         ),
     ];
     // While the collections are made, a function gets an object with only the one its template paginates.

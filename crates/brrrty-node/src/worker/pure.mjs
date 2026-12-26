@@ -37,6 +37,22 @@ const PURE_GLOBALS = new Map([
   ["Infinity", { value: true }],
 ]);
 
+// `Date` and `Intl` are allowed only as `datesFrom` says: most of their forms can read the clock.
+const DATE_MEMBERS = ["UTC", "parse"];
+// Without a date these give the time it is now.
+const FORMATS_A_DATE = new Set(["format", "formatToParts"]);
+
+// Functions Brrrty itself put in a built-in's place, which do what the built-in does.
+const ownBuiltIns = new WeakSet();
+const isBuiltIn = (f) => ownBuiltIns.has(f) || isNative(f);
+
+// Dates are shown in the process's time zone, which is no argument: a proof about them holds while
+// the zone is the one the config left. `timeZoneCounts` says one is relied on: a proven function
+// builds dates, or a result is remembered for a `Date` it was given (`remembersDate` of a call).
+// Then a change of the zone stops the build (see `checkTimeZone` in main.mjs).
+let startTimeZone = process.env.TZ;
+let timeZoneCounts = false;
+
 // The methods a built-in may be handed to by name: `list.map(String)`, `list.filter(Boolean)`.
 const CALLBACK_METHODS = new Set(["map", "filter", "some", "every", "find", "findIndex", "flatMap"]);
 
@@ -359,7 +375,8 @@ function blockEnd(tokens, k) {
 const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
 
 // `src` is its text. `member` is asked about each member it names, when it may be given objects.
-function analyzePure(fn, src = undefined, member = undefined) {
+// `dates.safe` is set when the function may be given a `Date` as well: it can't change one.
+function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
   if (typeof fn !== "function") return false;
   try {
     src ??= Function.prototype.toString.call(fn);
@@ -377,6 +394,17 @@ function analyzePure(fn, src = undefined, member = undefined) {
     decls.push({ name, from, to, kind });
   };
   const seenAt = (name, at) => decls.filter((d) => d.name === name && d.from <= at && at < d.to);
+  // `seenAt` follows a name from where it is declared. These may stand for another variable before
+  // that or after its block: `var`s and functions, which are hoisted, where the name is declared
+  // twice, and names whose declaration isn't followed at all.
+  const hoisted = new Set();
+  const unplaced = new Set();
+  const isAmbiguous = (name) => unplaced.has(name) || (hoisted.has(name) && decls.filter((d) => d.name === name).length > 1);
+  // Whether all that `name` can be at `at` is of `kind`.
+  const isOnly = (name, at, kind) => {
+    const seen = seenAt(name, at);
+    return seen.length > 0 && seen.every((d) => d.kind === kind) && !isAmbiguous(name) && !reassigned.has(name);
+  };
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
   let bodyStart;
   const first = tokens[0];
@@ -442,6 +470,7 @@ function analyzePure(fn, src = undefined, member = undefined) {
         const to = statement ? blockEnd(tokens, k) : end;
         if (to < 0) return false;
         declare(tokens[nameAt].v, k, Math.max(to, end));
+        if (statement) hoisted.add(tokens[nameAt].v);
       }
     } else if (t.t === "id" && (t.v === "const" || t.v === "let" || t.v === "var")) {
       const next = tokens[k + 1];
@@ -452,7 +481,12 @@ function analyzePure(fn, src = undefined, member = undefined) {
       const closes = opens && opens.t === "p" && (opens.v === "{" || opens.v === "[") ? pureClose(tokens, k + 3) : -1;
       const after = tokens[closes + 1];
       const made = closes > 0 && (after === undefined || (after.t === "p" && [";", ",", "}"].includes(after.v)) || (startsStatement(tokens, closes + 1) && !["in", "instanceof"].includes(after.v)));
-      declare(next.v, k, to, made ? "made" : "local");
+      // `const day = new Date(value)`: always a date. (A `var` is `undefined` before that.)
+      const builds = opens && t.v !== "var" && opens.v === "new" && tokens[k + 4] && tokens[k + 4].v === "Date" && tokens[k + 5] && tokens[k + 5].v === "(";
+      const past = builds ? pureClose(tokens, k + 5) : -1;
+      const date = past > 0 && (tokens[past + 1] === undefined || (tokens[past + 1].t === "p" && [";", ",", "}"].includes(tokens[past + 1].v)) || (startsStatement(tokens, past + 1) && !["in", "instanceof"].includes(tokens[past + 1].v)));
+      if (t.v === "var") hoisted.add(next.v);
+      declare(next.v, k, to, made ? "made" : date ? "date" : "local");
       // `let a = 1, b = 2`: a name after a comma at this level is declared as well.
       let depth = 0;
       for (let j = k + 2; j < tokens.length; j++) {
@@ -465,7 +499,11 @@ function analyzePure(fn, src = undefined, member = undefined) {
         } else if (depth === 0 && u.t === "p" && u.v === ";") break;
         else if (depth === 0 && u.t === "p" && u.v === ",") {
           const nx = tokens[j + 1];
-          if (nx && nx.t === "id" && tokens[j + 2] && (tokens[j + 2].v === "=" || tokens[j + 2].v === "," || tokens[j + 2].v === ";")) declare(nx.v, k, to);
+          // `let a = 1, { b } = c`: the names in a pattern aren't followed.
+          if (!nx || nx.t !== "id") return false;
+          if (t.v === "var") hoisted.add(nx.v);
+          if (tokens[j + 2] && (tokens[j + 2].v === "=" || tokens[j + 2].v === "," || tokens[j + 2].v === ";")) declare(nx.v, k, to);
+          else unplaced.add(nx.v);
         }
       }
     } else if (t.t === "id" && t.v === "catch") {
@@ -484,7 +522,7 @@ function analyzePure(fn, src = undefined, member = undefined) {
     const [name, same, dot, method] = [tokens[k - 1], tokens[k + 1], tokens[k + 2], tokens[k + 3]];
     if (!name || name.t !== "id" || isMember(tokens, k - 1) || !same || same.t !== "id" || same.v !== name.v || !dot || dot.v !== "." || !method || method.v !== "concat") return false;
     const seen = seenAt(name.v, k - 1);
-    if (seen.length === 0 || !seen.every((d) => d.kind === "made" && tokens[d.from + 3].v === "[")) return false;
+    if (seen.length === 0 || isAmbiguous(name.v) || !seen.every((d) => d.kind === "made" && tokens[d.from + 3].v === "[")) return false;
     if (tokens.some((t, i) => t.v === "concat" && !(isMember(tokens, i) && tokens[i + 1] && tokens[i + 1].v === "("))) return false;
     if (!tokens[k + 4] || tokens[k + 4].v !== "(") return false;
     const close = pureClose(tokens, k + 4);
@@ -502,10 +540,37 @@ function analyzePure(fn, src = undefined, member = undefined) {
   });
   const isMade = (k) => {
     const t = tokens[k];
-    if (!t || t.t !== "id" || isMember(tokens, k) || reassigned.has(t.v)) return false;
-    const seen = seenAt(t.v, k);
-    return seen.length > 0 && seen.every((d) => d.kind === "made");
+    return t !== undefined && t.t === "id" && !isMember(tokens, k) && isOnly(t.v, k, "made");
   };
+  // Whether the `Date` or `Intl` at `k` is used in a form that never reads the clock:
+  // `new Date(value)`, `Date.UTC(...)`, `value instanceof Date`, `new Intl.DateTimeFormat(...)`.
+  const datesFrom = (k) => {
+    const is = (at, v) => tokens[at] !== undefined && tokens[at].t === "p" && tokens[at].v === v;
+    const before = tokens[k - 1] && tokens[k - 1].t === "id" && !isMember(tokens, k - 1) ? tokens[k - 1].v : "";
+    const named = is(k + 1, ".") && tokens[k + 2] && tokens[k + 2].t === "id" && is(k + 3, "(") ? tokens[k + 2].v : "";
+    if (tokens[k].v === "Intl") return before === "new" && named === "DateTimeFormat" && isBuiltIn(Intl.DateTimeFormat);
+    if (!isBuiltIn(Date)) return false;
+    if (before === "instanceof") return ![".", "?.", "[", "("].some((v) => is(k + 1, v)) && !Object.hasOwn(Date, Symbol.hasInstance);
+    if (before !== "new") return DATE_MEMBERS.includes(named) && isNative(Date[named]);
+    if (!is(k + 1, "(")) return false;
+    // With no argument, which `...none` can be too, it is the time now.
+    const close = pureClose(tokens, k + 1);
+    return close > k + 2 && !tokens.slice(k + 2, close).some((t) => t.t === "p" && t.v === "...");
+  };
+  // Whether the method at `k` is called with what is a date for certain: `new Date(...)`, or a name
+  // that only ever holds one.
+  const givenDate = (k) => {
+    if (!tokens[k + 1] || tokens[k + 1].v !== "(") return false;
+    const close = pureClose(tokens, k + 1);
+    const arg = tokens[k + 2];
+    if (close < 0 || arg.t !== "id") return false;
+    if (close === k + 3) return isOnly(arg.v, k + 2, "date");
+    return arg.v === "new" && tokens[k + 3].v === "Date" && tokens[k + 4].v === "(" && pureClose(tokens, k + 4) === close - 1;
+  };
+  let usesDate = false;
+  let usesIntl = false;
+  // Members read by a key only the call knows.
+  let readsAnyKey = false;
   let writesMember = false;
   let passesBuiltIn = false;
   // Whether what ends at `end` may be written to: a local, or a member of an object made here.
@@ -517,7 +582,7 @@ function analyzePure(fn, src = undefined, member = undefined) {
     if (t.t === "id") return isMade(end - 2);
     return t.t === "p" && t.v === "]" && isMade(pureOpener(tokens, end) - 1);
   };
-  for (const name of ["toString", "valueOf", "toJSON", "exec", Symbol.iterator]) if (isPatched(name)) return false;
+  for (const name of ["toString", "valueOf", "toJSON", "exec", Symbol.iterator, Symbol.toPrimitive]) if (isPatched(name)) return false;
   for (let k = bodyStart; k < tokens.length; k++) {
     const t = tokens[k];
     const prev = tokens[k - 1];
@@ -547,6 +612,7 @@ function analyzePure(fn, src = undefined, member = undefined) {
         if (close !== k + 2) return false;
         const numeric = next.t === "x" && next.v === "n";
         if (!numeric && !(next.t === "id" && isDeclared(next.v, k))) return false;
+        if (!numeric) readsAnyKey = true;
         const after = tokens[close + 1];
         if (!numeric && after && after.t === "p" && (after.v === "[" || after.v === "(" || after.v === "?.")) return false;
       }
@@ -559,8 +625,11 @@ function analyzePure(fn, src = undefined, member = undefined) {
       if (member !== undefined && !member(tokens, k, isMade)) return false;
       continue;
     }
-    // A key of an object made here (`{ url: page.url }`) reads nothing.
-    if (member !== undefined && nextIs(":") && prev && prev.t === "p" && (prev.v === "{" || prev.v === ",")) continue;
+    // A key of an object made here (`{ url: page.url }`) reads nothing. (`case a, b:` does.)
+    if (nextIs(":") && prev && prev.t === "p" && (prev.v === "{" || (prev.v === "," && !tokens.some((u, i) => u.t === "id" && u.v === "case" && !isMember(tokens, i))))) {
+      if (CALLBACK_METHODS.has(t.v)) writesMember = true;
+      continue;
+    }
     if (NEVER.includes(t.v)) return false;
     if (t.v === "of") {
       // A word of the language only in `for (const x of`; anywhere else it's a name.
@@ -580,6 +649,13 @@ function analyzePure(fn, src = undefined, member = undefined) {
     if (isDeclared(t.v, k)) continue;
     if (seenAt(t.v, k).length > 0) {
       if (!nextIs("(") || (prev && prev.t === "id" && prev.v === "new")) return false;
+      continue;
+    }
+    if (t.v === "Date" || t.v === "Intl") {
+      // (`member`: it is given pages, not plain arguments.)
+      if (member !== undefined || !datesFrom(k)) return false;
+      if (t.v === "Date") usesDate = true;
+      else usesIntl = true;
       continue;
     }
     const allowed = PURE_GLOBALS.get(t.v);
@@ -604,7 +680,17 @@ function analyzePure(fn, src = undefined, member = undefined) {
     passesBuiltIn = true;
   }
   // An object made here could have its own `map`, which would get the built-in to do as it likes.
-  return !(passesBuiltIn && writesMember);
+  if (passesBuiltIn && writesMember) return false;
+  const members = tokens.map((t, k) => (t.t === "id" && isMember(tokens, k) ? k : -1)).filter((k) => k >= 0);
+  if (usesIntl) {
+    if (readsAnyKey || decls.some((d) => d.name === "Date")) return false;
+    if (!members.every((k) => !FORMATS_A_DATE.has(tokens[k].v) || givenDate(k))) return false;
+  }
+  const zoneHeld = process.env.TZ === startTimeZone;
+  if ((usesDate || usesIntl) && !zoneHeld) return false;
+  dates.safe = zoneHeld && !readsAnyKey && !members.some((k) => /^(?:set[A-Z].*|call|apply|bind)$/.test(tokens[k].v));
+  if (usesDate || usesIntl) timeZoneCounts = true;
+  return true;
 }
 
 // Whether `f` is JavaScript's own function, not one the site put in its place.
@@ -614,17 +700,22 @@ function isNative(f) {
 
 const BUILT_IN_PROTOTYPES = [Object, Function, String, Number, Boolean, Array, RegExp, Set, Symbol, BigInt].map((c) => c.prototype);
 
+// Not in the list above, which also says what may be called on a page's values.
+const DATE_PROTOTYPES = [Date.prototype, Intl.DateTimeFormat.prototype];
+
 // Whether the site added a member called `name` to a built-in prototype, or replaced one: calling
 // it runs code the function's text doesn't show.
 function isPatched(name) {
-  return BUILT_IN_PROTOTYPES.some((proto) => {
+  return [...BUILT_IN_PROTOTYPES, ...DATE_PROTOTYPES].some((proto) => {
     const d = Object.getOwnPropertyDescriptor(proto, name);
     if (d === undefined) return false;
-    return [d.value, d.get].some((f) => typeof f === "function" && !isNative(f));
+    return [d.value, d.get].some((f) => typeof f === "function" && !isBuiltIn(f));
   });
 }
 
 const pureCache = new WeakMap();
+// The functions of `pureCache` that may be given a `Date`.
+const dateSafe = new WeakSet();
 
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
@@ -657,13 +748,20 @@ function isPureFunction(fn) {
   let known = pureCache.get(fn);
   if (known === undefined) {
     try {
-      known = analyzePure(fn);
+      const dates = {};
+      known = analyzePure(fn, undefined, undefined, dates);
+      if (known && dates.safe) dateSafe.add(fn);
     } catch {
       known = false;
     }
     pureCache.set(fn, known);
   }
   return known;
+}
+
+// Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.
+function takesDates(fn) {
+  return isPureFunction(fn) && dateSafe.has(fn);
 }
 
 // What `fn` can tell of the `this` it is called with: the names it reads as `this.page.name`, or null
@@ -743,6 +841,167 @@ function repeatable(fn) {
   } catch {
     return null;
   }
+}
+
+// The list methods that keep nothing of the list they are called on, with the most parameters a
+// callback of theirs may have before it gets the list itself.
+const LETS_GO = new Map([
+  ...["map", "filter", "forEach", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap"].map((m) => [m, 2]),
+  ...["reduce", "reduceRight"].map((m) => [m, 3]),
+  ...["sort", "toSorted"].map((m) => [m, 2]),
+  ...["slice", "join", "includes", "indexOf", "lastIndexOf", "at", "toReversed", "reverse"].map((m) => [m, 0]),
+]);
+const letsGoCache = new WeakMap();
+
+// Whether `fn` provably keeps nothing of a list it is given as its argument `i`: not the list, that
+// is, but maybe an element. All its text does with that parameter is
+//   list.length, list.map((x) => ...), list.sort((a, b) => ...).slice(0, 3), return list
+// so no other code gets it. What the function does besides doesn't matter: it can't reach the list.
+function letsListsGo(fn, i) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
+  let known = letsGoCache.get(fn);
+  if (known === undefined) letsGoCache.set(fn, (known = []));
+  if (known[i] === undefined) {
+    try {
+      known[i] = letsParameterGo(fn, i);
+    } catch {
+      known[i] = false;
+    }
+  }
+  return known[i];
+}
+
+function letsParameterGo(fn, i) {
+  const source = Function.prototype.toString.call(fn);
+  // The text of a bound function, a proxy or a built-in says nothing of what it does.
+  if (source.includes("[native code]")) return false;
+  const tokens = pureTokens(source);
+  if (tokens === null || tokens.some((t) => t.t === "id" && ["arguments", "eval", "with"].includes(t.v))) return false;
+  const is = (k, v) => tokens[k] !== undefined && tokens[k].t === "p" && tokens[k].v === v;
+  const word = (k, v) => tokens[k] !== undefined && tokens[k].t === "id" && tokens[k].v === v;
+  // `(a, b) =>`, `a =>` or `function name(a, b)`, maybe `async`. A method or a class isn't followed.
+  let at = word(0, "async") && !tokens[1]?.nl ? 1 : 0;
+  const params = [];
+  let bodyAt;
+  if (tokens[at]?.t === "id" && is(at + 1, "=>")) {
+    params.push(at);
+    bodyAt = at + 2;
+  } else {
+    const plain = word(at, "function");
+    if (plain) {
+      at++;
+      if (tokens[at]?.t === "id") at++;
+    }
+    if (!is(at, "(")) return false;
+    const close = pureClose(tokens, at);
+    if (close < 0) return false;
+    for (let k = at + 1; k < close; ) {
+      params.push(k);
+      // Past its default, to the next comma.
+      for (let depth = 0; k < close && !(depth === 0 && is(k, ",")); k++) depth += isOpen(tokens[k]) ? 1 : isClose(tokens[k]) ? -1 : 0;
+      k++;
+    }
+    if (!plain && !is(close + 1, "=>")) return false;
+    bodyAt = close + (plain ? 1 : 2);
+    if (plain && !is(bodyAt, "{")) return false;
+  }
+  const from = params[i];
+  // One it has no name for isn't used; a pattern or `...rest` isn't followed.
+  if (from === undefined) return !params.some((k) => is(k, "..."));
+  if (tokens[from].t !== "id" || PURE_KEYWORDS.has(tokens[from].v)) return false;
+  const name = tokens[from].v;
+  const block = is(bodyAt, "{");
+  // Whether the token at `k` is in a function inside this one: what that returns goes elsewhere.
+  const inner = (k) => tokens.some((t, j) => {
+    if (j < bodyAt || (block && j === bodyAt) || j >= k || !(is(j, "=>") || word(j, "function") || (is(j, "{") && is(j - 1, ")") && !["if", "for", "while", "switch", "catch"].includes(tokens[pureOpener(tokens, j - 1) - 1]?.v)))) return false;
+    const open = word(j, "function") ? tokens.findIndex((u, n) => n > j && is(n, "{")) : is(j, "=>") ? j + 1 : j;
+    const end = bodyEnd(tokens, open);
+    return end < 0 || k < end;
+  });
+  // Whether the callback in the parentheses at `open` can't get the list as one more argument.
+  const takesFew = (open, most) => {
+    const close = pureClose(tokens, open);
+    if (close < 0) return false;
+    if (most === 0 || close === open + 1) return true;
+    let k = open + 1;
+    if (word(k, "async")) k++;
+    if (tokens[k]?.t === "id" && is(k + 1, "=>")) return true;
+    if (word(k, "function")) k += tokens[k + 1]?.t === "id" ? 2 : 1;
+    else if (!(is(k, "(") && is(pureClose(tokens, k) + 1, "=>"))) return ["Boolean", "Number", "String", "parseFloat"].includes(tokens[k]?.v) && is(k + 1, ")") && isNative(globalThis[tokens[k].v]);
+    const end = pureClose(tokens, k);
+    let count = end > k + 1 ? 1 : 0;
+    for (let j = k + 1, depth = 0; j < end; j++) {
+      if (isOpen(tokens[j])) depth++;
+      else if (isClose(tokens[j])) depth--;
+      else if (depth === 0 && is(j, ",") && j + 1 < end) count++;
+      else if (is(j, "...")) return false;
+    }
+    return end > 0 && count <= most;
+  };
+  // Whether the bare name at `k` is only looked at: `!list`, `if (list)`, `Array.isArray(list)`,
+  // `...list` and `for (const x of list)`, which give its elements, or `list[0]`.
+  const looked = (k) => {
+    if (is(k + 1, "[")) return tokens[k + 2]?.v === "n" && tokens[k + 2].t === "x" && is(k + 3, "]");
+    if (is(k - 1, "!") || is(k - 1, "...") || word(k - 1, "typeof")) return [",", ")", "]", "}", "&&", "||", "?", ";"].some((v) => is(k + 1, v));
+    if (word(k - 1, "of")) return is(k + 1, ")") && word(pureOpener(tokens, k + 1) - 1, "for");
+    if (!is(k - 1, "(") || !is(k + 1, ")")) return false;
+    return word(k - 2, "if") || (word(k - 2, "isArray") && is(k - 3, ".") && word(k - 4, "Array") && !isMember(tokens, k - 4) && isNative(Array.isArray));
+  };
+  // Whether the list itself, as the value of what ends before `end` and starts at `start`, is only
+  // returned to Brrrty or dropped.
+  const returned = (start, end) => {
+    const ends = end >= tokens.length || is(end, ";") || is(end, "}") || startsStatement(tokens, end);
+    if (!ends || inner(start)) return false;
+    const before = tokens[start - 1];
+    if (!block) return start === bodyAt;
+    // (`{ list }` is an object that holds it.)
+    if (end === start + 1) return before.t === "id" && before.v === "return";
+    return before.t === "p" ? [";", "{", "}"].includes(before.v) || (before.v === ")" && ["if", "for", "while"].includes(tokens[pureOpener(tokens, start - 1) - 1]?.v)) : before.v === "return" || before.v === "else";
+  };
+  for (let k = from; k < tokens.length; k++) {
+    if (tokens[k].t !== "id" || tokens[k].v !== name || isMember(tokens, k)) continue;
+    if (k === from) continue;
+    // Along `list.sort(...).reverse()`, which is the list still.
+    if (looked(k)) continue;
+    let end = k + 1;
+    for (;;) {
+      if (!is(end, ".") && !is(end, "?.")) {
+        if (!returned(k, end)) return false;
+        break;
+      }
+      const method = tokens[end + 1];
+      if (method?.t !== "id") return false;
+      if (method.v === "length" && !is(end + 2, "=") && !is(end + 2, "(")) break;
+      const most = LETS_GO.get(method.v);
+      if (most === undefined || isPatched(method.v) || !is(end + 2, "(") || !takesFew(end + 2, most)) return false;
+      if (method.v !== "sort" && method.v !== "reverse") break;
+      end = pureClose(tokens, end + 2) + 1;
+    }
+  }
+  return true;
+}
+
+// Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:
+//   (api) => api.getFilteredByGlob("posts/*.md")
+// or the same in a block, by way of one name. Then nothing of the site's holds the list.
+function givesNewList(fn) {
+  if (typeof fn !== "function") return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null) return false;
+  // Names as they come: the parameter is `$0`, the name of the list `$1`.
+  const names = new Map();
+  const words = new Set(["function", "return", "const", "let", "var"]);
+  const text = tokens.map(({ t, v }, k) => {
+    if (t === "x") return v === "s" ? "L" : "X";
+    if (t !== "id" || words.has(v)) return v;
+    const before = tokens[k - 1]?.v;
+    if (before === "." || before === "function") return v;
+    if (!names.has(v)) names.set(v, `$${names.size}`);
+    return names.get(v);
+  }).join(" ");
+  const call = String.raw`\$0 \. (?:getAll|getAllSorted|getFilteredByGlob|getFilteredByTag|getFilteredByTags|getSortedByDate) \( (?:\[ )?(?:L(?: , L)*(?: ,)? )?(?:\] )?\)`;
+  const body = String.raw`\{ (?:return ${call}(?: ;)?|(?:const|let|var) \$1 = ${call}(?: ;)? return \$1(?: ;)?) \}`;
+  return new RegExp(String.raw`^(?:(?:\( \$0 \)|\$0) => (?:${call}|${body})|function (?:\w+ )?\( \$0 \) ${body})$`).test(text);
 }
 
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.

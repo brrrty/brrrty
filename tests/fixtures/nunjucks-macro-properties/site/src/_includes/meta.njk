@@ -1,0 +1,4 @@
+{% macro metadata(card) %}<a href="{{ metadata.feed.path | url }}">[{{ metadata.feed }}][{{ metadata.title }}][{{ metadata.feed.path }}][{{ metadata['feed'] }}]</a>
+{% if metadata.feed %}yes{% else %}no{% endif %} {{ metadata.feed is defined }} {{ metadata.feed is undefined }} {{ metadata.title or "fallback" }} {{ metadata.title | default("d") }}{% endmacro %}
+{% macro other() %}{{ other.feed.path | url }}|{{ metadata.feed }}|{{ metadata.feed.path }}{% endmacro %}
+{% macro wrap() %}{{ caller() }}{% endmacro %}

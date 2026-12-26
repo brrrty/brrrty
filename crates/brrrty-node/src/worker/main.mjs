@@ -93,6 +93,9 @@ function freshState() {
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
     wrote: false,
+    // The lists the call that is running reordered, each with its elements in the order before,
+    // or null when a reorder is a write like any other (see `listReorder`).
+    reordered: null,
     // Each `Date` the data handed out, with its time when first handed out (a map: a filter
     // may read the same few thousand dates on every page).
     touchedDates: new Map(),
@@ -105,6 +108,8 @@ function freshState() {
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // The keys of the lists and objects the request read from collection items' data.
+    itemKeys: new Set(),
     closed: false,
   };
 }
@@ -654,6 +659,7 @@ const RawFunction = Function;
 let acornModule;
 
 // Node's own copy of the acorn parser.
+let parsedCount = 0;
 function acornParser() {
   if (acornModule !== undefined) return acornModule;
   acornModule = null;
@@ -662,13 +668,25 @@ function acornParser() {
     if (typeof source === "string") {
       const m = { exports: {} };
       new RawFunction("exports", "module", source)(m.exports, m);
-      if (typeof m.exports.parse === "function") acornModule = m.exports;
+      if (typeof m.exports.parse === "function") {
+        const parse = m.exports.parse;
+        // Counted for `BRRRTY_JS_TRACE`: parsing is most of what looking ahead costs.
+        acornModule = {
+          parse(text, options) {
+            parsedCount++;
+            return parse(text, options);
+          },
+        };
+      }
     }
   } catch {
     acornModule = null;
   }
   return acornModule;
 }
+
+// The clock, for `BRRRTY_JS_TRACE`: not the one the site's code reads, whose reads are recorded.
+const rawNow = globalThis.performance.now.bind(globalThis.performance);
 
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 
@@ -931,7 +949,7 @@ const lookedAt = new Map();
 // Sloppy CommonJS source as strict, when that changes nothing in silence
 // (see above); null when it must stay as written.
 function asStrict(source, file) {
-  if (!canStrictify || noStrictify) return null;
+  if (!canStrictify || noStrictify || tooLarge(source, file)) return null;
   const acorn = acornParser();
   if (acorn === null) return null;
   try {
@@ -1076,8 +1094,68 @@ function moduleFolder(dir) {
   return is;
 }
 
+// What strict mode may change in silence and the text can show. Looser than `strictEdits`, which
+// has the last word: a comment may have one of them. A function in a block isn't seen here.
+const MAY_DIFFER = /\b(?:arguments|eval)\b|\bwith\s*\(/;
+// A package's file this large isn't parsed where the text says it may differ: that takes longer
+// than most builds, and nearly always finds that it does. (Not the site's own files: one may be
+// data, which is worth freezing.) To walk is always right.
+const LARGE = 1 << 20;
+const PACKAGE_FILE = /[\\/]node_modules[\\/]/;
+function tooLarge(source, file) {
+  return source.length > LARGE && typeof file === "string" && PACKAGE_FILE.test(file) && MAY_DIFFER.test(source);
+}
+// `REQUIRES` for a file that isn't strict: these often load several files in one `var`.
+const SLOPPY_REQUIRES = /(?:^|[;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
+  const texts = new Map();
+  const trees = new Map();
+  const textOf = (file) => {
+    let text = texts.get(file);
+    if (text === undefined) texts.set(file, (text = readFileRaw(file, "utf8")));
+    return text;
+  };
+  const treeOf = (file, source) => {
+    let tree = trees.get(file);
+    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, SCRIPT)));
+    return tree;
+  };
+  const rulesOut = (step, why = "has code that strict mode changes") => {
+    if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
+    return [];
+  };
+  // First by the text, which takes a small part of the time parsing does. Most sites that walk have
+  // a file whose text shows why, and then nothing the other files hold matters.
+  followLoads(config, textOf, (step, source) => {
+    const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
+    if (!MAY_DIFFER.test(source)) return names;
+    if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
+    const ast = treeOf(step.file, source);
+    if (strictEdits(ast) === null) return rulesOut(step);
+    step.parsed = true;
+    return sureLoads(ast);
+  });
+  if (unprovable === null) {
+    followLoads(config, textOf, (step, source) => {
+      if (tooLarge(source, step.file)) return [];
+      const ast = treeOf(step.file, source);
+      const made = strictText(source, ast);
+      if (made === null) return rulesOut(step);
+      lookedAt.set(step.file, { source, made });
+      step.parsed = true;
+      return sureLoads(ast);
+    });
+  }
+  if (unprovable === null) return;
+  lookedAt.clear();
+  if (watcher !== null) stopWatcher();
+}
+
+// Go through the files the config is sure to load, in the order they load, until one rules out
+// freezing. `sloppy` is asked about each that isn't strict as written: what it loads.
+function followLoads(config, textOf, sloppy) {
   // What an `import` finds may be another file than what a `require` does:
   // older Nodes can't be asked.
   const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
@@ -1090,7 +1168,7 @@ function lookAhead(config) {
   } catch {
     return;
   }
-  while (left.length > 0 && seen.size < MOST_LOOKED_AT) {
+  while (left.length > 0 && seen.size < MOST_LOOKED_AT && unprovable === null) {
     const step = left.pop();
     const { file } = step;
     if (seen.has(file)) continue;
@@ -1098,13 +1176,12 @@ function lookAhead(config) {
     let names;
     try {
       if (UNSEEN_BUILTINS.has(file)) {
-        if (!isSure(step)) continue;
-        sawBuiltin(file);
-        break;
+        if (isSure(step)) sawBuiltin(file);
+        continue;
       }
       const ext = path.extname(file);
       if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") continue;
-      const source = readFileRaw(file, "utf8");
+      const source = textOf(file);
       step.source = source;
       step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
       step.parsed = false;
@@ -1114,16 +1191,7 @@ function lookAhead(config) {
         names = Array.from(source.matchAll(REQUIRES), (m) => m[2]);
       } else {
         // An ES module that doesn't say so doesn't parse here, and is left alone.
-        const ast = acornParser().parse(source, SCRIPT);
-        const made = strictText(source, ast);
-        if (made === null) {
-          if (!isSure(step)) continue;
-          cantVouch(`${relFile(file)} is not in strict mode, and has code that strict mode changes`);
-          break;
-        }
-        lookedAt.set(file, { source, made });
-        names = sureLoads(ast);
-        step.parsed = true;
+        names = sloppy(step, source);
       }
     } catch {
       continue;
@@ -1144,9 +1212,6 @@ function lookAhead(config) {
       }
     }
   }
-  if (unprovable === null) return;
-  lookedAt.clear();
-  if (watcher !== null) stopWatcher();
 }
 
 // The worker's stand-in for `Module.prototype._compile`, when it has one:
@@ -1568,7 +1633,74 @@ function listSearch(native, t, r) {
 function listMethod(k, v, t, r) {
   if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
   if (LIST_SEARCHES.get(k) === v) return listSearch(v, t, r);
+  if (LIST_REORDERS.get(k) === v) return listReorder(v, t, r);
   return v;
+}
+
+// The list methods that only put a list's elements in another order. On a wrapped list one runs on
+// a copy, whose elements are as the membrane gives them. Where that comes out as the list was,
+// nothing changed, in 11ty either. Where it doesn't, a call whose reorders Brrrty follows notes the
+// order the list had (see `reorderOf`), and for any other it is a write.
+const LIST_REORDERS = new Map(["sort", "reverse"].map((n) => [n, Array.prototype[n]]));
+
+function listReorder(native, t, r) {
+  return function () {
+    // Borrowed for another list, or one with holes, which `sort` moves to the end: as it is.
+    if (this !== r) return Reflect.apply(native, this, arguments);
+    for (let i = 0; i < t.length; i++) if (!Object.prototype.hasOwnProperty.call(t, i)) return Reflect.apply(native, this, arguments);
+    if ((readMeter.n += t.length) > readMeter.max) throw readMeter.over();
+    const before = t.slice();
+    const copy = before.map((x) => watch(x));
+    Reflect.apply(native, copy, arguments);
+    const after = copy.map((x) => unwrapProxy(x));
+    if (after.every((x, i) => Object.is(x, t[i]))) return r;
+    const { reordered } = S();
+    if (reordered === null) noteWrite();
+    else if (!reordered.has(t)) reordered.set(t, before);
+    for (let i = 0; i < after.length; i++) t[i] = after[i];
+    return r;
+  };
+}
+
+// What a call that returned `result` did to the order of its arguments, and the lists put back as
+// they were: Brrrty's copy keeps its order, as other pages' calls run in between, and Brrrty hands
+// the new one to the pages 11ty would show it to. `null` when it reordered nothing. A change it
+// can't be told is a write.
+function reorderOf(reordered, args, result) {
+  if (reordered.size === 0) return null;
+  let told = null;
+  for (const [list, before] of reordered) {
+    const after = list.slice();
+    for (let i = 0; i < before.length; i++) list[i] = before[i];
+    const arg = args.findIndex((a) => unwrapProxy(a) === list);
+    // One list, an argument itself, that the site's code didn't make (`sentObjects`), and that the
+    // result doesn't hold inside something else.
+    if (reordered.size > 1 || arg === -1 || after.length !== before.length || sentObjects.has(list) || (result !== list && holds(result, list))) {
+      noteWrite();
+      return null;
+    }
+    const places = new Map();
+    before.forEach((x, i) => (places.has(x) ? places.get(x).push(i) : places.set(x, [i])));
+    told = { arg, order: after.map((x) => places.get(x).shift()), same: result === list };
+  }
+  return told;
+}
+
+// Whether `value` holds `list` in the plain objects and lists the call made.
+function holds(value, list) {
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length) {
+    const v = unwrapProxy(todo.pop());
+    if (v === list) return true;
+    if (v === null || typeof v !== "object" || seen.has(v) || idOf.has(v)) continue;
+    seen.add(v);
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (d && "value" in d) todo.push(d.value);
+    }
+  }
+  return false;
 }
 
 function listWalk(name, native, t, r) {
@@ -1642,6 +1774,8 @@ const membrane = {
 // returned. Writes to it aren't noted; what is inside it is watched as ever.
 const ownedMembrane = {
   ...membrane,
+  // Its order is the call's own to change.
+  get: (t, k, r) => (Array.isArray(t) && LIST_REORDERS.has(k) && t[k] === LIST_REORDERS.get(k) ? t[k] : membrane.get(t, k, r)),
   set: (t, k, v) => Reflect.set(t, k, unwrapProxy(v)),
   defineProperty: (t, k, d) => Reflect.defineProperty(t, k, "value" in d ? { ...d, value: unwrapProxy(d.value) } : d),
   deleteProperty: (t, k) => Reflect.deleteProperty(t, k),
@@ -1821,8 +1955,38 @@ function noteDate(v) {
   return v;
 }
 
+// The lists Brrrty defined that the site's code may have kept: every one it was handed, by whatever
+// path (an argument, `this.ctx`, a collection item's data), as `watch` is the one place that hands
+// them out. A list handed as an argument to a function that provably keeps none (`letsListsGo`)
+// isn't one. The ids not yet told to Brrrty wait in `newlyHeld`: it doesn't follow a new order of
+// such a list, which the code that kept it would show too.
+const heldLists = new WeakSet();
+let newlyHeld = [];
+let lettingGo = null;
+
+function noteHeldList(v) {
+  if (v === lettingGo || heldLists.has(v)) return;
+  const id = idOf.get(v);
+  if (id === undefined) return;
+  heldLists.add(v);
+  newlyHeld.push(id);
+}
+
+// `pageObject(v)` for the argument at `i` of a call of `fn`.
+function handArgument(fn, v, i) {
+  const list = unwrapProxy(v);
+  if (!Array.isArray(list) || !letsListsGo(fn, i)) return pageObject(v);
+  lettingGo = list;
+  try {
+    return pageObject(v);
+  } finally {
+    lettingGo = null;
+  }
+}
+
 function watch(v) {
   if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) noteHeldList(v);
   // Most reads are of a value already wrapped.
   const known = membraneOf.get(v);
   if (known) return known;
@@ -1941,7 +2105,7 @@ function dataOfItem(v) {
   if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
-  p = rootView(v, null, plainReads);
+  p = rootView(v, null, plainReads, true);
   rootOfData.set(v, p);
   return p;
 }
@@ -1968,6 +2132,9 @@ const ownHandler = {
   preventExtensions: membrane.preventExtensions,
   // The view of the value at `k`.
   child(k, v) {
+    // An item's data holds a data file's list in the order it was made in: Brrrty is told what a
+    // call read of it.
+    if (this.item) S().itemKeys.add(k);
     if (targetOf.has(v) || utilTypes.isProxy(v)) {
       // An open `collections` is a wrapper already; a paginated page
       // reads a new one each time.
@@ -2032,7 +2199,8 @@ const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, s
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
-function rootView(data, same, plain = false) {
+// `item`: it is a collection item's.
+function rootView(data, same, plain = false, item = false) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -2050,7 +2218,7 @@ function rootView(data, same, plain = false) {
       if (cv !== null && typeof cv === "object") for (const k of Object.keys(cv)) keys.add(k);
     }
   }
-  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined };
+  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item };
   handler.top = handler;
   return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
 }
@@ -2228,6 +2396,7 @@ PatchedDate.now = function now() {
 };
 Object.defineProperty(OriginalDate.prototype, "constructor", { value: PatchedDate, writable: true, configurable: true, enumerable: false });
 globalThis.Date = PatchedDate;
+if (isNative(OriginalDate)) ownBuiltIns.add(PatchedDate);
 // `structuredClone` throws on a Proxy, and templates read data through views: clone the
 // value the view stands for. A view nested inside another value is unwrapped on a retry,
 // through every container structuredClone itself walks: lists (holes kept), Maps, Sets and
@@ -2292,10 +2461,12 @@ Math.random = function random() {
       return (date) => bound(date === undefined ? nowMs() : date);
     },
   });
+  if (isNative(formatGetter)) ownBuiltIns.add(ownDescriptor(proto, "format").get);
   const toParts = proto.formatToParts;
   proto.formatToParts = function formatToParts(date) {
     return toParts.call(this, date === undefined ? nowMs() : date);
   };
+  if (isNative(toParts)) ownBuiltIns.add(proto.formatToParts);
 }
 
 {
@@ -2861,7 +3032,7 @@ nodeModule.syncBuiltinESMExports();
 const BUILTIN_PROTOS = [
   Object.prototype, Array.prototype, String.prototype, Number.prototype, Boolean.prototype,
   Function.prototype, OriginalDate.prototype, RegExp.prototype, Map.prototype, Set.prototype,
-  Promise.prototype, Symbol.prototype, Error.prototype,
+  Promise.prototype, Symbol.prototype, Error.prototype, Intl.DateTimeFormat.prototype,
 ];
 for (const p of BUILTIN_PROTOS) watchedObjects.add(p);
 
@@ -3294,9 +3465,17 @@ let callsSince = 0;
 let unwalked = [];
 let unwalkedMore = false;
 
+// Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
+// remembers of those functions isn't what they would give now.
+function checkTimeZone(labelOf) {
+  if (!timeZoneCounts || exportChange !== null || process.env.TZ === startTimeZone) return;
+  exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
+}
+
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
 function checkAfterCall(labelOf) {
+  checkTimeZone(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -3598,10 +3777,9 @@ async function startWatcher() {
 // Let go of the inspector before Node exits, or Node says it is waiting
 // for a debugger.
 function stopWatcher() {
-  const live = watcher || launched;
-  if (!live || live.stopped) return;
-  live.stopped = true;
-  const { thread, flags } = live;
+  if (launched === null || launched.stopped) return;
+  launched.stopped = true;
+  const { thread, flags } = launched;
   watcher = null;
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the watcher stopped at ${Atomics.load(flags, 3)} exceptions (${process.env.BRRRTY_ROLE_NAME || "worker"})\n`);
   try {
@@ -5159,7 +5337,12 @@ function nunjucksThis(target, set, njk) {
     });
   }
   const ctx = new Proxy(target.ctx, {
-    get: (t, k, r) => (withheld.has(k) ? failKey(k) : Reflect.get(t, k, r)),
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(t, k, r))),
+    getOwnPropertyDescriptor: (t, k) => {
+      const d = reflectOwnDescriptor(t, k);
+      if (d && "value" in d && d.configurable) d.value = watch(d.value);
+      return d;
+    },
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
     ownKeys: (t) => {
       if (withheld.size) failKey([...withheld.keys()][0]);
@@ -5239,7 +5422,7 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly. With `stays`, plain text comes back as `value` alone, not encoded.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false) {
+async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false, follows = false) {
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
@@ -5256,13 +5439,14 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     return { okText: made };
   }
   let value;
+  let moved = null;
   const before = S().liveRoot;
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
-    const handed = page !== null ? [page.view] : args.map(pageObject);
+    const handed = page !== null ? [page.view] : args.map((a, i) => handArgument(fn, a, i));
     if (ownedObj !== null) handed[0] = ownedView(ownedObj);
     if (own !== null) {
       own.args = new Map();
@@ -5271,7 +5455,21 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       }
       S().liveOwn = own.args.size ? own : null;
     }
-    value = fn.apply(self, handed);
+    // A list it reorders while it runs, and no later: other calls run while it waits.
+    const reordered = follows ? (S().reordered = new Map()) : null;
+    try {
+      value = fn.apply(self, handed);
+    } finally {
+      S().reordered = null;
+      if (reordered !== null) {
+        const waits = isObject(value) && typeof value.then === "function";
+        moved = reorderOf(reordered, args, waits ? null : unwrapProxy(value));
+        if (moved !== null && waits) {
+          moved = null;
+          noteWrite();
+        }
+      }
+    }
     if (settle === "await") {
       value = await value;
     } else if (value && typeof value.then === "function" && typeof value.catch === "function") {
@@ -5289,6 +5487,8 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   S().liveOwn = null;
   const failed = callRefusal(fn);
   if (failed) return failed;
+  // The list itself, in its new order: Brrrty makes it.
+  if (moved?.same) return { okText: "null", moved };
   const result = unwrapProxy(value);
   // Text that isn't well formed goes on to the encoder, which refuses it.
   if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
@@ -5320,7 +5520,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
           : JSON.stringify(sent)
         : href !== undefined
           ? JSON.stringify({ $url: href })
-          : JSON.stringify(encodeValue(result, register));
+          : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
@@ -5330,7 +5530,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     keptResults.set(link.keep, result);
   }
   if (menu !== null) menu.replies.set(menu.key, text);
-  return { okText: text, value: result };
+  return { okText: text, value: result, moved };
 }
 
 // The `href` of a `URL` (the class itself, not a subclass), or undefined for any other value.
@@ -5818,8 +6018,11 @@ async function handle(req) {
     }
     case "asWritten": {
       // The replay check of a build that walks: nothing is frozen, so there
-      // is nothing a file loaded as strict would help to see.
+      // is nothing a file loaded as strict would help to see, nor anything
+      // for the watcher, whose debugger slows the config's load.
       noStrictify = true;
+      await watching;
+      stopWatcher();
       return { okText: "null" };
     }
     case "configLoad": {
@@ -5832,6 +6035,7 @@ async function handle(req) {
         stopWatcher();
       }
       rebaselineProtos();
+      startTimeZone = process.env.TZ;
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
@@ -5849,6 +6053,7 @@ async function handle(req) {
       // It crossed before a page's own too large data marked it. The config's
       // own functions aren't data.
       if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
+      if (req.remembersDate === true) timeZoneCounts = true;
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
@@ -5888,9 +6093,9 @@ async function handle(req) {
       const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
       // A link keeps the result for a later call, which a replay must find too.
       S().stateFree = link === null && touchesNoState(fn, args);
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString);
+      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString, false, req.follows === true);
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-      return { okText: r.okText };
+      return r.moved ? { okText: r.okText, reordered: r.moved } : { okText: r.okText };
     }
     case "chain": {
       // A page's transforms one after another, as 11ty's `TransformsUtil.runAll` awaits them:
@@ -6029,6 +6234,7 @@ async function handle(req) {
         if (late) return { refused: late.refused, impure: true };
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
+      checkTimeZone(() => "the site's code");
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
       for (const [v, file] of loadedRoots) {
@@ -6050,6 +6256,7 @@ async function handle(req) {
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
+      if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
@@ -6370,7 +6577,11 @@ async function handleRequest(req, after) {
       return;
     }
     // While the watcher starts.
-    if (req.op === "configLoad") lookAhead(req.path);
+    if (req.op === "configLoad") {
+      const started = rawNow();
+      lookAhead(req.path);
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
+    }
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
@@ -6425,6 +6636,14 @@ async function handleRequest(req, after) {
       if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
+    }
+    if (s.itemKeys.size) {
+      reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
+      s.itemKeys.clear();
+    }
+    if (newlyHeld.length) {
+      if (!REPLAY_ROLE) reply.held = newlyHeld;
+      newlyHeld = [];
     }
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.

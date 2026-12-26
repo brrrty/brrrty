@@ -1,0 +1,10 @@
+---
+pagination:
+  data: collections
+  size: 1
+  alias: tag
+  filter: [all, posts, cats]
+permalink: "perm-liquid/{{ tag | slugme }}-{{ collections[tag] | size }}-{{ collections.Red | size }}.txt"
+eleventyExcludeFromCollections: true
+---
+{{ page.url }}

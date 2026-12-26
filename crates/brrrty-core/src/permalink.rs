@@ -315,6 +315,9 @@ pub(crate) struct Locator<'a> {
     /// The page's top-level keys Brrrty can't supply, and why: a
     /// `permalink` function that reads one is refused.
     pub traps: &'a [(String, String)],
+    /// The collections made so far, for a template that paginates one: 11ty places its pages with
+    /// them in the data. `None` elsewhere: which ones are there then follows 11ty's template order.
+    pub collections: Option<&'a Value>,
     /// A custom extension's `outputFileExtension` (not `html`): the default permalink is
     /// `<name>.<it>`, with no folder of its own.
     pub output_ext: Option<&'a str>,
@@ -783,7 +786,7 @@ impl Locator<'_> {
             .data_engine
             .lang
             .expect("only a page with a template language compiles");
-        let scope = Value::Object(Arc::new(data.clone()));
+        let scope = crate::data::scope_with(data, self.collections);
         self.langs
             .render_string(lang, "permalink", template, &scope, undefined)
             .map_err(fail)

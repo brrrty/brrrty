@@ -75,13 +75,23 @@ impl Drop for ConfigFiles<'_> {
 /// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
 pub fn apply(
     root: &Path,
-    node: &brrrty_node::NodeInfo,
+    node: brrrty_node::AskedNode,
     config: &mut ConfigOptions,
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
     order_check: bool,
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
+    let program = node.path().to_path_buf();
+    let mut asked = Some(node);
+    // Whether that is a Node the config can run in: known before any of the site's code runs.
+    let mut is_node = || match asked.take().map(brrrty_node::AskedNode::answer) {
+        Some(Err(missing)) => Err(vec![Problem::error(
+            codes::CONFIG_ERROR,
+            format!("the 11ty config can't run: {missing}"),
+        )]),
+        _ => Ok(()),
+    };
     // The config 11ty reads: the build script's `--config`, else the first default name.
     let named = brrrty_config::eleventy_cli::current_config(root);
     let Some(file) = named
@@ -89,6 +99,7 @@ pub fn apply(
         .map(|n| root.join(n))
         .filter(|f| f.is_file())
     else {
+        is_node()?;
         config.unported = Some(
             Problem::error(
                 codes::CONFIG_TODO,
@@ -106,18 +117,24 @@ pub fn apply(
     brrrty_js::rerun::begin(root);
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
-        let mut worker =
-            brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
-                .map_err(|e| {
-                    vec![problem(
-                        format!(
-                            "Brrrty could not start Node to load {}: {e}",
-                            shown.display()
-                        ),
-                        None,
-                        None,
-                    )]
-                })?;
+        let started =
+            brrrty_node::Worker::start_for_config(&program, root, run_mode, order_check, &file);
+        if let Err(problems) = is_node() {
+            if let Ok(worker) = started {
+                worker.discard();
+            }
+            return Err(problems);
+        }
+        let mut worker = started.map_err(|e| {
+            vec![problem(
+                format!(
+                    "Brrrty could not start Node to load {}: {e}",
+                    shown.display()
+                ),
+                None,
+                None,
+            )]
+        })?;
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
@@ -979,6 +996,7 @@ fn add_filters(
                         config.collections.push(brrrty_core::ConfigCollection {
                             name: name.clone(),
                             run: js_collection(*h, &name, shown),
+                            holds_list: get(f, "givesList") != Some(&Value::Bool(true)),
                         });
                     }
                 }
@@ -1796,18 +1814,48 @@ fn markdown_run(
     )
 }
 
-/// [`is_plain`] answers for the lists and objects the pages share (a global data file), by
+type SeenPlain = std::collections::HashMap<usize, (Value, bool)>;
+
+#[cfg(test)]
+thread_local! {
+    /// How many values a [`PlainCache`] looked at.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether data is plain: the answers for the lists and objects the pages share (a global data file), by
 /// identity, so a big shared value is walked once per build, not once per page. The value is held
 /// so its address can't be reused for another.
 #[derive(Default)]
 struct PlainCache {
-    seen: std::sync::Mutex<std::collections::HashMap<usize, (Value, bool)>>,
+    seen: std::sync::Mutex<SeenPlain>,
     walks: std::sync::atomic::AtomicUsize,
 }
 
 impl PlainCache {
+    /// Data that crosses into Node as itself: no function, URL, class instance or refused part
+    /// anywhere inside it.
     fn is_plain(&self, v: &Value) -> bool {
+        self.walk(v, &mut self.seen.lock().unwrap())
+    }
+
+    fn walk(&self, v: &Value, seen: &mut SeenPlain) -> bool {
+        #[cfg(test)]
+        VISITS.with(|n| n.set(n.get() + 1));
         let (ptr, shared) = match v {
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_) => return true,
+            Value::Map(m) => {
+                return m
+                    .iter()
+                    .all(|(k, v)| self.walk(k, seen) && self.walk(v, seen));
+            }
+            Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => {
+                return false;
+            }
             Value::Array(a) => (
                 std::sync::Arc::as_ptr(a) as usize,
                 std::sync::Arc::strong_count(a) > 1,
@@ -1816,44 +1864,24 @@ impl PlainCache {
                 std::sync::Arc::as_ptr(o) as usize,
                 std::sync::Arc::strong_count(o) > 1,
             ),
-            Value::Undefined
-            | Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Date(_)
-            | Value::Map(_)
-            | Value::Function(_)
-            | Value::Url(_)
-            | Value::Printable(_)
-            | Value::Refused(_) => return is_plain(v),
         };
-        if !shared {
-            return is_plain(v);
-        }
-        if let Some((_, plain)) = self.seen.lock().unwrap().get(&ptr) {
+        // Also where it is deep inside: each item of the list a paginated page holds has the
+        // global data.
+        if shared && let Some((_, plain)) = seen.get(&ptr) {
             return *plain;
         }
-        self.walks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let plain = is_plain(v);
-        self.seen.lock().unwrap().insert(ptr, (v.clone(), plain));
-        plain
-    }
-}
-
-/// Data that crosses into Node as itself: no function, URL, class instance or refused part
-/// anywhere inside it.
-fn is_plain(v: &Value) -> bool {
-    match v {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            true
+        let plain = match v {
+            Value::Array(a) => a.iter().all(|x| self.walk(x, seen)),
+            Value::Object(o) => o.values().all(|x| self.walk(x, seen)),
+            // value-wildcard-ok: every other kind was answered above
+            _ => true,
+        };
+        if shared {
+            self.walks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            seen.insert(ptr, (v.clone(), plain));
         }
-        Value::Date(_) => true,
-        Value::Array(a) => a.iter().all(is_plain),
-        Value::Object(o) => o.values().all(is_plain),
-        Value::Map(m) => m.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
-        Value::Function(_) | Value::Url(_) | Value::Printable(_) | Value::Refused(_) => false,
+        plain
     }
 }
 
@@ -2209,5 +2237,24 @@ mod plain_cache_tests {
         assert!(!cache.is_plain(&held));
         assert!(!cache.is_plain(&held));
         assert_eq!(cache.walks.load(Ordering::Relaxed), 2);
+    }
+
+    /// A page of a paginated collection holds a list of its own of the collection's items, and each
+    /// item holds the global data.
+    #[test]
+    fn data_shared_deep_inside_what_each_page_holds_is_walked_once() {
+        let cache = PlainCache::default();
+        let global = Value::Array(Arc::new(
+            (0..1000).map(|i| Value::Number(f64::from(i))).collect(),
+        ));
+        let items: Vec<Value> = (0..100)
+            .map(|_| Value::Array(Arc::new(vec![global.clone()])))
+            .collect();
+        VISITS.with(|n| n.set(0));
+        for _ in 0..20 {
+            assert!(cache.is_plain(&Value::Array(Arc::new(items.clone()))));
+        }
+        let visits = VISITS.with(|n| n.get());
+        assert!(visits < 10_000, "{visits} visits");
     }
 }

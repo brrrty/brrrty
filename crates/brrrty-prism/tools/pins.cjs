@@ -19,6 +19,8 @@ const FENCES_130 = [
   'console', 'vim', 'liquid', 'c', 'xml', 'nginx', 'config', 'text', 'perl',
   'less', 'jsx', 'go', 'zsh', 'toml', 'terraform', 'rust', 'r', 'lua', 'js',
   'fstab', 'sh', 'powershell', 'njk', 'gitignore', 'scss', 'java', 'properties',
+  'kotlin', 'kt', 'kts', 'groovy', 'zig', 'makefile', 'pug', 'cpp', 'docker',
+  'dockerfile',
 ];
 
 // 1.23.0 is for sites locked to it: the languages highlight.rs needs no

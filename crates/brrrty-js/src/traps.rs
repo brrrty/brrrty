@@ -232,6 +232,7 @@ pub fn note_handed() {
 /// a watched object.
 pub fn copy(o: &IndexMap<String, Value>) -> IndexMap<String, Value> {
     touch(o, None);
+    note_item_data(o, None);
     o.clone()
 }
 
@@ -309,6 +310,146 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = COLLECTION_LISTS.write() {
         v.clear();
     }
+    if let Ok(mut v) = PLAIN_DATA.write() {
+        v.clear();
+    }
+    if let Ok(mut v) = HELD_LISTS.write() {
+        v.clear();
+    }
+}
+
+/// The lists the site's code was handed and may have kept. Each is held here, so its address stays
+/// its own.
+static HELD_LISTS: LazyLock<RwLock<HashMap<usize, Arc<Vec<Value>>>>> =
+    LazyLock::new(Default::default);
+
+/// Note that the site's code was handed `list` where it may have kept it.
+pub fn note_held_list(list: &Arc<Vec<Value>>) {
+    if let Ok(mut v) = HELD_LISTS.write() {
+        v.insert(Arc::as_ptr(list) as usize, list.clone());
+    }
+}
+
+/// Whether the site's code may hold the list at `list` ([`Arc::as_ptr`]).
+pub fn is_held_list(list: usize) -> bool {
+    // Where that can't be known, it may.
+    HELD_LISTS.read().map_or(true, |v| v.contains_key(&list))
+}
+
+thread_local! {
+    static ITEM_DATA: RefCell<Option<Reads>> = const { RefCell::new(None) };
+}
+
+/// Note from now on which lists and objects this thread reads from a collection item's `data`
+/// (`false`: stop). An item's data keeps a list in the order it was made in, whatever order the
+/// pages' own data has it in. Gives those read since the last call.
+pub fn swap_item_data(noted: bool) -> Reads {
+    ITEM_DATA
+        .with(|d| std::mem::replace(&mut *d.borrow_mut(), noted.then(Reads::default)))
+        .unwrap_or_default()
+}
+
+/// Note that the site's code read the list or object `key` of a collection item's `data`, for the
+/// render on this thread.
+pub fn note_item_key(key: &str) {
+    ITEM_DATA.with(|d| {
+        if let Some(d) = d.borrow_mut().as_mut()
+            && !d.names.contains(key)
+        {
+            d.names.insert(key.to_string());
+        }
+    });
+}
+
+/// Whether `o` may be a collection item's `data`: that has a marker for its `collections`.
+pub fn is_item_data(o: &IndexMap<String, Value>) -> bool {
+    matches!(o.get("collections"), Some(Value::Undefined))
+}
+
+/// A read of `key` from `o`, or of all it holds, when `o` may be a collection item's `data`.
+fn note_item_data(o: &IndexMap<String, Value>, key: Option<&str>) {
+    ITEM_DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(d) = d.as_mut() else { return };
+        if !is_item_data(o) {
+            return;
+        }
+        match key {
+            Some(k) if d.names.contains(k) => {}
+            Some(k) => {
+                d.names.insert(k.to_string());
+            }
+            None => d.all = true,
+        }
+    });
+}
+
+/// A list a call sorted or reversed in place, when that is all the call did to its arguments.
+#[derive(Debug, Clone)]
+pub struct Reorder {
+    /// The list, in the order the call was given it.
+    pub list: Arc<Vec<Value>>,
+    pub after: Arc<Vec<Value>>,
+    /// What the function is called (`the filter \`by_date\``), when known.
+    pub function: Option<String>,
+}
+
+thread_local! {
+    static REORDERS: RefCell<Option<Vec<Reorder>>> = const { RefCell::new(None) };
+}
+
+/// Note the reorders that calls on this thread make in `to` from now on, or with `None` have
+/// those calls refused. Gives what was noted before.
+pub fn swap_reorders(to: Option<Vec<Reorder>>) -> Option<Vec<Reorder>> {
+    REORDERS.with(|r| std::mem::replace(&mut *r.borrow_mut(), to))
+}
+
+/// Whether a call made now may reorder a list (see [`swap_reorders`]).
+pub fn follows_reorders() -> bool {
+    REORDERS.with(|r| r.borrow().is_some())
+}
+
+/// How many reorders are noted since [`swap_reorders`].
+pub fn reorders_noted() -> usize {
+    REORDERS.with(|r| r.borrow().as_ref().map_or(0, Vec::len))
+}
+
+pub fn note_reorder(r: Reorder) {
+    REORDERS.with(|v| {
+        if let Some(v) = v.borrow_mut().as_mut() {
+            v.push(r);
+        }
+    });
+}
+
+/// What the site's plain data files (JSON) hold, by the key of the pages' data each is in: values
+/// no code of the site's has.
+static PLAIN_DATA: RwLock<Vec<(String, Value)>> = RwLock::new(Vec::new());
+
+pub fn note_plain_data(key: &str, v: &Value) {
+    if let Ok(mut d) = PLAIN_DATA.write() {
+        d.push((key.to_string(), v.clone()));
+    }
+}
+
+/// The key of the plain data file that holds `list`, if one does.
+pub fn plain_data_key(list: &Arc<Vec<Value>>) -> Option<String> {
+    let data = PLAIN_DATA.read().ok()?;
+    let holds = |v: &Value| {
+        let mut todo = vec![v];
+        while let Some(v) = todo.pop() {
+            if let Value::Array(l) = v {
+                if Arc::ptr_eq(l, list) {
+                    return true;
+                }
+                todo.extend(l.iter());
+            } else if let Value::Object(o) = v {
+                todo.extend(o.values());
+            }
+        }
+        false
+    };
+    data.iter().find(|(_, v)| holds(v)).map(|(k, _)| k.clone())
 }
 
 /// The collections' lists: pointer, and the collection's name.
@@ -1071,8 +1212,15 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
 /// and missing properties of an open object are recorded as traps.
 pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Option<Value> {
     touch(o, Some(key));
-    if let Some(v) = linked(o, key, found.as_ref()) {
-        return Some(v);
+    let link = linked(o, key, found.as_ref());
+    if matches!(
+        link.as_ref().or(found.as_ref()),
+        Some(Value::Array(_) | Value::Object(_))
+    ) {
+        note_item_data(o, Some(key));
+    }
+    if link.is_some() {
+        return link;
     }
     match &found {
         Some(Value::Undefined) if CONTENT_KEYS.contains(&key) => match item_content(o) {
@@ -1182,12 +1330,20 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
 /// (`where: "templateContent"` reads the item as its variables): the item's
 /// content when `key` holds it, what its `data` links to, else `found`.
 pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> {
-    match (data, &found) {
-        (Value::Object(o), Some(Value::Undefined)) => linked(o, key, found.as_ref())
-            .or_else(|| item_member(o, key))
-            .or(found),
-        _ => found,
+    let Value::Object(o) = data else {
+        return found;
+    };
+    let link = linked(o, key, found.as_ref());
+    if matches!(
+        link.as_ref().or(found.as_ref()),
+        Some(Value::Array(_) | Value::Object(_))
+    ) {
+        note_item_data(o, Some(key));
     }
+    if link.is_none() && matches!(found, Some(Value::Undefined)) {
+        return item_member(o, key).or(found);
+    }
+    link.or(found)
 }
 
 /// A top-level lookup of `key` in `item`, the data of a sub-evaluation,
@@ -1243,6 +1399,7 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
 /// caller's result will be refused, so a walk of the data can stop there.
 pub fn entries(o: &IndexMap<String, Value>) -> bool {
     touch(o, None);
+    note_item_data(o, None);
     let mut trapped = false;
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));

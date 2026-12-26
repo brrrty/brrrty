@@ -10297,7 +10297,7 @@ fn namespace_applies_to_a_plugin_added_inside_it() {
     assert_eq!(out.trim(), "PF OTHER", "{s}");
 }
 
-// brrrty#742: a page whose in-place sort of a shared collection is refused must not make a
+// brrrty#742: a page refused for changing a shared collection must not make a
 // later page's in-place sort of a chained filter's own result refuse too. Page order made it
 // intermittent, so the build runs several times.
 #[test]
@@ -10308,6 +10308,7 @@ fn a_chained_in_place_sort_survives_another_pages_refused_shared_sort() {
     let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
+  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = true; return c; });
   eleventyConfig.addNunjucksFilter("byYear", (list, y) => list.filter((b) => new Date(b.dateRead).getUTCFullYear() === y));
   eleventyConfig.addNunjucksFilter("years", (list) => [...new Set(list.map((b) => new Date(b.dateRead).getUTCFullYear()))].sort().reverse());
   return { dir: { input: "src" } };
@@ -10315,8 +10316,7 @@ module.exports = function (eleventyConfig) {
 "#;
     let books = r#"{"read":[{"t":"a","dateRead":"2023-01-02"},{"t":"b","dateRead":"2024-03-01"},{"t":"c","dateRead":"2024-05-01"}]}"#;
     let post = |n: u32| format!("---\ntags: posts\ndate: 2024-0{n}-01\n---\nx\n");
-    let index =
-        r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
+    let index = r#"{% for p in collections.posts | mark | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
     let page = r#"{%- for y in books.read | years %}{{ y }}:{% for b in books.read | byYear(y) | sortDateByKey("dateRead") %}{{ b.t }}{% endfor %} {% endfor %}"#;
     let mut missing = 0;
     for _ in 0..40 {
@@ -10348,7 +10348,7 @@ module.exports = function (eleventyConfig) {
     );
 }
 
-// brrrty#745: a page whose in-place sort of a shared collection is refused must not make a
+// brrrty#745: a page refused for changing a shared collection must not make a
 // later call lose which of its arguments are `SafeString`s. One call per build was affected,
 // so the build runs several times.
 #[test]
@@ -10359,13 +10359,13 @@ fn a_safestring_argument_stays_one_after_another_pages_refused_shared_sort() {
     let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
+  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = true; return c; });
   eleventyConfig.addNunjucksFilter("pick", (list, s) => (s instanceof String) + ":");
   return { dir: { input: "src" } };
 };
 "#;
     let post = |n: u32| format!("---\ntags: posts\ndate: 2024-0{n}-01\n---\nx\n");
-    let index =
-        r#"{% for p in collections.posts | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
+    let index = r#"{% for p in collections.posts | mark | sortDateByKey("date") %}{{ p.url }} {% endfor %}"#;
     let safe =
         r#"{% for i in [1,2,3,4,5,6] %}{{ books.read | pick("<b>x</b>" | safe) }}{% endfor %}"#;
     let mut wrong = Vec::new();
@@ -14989,4 +14989,48 @@ fn add_to_page_for_another_page_is_refused_by_name() {
     assert!(!o.status.success(), "{s}");
     assert!(s.contains("addToPage") && s.contains("/elsewhere/"), "{s}");
     assert!(!t.path().join("_site/p/index.html").exists(), "{s}");
+}
+
+/// A template reads the fields of a class instance a JS filter returned; every use that only
+/// JavaScript can answer refuses the page.
+#[test]
+fn a_class_instance_from_a_filter_refuses_what_only_javascript_can_answer() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+class Base { get label() { return "l"; } }
+class Entry extends Base {
+  constructor(n) { super(); this.name = n; }
+  shout() { return this.name; }
+}
+module.exports = (config) => {
+  config.addFilter("entries", (t) => [new Entry(t), new Entry(t)]);
+  config.addFilter("name_of", (e) => e.name);
+};
+"#;
+    for (name, use_of) in [
+        ("method", "{{ e.shout() }}"),
+        ("method_read", "{% if e.shout %}y{% endif %}"),
+        ("getter", "{{ e.label }}"),
+        ("constructor", "{{ e.constructor }}"),
+        ("print", "{{ e }}"),
+        ("join", "{{ list | join(',') }}"),
+        ("dump", "{{ e | dump }}"),
+        ("keys", "{% for k, v in e %}{{ k }}{% endfor %}"),
+        ("compare", "{% if e == list[1] %}y{% endif %}"),
+        ("handback", "{{ e | name_of }}"),
+    ] {
+        let page = format!("{{% set list = 'a' | entries %}}{{% set e = list[0] %}}{use_of}");
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+            ("eleventy.config.js", CONFIG),
+            ("page.njk", &page),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains("an Entry object"), "{name}: {out}");
+        assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
+    }
 }

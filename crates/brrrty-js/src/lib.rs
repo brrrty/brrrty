@@ -1,5 +1,6 @@
 //! JavaScript-like runtime values shared by Brrrty's template engines.
 
+pub mod by_address;
 pub mod clock;
 mod collate;
 mod eleventy;
@@ -28,7 +29,7 @@ pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
 };
 pub use tz::Tz;
-pub use value::{FnHandle, JsDate, Printable, Refused, Value, array_index};
+pub use value::{Fields, FnHandle, JsDate, Printable, Refused, Value, array_index};
 
 /// The 11ty version whose output Brrrty reproduces, reported when the site
 /// has no 11ty installed.
@@ -109,6 +110,14 @@ impl EleventyVersion {
             (1, Some(p)) => matches!(p, "alpha.1" | "alpha.2"),
             _ => false,
         }
+    }
+
+    /// Whether those graphs count every template without tags as one of `collections.all`, even
+    /// with `eleventyExcludeFromCollections`: 3.x's (`TemplateData.getIncludedCollectionNames`,
+    /// read at the 11ty tags from 3.0.0-alpha.1 to 3.0.1-alpha.2, and probed on 3.0.0). 2.x leaves
+    /// an excluded one out.
+    pub fn orders_untagged_templates_in_all(&self) -> bool {
+        self.orders_with_classic_graphs() && self.major() >= 3
     }
 
     /// Whether `this` in `pagination.before` is 11ty's `javascriptFunctions`: from

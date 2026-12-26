@@ -1,0 +1,4 @@
+# Filters that sort the list they are given in place, which 11ty's later pages then see sorted
+# (brrrty#1122). Expected output from real 11ty 3.1.8 (fixtures-refresh).
+node = true
+input = "src"

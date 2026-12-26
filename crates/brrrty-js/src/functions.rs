@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::Value;
+use crate::by_address::{ByAddress, LARGE, address};
 use crate::value::FnHandle;
 
 /// Prefix of a trap recorded for a function a page couldn't use: the rest
@@ -184,6 +185,9 @@ pub struct CallContext {
     pub link: Link,
     /// The positions of the arguments that are `SafeString`s.
     pub safe_args: Vec<usize>,
+    /// The result is remembered for arguments that hold a `Date`, so it must not follow from the
+    /// time zone changing.
+    pub remembers_date: bool,
 }
 
 static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -208,6 +212,11 @@ pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
     let out = f();
     CONTEXT.with(|c| c.borrow_mut().safe_args.clear());
     out
+}
+
+/// Say whether the call being made has its result remembered for a `Date` among its arguments.
+pub fn set_remembers_date(yes: bool) {
+    CONTEXT.with(|c| c.borrow_mut().remembers_date = yes);
 }
 
 /// The context of the call being made, left in place. An operation reads it once, before
@@ -435,47 +444,10 @@ thread_local! {
     static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A value with at least this many lists and objects inside it has its answer kept.
-const LARGE: usize = 64;
-
-/// A list or object [`holds_map`] looked through. Weak, so a page's own values are freed as they
-/// would be, while the address can't become another value's as long as the entry is here. A value
-/// changed in place (`Arc::make_mut`) moves to a new address, as something still points here.
-enum Looked {
-    Array(std::sync::Weak<Vec<Value>>),
-    Object(std::sync::Weak<indexmap::IndexMap<String, Value>>),
-}
-
-impl Looked {
-    fn is_gone(&self) -> bool {
-        match self {
-            Looked::Array(a) => a.strong_count() == 0,
-            Looked::Object(o) => o.strong_count() == 0,
-        }
-    }
-}
-
-/// What [`holds_map`] said of the large values this thread was given, by address: a layout hands a
-/// filter the same collection on every page.
-#[derive(Default)]
-struct MapAnswers {
-    known: std::collections::HashMap<usize, (Looked, bool)>,
-    /// How many entries to have before looking for ones whose value is gone.
-    sweep_at: usize,
-}
-
 thread_local! {
-    static MAP_ANSWERS: RefCell<MapAnswers> = RefCell::default();
-}
-
-impl MapAnswers {
-    fn keep(&mut self, at: usize, value: Looked, holds: bool) {
-        if self.known.len() >= self.sweep_at {
-            self.known.retain(|_, (v, _)| !v.is_gone());
-            self.sweep_at = (self.known.len() * 2).max(256);
-        }
-        self.known.insert(at, (value, holds));
-    }
+    /// What [`holds_map`] said of the large values this thread was given: a layout hands a filter
+    /// the same collection on every page.
+    static MAP_ANSWERS: RefCell<ByAddress<bool>> = RefCell::default();
 }
 
 /// Whether `v` is a Map or holds one anywhere inside it: a filter reads
@@ -483,19 +455,13 @@ impl MapAnswers {
 fn holds_map(v: &Value) -> bool {
     type Seen = std::collections::HashSet<usize>;
 
-    fn walk(v: &Value, seen: &mut Seen, answers: &mut MapAnswers) -> bool {
+    fn walk(v: &Value, seen: &mut Seen, answers: &mut ByAddress<bool>) -> bool {
         #[cfg(test)]
         VISITS.with(|n| n.set(n.get() + 1));
         match v {
             Value::Map(_) => true,
-            Value::Array(a) => {
-                let looked = || Looked::Array(Arc::downgrade(a));
-                inside(Arc::as_ptr(a) as usize, a.iter(), looked, seen, answers)
-            }
-            Value::Object(o) => {
-                let looked = || Looked::Object(Arc::downgrade(o));
-                inside(Arc::as_ptr(o) as usize, o.values(), looked, seen, answers)
-            }
+            Value::Array(a) => inside(v, a.iter(), seen, answers),
+            Value::Object(o) => inside(v, o.values(), seen, answers),
             Value::Undefined
             | Value::Null
             | Value::Bool(_)
@@ -510,13 +476,13 @@ fn holds_map(v: &Value) -> bool {
     }
 
     fn inside<'a>(
-        at: usize,
+        v: &Value,
         mut values: impl Iterator<Item = &'a Value>,
-        looked: impl FnOnce() -> Looked,
         seen: &mut Seen,
-        answers: &mut MapAnswers,
+        answers: &mut ByAddress<bool>,
     ) -> bool {
-        if let Some((_, holds)) = answers.known.get(&at) {
+        let Some(at) = address(v) else { return false };
+        if let Some(holds) = answers.get(at) {
             return *holds;
         }
         // Data can share parts (an array holding the same array ten times, nine
@@ -527,7 +493,7 @@ fn holds_map(v: &Value) -> bool {
         let before = seen.len();
         let holds = values.any(|x| walk(x, seen, answers));
         if seen.len() - before >= LARGE {
-            answers.keep(at, looked(), holds);
+            answers.keep(v, holds);
         }
         holds
     }

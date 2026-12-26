@@ -199,7 +199,163 @@ const CASES: &[(&str, bool)] = &[
         "(v) => { const f = (x) => x\n .trim()\n .toUpperCase()\n return f(v) }",
         true,
     ),
+    // dates: built from a value, never from the clock (#533)
+    (NICE_DATE, true),
+    ("(v) => new Date(v).getTime()", true),
+    (
+        "(v) => (v instanceof Date ? v : new Date(v)).toISOString()",
+        true,
+    ),
+    ("(v) => Date.UTC(v, 0) + Date.parse(\"2024-01-02\")", true),
+    (
+        "(v) => new Intl.DateTimeFormat(\"en\", { month: \"long\" }).format(new Date(v))",
+        true,
+    ),
+    ("(v) => new Date() - v", false),
+    ("(v) => new Date - v", false),
+    ("(v) => new Date(...v).getTime()", false),
+    ("(v) => Date(v)", false),
+    ("(v) => [v].map(Date)[0]", false),
+    ("(v) => { const D = Date; return new D() - v; }", false),
+    ("(v) => { Date.n = v; return v; }", false),
+    ("(v) => v instanceof Date.n", false),
+    ("(v) => new Intl.DateTimeFormat(\"en\").format()", false),
+    // `v` may be `undefined`, for which `format` reads the clock
+    ("(v) => new Intl.DateTimeFormat(\"en\").format(v)", false),
+    (
+        "(v) => [v].map(new Intl.DateTimeFormat(\"en\").format)[0]",
+        false,
+    ),
+    (
+        "(v) => { const f = new Intl.DateTimeFormat(\"en\")[v]; return f(); }",
+        false,
+    ),
+    (
+        "(v) => { let d = new Date(v); d = undefined; return new Intl.DateTimeFormat(\"en\").format(d); }",
+        false,
+    ),
+    (
+        "(v) => { const s = g(); var d = new Date(v); function g() { return new Intl.DateTimeFormat(\"en\").format(d); } return s; }",
+        false,
+    ),
+    (
+        "(v) => { const Date = Object; const d = new Date(v); return new Intl.DateTimeFormat(\"en\").formatToParts(d); }",
+        false,
+    ),
+    // a name that holds a date outside may be another one here, `undefined` until it is given a value
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); var d; return s; } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { if (v) { var d; } return new Intl.DateTimeFormat(\"en\").format(d); } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); var a = 1, d\n return s; } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); { let a = 1, d\n return new Intl.DateTimeFormat(\"en\").format(d); } }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); { let a = 1, { d } = {}; return new Intl.DateTimeFormat(\"en\").format(d); } }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); { function d() {} } return s; } return h(); }",
+        false,
+    ),
+    // the same for an object made here: the one written to is the argument
+    (
+        "(v) => { const o = {}; function h() { for (const n of [1, 2]) { if (n > 1) { o.x = n; } var o = v; } } h(); return o.x; }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); var a = 1, b = 2; return a + b + new Intl.DateTimeFormat(\"en\").format(d); }",
+        true,
+    ),
+    ("(v) => { var o = {}; o.x = v; return o.x; }", true),
+    ("(v) => { Intl.n = v; return v; }", false),
+    // a key of an object reads nothing, but `case` takes a list of values
+    ("(v) => { const o = { a: v, b: 1 }; return o.a; }", true),
+    (
+        "(v) => { switch (v) { case 0, seen: return 1; default: return 2; } }",
+        false,
+    ),
+    ("(v) => ({ map: (f) => f.n }).map(String) + v", false),
 ];
+
+/// The date filter of brrrty#533's shape: dates built from its argument, and formatted.
+const NICE_DATE: &str = r#"function (when) {
+    let text;
+    text = new Date(when).toLocaleString("en-US", { timeZone: "Asia/Tokyo" });
+    const iso = new Date(when).toISOString();
+    const style = {
+        year: "numeric",
+        month: "short"
+    };
+    const day = new Date(iso);
+    text = new Intl.DateTimeFormat("en-GB", style).format(day);
+    return text;
+}"#;
+
+/// What `worker/pure.mjs`, then `script`, prints as JSON.
+fn run(script: &str) -> Option<serde_json::Value> {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("run.mjs");
+    let source = include_str!("../src/worker/pure.mjs");
+    std::fs::write(&file, format!("{source}\n{script}\n")).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    Some(serde_json::from_slice(&o.stdout).unwrap())
+}
+
+/// A function given a `Date` can change it, or run what the site put on `Date.prototype`.
+#[test]
+fn only_a_function_that_leaves_a_date_alone_may_be_given_one() {
+    let Some(got) = run(r#"
+const ask = (f) => isPureFunction(f) && takesDates(f);
+console.log(JSON.stringify([
+  ask((d) => d.toISOString().slice(0, 10)),
+  ask((d) => new Date(d).getFullYear()),
+  ask((d) => d.setDate(1)),
+  ask((d) => { const f = d.setDate; return f.call(d, 1); }),
+  ask((d, k) => { const f = d[k]; return f.call(d, 1); }),
+  ask((d, k) => { const f = d[k]; return f(1); }),
+]));"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!([true, true, false, false, false, false])
+    );
+}
+
+#[test]
+fn a_function_of_dates_is_not_pure_once_the_site_changes_dates() {
+    for change in [
+        "Date.prototype.getTime = function () { return ++n; };",
+        "Object.defineProperty(Date.prototype, Symbol.toPrimitive, { value: () => ++n });",
+        "globalThis.Date = class extends Date {};",
+        "Intl.DateTimeFormat = function () { n++; };",
+        "Object.defineProperty(Intl.DateTimeFormat.prototype, \"format\", { value: () => ++n });",
+        "process.env.TZ = \"Asia/Tokyo\";",
+    ] {
+        let Some(got) = run(&format!(
+            "let n = 0;\n{change}\nconsole.log(JSON.stringify(isPureFunction((v) => new Date(v).getTime() + new Intl.DateTimeFormat(\"en\").format(new Date(v)))));"
+        )) else {
+            return;
+        };
+        assert_eq!(got, serde_json::json!(false), "{change}");
+    }
+}
 
 /// A method the site added to a built-in prototype, or a built-in it replaced, is the site's own
 /// code: the text of the function calling it proves nothing about it.
@@ -657,6 +813,88 @@ fn a_function_that_keeps_or_changes_something_is_called_every_time() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let got: Vec<String> = serde_json::from_slice(&o.stdout).unwrap();
     for ((src, want), got) in REPEATABLE.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
+
+/// Whether a function provably keeps nothing of the list it is given first.
+const LETS_GO: &[(&str, bool)] = &[
+    ("(l) => l.sort((a, b) => a - b)", true),
+    ("(l) => l.sort((a, b) => a - b).reverse().slice(0, 3)", true),
+    ("(l, n) => l.slice(0, n)", true),
+    ("(l) => l.length", true),
+    ("(l) => l[0]", true),
+    ("(l) => [...l].sort()", true),
+    ("l => l?.map((x) => fmt(x, kept))", true),
+    ("(l) => l.filter(Boolean)", true),
+    ("(l) => l.reduce((n, x, i) => n + x, 0)", true),
+    ("async (l) => l.length", true),
+    (
+        "(l, dir = \"asc\") => { if (dir === \"asc\") return l.sort((a, b) => a - b); else return l; }",
+        true,
+    ),
+    (
+        "function by(l) { l.sort((a, b) => new Date(b.d) - new Date(a.d)); return l.slice(0, 2) }",
+        true,
+    ),
+    (
+        "(l) => { if (!Array.isArray(l)) return []; for (const x of l) go(x); return l }",
+        true,
+    ),
+    ("(l) => { kept = l; }", false),
+    ("(l) => { kept = l.sort(); }", false),
+    ("(l) => { kept.push(l.reverse()); }", false),
+    ("(l) => ({ l })", false),
+    ("(l) => { kept = { l }; }", false),
+    ("(l) => [l]", false),
+    ("(l) => go(l)", false),
+    ("(l) => () => l", false),
+    ("(l) => { later(() => { return l; }); }", false),
+    ("(l) => { later({ go() { return l; } }); }", false),
+    ("(l) => { later(function () { return l.sort(); }); }", false),
+    ("(l) => l.map((x, i, all) => go(all))", false),
+    ("(l) => l.map((x, ...rest) => go(rest))", false),
+    ("(l) => l.map(go)", false),
+    ("(l) => l.map(Array)", false),
+    ("(l) => l.sort(go)", false),
+    ("(l) => l.reduce((n, x, i, all) => all)", false),
+    ("(l) => l.concat(1)", false),
+    ("(l) => l.go()", false),
+    ("(l) => l[go](1)", false),
+    ("(l) => l.valueOf()", false),
+    ("(l, m = l) => 1", false),
+    ("(...l) => l.length", false),
+    ("({ l }) => l", false),
+    ("function (l) { kept = arguments[0]; }", false),
+    ("function (l) { return eval(\"kept = l\"); }", false),
+    ("function () { return kept = arguments; }", false),
+    ("(l) => l || kept", false),
+    ("(l) => { x = l\n return 1; }", false),
+    // Their text is only `function () { [native code] }`, whatever they do.
+    ("((l) => { kept = l; }).bind(null)", false),
+    ("new Proxy((l) => { kept = l; }, {})", false),
+    ("[].push.bind([])", false),
+];
+
+#[test]
+fn a_function_lets_a_list_go_only_when_its_text_proves_it() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = LETS_GO.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => letsListsGo((0, eval)(\"(\" + s + \")\"), 0));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in LETS_GO.iter().zip(got) {
         assert_eq!(got, *want, "{src}");
     }
 }

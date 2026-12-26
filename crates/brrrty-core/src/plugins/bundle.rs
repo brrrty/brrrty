@@ -31,7 +31,73 @@ use super::rss::posthtml::{self, Element, Node, js_space};
 const OPEN: char = '\u{E000}';
 const CLOSE: char = '\u{E001}';
 
-type Entries = HashMap<(String, String), Vec<String>>;
+/// What a page collected, by bundle and bucket.
+type Entries = HashMap<(String, String), Bucket>;
+
+/// A render that adds code to the bundles: a page's content or its layouts, by the page's place in
+/// the build's list. A render may be done again (it was a draft, or the lists it reads were in
+/// another order), and what the earlier one added goes with it: see [`Bundles::start`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Render {
+    Content(usize),
+    Layouts(usize),
+}
+
+/// The code in one bucket, once each, in the order added.
+#[derive(Debug, Default)]
+struct Bucket {
+    codes: Vec<(String, Adders)>,
+    /// Who made the bucket, with code or without.
+    made: Adders,
+}
+
+/// The renders that added something; `None` for what runs once, after them (a page's transforms).
+type Adders = Vec<Option<Render>>;
+
+fn note(adders: &mut Adders, by: Option<Render>) {
+    if !adders.contains(&by) {
+        adders.push(by);
+    }
+}
+
+impl Bucket {
+    fn add(&mut self, code: &str, by: Option<Render>) {
+        note(&mut self.made, by);
+        if code.is_empty() {
+            return;
+        }
+        match self.codes.iter_mut().find(|(c, _)| c == code) {
+            Some((_, adders)) => note(adders, by),
+            None => self.codes.push((code.to_string(), vec![by])),
+        }
+    }
+
+    /// Takes in what `other` holds, after its own.
+    fn merge(&mut self, other: Bucket) {
+        for by in other.made {
+            note(&mut self.made, by);
+        }
+        for (code, adders) in other.codes {
+            for by in adders {
+                self.add(&code, by);
+            }
+        }
+    }
+
+    /// Without what only `by` added; `None` when no one else made it.
+    fn without(mut self, by: Render) -> Option<Bucket> {
+        self.made.retain(|a| *a != Some(by));
+        self.codes.retain_mut(|(_, adders)| {
+            adders.retain(|a| *a != Some(by));
+            !adders.is_empty()
+        });
+        (!self.made.is_empty()).then_some(self)
+    }
+}
+
+/// What one render added, to compare it with what it adds when done again: page url, bundle,
+/// bucket and codes.
+pub type Added = Vec<(String, String, String, Vec<String>)>;
 
 /// One simple selector of `bundleHtmlContentFromSelector`: a tag with attribute tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +224,8 @@ enum Part<'h, 's> {
 pub struct Bundles {
     specs: Vec<Spec>,
     pages: Mutex<HashMap<String, Entries>>,
+    /// The urls each render added to, to find what it added.
+    urls: Mutex<HashMap<Render, Vec<String>>>,
     /// Where a bundle's file goes, and whether to write it (no, in a dry run).
     output: Mutex<Option<(PathBuf, bool)>>,
     written: Mutex<HashSet<PathBuf>>,
@@ -345,14 +413,10 @@ fn hoist(specs: &[Spec], entries: &mut Entries, html: &str) {
         let Some(moved) = entries.remove(&(kind.to_string(), b.to_string())) else {
             continue;
         };
-        let target = entries
+        entries
             .entry((kind.to_string(), "default".to_string()))
-            .or_default();
-        for c in moved {
-            if !target.contains(&c) {
-                target.push(c);
-            }
-        }
+            .or_default()
+            .merge(moved);
     }
 }
 
@@ -415,6 +479,16 @@ fn base64url_prefix(bytes: &[u8], len: usize) -> String {
 
 thread_local! {
     static ADDING: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+    static RENDER: std::cell::Cell<Option<Render>> = const { std::cell::Cell::new(None) };
+}
+
+/// While it lives, what this thread adds to the bundles is the render's: see [`Bundles::start`].
+pub struct Rendering(Option<Render>);
+
+impl Drop for Rendering {
+    fn drop(&mut self) {
+        RENDER.set(self.0);
+    }
 }
 
 /// While a page's transforms run on this thread, `addToPage` adds to that page (a feed's entry
@@ -455,6 +529,61 @@ impl Bundles {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    /// `render` starts, on this thread: what it added when it ran before is dropped.
+    pub fn start(&self, render: Render) -> Rendering {
+        self.drop_added(&[render]);
+        Rendering(RENDER.replace(Some(render)))
+    }
+
+    /// Drop what `renders` added: they are about to run again.
+    pub fn drop_added(&self, renders: &[Render]) {
+        for by in renders {
+            let urls = self.urls.lock().unwrap().remove(by).unwrap_or_default();
+            let mut pages = self.pages.lock().unwrap();
+            for url in urls {
+                let entries: Entries = pages
+                    .remove(&url)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, b)| Some((k, b.without(*by)?)))
+                    .collect();
+                if !entries.is_empty() {
+                    pages.insert(url, entries);
+                }
+            }
+        }
+    }
+
+    /// Who adds to the page at `url` now: the render on this thread, if one is.
+    fn adder(&self, url: &str) -> Option<Render> {
+        let by = RENDER.get()?;
+        let mut urls = self.urls.lock().unwrap();
+        let urls = urls.entry(by).or_default();
+        if !urls.iter().any(|u| u == url) {
+            urls.push(url.to_string());
+        }
+        Some(by)
+    }
+
+    /// What `render` added.
+    pub fn added(&self, render: Render) -> Added {
+        let by = Some(render);
+        let urls = self.urls.lock().unwrap().get(&render).cloned();
+        let pages = self.pages.lock().unwrap();
+        let mut out: Added = Vec::new();
+        for url in urls.unwrap_or_default() {
+            for ((name, bucket), b) in pages.get(&url).into_iter().flatten() {
+                if b.made.contains(&by) {
+                    let codes = b.codes.iter().filter(|(_, a)| a.contains(&by));
+                    let codes = codes.map(|(c, _)| c.clone()).collect();
+                    out.push((url.clone(), name.clone(), bucket.clone(), codes));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     /// Whether 11ty's pruning of empty tags runs: it needs a bundle manager, and bundle 1.x never
@@ -635,17 +764,16 @@ impl Bundles {
                 "calls `getBundleManagers().{name}.addToPage()` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
             ));
         }
+        let by = self.adder(url);
         let mut pages = self.pages.lock().unwrap();
         let page = pages.entry(url.to_string()).or_default();
         for bucket in buckets.iter() {
             let list = page
                 .entry((name.to_string(), bucket.to_js_string()))
                 .or_default();
+            list.add("", by);
             for code in codes.iter() {
-                let code = code.to_js_string();
-                if !code.is_empty() && !list.contains(&code) {
-                    list.push(code);
-                }
+                list.add(&code.to_js_string(), by);
             }
         }
         Ok(())
@@ -658,13 +786,12 @@ impl Bundles {
             return;
         }
         let code = code.trim().to_string();
+        let by = self.adder(&url);
         let mut pages = self.pages.lock().unwrap();
         let page = pages.entry(url).or_default();
         for b in buckets(bucket) {
             let list = page.entry((name.to_string(), b)).or_default();
-            if !code.is_empty() && !list.contains(&code) {
-                list.push(code.clone());
-            }
+            list.add(&code, by);
         }
     }
 
@@ -873,7 +1000,7 @@ impl Bundles {
                         let mut seen: Vec<&String> = Vec::new();
                         for b in bs.split(',') {
                             if let Some(list) = entries.get(&(kind.to_string(), b.to_string())) {
-                                for c in list {
+                                for (c, _) in &list.codes {
                                     if !seen.contains(&c) {
                                         seen.push(c);
                                     }
