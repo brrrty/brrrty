@@ -154,8 +154,39 @@ fn value(
             let kept = brrrty_js::Refused {
                 what: what.as_str().into(),
                 kept: Some(FnHandle(h, true)),
+                fields: None,
             };
             finish(Value::Refused(kept), start, d, seen)
+        }
+        // An instance of a site's class that a filter returned: its own properties, and the
+        // names it inherits.
+        Json::Object(o) if o.len() == 3 && o.contains_key("$x") && o.contains_key("$in") => {
+            let (Some(Json::String(what)), Some(Json::Array(entries)), Some(Json::Array(names))) =
+                (o.get("$x"), o.get("$own"), o.get("$in"))
+            else {
+                return Err(format!("not a wire form: {json}"));
+            };
+            let mut own = indexmap::IndexMap::with_capacity(entries.len());
+            for entry in entries {
+                let Some([Json::String(k), v]) = entry.as_array().map(Vec::as_slice) else {
+                    return Err(format!("not an object entry: {entry}"));
+                };
+                path.push(PathPart::Key(k.clone()));
+                let v = value(v, path, d, false, refs, seen)?;
+                path.pop();
+                own.insert(k.clone(), v);
+            }
+            let inherited = names
+                .iter()
+                .map(|n| n.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("not a list of names: {json}"))?;
+            let instance = brrrty_js::Refused {
+                what: format!("value is {what}").into(),
+                kept: None,
+                fields: Some(Arc::new(brrrty_js::Fields { own, inherited })),
+            };
+            finish(Value::Refused(instance), start, d, seen)
         }
         Json::Object(o) if o.len() == 2 && o.contains_key("$f") => {
             // A class instance: its handle in the `$f` form every handle reads, and its text.

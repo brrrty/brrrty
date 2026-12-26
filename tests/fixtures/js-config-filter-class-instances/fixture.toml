@@ -1,0 +1,5 @@
+# A JS filter returns a list of instances of a class of the site's own (with a method on its
+# prototype and no `toString()`), and the template loops over it and reads their fields.
+# Expected output from real 11ty (fixtures-refresh).
+node = true
+input = "src"
