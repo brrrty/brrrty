@@ -1690,8 +1690,8 @@ impl JsCalls {
         })
     }
 
-    /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
-    /// could be remembered.
+    /// Ask the runtime (see [`JsRuntime::purity`]) and note its answer, so that each function is
+    /// asked about once, at its first call with arguments that can be remembered.
     fn purity(&self, f: FnHandle) -> Purity {
         let purity = lock(&self.runtime)
             .as_mut()
