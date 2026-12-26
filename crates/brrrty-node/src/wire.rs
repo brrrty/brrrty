@@ -634,6 +634,12 @@ impl Writer<'_> {
             }
         };
         let _ = write!(text, ",\"n\":{}}}", self.table.flags.len() - start);
+        if flags & CHANGES != 0 {
+            // The worker has none of it before the change, so what refers to a part waits as well.
+            for f in &mut self.table.flags[start..] {
+                *f |= CHANGES;
+            }
+        }
         self.table.holds.push(v.clone());
         let line: Arc<str> = Arc::from(text);
         let dynamic = flags & DYNAMIC != 0;
