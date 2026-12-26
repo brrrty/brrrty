@@ -85,3 +85,90 @@ fn what_nunjucks_fails_on_or_brrrty_cannot_follow_is_refused() {
         );
     }
 }
+
+/// Every name Nunjucks 3.2.4's `compiler.js` and `transformer.js` write into the code that a
+/// template's own expressions can meet, one per numbered or prefixed kind.
+const GENERATED_NAMES: &[&str] = &[
+    // The parameters and variables of a template's or a block's function.
+    "env",
+    "context",
+    "frame",
+    "runtime",
+    "cb",
+    "lineno",
+    "colno",
+    "output",
+    "parentTemplate",
+    // A loop's function, and a numbered variable.
+    "next",
+    "t_1",
+    // A macro and a `call` body.
+    "l_xs",
+    "kwargs",
+    "callerFrame",
+    "macro_t_1",
+    // `include`.
+    "tasks",
+    "callback",
+    // `super()` and asynchronous filters, and a block's function.
+    "hole_0",
+    "b_main",
+    // JavaScript's own.
+    "Error",
+    "Infinity",
+    "Math",
+    "Object",
+    "arguments",
+    "undefined",
+    // Not a parameter's name in JavaScript.
+    "class",
+    "a@b",
+    "1a",
+];
+
+#[test]
+fn a_loop_name_the_generated_code_uses_is_refused() {
+    let mut run = Vec::new();
+    for name in GENERATED_NAMES {
+        for tpl in [
+            format!("{{% asyncAll {name} in [1, 2] %}}{{% endall %}}"),
+            format!("{{% asyncAll x, {name} in [[1, 2]] %}}{{% endall %}}"),
+            format!(
+                "{{% for {name} in [1, 2] %}}{{% asyncAll x in [3] %}}{{% endall %}}{{% endfor %}}"
+            ),
+            format!(
+                "{{% macro f(xs) %}}{{% asyncAll {name} in [1, 2] %}}{{% endall %}}{{% endmacro %}}{{{{ f(1) }}}}"
+            ),
+        ] {
+            match render(&tpl) {
+                Err(e) if e.kind == ErrorKind::Unsupported => {}
+                other => run.push(format!("{tpl}: {other:?}")),
+            }
+        }
+    }
+    assert!(run.is_empty(), "not refused:\n{}", run.join("\n"));
+}
+
+#[test]
+fn a_loop_name_like_a_generated_one_is_run() {
+    for name in [
+        "item", "outputs", "label", "next_", "$x", "_", "é", "object",
+    ] {
+        assert_eq!(
+            render(&format!(
+                "{{% for {name} in [1, 2] %}}{{% asyncAll x in [3] %}}{{{{ {name} }}}}{{{{ x }}}}{{% endall %}}{{% endfor %}}{{% asyncAll {name} in [4] %}}{{{{ {name} }}}}{{% endall %}}"
+            ))
+            .unwrap(),
+            "13234",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_for_can_use_any_name() {
+    assert_eq!(
+        render("{% for output in [1, 2] %}{{ output }}{% endfor %}").unwrap(),
+        "12"
+    );
+}
