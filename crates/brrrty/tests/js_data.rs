@@ -4911,3 +4911,34 @@ fn a_seeded_math_random_is_drawn_in_11tys_page_order() {
         String::from_utf8_lossy(&eleventy.stdout).trim()
     );
 }
+
+/// brrrty#1129: a paginated template that fails takes `collections` away from
+/// the pages; a function then given `collections.post` must not be reported as
+/// throwing in 11ty, which has the collections.
+#[test]
+fn a_function_given_missing_collections_reports_why_they_are_missing() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/helpers.js",
+            "module.exports = { urls: (list) => list.filter(Boolean).map((x) => x.url).join() };",
+        ),
+        ("src/a.njk", "---\ntags: post\n---\na"),
+        (
+            "src/list.njk",
+            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: p\npermalink: \"{{ p.url | nosuchfilter }}\"\n---\nx",
+        ),
+        ("src/index.njk", "{{ helpers.urls(collections.post) }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(!out.contains("11ty stops the whole build"), "{out}");
+    assert!(
+        out.contains("the collections would be missing its pages"),
+        "{out}"
+    );
+}
