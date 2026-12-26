@@ -966,6 +966,7 @@ fn run_site(ctx: &mut Ctx, entry: &SiteEntry) -> SiteResult {
     }
     let _ = fs::remove_file(d.work.join("node_modules.tar"));
     let _ = fs::remove_dir_all(d.build());
+    let _ = fs::remove_dir_all(d.outs.join("_ref_again"));
     // Outputs are big; keep them only where a file differs, to look into.
     let differs = r.compare.as_ref().is_some_and(|c| c.different > 0);
     if !ctx.opts.keep_outputs && !differs {
@@ -1138,11 +1139,27 @@ fn docker_reference(
         return None;
     }
 
+    let log = d.logs.join("reference.log");
+    let step = docker_eleventy(ctx.root, d, &r.slug, &image, &d.outs, &log, deadline);
+    let ok = keep_going(r, "reference", &step);
+    r.reference = Some(step);
+    Some(ok)
+}
+
+/// One 11ty build of the installed site, left in `dest/_ref`.
+fn docker_eleventy(
+    root: &Path,
+    d: &Dirs,
+    slug: &str,
+    image: &str,
+    dest: &Path,
+    log: &Path,
+    deadline: Instant,
+) -> Step {
     // The reference: 11ty at the frozen time, with no network. It comes out
     // as one tar file, so the host side never sees colliding names.
-    let shim_dir = shims_dir(ctx.root);
-    let reference = d.outs.join("_ref");
-    let _ = fs::remove_dir_all(&reference);
+    let shim_dir = shims_dir(root);
+    let _ = fs::remove_dir_all(dest.join("_ref"));
     let tarball = d.work.join("ref.tar");
     let _ = fs::remove_file(&tarball);
     let flags = reference_flags(&d.clone.join(&d.sub));
@@ -1156,18 +1173,17 @@ fn docker_reference(
          mv {out} /tmp/_ref; \
          cd /tmp && find _ref | tr 'A-Z' 'a-z' | sort | uniq -d | sed 's/^/CASE_COLLISION /'; tar -cf /out/ref.tar _ref"
     );
-    let name = docker_name("ref", &r.slug);
+    let name = docker_name("ref", slug);
     let mut c = docker_run(&name, false);
     c.args(["--mount", &volume(&d.vol, "/work", false)])
         .args(["--mount", &mount(&shim_dir, "/shim", true)])
         .args(["--mount", &mount(&d.work, "/out", false)])
-        .args(["-w", "/work", &image, "sh", "-c", &script]);
-    let log = d.logs.join("reference.log");
-    let mut step = run(&mut c, left(deadline), Some(&name), &log);
-    if let Some(ms) = build_ms(&log).first() {
+        .args(["-w", "/work", image, "sh", "-c", &script]);
+    let mut step = run(&mut c, left(deadline), Some(&name), log);
+    if let Some(ms) = build_ms(log).first() {
         step.secs = *ms as f64 / 1000.0;
     }
-    let collisions = fs::read_to_string(&log)
+    let collisions = fs::read_to_string(log)
         .map(|l| {
             l.lines()
                 .filter(|l| l.starts_with("CASE_COLLISION "))
@@ -1177,18 +1193,18 @@ fn docker_reference(
     if step.ok {
         // Paths that differ only in case would overwrite each other on a
         // case-insensitive disk; say so rather than compare half an output.
-        if collisions > 0 && !case_sensitive(&d.outs) {
+        if collisions > 0 && !case_sensitive(dest) {
             step.ok = false;
             step.error = Some(format!(
                 "11ty built, but {collisions} of its output paths differ from others only in case, which {} can't hold; use --output-dir on a case-sensitive volume",
-                d.outs.display()
+                dest.display()
             ));
         } else {
             let extracted = Command::new("tar")
                 .arg("-xf")
                 .arg(&tarball)
                 .arg("-C")
-                .arg(&d.outs)
+                .arg(dest)
                 .status()
                 .is_ok_and(|s| s.success());
             if !extracted {
@@ -1198,9 +1214,7 @@ fn docker_reference(
         }
     }
     let _ = fs::remove_file(&tarball);
-    let ok = keep_going(r, "reference", &step);
-    r.reference = Some(step);
-    Some(ok)
+    step
 }
 
 /// Install and build the reference on the host, with its own Node. `None`
@@ -1237,6 +1251,21 @@ fn native_reference(
         return None;
     }
 
+    // The git state the site's code sees, which Brrrty's tree gets too. This
+    // also refreshes the index, so `git diff-index` sees no stale file times.
+    match git_status(&build) {
+        Ok(s) => *git_seen = s,
+        Err(e) => println!("  warning: {e}"),
+    }
+    let log = d.logs.join("reference.log");
+    let step = native_eleventy(ctx, d, "_ref", &log, deadline);
+    let ok = keep_going(r, "reference", &step);
+    r.reference = Some(step);
+    Some(ok)
+}
+
+/// One 11ty build of the installed tree, left in `outs/name`.
+fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instant) -> Step {
     // The reference: 11ty at the frozen time, with no network when the host
     // allows it.
     let flags = reference_flags(&d.clone.join(&d.sub));
@@ -1245,30 +1274,21 @@ fn native_reference(
         "{TIMED}; {env}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
          timed {node} --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
-    // The git state the site's code sees, which Brrrty's tree gets too. This
-    // also refreshes the index, so `git diff-index` sees no stale file times.
-    match git_status(&build) {
-        Ok(s) => *git_seen = s,
-        Err(e) => println!("  warning: {e}"),
-    }
-    let mut c = ctx.native(&script, &build.join(&d.sub), true);
+    let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
         .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"));
     // A traced run also lists the order 11ty adds pages to its collection.
     if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
         c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
     }
-    let log = d.logs.join("reference.log");
-    let mut step = build_into(&d.outs, "_ref", |out| {
+    let mut step = build_into(&d.outs, name, |out| {
         c.env("REF_OUT", out);
-        run(&mut c, left(deadline), None, &log)
+        run(&mut c, left(deadline), None, log)
     });
-    if let Some(ms) = build_ms(&log).first() {
+    if let Some(ms) = build_ms(log).first() {
         step.secs = *ms as f64 / 1000.0;
     }
-    let ok = keep_going(r, "reference", &step);
-    r.reference = Some(step);
-    Some(ok)
+    step
 }
 
 /// The folder, under a site's outputs, that each build writes to in turn.
@@ -1641,10 +1661,12 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         r.compare = compare(&reference, &actual, full, &d.outs);
     }
 
-    // 6. Timings, for sites that build in full.
+    // 6 and 7 are for sites that build in full.
     if !(full && built && ref_ok) {
         return;
     }
+
+    // 6. Timings.
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
     let flags = reference_flags(&d.clone.join(&d.sub));
@@ -1735,6 +1757,34 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     }
     let _ = fs::remove_dir_all(&tmp);
     r.timing = Some(t);
+
+    // 7. Files differ: see whether 11ty itself writes them the same each time.
+    // Last, so the extra builds take no time from the timings.
+    let Some(first) = r.compare.take() else {
+        return;
+    };
+    let mut n = 0;
+    r.compare = Some(compare_rebuilds(
+        first,
+        &reference,
+        &actual,
+        &d.outs,
+        || {
+            n += 1;
+            let log = d.logs.join(format!("reference-again-{n}.log"));
+            let (step, out) = if native {
+                let step = native_eleventy(ctx, d, "_ref_again", &log, deadline);
+                (step, d.outs.join("_ref_again"))
+            } else {
+                let dest = d.outs.join("_ref_again");
+                fs::create_dir_all(&dest).ok()?;
+                let image = r.node_image.as_deref()?;
+                let step = docker_eleventy(ctx.root, d, &r.slug, image, &dest, &log, deadline);
+                (step, dest.join("_ref"))
+            };
+            step.ok.then_some(out)
+        },
+    ));
 }
 
 /// Whether names in `dir` are case-sensitive.
@@ -1783,11 +1833,39 @@ const REBUILDS: usize = 5;
 /// compared with a few more of them. `rebuild` builds the reference again.
 fn compare_rebuilds(
     first: Compare,
-    _reference: &Path,
-    _actual: &Path,
-    _work: &Path,
-    _rebuild: impl FnMut() -> Option<PathBuf>,
+    reference: &Path,
+    actual: &Path,
+    work: &Path,
+    mut rebuild: impl FnMut() -> Option<PathBuf>,
 ) -> Compare {
+    if first.different + first.missing + first.extra == 0 {
+        return first;
+    }
+    for _ in 0..REBUILDS {
+        let Some(again) = rebuild() else { break };
+        // Each build is compared whole: a mix of two is one 11ty never wrote.
+        let Ok(report) = compare_dirs(&again, actual, &AllowList::empty()) else {
+            break;
+        };
+        let c = report.counts();
+        if c.equivalent + c.different + c.missing + c.extra > 0 {
+            continue;
+        }
+        let Ok(between) = compare_dirs(reference, &again, &AllowList::empty()) else {
+            break;
+        };
+        let Some(mut matched) = compare(&again, actual, first.mode == "full", work) else {
+            break;
+        };
+        matched.varies = between
+            .results
+            .iter()
+            .filter(|f| !matches!(f.outcome, Outcome::Identical))
+            .map(|f| f.path.display().to_string())
+            .take(LISTED)
+            .collect();
+        return matched;
+    }
     first
 }
 
@@ -2067,8 +2145,12 @@ fn summary(r: &SiteResult) -> String {
             c.identical, c.equivalent, c.different, c.missing, c.extra, c.mode
         )
     });
+    let varies = match r.compare.as_ref().map_or(0, |c| c.varies.len()) {
+        0 => String::new(),
+        n => format!(" | 11ty's own builds vary in {n} files"),
+    };
     format!(
-        "install {} | 11ty {} | doctor {doctor} | {cmp} | {:.0}s",
+        "install {} | 11ty {} | doctor {doctor} | {cmp}{varies} | {:.0}s",
         step(&r.install),
         step(&r.reference),
         r.secs
