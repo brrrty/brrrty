@@ -20,5 +20,4 @@ module.exports = (config) => {
     }
     return top;
   });
-  config.addFilter("first_two", (list) => list.slice(0, 2));
 };
