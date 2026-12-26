@@ -111,6 +111,14 @@ impl EleventyVersion {
         }
     }
 
+    /// Whether those graphs count every template without tags as one of `collections.all`, even
+    /// with `eleventyExcludeFromCollections`: 3.x's (`TemplateData.getIncludedCollectionNames`,
+    /// read at the 11ty tags from 3.0.0-alpha.1 to 3.0.1-alpha.2, and probed on 3.0.0). 2.x leaves
+    /// an excluded one out.
+    pub fn orders_untagged_templates_in_all(&self) -> bool {
+        self.orders_with_classic_graphs() && self.major() >= 3
+    }
+
     /// Whether `this` in `pagination.before` is 11ty's `javascriptFunctions`: from
     /// 2.0.0-canary.17 (read at the 11ty tags). Before that 11ty calls it as a method
     /// of the page's `pagination` object (probed on 0.12.1 and 1.0.2).

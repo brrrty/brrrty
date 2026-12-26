@@ -60,6 +60,7 @@ impl RenderErr {
                 line: span.line,
                 column: span.column,
                 help,
+                undefined: None,
             })),
             located => located,
         }
@@ -115,16 +116,18 @@ impl<'a> Renderer<'a> {
         brrrty_js::traps::clear();
         let result = self.render_nodes(nodes, &mut out);
         let traps = brrrty_js::traps::take();
+        let mut undefined = self.ctx.undefined.into_inner();
+        undefined.extend(traps);
+        let undefined: Vec<String> = undefined.into_iter().collect();
         match result {
             Ok(()) => Ok(Rendered {
                 output: out,
-                undefined: {
-                    let mut all = self.ctx.undefined.into_inner();
-                    all.extend(traps);
-                    all.into_iter().collect()
-                },
+                undefined,
             }),
-            Err(RenderErr::Located(e)) => Err(*e),
+            Err(RenderErr::Located(mut e)) => {
+                e.undefined = Some(Box::new(undefined));
+                Err(*e)
+            }
             Err(RenderErr::Plain { .. }) => unreachable!("render_nodes locates every error"),
         }
     }

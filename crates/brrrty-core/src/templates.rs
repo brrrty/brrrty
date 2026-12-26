@@ -139,8 +139,9 @@ impl TplError {
     /// What the render read that nothing defined before it failed.
     pub fn undefined(&self) -> &[String] {
         match self {
-            TplError::Liquid(_) | TplError::Webc { .. } => &[],
+            TplError::Liquid(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
             TplError::Nunjucks(e) => e.undefined.as_deref().map_or(&[], |v| v.as_slice()),
+            TplError::Webc { .. } => &[],
         }
     }
 

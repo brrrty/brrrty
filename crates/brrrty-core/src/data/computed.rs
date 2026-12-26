@@ -18,6 +18,10 @@
 //!   cycle aborts 11ty. Each result is stored with `lodash.set`.
 //! - Entries read the data as it is when they run, so an entry the order
 //!   puts later still holds its original value.
+//! - Only an entry that names a `collections.x`, or reads one that does,
+//!   waits for the collections (`isUsesStartsWith(entry, "collections.")`).
+//!   `collections[tag]` and a bare `collections` run at once, on the
+//!   collections made so far: a page that paginates one has some of them.
 //! - `page.url` and `page.outputPath` are the first two entries, each a
 //!   run of the permalink. They depend on a computed `permalink` (11ty finds
 //!   that by running the permalink on marker data), so a plain permalink
@@ -164,7 +168,16 @@ pub(crate) fn run_deferred(
             })
         };
         if let Late::Template(plan, value) = &d.what {
-            let out = plan.render(value, &d.key, langs, shown, data, &mut undefined, traps)?;
+            let out = plan.render(
+                value,
+                &d.key,
+                langs,
+                shown,
+                data,
+                None,
+                &mut undefined,
+                traps,
+            )?;
             set(data, d, out.clone())?;
             if let Some(p) = page.as_mut() {
                 p.set(&d.key, &out);
@@ -222,6 +235,16 @@ const FIRST_PASS_ROOTS: &[&str] = &[
     "date",
     "eleventyExcludeFromCollections",
 ];
+
+/// What a template string rendered while its page is placed reads: the page's data, with the
+/// collections made so far when 11ty has some there.
+pub(crate) fn scope_with(data: &Data, so_far: Option<&Value>) -> Value {
+    let mut scope = data.clone();
+    if let Some(c) = so_far {
+        scope.insert("collections".into(), c.clone());
+    }
+    Value::Object(Arc::new(scope))
+}
 
 fn unsupported(message: String, help: String) -> Problem {
     Problem::error(codes::COMPUTED_UNSUPPORTED, message).with_help(help)
@@ -355,8 +378,8 @@ impl Plan {
     }
 
     /// Split `order` into the entries to run now and the functions to run
-    /// once the collections exist: those that read `collections`, and what
-    /// reads them.
+    /// once the collections exist: those that name a `collections.x`, and
+    /// what reads them.
     fn split_deferred(
         &self,
         order: Vec<usize>,
@@ -366,9 +389,7 @@ impl Plan {
         let names: Vec<String> = self.leaves.iter().map(|l| l.path.join(".")).collect();
         let mut later: Vec<usize> = Vec::new();
         for &i in &order {
-            let reads_collections = reads[i]
-                .iter()
-                .any(|r| r == "collections" || r.starts_with("collections."));
+            let reads_collections = reads[i].iter().any(|r| r.starts_with("collections."));
             let after_one = reads[i]
                 .iter()
                 .any(|r| *r != names[i] && later.iter().any(|&j| names[j] == *r));
@@ -528,6 +549,15 @@ impl Plan {
                 let order = self.order_by(&reads).map_err(|e| e.with_path(shown))?;
                 let (now, later) = self.split_deferred(order, &reads, shown)?;
                 deferred = later;
+                // Handing Node the collections is not free: only for a function that reads them now.
+                let reads_now = |i: &usize| reads[*i].iter().any(|r| r == "collections");
+                let p = if locator.collections.is_some() && now.iter().any(reads_now) {
+                    let data = scope_with(base, locator.collections);
+                    let (p, _) = calls.page_with_vars(&data, locator.traps, &keys, &[], shown)?;
+                    p
+                } else {
+                    p
+                };
                 page = Some(p);
                 now
             }
@@ -594,6 +624,7 @@ impl Plan {
                     langs,
                     shown,
                     &data,
+                    locator.collections,
                     undefined,
                     locator.traps,
                 )?
@@ -669,6 +700,7 @@ impl Plan {
         langs: &Langs<'_>,
         shown: &Path,
         data: &IndexMap<String, Value>,
+        so_far: Option<&Value>,
         undefined: &mut BTreeSet<String>,
         traps: &[(String, String)],
     ) -> Result<Value, Problem> {
@@ -705,7 +737,7 @@ impl Plan {
                     p.message = format!("{} in `{name}`", p.message);
                     p
                 };
-                let scope = Value::Object(Arc::new(data.clone()));
+                let scope = scope_with(data, so_far);
                 let out = langs
                     .render_string(lang, &name, s, &scope, undefined)
                     .map_err(fail)?;
@@ -714,7 +746,7 @@ impl Plan {
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    out.push(self.render(item, key, langs, shown, data, undefined, traps)?);
+                    out.push(self.render(item, key, langs, shown, data, so_far, undefined, traps)?);
                 }
                 Ok(Value::Array(Arc::new(out)))
             }
@@ -723,7 +755,7 @@ impl Plan {
                 for (k, v) in Value::js_entries(o) {
                     out.insert(
                         k.clone(),
-                        self.render(v, key, langs, shown, data, undefined, traps)?,
+                        self.render(v, key, langs, shown, data, so_far, undefined, traps)?,
                     );
                 }
                 Ok(Value::Object(Arc::new(out)))
