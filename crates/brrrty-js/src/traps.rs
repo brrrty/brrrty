@@ -409,18 +409,29 @@ pub fn follows_reorders() -> bool {
     REORDERS.with(|r| r.borrow().is_some())
 }
 
+/// What a computed function may do with the data of the pages in its collections.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum FollowWrites {
+    /// Read it: a write is refused.
+    #[default]
+    No,
+    /// Write onto it. The worker keeps what is written, and says that something was.
+    Note,
+    /// The same, for the last such call: it sends back what they all wrote.
+    Send,
+}
+
 thread_local! {
-    static FOLLOW_WRITES: Cell<bool> = const { Cell::new(false) };
+    static FOLLOW_WRITES: Cell<FollowWrites> = const { Cell::new(FollowWrites::No) };
 }
 
-/// From now on, or no longer, computed functions called on this thread may write onto the data of
-/// the pages in their collections, and send back what they wrote. Gives what it was.
-pub fn swap_follow_writes(on: bool) -> bool {
-    FOLLOW_WRITES.with(|f| f.replace(on))
+/// What computed functions called on this thread may do from now on. Gives what it was.
+pub fn swap_follow_writes(to: FollowWrites) -> FollowWrites {
+    FOLLOW_WRITES.with(|f| f.replace(to))
 }
 
-/// Whether a computed function called now may write onto other pages (see [`swap_follow_writes`]).
-pub fn follows_writes() -> bool {
+/// What a computed function called now may do (see [`swap_follow_writes`]).
+pub fn follows_writes() -> FollowWrites {
     FOLLOW_WRITES.with(Cell::get)
 }
 

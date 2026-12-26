@@ -50,7 +50,7 @@ use crate::reorders::{self, LayoutMove, Reach, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
-use brrrty_js::traps::{self, Outcome};
+use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
 #[derive(Debug)]
@@ -3015,27 +3015,30 @@ fn apply_writes(
     writes: Vec<PageWrite>,
     written: &mut BTreeSet<usize>,
 ) -> Result<(), String> {
+    // Each page by what the worker tells it by. `None`: two pages have the same.
+    let mut by_name: HashMap<[String; 3], Option<usize>> = HashMap::new();
+    let name = |v: &Value| format!("{v:?}");
+    for (i, p) in pages.iter().enumerate() {
+        if let Some(page) = p.data.get("page") {
+            let key = ["inputPath", "url", "outputPath"].map(|k| name(&page.get(k)));
+            by_name
+                .entry(key)
+                .and_modify(|at| *at = None)
+                .or_insert(Some(i));
+        }
+    }
     for w in writes {
-        let is = |p: &Prepared| {
-            p.data.get("page").is_some_and(|page| {
-                ["inputPath", "url", "outputPath"]
-                    .iter()
-                    .zip(&w.page)
-                    .all(|(k, v)| page.get(k) == *v)
-            })
-        };
-        let mut found = pages.iter().enumerate().filter(|(_, p)| is(p));
-        let (Some((j, _)), None) = (found.next(), found.next()) else {
+        let Some(&Some(j)) = by_name.get(&w.page.each_ref().map(name)) else {
             return Err("and Brrrty can't tell which page".to_string());
         };
-        drop(found);
         let target = &mut pages[j];
         if target.source.withheld.iter().any(|(k, _)| *k == w.key)
             || target.deferred.iter().any(|d| d.root() == w.key)
         {
             return Err(format!(
-                "and the page's own `{}` isn't one Brrrty has yet",
-                w.key
+                "and the own `{}` of {} isn't one Brrrty has yet",
+                w.key,
+                target.source.shown.display()
             ));
         }
         target.data.insert(w.key, w.value);
@@ -5452,18 +5455,22 @@ fn build_once(
         let mut late: Vec<usize> = Vec::new();
         // Pages a computed function wrote onto.
         let mut written: BTreeSet<usize> = BTreeSet::new();
+        // Whether a function wrote onto a page.
+        let mut wrote = false;
         // A function failed after writes: what the later ones would see isn't known.
         let mut lost = false;
         // Where writes can't be followed they aren't at all: each function that writes is refused.
-        let follow = writes_followable(&prepared, order_unknown.is_none());
+        let mut follow = writes_followable(&prepared, order_unknown.is_none());
         // Where they are, these calls are in 11ty's order, so what one leaves for the next is what
         // it is there: they stay in that order in the replay check.
         let calls = follow.then(|| brrrty_js::functions::Unit::new("4 computed"));
+        // What they all wrote comes back with the last call, for Brrrty needs it only then.
+        let last = prepared.iter().rposition(|p| !p.deferred.is_empty());
         for i in 0..prepared.len() {
             if prepared[i].deferred.is_empty() {
                 continue;
             }
-            let mut writes = Vec::new();
+            let mut writes = None;
             let p = &mut prepared[i];
             let result = if lost {
                 Err(Problem::error(
@@ -5486,7 +5493,11 @@ fn build_once(
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
-                    follow,
+                    match follow {
+                        false => FollowWrites::No,
+                        true if last == Some(i) => FollowWrites::Send,
+                        true => FollowWrites::Note,
+                    },
                     &mut writes,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
@@ -5537,13 +5548,13 @@ fn build_once(
                 }
                 Err(problem)
             };
+            wrote |= writes.is_some();
             let result = result.and_then(|()| {
-                if writes.is_empty() {
+                let Some(writes) = writes else {
                     return Ok(());
-                }
+                };
                 let shown = prepared[i].source.shown.clone();
                 apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
-                    lost = true;
                     Problem::error(
                         codes::DATA_UNSUPPORTED,
                         format!("a computed function writes onto other pages' data, {why}"),
@@ -5555,7 +5566,9 @@ fn build_once(
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
-                    lost |= !written.is_empty();
+                    lost |= wrote;
+                    // The worker's copies are as they were before this call, or `lost`.
+                    follow = false;
                     let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.

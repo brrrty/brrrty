@@ -195,8 +195,8 @@ fn a_write_after_a_page_that_waited_is_refused() {
         return;
     }
     refused(
-        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"one\") {\n      await null;\n      return (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
-        "changes the data it is given",
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"one\") {\n      const posts = data.collections.post.length;\n      await null;\n      return posts + (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
+        WAITS,
     );
 }
 
@@ -207,7 +207,7 @@ fn a_page_that_waits_after_a_write_is_refused() {
         return;
     }
     refused(
-        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"two\") {\n      await null;\n      return (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"two\") {\n      const posts = data.collections.post.length;\n      await null;\n      return posts + (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
         WAITS,
     );
 }

@@ -17,6 +17,7 @@ use brrrty_js::runtime::{
     JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
     RuntimeFailure, Settle, TemplateId, This, Waited,
 };
+use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
 use crate::decode::decode_with;
@@ -2172,6 +2173,10 @@ impl Worker {
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
         }
+        if reply.get("dropShared").is_some() {
+            // The worker forgot them; ids go on rising, so none is reused.
+            self.table.forget();
+        }
         if let Some(t) = reply.get("thrown") {
             return JsResult::Thrown(js_error(t, &self.root));
         }
@@ -2181,10 +2186,6 @@ impl Worker {
                 invalid: true,
                 ..JsError::default()
             });
-        }
-        if reply.get("dropShared").is_some() {
-            // The worker forgot them; ids go on rising, so none is reused.
-            self.table.forget();
         }
         if let Some(r) = reply.get("refused") {
             return JsResult::Refused(Refusal {
@@ -2399,8 +2400,10 @@ fn call_request(
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
         }
-        if brrrty_js::traps::follows_writes() {
-            t.push_str(",\"writes\":true");
+        match brrrty_js::traps::follows_writes() {
+            FollowWrites::No => {}
+            FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
+            FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");

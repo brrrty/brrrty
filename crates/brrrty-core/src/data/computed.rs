@@ -33,6 +33,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::traps::FollowWrites;
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
@@ -134,8 +135,9 @@ pub(crate) struct PageWrite {
     pub value: Value,
 }
 
-/// A function's result, without what it wrote onto pages, which goes to `writes`.
-fn take_writes(v: Value, writes: &mut Vec<PageWrite>) -> Value {
+/// A function's result, without what was written onto pages, which goes to `writes`: `Some` when
+/// the worker says something was.
+fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
     let Value::Object(o) = &v else {
         return v;
     };
@@ -143,6 +145,7 @@ fn take_writes(v: Value, writes: &mut Vec<PageWrite>) -> Value {
     else {
         return v;
     };
+    let writes = writes.get_or_insert_default();
     for w in list.iter() {
         if let Value::Array(w) = w
             && let [input, url, output, Value::String(key), value] = w.as_slice()
@@ -160,15 +163,15 @@ fn take_writes(v: Value, writes: &mut Vec<PageWrite>) -> Value {
 /// Run the entries a page's computed data deferred, in order, on its data
 /// with the collections in it, and set each result. Gives back what the
 /// renders read as undefined, for the caller's `missing_data_problem` check, and puts what the
-/// functions wrote onto pages in `writes`.
+/// functions wrote onto pages in `writes` (see [`FollowWrites`]).
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
     traps: &[(String, String)],
     langs: &Langs<'_>,
     shown: &Path,
-    follow: bool,
-    writes: &mut Vec<PageWrite>,
+    follow: FollowWrites,
+    writes: &mut Option<Vec<PageWrite>>,
 ) -> Result<BTreeSet<String>, Problem> {
     let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
