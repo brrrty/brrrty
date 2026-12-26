@@ -15078,3 +15078,136 @@ fn a_plugins_formats_and_templates_join_the_ported_template_formats() {
     assert!(out("a/index.html").is_some() && out("b/index.html").is_some());
     assert!(out("c/index.html").is_none());
 }
+
+/// Build `files` with `config` as `.eleventy.js` twice: read by Node as it is, and ported by
+/// `brrrty init`. Both must build.
+fn build_plain_and_ported(
+    files: &[(&str, &str)],
+) -> Vec<(&'static str, tempfile::TempDir, String)> {
+    ["node", "init"]
+        .into_iter()
+        .map(|how| {
+            let t = if how == "node" {
+                let (t, o) = build_with(files, &[]);
+                assert!(o.status.success(), "{how}: {}", text(&o));
+                return (how, t, text(&o));
+            } else {
+                site(files)
+            };
+            let o = run(t.path(), "init", &["-y"]);
+            assert!(o.status.success(), "{how}: {}", text(&o));
+            let o = run(t.path(), "build", &[]);
+            assert!(o.status.success(), "{how}: {}", text(&o));
+            (how, t, text(&o))
+        })
+        .collect()
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1224-virtual-other` and `probes/virtual-1196-edges`):
+/// a virtual template in a format `templateFormats` doesn't list isn't built, with a warning that
+/// names it. A file at that path is copied as it is, not a conflict.
+#[test]
+fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            "node_modules/virtual-plugin/index.js",
+            r#"module.exports = (c) => {
+  c.addTemplateFormats("liquid");
+  c.addTemplate("v.njk", "virtual {{ 1 + 1 }}", {});
+  c.addTemplate("w.html", "w", {});
+  c.addTemplate("u.txt", "u", {});
+  c.addTemplate("disk.njk", "virtual", {});
+  c.addTemplate("UP.MD", "upper", {});
+  c.addTemplate("l.liquid", "l", {});
+};
+"#,
+        ),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(require("virtual-plugin"), {});
+  return { templateFormats: ["md"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/disk.njk", "disk {{ 1 }}\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        let at = |p: &str| t.path().join("_site").join(p);
+        for (path, page) in [
+            ("v.njk", "v"),
+            ("w.html", "w"),
+            ("u.txt", "u"),
+            ("disk.njk", "disk"),
+        ] {
+            assert!(!at(page).exists(), "{how}: {page}: {out}");
+            assert!(out.contains(&format!("src/{path}")), "{how}: {path}: {out}");
+        }
+        for page in ["a", "UP.MD", "l"] {
+            assert!(at(page).join("index.html").exists(), "{how}: {page}: {out}");
+        }
+        assert_eq!(
+            fs::read_to_string(at("disk.njk")).expect(&out),
+            "disk {{ 1 }}\n",
+            "{how}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-dup`): two virtual templates with one path stop
+/// the build, whether or not their format is listed.
+#[test]
+fn two_unlisted_virtual_templates_with_one_path_stop_the_build() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) {
+  c.addTemplate("v.njk", "1", {});
+  c.addTemplate("v.njk", "2", {});
+  return { templateFormats: ["md"] };
+};
+"#,
+            ),
+            ("a.md", "md\n"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Virtual template conflict"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-feed`): the RSS plugin's feed is a virtual
+/// `.njk` template, so it isn't built either when `templateFormats` leaves `njk` out.
+#[test]
+fn a_feed_is_skipped_with_a_warning_when_njk_is_not_a_format() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {FEED_OPTIONS}); return {{ templateFormats: [\"md\"] }}; }};\n"
+        ),
+    ));
+    files.push(("p.md".into(), "---\ntags: posts\n---\nbody".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/p/index.html").exists(), "{s}");
+    assert!(!t.path().join("_site/feed.xml").exists(), "{s}");
+    assert!(s.contains("eleventy-plugin-feed-t-atom.njk"), "{s}");
+}
