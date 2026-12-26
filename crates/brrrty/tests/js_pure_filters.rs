@@ -435,14 +435,11 @@ export default function (eleventyConfig) {
         "export default Array.from({ length: 50000 }, (_, i) => ({ id: i, name: \"n\" + i }));"
             .into(),
     ));
-    for filter in ["count", "size", "sizeOf"] {
-        let mut pages = pages.clone();
-        let page = format!("{{{{ collections.post | {filter} }}}}");
-        pages.push(("src/a.njk".into(), page));
-        let t = site(config, &pages);
-        let o = build_within(t.path(), 1000);
-        assert!(o.status.success(), "{}", text(&o));
-        let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
-        assert_eq!(got.trim(), "200", "{filter}");
-    }
+    let page = "{{ collections.post | count }} {{ collections.post | size }} {{ collections.post | sizeOf }}";
+    pages.push(("src/a.njk".into(), page.into()));
+    let t = site(config, &pages);
+    let o = build_within(t.path(), 1000);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got.trim(), "200 200 200");
 }
