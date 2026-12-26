@@ -708,3 +708,34 @@ fn a_filter_that_remembers_the_time_builds_the_name_pages_on_every_run() {
     let (_, out) = build_with(&t, "doctor", &[]);
     assert!(out.contains("All "), "{out}");
 }
+
+#[test]
+fn a_filter_that_reads_the_clock_many_times_shows_each_order_the_same_times() {
+    if !has_node() {
+        return;
+    }
+    // More reads than a waiting call gets before its stopped clock moves: it must move the same
+    // way in every order tried.
+    let config = r#"module.exports = function (c) {
+  c.addFilter("many", (n) => {
+    let t;
+    for (let i = 0; i < n; i++) {
+      t = new Date().getTime();
+      for (let k = 0, x = 0; k < 3000; k++) x += k;
+    }
+    return t;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/tags.njk",
+            &tag_pages(EXCLUDED, "{{ tag }} {{ 1500 | many }}"),
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    assert!(written(&t, "tags/post/index.html").is_some(), "{out}");
+}
