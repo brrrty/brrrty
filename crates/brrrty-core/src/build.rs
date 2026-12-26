@@ -3803,6 +3803,8 @@ fn build_once(
         lex: opts.config.nunjucks_lex,
     });
     nunjucks.enable_set_async();
+    let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
+    nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
@@ -5290,6 +5292,7 @@ fn build_once(
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
         layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
+        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,

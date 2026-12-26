@@ -312,6 +312,7 @@ impl<'a> Renderer<'a> {
         Ops {
             tz: self.engine.options.timezone,
             limit: self.engine.output_limit,
+            escape_backslash: self.engine.escape_backslash,
         }
     }
 

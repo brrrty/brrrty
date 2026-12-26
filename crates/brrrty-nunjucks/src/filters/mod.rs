@@ -251,7 +251,8 @@ fn run_user(
             match &out {
                 Value::String(_) => {}
                 Value::Array(_) | Value::Object(_) | Value::Date(_) => {
-                    return Ok(Val::safe(jsops::escape(&out.to_js_string_in(ops.tz))));
+                    let text = out.to_js_string_in(ops.tz);
+                    return Ok(Val::safe(jsops::escape(&text, ops.escape_backslash)));
                 }
                 _ => return Ok(Val::safe("undefined".to_string())),
             }

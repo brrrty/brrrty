@@ -451,6 +451,8 @@ pub(crate) struct Pipeline<'a> {
     pub entry_transforms: Option<&'a crate::plugins::rss::feed::EntryTransforms<'a>>,
     /// The keys besides `content` that the installed 11ty gives layouts the child's content as.
     pub layout_content_keys: &'static [&'static str],
+    /// Whether the site's `nunjucks` escapes a backslash, which a feed's template goes by.
+    pub escape_backslash: bool,
 }
 
 /// The help on a page whose code Brrrty can't highlight exactly.
@@ -511,7 +513,13 @@ impl Pipeline<'_> {
             Ok(text)
         };
         if let Some(feed) = job.feed {
-            let r = crate::plugins::rss::feed::render(feed, job.data, self.entry_transforms).map_err(|e| match e {
+            let r = crate::plugins::rss::feed::render(
+                feed,
+                job.data,
+                self.entry_transforms,
+                self.escape_backslash,
+            )
+            .map_err(|e| match e {
                 FeedError::Failed(why) => Problem::error(codes::FEED_FAILED, format!("this feed can't be built: {why}"))
                     .with_path(job.shown)
                     .with_help("11ty stops the whole build here. Fix the feed's options in brrrty.config.rhai, or the data it reads."),
