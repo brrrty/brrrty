@@ -1,0 +1,10 @@
+---
+layout: layouts/base.liquid
+title: Home
+---
+{% style "page" %}
+{% assign a = "A" %}{% vars "a" %}
+{% for x in (1..2) %}{% vars "x" %};{% endfor %}
+render: {% render "part", x: 3 %}
+include: {% include "part", x: 4 %}
+filter: {{ 1 | ctxType }}

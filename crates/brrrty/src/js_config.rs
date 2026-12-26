@@ -852,6 +852,17 @@ const LIQUID_THIS: &[(&str, &str)] = &[
     ("liquid", "the LiquidJS engine"),
 ];
 
+/// A Liquid shortcode's `this` is `{ ctx, page, eleventy }`. A template whose shortcode names `ctx`
+/// renders in Node, which has it; a read from Brrrty's own Liquid is by another way.
+const LIQUID_SHORTCODE_THIS: &[(&str, &str)] = &[
+    ("context", "LiquidJS's variable scope"),
+    ("liquid", "the LiquidJS engine"),
+    (
+        "ctx",
+        "LiquidJS's render context (Brrrty gives it to a shortcode that reads `this.ctx` in its own source)",
+    ),
+];
+
 /// Turn the recorded filter and shortcode functions into ones that call Node.
 fn add_filters(
     v: &Value,
@@ -1185,7 +1196,15 @@ fn add_filters(
             }
         }
         if engine != FilterEngine::Nunjucks {
-            let run = make(Settle::Await, LIQUID_THIS, None);
+            let run = make(
+                Settle::Await,
+                if shortcode.is_some() {
+                    LIQUID_SHORTCODE_THIS
+                } else {
+                    LIQUID_THIS
+                },
+                None,
+            );
             match shortcode {
                 Some(paired) => {
                     config

@@ -3,7 +3,8 @@
 // A custom tag's `parse` and `render` are written against LiquidJS itself: the tag token, the
 // tokens after it, `this.liquid` (its parser, renderer, loader and options) and the render's
 // `Context`, whose scopes the tag may write. None of that can stand apart from the template
-// around it, so a template that uses such a tag, itself or through a partial, renders here whole
+// around it, so a template that uses such a tag, itself or through a partial, renders here whole.
+// So does one that uses a shortcode that reads `this.ctx`, which is that `Context`.
 // (`Langs::liquid_in_node` decides); every other template stays with Brrrty's own Liquid.
 //
 // The engine is set up as 11ty 3.1.8's src/Engines/Liquid.js does (MIT, see NOTICE): the same
@@ -318,7 +319,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     for (const name of host.refused) {
       engine.registerTag(name, {
         parse() {
-          throw refuse(`uses \`{% ${name} %}\` in a template that also uses a tag from \`addLiquidTag\`, itself or through a partial: Brrrty renders that template with the site's own LiquidJS, which doesn't have its \`${name}\` yet`);
+          throw refuse(`uses \`{% ${name} %}\` in a template that also uses a tag from \`addLiquidTag\` or a shortcode that reads \`this.ctx\`, itself or through a partial: Brrrty renders that template with the site's own LiquidJS, which doesn't have its \`${name}\` yet`);
         },
         render() {},
       });

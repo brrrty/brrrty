@@ -5273,6 +5273,16 @@ function readsCtx(fn) {
   }
   return r;
 }
+// Whether a Liquid shortcode reads `this.ctx` by its source. `ctx` alone isn't enough: a canvas
+// context is often called that. Another way to it (a helper given `this`) is refused at the read.
+function readsLiquidCtx(fn) {
+  if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
+  let src = "";
+  try {
+    src = Function.prototype.toString.call(fn);
+  } catch {}
+  return /\bthis\b/.test(src) && /\bctx\b/.test(src);
+}
 // `eleventyConfig.getFilter(name)` for a filter the config didn't add: 11ty's own and Brrrty's
 // built-ins (the same table a JavaScript template's `this` has), or undefined as 11ty answers for none.
 let hostFilters = null;

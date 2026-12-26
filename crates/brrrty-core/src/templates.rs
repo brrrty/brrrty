@@ -24,8 +24,9 @@ const NUNJUCKS_BUG_HELP: &str = "this is a bug in Brrrty's Nunjucks engine, not 
 /// The help on a failure of the site's own Nunjucks environment that is Brrrty's, not the site's.
 const JS_NJK_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the Nunjucks environment from `setLibrary(\"njk\", ...)`, not a problem in your site";
 
-/// The help on a failure of a template with custom Liquid tags that is Brrrty's, not the site's.
-const JS_LIQUID_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the tags from `addLiquidTag`, not a problem in your site";
+/// The help on a failure of a template rendered by the site's own LiquidJS that is Brrrty's gap, not the
+/// site's.
+const JS_LIQUID_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the tags from `addLiquidTag` and the shortcodes that read `this.ctx`, not a problem in your site";
 
 /// The file names LiquidJS looks for when a template names the partial `name`: with `.liquid`
 /// when it has no extension, then as written.
@@ -502,7 +503,7 @@ impl Langs<'_> {
     }
 
     /// Whether the site's own LiquidJS renders this Liquid source: it uses a custom tag
-    /// (`addLiquidTag`), or includes a partial that does, or one only the render can name.
+    /// (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a partial that does, or one only the render can name.
     pub fn liquid_in_node(&self, source: &str) -> bool {
         let Some(node) = &self.js_liquid else {
             return false;
@@ -586,7 +587,7 @@ impl Langs<'_> {
             let why = why.strip_prefix(brrrty_js::REFUSAL_PREFIX).unwrap_or(&why);
             error(
                 format!(
-                    "rendering with the site's own LiquidJS, for its `addLiquidTag` tags: {why}"
+                    "rendering with the site's own LiquidJS, for its `addLiquidTag` tags or `this.ctx` shortcodes: {why}"
                 ),
                 None,
                 JS_LIQUID_GAP_HELP,
