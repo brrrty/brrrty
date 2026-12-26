@@ -1,0 +1,5 @@
+{%- from "meta.njk" import metadata, other %}
+{{ metadata({ card: true }) }}
+{{ metadata() }}
+{{ other() }}
+{{ metadata.feed.path }}|{{ metadata.title }}|{{ metadata.feed.path | url }}
