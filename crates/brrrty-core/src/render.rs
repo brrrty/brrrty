@@ -768,6 +768,7 @@ impl Pipeline<'_> {
                             js: None,
                             reversed: false,
                             buffer: false,
+                            writes: Writes::default(),
                         });
                     }
                     // value-wildcard-ok: Markdown throws on every value that isn't a string
