@@ -1469,7 +1469,9 @@ impl Worker {
                     })
                 }));
             }
-            let frame_dropped = frame.head.get("dropShared").is_some();
+            // `sharedWrite`: it sorted a list in place, and the worker forgot nothing for it.
+            let shared_write =
+                frame.head.get("dropShared").is_some() || frame.head.get("sharedWrite").is_some();
             let moved = frame.head.get("reordered").cloned();
             let mut r = self.interpret(frame, &what);
             if let Some(moved) = moved
@@ -1490,7 +1492,7 @@ impl Worker {
                 }
             }
             if !on_collection.is_empty()
-                && frame_dropped
+                && shared_write
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {

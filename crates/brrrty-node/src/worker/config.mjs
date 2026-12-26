@@ -1439,6 +1439,15 @@ function configRecorder() {
     }
     return true;
   };
+  returnedAs = (elements) => {
+    const found = new Set();
+    for (const { lists, last } of returned.values()) {
+      for (const [list, order] of lists) {
+        if (sameOrder((last.get(list) ?? order).map((x) => unwrapProxy(x)), elements)) found.add(list);
+      }
+    }
+    return found.size === 1 ? [...found][0] : null;
+  };
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
