@@ -1,8 +1,9 @@
 // Preload for `node --require`, corpus and compat builds: seeds `Math.random`
 // from BRRRTY_JS_RANDOM_SEED, so a site that picks or shuffles at random can
 // write the same pages in 11ty's build as in Brrrty's. Calls from one place
-// made in another order (pages rendered in another order) still draw other
-// numbers. Without the variable this file does nothing.
+// made in another order draw other numbers, so when a page's call draws one,
+// Brrrty renders the pages one at a time in 11ty's order. Without the variable
+// this file does nothing.
 "use strict";
 
 // A seeded `Math.random`, the same code in xtask's preload (`seed-random.cjs`)

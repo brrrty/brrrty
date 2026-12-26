@@ -260,6 +260,15 @@ pub(crate) struct Record {
     pub stood: usize,
 }
 
+impl Record {
+    /// Whether the request drew from `Math.random` (see `ambient` in the worker).
+    fn drew_random(&self) -> bool {
+        self.clock
+            .as_deref()
+            .is_some_and(|c| c.contains("[\"random\","))
+    }
+}
+
 /// Where notes about a slow request go.
 type Notes = Box<dyn Fn(&str) + Send>;
 
@@ -2231,6 +2240,22 @@ impl Worker {
         }
     }
 
+    /// End this run and have the build made again one page at a time, in 11ty's order:
+    /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
+    /// what follows that order.
+    fn again_serially(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!("note: the build is made again, one page at a time: {why}");
+        }
+        brrrty_js::serial::request(&self.root);
+        let mut f = self.fail(&format!(
+            "{why}, so the pages are rendered one at a time in 11ty's order"
+        ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
+    }
+
     /// The worker can't go on: say why, with Node's exit status when it
     /// exited, and the last lines of its stderr.
     pub(crate) fn fail(&mut self, why: &str) -> RuntimeFailure {
@@ -3120,6 +3145,16 @@ impl JsRuntime for Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
+        // The corpus harness's seeded `Math.random` (see `seededRandom` in the worker) gives
+        // each call the next number, so which page gets which follows the order of the calls,
+        // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
+        // each call the numbers it drew the first time.
+        if !self.serial
+            && std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
+            && self.call_log.iter().any(Record::drew_random)
+        {
+            return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+        }
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(());
         };
@@ -3183,18 +3218,13 @@ impl JsRuntime for Worker {
             Ok(()) => JsResult::Ok(()),
             Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
-                    eprintln!("note: the build is made again, one page at a time: {why}");
+                    eprintln!("note: the replay check found {why}");
                 }
-                // 11ty renders in one order and Brrrty in whichever its
-                // threads reach: the build runs again one page at a time in
-                // 11ty's order, and what still differs then is refused.
-                brrrty_js::serial::request(&self.root);
-                let mut f = self.fail(
-                    "a function's result depends on the order of the pages' calls, so the pages are rendered one at a time in 11ty's order",
-                );
-                f.again = true;
-                self.failed = Some(f.clone());
-                JsResult::Failed(f)
+                JsResult::Failed(
+                    self.again_serially(
+                        "a function's result depends on the order of the pages' calls",
+                    ),
+                )
             }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries
