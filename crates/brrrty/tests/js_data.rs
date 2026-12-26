@@ -1522,7 +1522,8 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         ("src/a.njk", "{{ d.f() }}"),
     ]);
     let started = Instant::now();
-    let o = build(t.path(), &[], &[]);
+    // The default wait is two minutes: a floor of 1 s makes it 12 s.
+    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "1000")]);
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "{:?}",
@@ -2010,8 +2011,9 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
 
 /// The replay check loads the data files again, several in one request,
 /// and a load may take as long as it took the first time: a slow data
-/// file isn't a stuck worker. (The least a request is allowed is 10 s;
-/// the test sets 1 s so that a file slower than that shows it.)
+/// file isn't a stuck worker. (The least a request is allowed is 2 min;
+/// the test sets a floor that makes it 1.2 s, so that a file slower than
+/// that shows it.)
 #[test]
 fn a_slow_data_file_loads_again_in_the_replay_check() {
     if !has_node() {
@@ -2025,7 +2027,7 @@ fn a_slow_data_file_loads_again_in_the_replay_check() {
         ),
         ("src/a.njk", "{{ slow.f() }}"),
     ]);
-    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "1000")]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "100")]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}");
     assert_eq!(written(&t, "a/index.html").as_deref(), Some("done"));
