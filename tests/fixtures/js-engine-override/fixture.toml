@@ -1,0 +1,4 @@
+# `templateEngineOverride` that names `11ty.js`, on a JavaScript template, and on files of an
+# `addExtension` format (brrrty#1121). Expected output from real 11ty 3.1.8 (fixtures-refresh).
+node = true
+input = "src"

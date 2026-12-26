@@ -436,33 +436,71 @@ fn a_site_builds_the_same_bytes_every_time() {
     }
 }
 
+/// Real 11ty stops on each of these, or writes the template's instance object where only its text
+/// can be known (corpus `probes/override-*`). What it builds is in the `js-engine-override` fixture.
 #[test]
-fn an_engine_override_on_a_javascript_template_is_refused() {
+fn an_engine_override_that_11ty_cannot_run_is_refused() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", ON),
+    let js = |over: &str, rest: &str| {
+        format!(
+            "module.exports = {{ data: {{ templateEngineOverride: {over} }}, render: () => {rest} }};\n"
+        )
+    };
+    let (njk, md, html, array, printed) = (
+        js("'njk'", "'x'"),
+        js("'md'", "'x'"),
+        js("false", "'x'"),
+        js("'11ty.js,md'", "['x']"),
+        js("'liquid'", "'x', toString: () => 'mine'"),
+    );
+    let cases: [(&str, &str, &str); 8] = [
         (
-            "src/over.11ty.js",
-            "module.exports = { data: { templateEngineOverride: 'njk' }, render: () => 'x' };\n",
+            "njk.11ty.js",
+            &njk,
+            "gives Nunjucks the template's instance object",
         ),
         (
-            "src/fine.njk",
-            "---\ntemplateEngineOverride: 11ty.js\n---\nx",
+            "md.11ty.js",
+            &md,
+            "gives Markdown the template's instance object",
         ),
-    ]);
-    let o = build(t.path(), &[]);
-    let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("`templateEngineOverride` on a JavaScript template"),
-        "{out}"
-    );
-    assert!(
-        out.contains("templateEngineOverride `11ty.js` uses 11ty.js"),
-        "{out}"
-    );
+        (
+            "html.11ty.js",
+            &html,
+            "writes the template's instance object",
+        ),
+        ("array.11ty.js", &array, "Markdown can only render text"),
+        ("printed.11ty.js", &printed, "its own `toString`"),
+        (
+            "empty.md",
+            "---\ntemplateEngineOverride: 11ty.js,md\n---\n",
+            "has no text, so 11ty imports the file as JavaScript",
+        ),
+        (
+            "computed.md",
+            "---\ntemplateEngineOverride: 11ty.js\neleventyComputed:\n  x: \"\"\n---\nx",
+            "an empty computed value",
+        ),
+        (
+            "two.md",
+            "---\ntemplateEngineOverride: 11ty.js,njk\n---\nx",
+            "mixes template languages",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (name, source, why) in cases {
+            s.spawn(move || {
+                let page = format!("src/{name}");
+                let t = site(&[("brrrty.config.rhai", ON), (&page, source)]);
+                let o = build(t.path(), &[]);
+                let out = text(&o);
+                assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+                assert!(out.contains(why) && out.contains(name), "{name}: {out}");
+            });
+        }
+    });
 }
 
 #[test]

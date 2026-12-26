@@ -1,0 +1,6 @@
+---
+layout: base.njk
+title: C
+templateEngineOverride: liquid
+---
+*{{ title }}* {{ page.templateSyntax }}
