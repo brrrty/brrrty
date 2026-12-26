@@ -108,6 +108,8 @@ function freshState() {
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // The keys of the lists and objects the request read from collection items' data.
+    itemKeys: new Set(),
     closed: false,
   };
 }
@@ -1611,7 +1613,7 @@ function reorderOf(reordered, args, result) {
     const after = list.slice();
     for (let i = 0; i < before.length; i++) list[i] = before[i];
     const arg = args.findIndex((a) => unwrapProxy(a) === list);
-    // One list, an argument itself, that no code of the site's holds (`sentObjects`), and that the
+    // One list, an argument itself, that the site's code didn't make (`sentObjects`), and that the
     // result doesn't hold inside something else.
     if (reordered.size > 1 || arg === -1 || after.length !== before.length || sentObjects.has(list) || (result !== list && holds(result, list))) {
       noteWrite();
@@ -1893,8 +1895,38 @@ function noteDate(v) {
   return v;
 }
 
+// The lists Brrrty defined that the site's code may have kept: every one it was handed, by whatever
+// path (an argument, `this.ctx`, a collection item's data), as `watch` is the one place that hands
+// them out. A list handed as an argument to a function that provably keeps none (`letsListsGo`)
+// isn't one. The ids not yet told to Brrrty wait in `newlyHeld`: it doesn't follow a new order of
+// such a list, which the code that kept it would show too.
+const heldLists = new WeakSet();
+let newlyHeld = [];
+let lettingGo = null;
+
+function noteHeldList(v) {
+  if (v === lettingGo || heldLists.has(v)) return;
+  const id = idOf.get(v);
+  if (id === undefined) return;
+  heldLists.add(v);
+  newlyHeld.push(id);
+}
+
+// `pageObject(v)` for the argument at `i` of a call of `fn`.
+function handArgument(fn, v, i) {
+  const list = unwrapProxy(v);
+  if (!Array.isArray(list) || !letsListsGo(fn, i)) return pageObject(v);
+  lettingGo = list;
+  try {
+    return pageObject(v);
+  } finally {
+    lettingGo = null;
+  }
+}
+
 function watch(v) {
   if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) noteHeldList(v);
   // Most reads are of a value already wrapped.
   const known = membraneOf.get(v);
   if (known) return known;
@@ -2013,7 +2045,7 @@ function dataOfItem(v) {
   if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
   let p = rootOfData.get(v);
   if (p) return p;
-  p = rootView(v, null, plainReads);
+  p = rootView(v, null, plainReads, true);
   rootOfData.set(v, p);
   return p;
 }
@@ -2040,6 +2072,9 @@ const ownHandler = {
   preventExtensions: membrane.preventExtensions,
   // The view of the value at `k`.
   child(k, v) {
+    // An item's data holds a data file's list in the order it was made in: Brrrty is told what a
+    // call read of it.
+    if (this.item) S().itemKeys.add(k);
     if (targetOf.has(v) || utilTypes.isProxy(v)) {
       // An open `collections` is a wrapper already; a paginated page
       // reads a new one each time.
@@ -2104,7 +2139,8 @@ const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, s
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
-function rootView(data, same, plain = false) {
+// `item`: it is a collection item's.
+function rootView(data, same, plain = false, item = false) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -2122,7 +2158,7 @@ function rootView(data, same, plain = false) {
       if (cv !== null && typeof cv === "object") for (const k of Object.keys(cv)) keys.add(k);
     }
   }
-  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined };
+  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item };
   handler.top = handler;
   return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
 }
@@ -5231,7 +5267,12 @@ function nunjucksThis(target, set, njk) {
     });
   }
   const ctx = new Proxy(target.ctx, {
-    get: (t, k, r) => (withheld.has(k) ? failKey(k) : Reflect.get(t, k, r)),
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(t, k, r))),
+    getOwnPropertyDescriptor: (t, k) => {
+      const d = reflectOwnDescriptor(t, k);
+      if (d && "value" in d && d.configurable) d.value = watch(d.value);
+      return d;
+    },
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
     ownKeys: (t) => {
       if (withheld.size) failKey([...withheld.keys()][0]);
@@ -5335,7 +5376,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
-    const handed = page !== null ? [page.view] : args.map(pageObject);
+    const handed = page !== null ? [page.view] : args.map((a, i) => handArgument(fn, a, i));
     if (ownedObj !== null) handed[0] = ownedView(ownedObj);
     if (own !== null) {
       own.args = new Map();
@@ -6509,6 +6550,14 @@ async function handleRequest(req, after) {
       if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
+    }
+    if (s.itemKeys.size) {
+      reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
+      s.itemKeys.clear();
+    }
+    if (newlyHeld.length) {
+      if (!REPLAY_ROLE) reply.held = newlyHeld;
+      newlyHeld = [];
     }
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.

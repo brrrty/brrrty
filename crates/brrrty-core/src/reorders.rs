@@ -9,19 +9,21 @@
 //!
 //! What a page prints between its start and its own sort isn't known to see one order or the
 //! other. So a page that reorders a list is rendered from the order it leaves too, and must then
-//! give the same and reorder nothing. A page this can't be said of is refused, as is a reorder
-//! of a list that the site's code may hold itself, or that a JavaScript template may read, whose
-//! place among the pages isn't known.
+//! give the same, to its content and to the bundles, and reorder nothing. A page this can't be said
+//! of is refused, as is a reorder of a list that the site's code may hold itself
+//! ([`traps::is_held_list`]), that a page read through a collection item's data
+//! ([`traps::swap_item_data`]), or that a JavaScript template may read, whose place among the pages
+//! isn't known.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use brrrty_js::Value;
-use brrrty_js::traps::{self, Reorder};
+use brrrty_js::traps::{self, Reads, Reorder};
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
+use crate::plugins::bundle::Added;
 
 type List = Arc<Vec<Value>>;
 type Names = Arc<IndexMap<String, Value>>;
@@ -86,70 +88,6 @@ pub(crate) struct Followed<'a> {
     pub held: HashSet<String>,
     /// Registers a copy of `collections`, so reads of it are seen.
     pub guard: &'a (dyn Fn(&Names) + Sync),
-    /// Gives the site's own templates and code ([`texts`]).
-    pub texts: &'a (dyn Fn() -> Vec<PathBuf> + Sync),
-}
-
-/// The site's files that may read a collection item's data: its templates, wherever they are in the
-/// folder `root` but for `out`, and of its code (`loaded`) what the build loaded.
-pub(crate) fn texts(
-    root: &Path,
-    out: &Path,
-    custom: &[String],
-    loaded: Vec<PathBuf>,
-) -> Vec<PathBuf> {
-    const TEMPLATES: [&str; 5] = ["njk", "liquid", "html", "md", "webc"];
-    const CODE: [&str; 6] = ["js", "cjs", "mjs", "ts", "jsx", "tsx"];
-    let of = |path: &Path, exts: &[&str]| {
-        path.extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|x| exts.contains(&x))
-    };
-    let from = out.to_path_buf();
-    let mut found: Vec<PathBuf> = ignore::WalkBuilder::new(root)
-        .standard_filters(false)
-        .filter_entry(move |e| {
-            e.file_name() != "node_modules" && e.file_name() != ".git" && e.path() != from
-        })
-        .build()
-        .filter_map(Result::ok)
-        .map(ignore::DirEntry::into_path)
-        .filter(|p| {
-            let name = p.to_string_lossy();
-            of(p, &TEMPLATES) || custom.iter().any(|c| name.ends_with(&format!(".{c}")))
-        })
-        .collect();
-    found.extend(
-        loaded
-            .into_iter()
-            .filter(|p| of(p, &CODE) && !p.components().any(|c| c.as_os_str() == "node_modules"))
-            .map(|p| root.join(p)),
-    );
-    found
-}
-
-/// Whether one of `texts` reads the key `key` of something's `data`, as `item.data.key` does. The
-/// data of the collection items keeps a data file's list in the order it was made in, whatever the
-/// pages' own data has, so such a list isn't followed.
-fn read_through_items(texts: &[PathBuf], key: &str) -> bool {
-    texts
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .any(|text| reads_key_of_data(&text, key))
-}
-
-/// Whether `text` has `data.key`, `data?.key`, `data["key"]` or the like, also after `["data"]`.
-fn reads_key_of_data(text: &str, key: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    text.match_indices("data").any(|(i, d)| {
-        if text[..i].ends_with(word) {
-            return false;
-        }
-        let rest = text[i + d.len()..].trim_start_matches(['"', '\'', '`', ']', ' ', '?', '\n']);
-        let rest = rest.trim_start_matches(['.', '[', '"', '\'', '`', ' ', '\n']);
-        rest.strip_prefix(key)
-            .is_some_and(|after| !after.starts_with(word))
-    })
 }
 
 /// What is known of a list that was reordered.
@@ -164,8 +102,8 @@ pub(crate) struct Reorders<'a> {
     /// Each list met, by every order it was in.
     known: HashMap<usize, Arc<Known>>,
     copies: Vec<(Orders, Names)>,
-    /// What [`read_through_items`] said, by key.
-    through_items: HashMap<String, bool>,
+    /// Whether a collection item's data holds a list (by where it was made) under a key.
+    in_items: HashMap<(usize, String), bool>,
 }
 
 /// What a page is, to [`Reorders::plan`].
@@ -174,10 +112,20 @@ pub(crate) struct Seen<'a> {
     /// The page may show the collection, or its render doesn't say.
     pub reads: &'a dyn Fn(&str) -> bool,
     pub made: &'a [Reorder],
+    /// The lists and objects it read from collection items' data.
+    pub through: &'a Reads,
     /// A JavaScript template, whose place among the others isn't known.
     pub unplaced: bool,
     /// 11ty starts its render, gives up and starts again: what it reorders, it may twice.
     pub twice: bool,
+}
+
+/// What a page's render gave, wherever it went.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Given {
+    pub content: Value,
+    /// To the bundles.
+    pub added: Added,
 }
 
 impl<'a> Reorders<'a> {
@@ -186,7 +134,7 @@ impl<'a> Reorders<'a> {
             followed,
             known: HashMap::new(),
             copies: Vec::new(),
-            through_items: HashMap::new(),
+            in_items: HashMap::new(),
         }
     }
 
@@ -206,15 +154,7 @@ impl<'a> Reorders<'a> {
                     return None;
                 }
                 if names.is_empty() {
-                    let key = traps::plain_data_key(&r.list)?;
-                    let texts = self.followed.texts;
-                    let through = self
-                        .through_items
-                        .entry(key)
-                        .or_insert_with_key(|key| read_through_items(&texts(), key));
-                    if *through {
-                        return None;
-                    }
+                    traps::plain_data_key(&r.list)?;
                 }
                 let k = Arc::new(Known {
                     made: r.list.clone(),
@@ -275,6 +215,53 @@ impl<'a> Reorders<'a> {
             }
         }
         (starts, now)
+    }
+
+    /// Whether the site's code may have kept the list, in any order it was in.
+    fn is_held(&self, k: &Arc<Known>) -> bool {
+        self.known
+            .iter()
+            .any(|(list, of)| Arc::ptr_eq(of, k) && traps::is_held_list(*list))
+    }
+
+    /// Whether a render that `read` this of the collection items' data had the list from there, in
+    /// the order it was made in.
+    fn through_items(&mut self, k: &Known, read: &Reads) -> bool {
+        // A collection's own list isn't in its items' data, which has no `collections`.
+        if !k.names.is_empty() || !read.all && read.names.is_empty() {
+            return false;
+        }
+        if read.all {
+            return true;
+        }
+        let list = at(&k.made);
+        let collections = &self.followed.collections;
+        read.names.iter().any(|key| {
+            *self
+                .in_items
+                .entry((list, key.clone()))
+                .or_insert_with(|| item_holds(collections, key, list))
+        })
+    }
+
+    /// Whether a layout that `read` this of the collection items' data had a list from there that
+    /// the pages left in another order.
+    pub fn layout_through(&mut self, last: &Orders, read: &Reads) -> bool {
+        let lists: Vec<Arc<Known>> = last
+            .0
+            .iter()
+            .filter_map(|(list, _)| self.known.get(list).cloned())
+            .collect();
+        lists.iter().any(|k| self.through_items(k, read))
+    }
+
+    /// Whether the lists a layout reordered are none the site's code may have kept.
+    pub fn layout_move_holds(&self, m: &LayoutMove) -> bool {
+        m.lists.iter().all(|(list, _)| {
+            self.known
+                .get(list)
+                .is_some_and(|k| !self.is_held(&k.clone()))
+        })
     }
 
     /// Whether a page that isn't `i` and has no known place may read a list `i` reordered.
@@ -370,6 +357,34 @@ impl LayoutMove {
     }
 }
 
+/// Whether the data of any collection item holds the list at `list` under `key`.
+fn item_holds(collections: &Names, key: &str, list: usize) -> bool {
+    let holds = |v: &Value| {
+        let mut todo = vec![(v, 0)];
+        while let Some((v, depth)) = todo.pop() {
+            match v {
+                Value::Array(l) if at(l) == list => return true,
+                Value::Array(l) if depth < MAX_DEPTH => {
+                    todo.extend(l.iter().map(|x| (x, depth + 1)))
+                }
+                Value::Object(o) if depth < MAX_DEPTH => {
+                    todo.extend(o.values().map(|x| (x, depth + 1)))
+                }
+                // Too deep to say.
+                Value::Array(_) | Value::Object(_) => return true,
+                // value-wildcard-ok: nothing else holds a list of a JSON file.
+                _ => {}
+            }
+        }
+        false
+    };
+    collections.values().any(|c| {
+        matches!(c, Value::Array(items) if items.iter().any(|item| {
+            matches!(item.get("data"), Value::Object(data) if data.get(key).is_some_and(holds))
+        }))
+    })
+}
+
 /// How deep in a page's data a list is looked for.
 const MAX_DEPTH: usize = 32;
 
@@ -413,7 +428,7 @@ enum Stage {
     /// Each page is given the lists the ones before it left.
     Settling,
     /// Each page that reordered a list is rendered from the order it left: what it gave before.
-    Checking(Vec<(usize, Option<Value>)>),
+    Checking(Vec<(usize, Option<Given>)>),
     Done,
 }
 
@@ -430,6 +445,9 @@ pub(crate) struct Turns<'a> {
     refused: Vec<bool>,
     /// The lists once every page's content is rendered: what the layouts are given.
     pub last: Orders,
+    /// The pages that read a list through a collection item's data, whose reorder is refused for
+    /// that: they show it in the order it was made in. With what the function is called.
+    pub stale: Vec<(usize, Option<String>)>,
 }
 
 impl<'a> Turns<'a> {
@@ -442,7 +460,27 @@ impl<'a> Turns<'a> {
             data: vec![None; pages],
             refused: vec![false; pages],
             last: Orders::default(),
+            stale: Vec::new(),
         }
+    }
+
+    /// Whether what page `i` did to a list can't be followed for how else the list is reached: the
+    /// site's code may have kept it, or a page read it through a collection item's data.
+    fn reached(&mut self, i: usize, pages: &[Seen<'_>]) -> bool {
+        let mut reached = false;
+        for r in pages[i].made {
+            let Some(k) = self.reorders.known(r) else {
+                continue;
+            };
+            reached |= self.reorders.is_held(&k);
+            for (j, p) in pages.iter().enumerate() {
+                if self.reorders.through_items(&k, p.through) {
+                    reached = true;
+                    self.stale.push((j, r.function.clone()));
+                }
+            }
+        }
+        reached
     }
 
     /// Page `i`'s data, when it isn't its own.
@@ -460,12 +498,12 @@ impl<'a> Turns<'a> {
     }
 
     /// After a round: the pages to render again, none when all are as 11ty has them. `turns` is
-    /// the pages in 11ty's order, and `content` what a page gave.
+    /// the pages in 11ty's order, and `given` what a page gave.
     pub fn next(
         &mut self,
         turns: &[usize],
         pages: &[Seen<'_>],
-        content: &dyn Fn(usize) -> Option<Value>,
+        given: &dyn Fn(usize) -> Option<Given>,
     ) -> Vec<usize> {
         match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Done => Vec::new(),
@@ -497,12 +535,13 @@ impl<'a> Turns<'a> {
                     .iter()
                     .copied()
                     .filter(|&i| {
-                        self.reorders.unplaced(i, pages)
+                        self.reached(i, pages)
+                            || self.reorders.unplaced(i, pages)
                             || self
                                 .reorders
                                 .after(&self.starts[i], pages[i].made)
                                 .is_none()
-                            || content(i).is_none()
+                            || given(i).is_none()
                     })
                     .collect();
                 if !bad.is_empty() {
@@ -510,7 +549,7 @@ impl<'a> Turns<'a> {
                 }
                 let mut before = Vec::new();
                 for i in changers {
-                    before.push((i, content(i)));
+                    before.push((i, given(i)));
                     if let Some(left) = self.reorders.after(&self.starts[i], pages[i].made) {
                         self.start(i, left, pages[i].data);
                     }
@@ -522,7 +561,7 @@ impl<'a> Turns<'a> {
             Stage::Checking(before) => {
                 let bad: Vec<usize> = before
                     .into_iter()
-                    .filter(|(i, was)| !pages[*i].made.is_empty() || content(*i) != *was)
+                    .filter(|(i, was)| !pages[*i].made.is_empty() || given(*i) != *was)
                     .map(|(i, _)| i)
                     .collect();
                 if bad.is_empty() {
@@ -553,27 +592,6 @@ impl<'a> Turns<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_read_of_a_key_of_data_is_found() {
-        for text in [
-            "{{ p.data.nums.list }}",
-            "p.data?.nums",
-            "p.data[\"nums\"]",
-            "p['data']['nums']",
-            "p.data?.[`nums`]",
-        ] {
-            assert!(reads_key_of_data(text, "nums"), "{text}");
-        }
-        for text in [
-            "{{ nums.list }}",
-            "p.data.numbers",
-            "metadata.nums",
-            "data.x.nums",
-        ] {
-            assert!(!reads_key_of_data(text, "nums"), "{text}");
-        }
-    }
 
     #[test]
     fn a_list_is_reordered_wherever_the_data_holds_it() {

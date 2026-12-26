@@ -2116,6 +2116,27 @@ impl Worker {
             return JsResult::Failed(self.fail(&format!("the worker refused a request: {p}")));
         }
         self.note_item_reads(&reply);
+        for key in reply
+            .get("itemKeys")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_item_key(key);
+            }
+        }
+        for id in reply
+            .get("held")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
+            if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
+                brrrty_js::traps::note_held_list(&l);
+            }
+        }
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
