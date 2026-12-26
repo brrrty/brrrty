@@ -3190,6 +3190,14 @@ fn missing_data_problem(
     data_dir: &Path,
     state: CollectionsState<'_>,
 ) -> Option<Problem> {
+    // Without its collections a page hands a function `undefined` where 11ty hands it a list, so
+    // what the function then does says nothing about 11ty (brrrty#1129).
+    if state.gap.is_some()
+        && undefined.contains("collections")
+        && let Some(p) = collections_problem(undefined, state)
+    {
+        return Some(p);
+    }
     // A function from JavaScript data the page couldn't use.
     if let Some(why) = undefined
         .iter()
