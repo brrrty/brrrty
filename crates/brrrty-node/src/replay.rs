@@ -236,14 +236,22 @@ fn failed(f: RuntimeFailure) -> Failure {
     }
 }
 
+/// How many floors a request is allowed at least. Running out ends a build
+/// whose pages may all be right, and waiting longer only delays the error for
+/// one that is stuck, so it is generous: a call has taken over 10 s the second
+/// time on a site that was byte-identical without the check (a busy machine,
+/// two replays at once, work queued ahead of it).
+const PATIENCE: u32 = 12;
+
 /// A request may take a while again, but not without end: the first run
-/// finished.
+/// finished. Nothing tells a stuck call from a slow one but the time it takes.
 fn deadline(slowest: Duration) -> Duration {
-    (slowest * 4).max(floor())
+    (slowest * 4).max(floor() * PATIENCE)
 }
 
-/// The least a replay's request is allowed: 10 s, or `BRRRTY_JS_REPLAY_FLOOR_MS`
-/// (for the tests, which can't wait that long to see a slow load pass).
+/// The unit of the least a replay's request is allowed (see [`PATIENCE`]):
+/// 10 s, or `BRRRTY_JS_REPLAY_FLOOR_MS` (for the tests, which can't wait two
+/// minutes for a stuck call).
 fn floor() -> Duration {
     static FLOOR: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
         std::env::var("BRRRTY_JS_REPLAY_FLOOR_MS")
