@@ -128,7 +128,7 @@ pub(crate) struct DynamicDef {
     pub line: Arc<str>,
     /// The definitions like it that it refers to, by root.
     pub needs: Vec<u32>,
-    /// The lines that set the links of the values in it, to send after it.
+    /// The lines that set the links and the content of the values in it, to send after it.
     pub links: Vec<Arc<str>>,
 }
 
@@ -406,7 +406,15 @@ impl Table {
             let _ = write!(text, "{{\"op\":\"content\",\"id\":{id},\"v\":");
             scalar(&mut text, &v);
             text.push('}');
-            let line = Line::new(Arc::from(text), self.flags[id as usize] & CHANGES);
+            let text: Arc<str> = Arc::from(text);
+            let mut flags = self.flags[id as usize] & CHANGES;
+            // A replay defines the item when a call first needs it: its content goes after that.
+            let root = self.roots[id as usize];
+            if let Some(d) = self.dynamic.get_mut(&root) {
+                d.links.push(text.clone());
+                flags |= DYNAMIC;
+            }
+            let line = Line::new(text, flags);
             self.lines.push(line.clone());
             added.lines.push(line);
         }
