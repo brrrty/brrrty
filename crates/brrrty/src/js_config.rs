@@ -1149,11 +1149,13 @@ fn add_filters(
                     paired,
                     engine: FilterEngine::Nunjucks,
                     run: as_filter(run),
+                    is_async,
                 }),
                 None => config.js_filters.push(JsConfigFilter {
                     name: name.clone(),
                     engine: FilterEngine::Nunjucks,
                     run: as_filter(run),
+                    is_async,
                 }),
             }
         }
@@ -1169,6 +1171,7 @@ fn add_filters(
                     name,
                     engine: FilterEngine::Liquid,
                     run: as_filter(run),
+                    is_async: false,
                 }),
             }
         }
