@@ -1,5 +1,6 @@
 //! JavaScript-like runtime values shared by Brrrty's template engines.
 
+pub mod by_address;
 pub mod clock;
 mod collate;
 mod eleventy;

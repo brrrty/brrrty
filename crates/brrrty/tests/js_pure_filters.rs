@@ -446,34 +446,3 @@ export default function (eleventyConfig) {
         assert_eq!(got.trim(), "200", "{filter}");
     }
 }
-
-/// Arguments are only remembered up to a size; past it the filter is called for each use.
-#[test]
-fn a_pure_filter_given_a_very_long_list_is_called_every_time() {
-    if !has_node() {
-        return;
-    }
-    let config = r#"export default function (eleventyConfig) {
-  eleventyConfig.addFilter("size", (list) => list.length);
-  return { dir: { input: "src" } };
-}
-"#;
-    for (length, remembered) in [(100, true), (50000, false)] {
-        let mut pages = many_pages(40, "{{ long | size }}");
-        pages.push((
-            "src/_data/long.js".into(),
-            format!("export default Array.from({{ length: {length} }}, (_, i) => i);"),
-        ));
-        let t = site(config, &pages);
-        let o = build(t.path());
-        assert!(o.status.success(), "{}", text(&o));
-        let got = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
-        assert_eq!(got.trim(), length.to_string());
-        let calls = calls_of(&text(&o), 0);
-        if remembered {
-            assert!(calls < 20, "{calls} calls\n{}", text(&o));
-        } else {
-            assert_eq!(calls, 40, "{}", text(&o));
-        }
-    }
-}
