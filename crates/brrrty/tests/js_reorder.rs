@@ -519,3 +519,61 @@ fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
         expect(page("b"), SORTED, &out);
     }
 }
+
+/// The config keeps the list one collection returned, and one page's filter sorts it.
+const KEEPS: &str = "let kept, trail;
+  c.addCollection(\"kept\", (col) => (kept ??= col.getFilteredByGlob(\"src/p/*.md\")));
+  c.addFilter(\"trail\", (l) => (trail ??= l.filter((p) => p.data.rank > 1)));
+  c.addFilter(\"peek\", () => kept);
+  c.addFilter(\"flip\", (l) => l.reverse());";
+
+/// A refused sort refuses the page that made it and those that show the list. What a filter keeps
+/// between pages holds the same items after it as before (brrrty#637).
+#[test]
+fn a_refused_sort_leaves_the_items_other_filters_keep() {
+    if !has_node() {
+        return;
+    }
+    let trail = "{% for p in collections.post | trail %}{{ p.data.title }},{% endfor %}";
+    let (page, out) = built(
+        KEEPS,
+        &[
+            ("a.njk", trail),
+            ("b.njk", "{{ collections.kept | byRank | titles }}"),
+            ("c.njk", trail),
+            ("d.njk", "{{ collections.kept | flip | byRank | titles }}"),
+            ("e.njk", trail),
+            ("f.njk", "{{ collections.kept | titles }}"),
+        ],
+    );
+    let want = page("a");
+    assert!(want.is_some(), "{out}");
+    for p in ["c", "e"] {
+        assert_eq!(page(p), want, "{p}: {out}");
+    }
+    for p in ["b", "d", "f"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+/// The list the config keeps is the one the filter sorted in 11ty, so a filter that gives it shows
+/// the new order: never the old one after the sort.
+#[test]
+fn a_refused_sort_shows_in_the_list_the_config_keeps() {
+    if !has_node() {
+        return;
+    }
+    let peek = "{% for p in 0 | peek %}{{ p.data.title }},{% endfor %}";
+    let sort = "{{ collections.kept | byRank | titles }}";
+    let (page, out) = built(KEEPS, &[("a.njk", sort), ("b.njk", peek)]);
+    if let Some(got) = page("b") {
+        assert_eq!(got, "two,one,three,", "{out}");
+    }
+    // Two sorts in a row, the second of what the first left.
+    let flip = "{{ collections.kept | flip | titles }}";
+    let (page, out) = built(KEEPS, &[("a.njk", sort), ("b.njk", flip), ("c.njk", peek)]);
+    if let Some(got) = page("c") {
+        assert_eq!(got, "three,one,two,", "{out}");
+    }
+}
