@@ -1278,7 +1278,8 @@ fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instan
     c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
         .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"));
     // A traced run also lists the order 11ty adds pages to its collection.
-    if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
+    // Only the first build's, whose files are the ones kept.
+    if name == "_ref" && std::env::var_os("BRRRTY_JS_TRACE").is_some() {
         c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
     }
     let mut step = build_into(&d.outs, name, |out| {
@@ -1764,27 +1765,22 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         return;
     };
     let mut n = 0;
-    r.compare = Some(compare_rebuilds(
-        first,
-        &reference,
-        &actual,
-        &d.outs,
-        || {
-            n += 1;
-            let log = d.logs.join(format!("reference-again-{n}.log"));
-            let (step, out) = if native {
-                let step = native_eleventy(ctx, d, "_ref_again", &log, deadline);
-                (step, d.outs.join("_ref_again"))
-            } else {
-                let dest = d.outs.join("_ref_again");
-                fs::create_dir_all(&dest).ok()?;
-                let image = r.node_image.as_deref()?;
-                let step = docker_eleventy(ctx.root, d, &r.slug, image, &dest, &log, deadline);
-                (step, dest.join("_ref"))
-            };
-            step.ok.then_some(out)
-        },
-    ));
+    let settled = compare_rebuilds(first, &reference, &actual, &d.outs, || {
+        n += 1;
+        let log = d.logs.join(format!("reference-again-{n}.log"));
+        let (step, out) = if native {
+            let step = native_eleventy(ctx, d, "_ref_again", &log, deadline);
+            (step, d.outs.join("_ref_again"))
+        } else {
+            let dest = d.outs.join("_ref_again");
+            fs::create_dir_all(&dest).ok()?;
+            let image = r.node_image.as_deref()?;
+            let step = docker_eleventy(ctx.root, d, &r.slug, image, &dest, &log, deadline);
+            (step, dest.join("_ref"))
+        };
+        step.ok.then_some(out)
+    });
+    settle(r, settled);
 }
 
 /// Whether names in `dir` are case-sensitive.
@@ -1871,6 +1867,11 @@ fn compare_rebuilds(
 
 /// Records the comparison the rebuilds settled on.
 fn settle(r: &mut SiteResult, compare: Compare) {
+    // 11ty's builds can differ in which files they write: count the one that
+    // matched, which is equal to Brrrty's in every file.
+    if !compare.varies.is_empty() {
+        r.reference_files = Some(compare.identical);
+    }
     r.compare = Some(compare);
 }
 
