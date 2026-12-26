@@ -129,7 +129,10 @@ pub(super) fn escape(input: Val, ops: Ops) -> R<Val> {
     Ok(match input {
         Val::Safe(_) => input,
         v if v.is_nullish() => Val::safe(""),
-        v => Val::safe(jsops::escape(&jsops::to_string_method(&v, ops)?)),
+        v => Val::safe(jsops::escape(
+            &jsops::to_string_method(&v, ops)?,
+            ops.escape_backslash,
+        )),
     })
 }
 
@@ -145,7 +148,10 @@ fn force_escape(input: Val, ops: Ops) -> R<Val> {
     Ok(if input.is_nullish() {
         Val::safe("")
     } else {
-        Val::safe(jsops::escape(&jsops::to_string_method(&input, ops)?))
+        Val::safe(jsops::escape(
+            &jsops::to_string_method(&input, ops)?,
+            ops.escape_backslash,
+        ))
     })
 }
 

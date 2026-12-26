@@ -413,6 +413,7 @@ function note(p) {
 }
 
 const readFileRaw = fs.readFileSync;
+const statRaw = fs.statSync;
 
 function wrap(obj, name) {
   const original = obj[name];
@@ -904,6 +905,29 @@ function pathHash(file) {
   return h | 0;
 }
 
+const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
+
+// Sloppy CommonJS source as strict, from its syntax tree: the text, what was
+// put in and the text's own tree, or null when it must stay as written.
+function strictText(source, ast) {
+  try {
+    const edits = strictEdits(ast);
+    if (edits === null) return null;
+    const strict = withUseStrict(source, edits);
+    // It must still be a program, to acorn and to V8, as Node wraps it.
+    const tree = acornParser().parse(strict, SCRIPT);
+    const at = strict.indexOf('"use strict";');
+    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    return { strict, edits, tree };
+  } catch {
+    return null;
+  }
+}
+
+// What `lookAhead` found of the files it parsed, by path, for `asStrict`:
+// each is parsed once.
+const lookedAt = new Map();
+
 // Sloppy CommonJS source as strict, when that changes nothing in silence
 // (see above); null when it must stay as written.
 function asStrict(source, file) {
@@ -911,14 +935,11 @@ function asStrict(source, file) {
   const acorn = acornParser();
   if (acorn === null) return null;
   try {
-    const options = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
-    const edits = strictEdits(acorn.parse(source, options));
-    if (edits === null) return null;
-    const strict = withUseStrict(source, edits);
-    // It must still be a program, to acorn and to V8, as Node wraps it.
-    const tree = acorn.parse(strict, options);
-    const at = strict.indexOf('"use strict";');
-    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    const known = lookedAt.get(file);
+    lookedAt.delete(file);
+    const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
+    if (made === null) return null;
+    const { strict, edits, tree } = made;
     if (typeof file === "string") {
       strictified.set(pathHash(file), strictPlaces(tree, strict));
       strictLines.set(file, insertions(source, edits));
@@ -933,6 +954,201 @@ function asStrict(source, file) {
   }
 }
 
+// --- What the config is sure to load, looked at before it loads. ---
+//
+// One file that can't run as strict makes the build walk. Files that
+// loaded as strict before it gain nothing then, but an error only strict
+// mode throws, in one of them, still sends the build back: after pages
+// were rendered, if it comes in one of their calls. So the files the
+// config always loads are looked at first, following each `require` and
+// `import` that runs whenever its file does. Where one of them rules out
+// freezing, nothing loads as strict, and the watcher isn't needed.
+// Only time depends on this: what it misses (a `require` with a computed
+// name, a data file) is seen as it loads.
+const MOST_LOOKED_AT = 2000;
+
+// The files a syntax tree is sure to load, in order: each `import` and
+// `export ... from`, and each `require("...")` that runs whenever the file
+// does (not in a function, a branch or a loop).
+function sureLoads(tree) {
+  const found = [];
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (typeof node.type !== "string") return;
+    switch (node.type) {
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+        found.push(node.source.value);
+        return;
+      case "ExportNamedDeclaration":
+        if (node.source) found.push(node.source.value);
+        else visit(node.declaration);
+        return;
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+      case "ClassDeclaration":
+      case "ClassExpression":
+      case "ForStatement":
+      case "ForInStatement":
+      case "ForOfStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+      case "SwitchStatement":
+      case "LabeledStatement":
+      case "AssignmentPattern":
+      case "ChainExpression":
+        return;
+      case "IfStatement":
+      case "ConditionalExpression":
+        visit(node.test);
+        return;
+      case "LogicalExpression":
+        visit(node.left);
+        return;
+      case "TryStatement":
+        visit(node.block);
+        return;
+      case "CallExpression": {
+        const [arg] = node.arguments;
+        if (node.callee.type === "Identifier" && node.callee.name === "require" && arg && arg.type === "Literal" && typeof arg.value === "string") {
+          found.push(arg.value);
+          return;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    for (const k of Object.keys(node)) visit(node[k]);
+  };
+  visit(tree.body);
+  return found;
+}
+
+// The same read off the text, for the files that are strict as written and
+// so aren't parsed otherwise. It may take a comment for code: `isSure` asks
+// the parser before anything is decided by it.
+const IMPORTS = /(?:^|;)[ \t]*(?:import|export)\b(?:[^'"`;()]*?\bfrom)?\s*(['"])([^'"\n]+)\1/gm;
+const REQUIRES = /(?:^|;)(?:(?:const|let|var)\s[^=\n;]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+
+function isSure(step) {
+  for (let s = step; s.from !== null; s = s.from) {
+    const { source, module, parsed } = s.from;
+    if (parsed) continue;
+    try {
+      const tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT);
+      if (!sureLoads(tree).includes(s.name)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether a folder's `.js` files are ES modules, by the nearest package.json.
+const moduleFolders = new Map();
+function moduleFolder(dir) {
+  let is = moduleFolders.get(dir);
+  if (is !== undefined) return is;
+  const up = path.dirname(dir);
+  let text = null;
+  try {
+    const file = path.join(dir, "package.json");
+    if (statRaw(file, { throwIfNoEntry: false }) !== undefined) text = readFileRaw(file, "utf8");
+  } catch {
+    // Not a file that can be read.
+  }
+  if (text !== null) {
+    try {
+      is = JSON.parse(text).type === "module";
+    } catch {
+      is = false;
+    }
+  } else {
+    is = up !== dir && path.basename(dir) !== "node_modules" && moduleFolder(up);
+  }
+  moduleFolders.set(dir, is);
+  return is;
+}
+
+function lookAhead(config) {
+  if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
+  // What an `import` finds may be another file than what a `require` does:
+  // older Nodes can't be asked.
+  const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
+  const importing = { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+  const seen = new Set();
+  // Next to look at is the last one, so files come in the order they load.
+  let left;
+  try {
+    left = [{ file: fs.realpathSync(config), name: null, from: null }];
+  } catch {
+    return;
+  }
+  while (left.length > 0 && seen.size < MOST_LOOKED_AT) {
+    const step = left.pop();
+    const { file } = step;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let names;
+    try {
+      if (UNSEEN_BUILTINS.has(file)) {
+        if (!isSure(step)) continue;
+        sawBuiltin(file);
+        break;
+      }
+      const ext = path.extname(file);
+      if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") continue;
+      const source = readFileRaw(file, "utf8");
+      step.source = source;
+      step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
+      step.parsed = false;
+      if (step.module) {
+        names = Array.from(source.matchAll(IMPORTS), (m) => m[2]);
+      } else if (isStrictSource(source)) {
+        names = Array.from(source.matchAll(REQUIRES), (m) => m[2]);
+      } else {
+        // An ES module that doesn't say so doesn't parse here, and is left alone.
+        const ast = acornParser().parse(source, SCRIPT);
+        const made = strictText(source, ast);
+        if (made === null) {
+          if (!isSure(step)) continue;
+          cantVouch(`${relFile(file)} is not in strict mode, and has code that strict mode changes`);
+          break;
+        }
+        lookedAt.set(file, { source, made });
+        names = sureLoads(ast);
+        step.parsed = true;
+      }
+    } catch {
+      continue;
+    }
+    // Asked directly: `require.resolve` drops the conditions once hooks are registered.
+    const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
+    for (const name of names.reverse()) {
+      const builtin = name.startsWith("node:") ? name : `node:${name}`;
+      if (UNSEEN_BUILTINS.has(builtin)) {
+        left.push({ file: builtin, name, from: step });
+        continue;
+      }
+      if (nodeModule.isBuiltin(name) || (step.module && !asksConditions && !name.startsWith("."))) continue;
+      try {
+        left.push({ file: nodeModule._resolveFilename(name, parent, false, step.module ? importing : undefined), name, from: step });
+      } catch {
+        // Not there: the config's own load says so, if it gets to it.
+      }
+    }
+  }
+  if (unprovable === null) return;
+  lookedAt.clear();
+  if (watcher !== null) stopWatcher();
+}
+
 // The worker's stand-in for `Module.prototype._compile`, when it has one:
 // its frame is left out of the stack traces the site's code reads.
 let compileStandIn = null;
@@ -941,6 +1157,23 @@ let compileStandIn = null;
 // JavaScript runs.
 const UNSEEN_BUILTINS = new Set(["node:vm", "node:inspector", "node:inspector/promises", "node:repl", "node:v8", "node:wasi"]);
 const STRICT_FORMATS = new Set(["module", "json", "builtin", "wasm", "module-typescript"]);
+
+// nanoid (3.1 to 5) cuts its ids from a pool of random bytes that it fills for 128 of them at a
+// time, so which bytes an id gets depends on the ids made before it: to the order check a function
+// that keeps state, though no build gives the same id twice. Here each id draws bytes of its own,
+// in a buffer of its own, as nanoid 6 does. That is told by the text, which keeps its length, so
+// that places in stack traces stay.
+const NANOID_FILE = /[\\/]node_modules[\\/]nanoid[\\/]index\.c?js$/;
+const NANOID_POOL = [
+  ["POOL_SIZE_MULTIPLIER = 128\n", "POOL_SIZE_MULTIPLIER = 1  \n"],
+  ["if (!pool || pool.length < bytes) {", "if (true  || pool.length < bytes) {"],
+];
+function withoutPool(file, source) {
+  if (typeof file !== "string" || typeof source !== "string" || !NANOID_FILE.test(file)) return source;
+  const once = (text) => source.split(text).length === 2;
+  if (!once("pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n") || !NANOID_POOL.every(([written]) => once(written))) return source;
+  return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
+}
 
 if (loadHooks) {
   nodeModule.registerHooks({
@@ -953,7 +1186,10 @@ if (loadHooks) {
     },
     load(url, context, nextLoad) {
       if (url.startsWith("file:")) note(url.split("?")[0]);
-      const r = watchImageModule(url, nextLoad(url, context));
+      let r = watchImageModule(url, nextLoad(url, context));
+      if (r && r.format === "module" && r.source && url.startsWith("file:") && NANOID_FILE.test(url)) {
+        r = { ...r, source: withoutPool(url, typeof r.source === "string" ? r.source : Buffer.from(r.source).toString("utf8")) };
+      }
       // Once there is a reason not to freeze, the data's values are walked, and rewriting
       // more files as strict would only make them slow to load.
       if (!walkOnly && unprovable === null) {
@@ -1011,7 +1247,7 @@ if (loadHooks) {
       }
       navigationText(rest[0], written, content);
       imageText(rest[0], written, content);
-      const result = compile.call(this, content, ...rest);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       return result;
@@ -1020,10 +1256,12 @@ if (loadHooks) {
     Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
     nodeModule.prototype._compile = disguise(compileStandIn, compile);
   } else if (typeof compile === "function") {
-    // Under the walk nothing is changed: the worker only learns which files ran.
+    // Under the walk nothing else is changed: the worker only learns which files ran.
     compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
       imageText(rest[0], content, content);
-      const result = compile.call(this, content, ...rest);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       return result;
     };
@@ -3295,6 +3533,11 @@ async function startWatcher() {
       thread.terminate();
       return false;
     }
+    // `lookAhead` found that the build walks: there is nothing to watch for.
+    if (unprovable !== null) {
+      stopWatcher();
+      return false;
+    }
     watcher = { thread, flags, seen: 0, strictSeen: 0 };
     const o = objectFreeze({ a: 1, list: objectFreeze([2, 1]) });
     const tries = [
@@ -3817,6 +4060,19 @@ function dataType(absolutePath) {
   return ext === "mjs" || (ext === "js" && isEsm) ? "esm" : "cjs";
 }
 
+// Whether `promise` waits for more than other promises. 11ty runs all of those before anything else,
+// so a data function that needs only them holds each page up as long.
+async function waits(promise) {
+  if (!utilTypes.isPromise(promise)) return true;
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  promise.then(done, done);
+  for (let i = 0; i < 1000 && !settled; i++) await undefined;
+  return !settled;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 async function getDataValue(absolutePath, call, state) {
@@ -3839,7 +4095,11 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = await value(argument || {});
+    value = value(argument || {});
+    if (value !== null && typeof value === "object" && typeof value.then === "function") {
+      state.waited = await waits(value);
+    }
+    value = await value;
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
@@ -3988,7 +4248,14 @@ async function loadTemplate(req) {
   const root = Object.assign({}, data);
   const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(wire) };
+  const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
+  if (hasOwnText(inst)) reply.ownText = true;
+  return reply;
+}
+
+// Whether an instance turns into text its own way, not as `[object Object]`.
+function hasOwnText(inst) {
+  return inst.toString !== Object.prototype.toString || inst.valueOf !== Object.prototype.valueOf || Symbol.toPrimitive in inst || Symbol.toStringTag in inst;
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -4148,6 +4415,7 @@ async function renderPermalinkValue(ext, file, value, data) {
   await runCustomInit(entry);
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
+  const overridden = data?.templateEngineOverride !== undefined;
   const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
   // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
   // permalink as it is (11ty's `_getLink`), `undefined` the default.
@@ -4155,6 +4423,12 @@ async function renderPermalinkValue(ext, file, value, data) {
   if (typeof made === "function") return text(await made.call(filtersThis(false), data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
+  }
+  if (overridden) {
+    // 11ty renders the string with the override's engine, and from then on asks that engine, not
+    // this function, about the page's permalinks: only one both leave as it is has one answer.
+    if (made === value && !/\{[{%#]/.test(made)) return made;
+    throw refuse(`has a \`templateEngineOverride\`, and its extension's \`compileOptions.permalink\` returns a string that is changed or has template syntax, which Brrrty doesn't follow yet`);
   }
   const inst = customInstance(ext, inputPath, made);
   if (made !== undefined) lastCustomRender = inst;
@@ -4289,10 +4563,44 @@ function askFilter(name, args, caller = {}) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
   }
-  frame("q", ctx.id, { filter: name, okText: text });
-  const answer = JSON.parse(readAnswer());
-  if (answer.refused !== undefined) throw refuse(String(answer.refused));
-  return fromWire(answer.ok);
+  const take = (answer) => {
+    if (answer.refused !== undefined) throw refuse(String(answer.refused));
+    return fromWire(answer.ok);
+  };
+  if (name !== "renderTransforms") {
+    frame("q", ctx.id, { filter: name, okText: text });
+    return take(JSON.parse(readAnswer()));
+  }
+  // The site's transforms run in this worker, so it can't block for the answer: Brrrty sends
+  // them as requests of their own, which run while this call waits, and then the answer, on
+  // stdin. 11ty's filter returns a promise too. Only a request that lets others run beside it
+  // may wait like this (`handleLine`); the replay check is handed the first run's answer.
+  if (!REPLAY_ROLE && !(clockPhase === "calls" && OVERLAPS.has(ctx.op))) {
+    throw refuse(`calls \`this.${name}\` while the site loads, where Brrrty can't run it yet`);
+  }
+  ctx.asks = (ctx.asks ?? 0) + 1;
+  const seq = ctx.asks;
+  return new Promise((resolve) => {
+    laterAnswers.set(`${ctx.id}:${seq}`, resolve);
+    frame("q", ctx.id, { seq, filter: name, okText: text });
+  }).then(take);
+}
+
+// The questions whose answers come on stdin, by request and place in it.
+const laterAnswers = new Map();
+
+function takeLaterAnswer(line) {
+  const answer = JSON.parse(line);
+  const key = `${answer.id}:${answer.seq}`;
+  laterAnswers.get(key)?.(answer);
+  laterAnswers.delete(key);
+}
+
+// 11ty's `renderTransforms(content, page, base)` asks for `page || this.page`: the whole object,
+// which the site's transforms read, so it goes with the question.
+function askRenderTransforms(self, [content, page, base], who) {
+  const own = page || self?.page || who.inst?.page;
+  return askFilter("renderTransforms", [content, own, base], callerPage(self, who));
 }
 
 // The functions 11ty puts on `this` for a render (`getJavaScriptFunctions`):
@@ -4330,9 +4638,14 @@ function filterFunctions(who) {
       out[name] = collectionItemFilter(modifier, who);
       continue;
     }
-    out[name] = function (...args) {
-      return askFilter(name, args, callerPage(this, who));
-    };
+    out[name] =
+      name === "renderTransforms"
+        ? function (...args) {
+            return askRenderTransforms(this, args, who);
+          }
+        : function (...args) {
+            return askFilter(name, args, callerPage(this, who));
+          };
   }
   if (open) {
     for (const [name, fn] of Object.entries(out)) {
@@ -4814,6 +5127,7 @@ function builtInFilter(name) {
   const modifier = COLLECTION_ITEM_FILTERS[name];
   if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
   return function (...args) {
+    if (name === "renderTransforms") return askRenderTransforms(this, args, AS_CALLED);
     return askFilter(name, args, callerPage(this, AS_CALLED));
   };
 }
@@ -5354,6 +5668,7 @@ async function handle(req) {
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
+      if (state.waited) fixed.waited = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
@@ -5504,6 +5819,7 @@ async function handle(req) {
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
+      lookedAt.clear();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
       // must not send the build back (see `hasBeforeWork`).
       if (beforeWork && strictified.size === 0) {
@@ -5727,6 +6043,8 @@ async function handle(req) {
     case "isPure":
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
+      if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
+      if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
@@ -5811,6 +6129,13 @@ async function handle(req) {
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
       return { ok: null };
     }
+    case "markdownSetup":
+      try {
+        getHandle(req.handle).library();
+      } catch {
+        // Each page that renders Markdown says so.
+      }
+      return { ok: null };
     case "templateLoad":
       return loadTemplate(req);
     case "preload": {
@@ -6039,6 +6364,8 @@ async function handleRequest(req, after) {
       frame("r", req.id, { after: true }, null);
       return;
     }
+    // While the watcher starts.
+    if (req.op === "configLoad") lookAhead(req.path);
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
@@ -6139,7 +6466,9 @@ recordImageBuiltIns();
       const line = pieces.length ? Buffer.concat([...pieces, tail]).toString("utf8") : tail.toString("utf8");
       pieces = [];
       from = nl + 1;
-      if (line.length) handleLine(line);
+      // An answer is for a request that is running: it doesn't queue.
+      if (line.startsWith('{"op":"answer",')) takeLaterAnswer(line);
+      else if (line.length) handleLine(line);
     }
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));
   });

@@ -169,7 +169,7 @@ struct Waits {
 struct Run<'a, 'p> {
     pipeline: &'a Pipeline<'a>,
     /// The orders to try a page in that depends on the names' order.
-    names: Option<&'a Names>,
+    names: Option<&'a Names<'a>>,
     pages: &'a [ContentPage<'p>],
     check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     live: Arc<Live>,
@@ -188,6 +188,7 @@ impl Run<'_, '_> {
             result,
             reads,
             more: (highlight, mut drawn),
+            ..
         } = any_order::render(self.names, &page.job, page.places, |job| {
             // Each try is a render of its own to the replay check.
             let _unit = brrrty_js::functions::UnitGuard::enter_page(
@@ -199,22 +200,23 @@ impl Run<'_, '_> {
             let _guard = traps::install(self.live.clone());
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+            let handed = traps::swap_handed(false);
             let result = self.pipeline.content(job);
+            let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
             drop(own);
             let highlight = recording.finish();
+            let drawn = draws.finish();
             Attempt {
                 result,
                 reads: traps::take_item_reads(),
-                more: (highlight, draws.finish()),
+                held: self
+                    .names
+                    .is_some_and(|n| n.shows(&drawn.reads) || unseen && !n.held.is_empty()),
+                more: (highlight, drawn),
             }
         });
         // A feed reads the collections; so may a JavaScript template, in Node.
-        let job = &self.pages[i].job;
-        let may_read = job.feed.is_some()
-            || matches!(
-                job.engines,
-                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
-            );
+        let may_read = self.pages[i].job.may_read_collections_unseen();
         drawn.touched |= may_read;
         drawn.reads.all |= may_read;
 
@@ -365,7 +367,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) fn render_all(
     pipeline: &Pipeline<'_>,
     highlight: Option<&SyntaxHighlight>,
-    names: Option<&Names>,
+    names: Option<&Names<'_>>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
 ) -> Contents {
@@ -410,7 +412,7 @@ pub(crate) fn render_all(
 
 fn render_pass(
     pipeline: &Pipeline<'_>,
-    names: Option<&Names>,
+    names: Option<&Names<'_>>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     yaml: &[YamlBefore],
@@ -562,7 +564,12 @@ impl Contents {
         if elsewhere == Some(&YamlBefore::Yes) {
             return Vec::new();
         }
-        let js = |i: usize| matches!(pages[i].job.engines, Engines::Js(_));
+        let js = |i: usize| {
+            matches!(
+                pages[i].job.engines,
+                Engines::Js(_) | Engines::JsMarkdown(_)
+            )
+        };
         let loads = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.loaded_yaml);
         let loaders: Vec<(usize, usize)> = order
             .iter()

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brrrty_config::DirOptions;
-use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, codes};
+use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, TransformStage, codes};
 use brrrty_js::Value;
 use brrrty_js::runtime::{JsResult, JsRuntime};
 
@@ -161,7 +161,6 @@ pub fn apply(
     let v = &loaded.value;
     config.js_config_file = Some(shown.display().to_string());
     config.js_config_functions = function_signature(&loaded);
-    add_filters(v, &shown, root, run_mode, config);
     let values = get(v, "values");
     let val = |k: &str| values.and_then(|x| get(x, k));
 
@@ -306,6 +305,8 @@ pub fn apply(
         bundle.transform = bundle_transform(v, &name, &shown, config);
         config.js_bundles.push(bundle);
     }
+    // After the bundles: where a transform runs depends on whether one is `delayed`.
+    add_filters(v, &shown, root, run_mode, config);
 
     for name in strings(val("nativePlugins")) {
         match name.as_str() {
@@ -484,6 +485,7 @@ pub fn apply(
                     permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                     plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
+                    reads_text: matches!(get(e, "readsText"), Some(Value::Bool(true))),
                 })
             })
             .collect(),
@@ -788,12 +790,9 @@ pub fn apply(
 pub(crate) fn exempt_from_replay(worker: &mut brrrty_node::Worker, v: &Value) {
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
-            let exempt = match text(get(f, "kind")).as_deref() {
-                Some("markdownRunner") => true,
-                // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
-                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
-                _ => false,
-            };
+            // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
+            let exempt = text(get(f, "kind")).as_deref() == Some("filter")
+                && matches!(get(f, "brrrtyPure"), Some(Value::Bool(true)));
             if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
@@ -991,15 +990,19 @@ fn add_filters(
                 let stats =
                     std::sync::Arc::new(brrrty_core::JsFunctionStats::new("transform", &name));
                 config.js_functions.push(stats.clone());
-                let t = Transform {
+                let mut t = Transform {
                     h: *h,
                     name: name.clone(),
                     stats,
+                    queued: matches!(get(f, "afterDelayedBundles"), Some(Value::Bool(true))),
                 };
                 // 11ty keeps transforms in an object: a name added again replaces the
                 // function and keeps its place.
                 match transforms.iter_mut().find(|(n, _)| *n == name) {
-                    Some(slot) => slot.1 = t,
+                    Some(slot) => {
+                        t.queued = slot.1.queued;
+                        slot.1 = t;
+                    }
                     None => transforms.push((name, t)),
                 }
             }
@@ -1201,6 +1204,7 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
+            library: runner,
             rhai_highlight_unused: false,
         });
     }
@@ -1253,16 +1257,27 @@ fn add_filters(
     }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
     // The integer-named ones run before Brrrty's own passes, each with a check of its own; the
-    // rest follow one another with nothing in between, so a page's run goes to Node together.
+    // rest follow one another, so a page's run goes to Node together. A `delayed` bundle's swap
+    // is the one thing between them: without one, they are all one run.
     let (early, rest): (Vec<_>, Vec<_>) = transforms
         .into_iter()
         .partition(|(n, _)| index(n).is_some());
-    let early = early.into_iter().map(|(_, t)| (true, vec![t]));
-    let rest = (!rest.is_empty()).then(|| (false, rest.into_iter().map(|(_, t)| t).collect()));
+    let delayed = config.js_bundles.iter().any(|b| b.delayed);
+    let (plugins, own): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .map(|(_, t)| t)
+        .partition(|t| delayed && t.queued);
+    let early = early
+        .into_iter()
+        .map(|(_, t)| (TransformStage::First, vec![t]));
+    let rest = [
+        (TransformStage::Config, own),
+        (TransformStage::Plugin, plugins),
+    ];
     config.js_transforms.extend(
         early
-            .chain(rest)
-            .map(|(early, run)| chain(run, early, shown)),
+            .chain(rest.into_iter().filter(|(_, run)| !run.is_empty()))
+            .map(|(stage, run)| chain(run, stage, shown)),
     );
 }
 
@@ -1452,6 +1467,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // left isn't 11ty's.
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
+        let only_the_list = |refused: Result<_, CollectionError>, lists| match refused {
+            Err(CollectionError::Failed(p)) => Err(CollectionError::OnlyTheList(p, lists)),
+            other => other,
+        };
         let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
@@ -1463,7 +1482,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // A trial lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied dates
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
-        match call(input, Some(other_orders(input))) {
+        let Some(orders) = input.other_orders() else {
+            return first;
+        };
+        match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
             Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
@@ -1472,56 +1494,40 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             // The callback works in every order and does nothing but return a list that follows
             // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
             Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
-                first.map_err(|e| match e {
-                    CollectionError::Failed(refusal) => CollectionError::OnlyTheList(refusal),
-                    other => other,
-                })
+                only_the_list(first, None)
             }
-            tried => tried.or(first),
+            Ok(tried) => match lists_in_orders(&tried.value) {
+                // Where the orders may miss one a page could show, no page is tried.
+                Some(lists) => {
+                    let pages = lists.lists.iter().flatten().copied().collect();
+                    only_the_list(first, input.orders_cover(&pages).then_some(lists))
+                }
+                None => Ok(tried),
+            },
+            Err(_) => first,
         }
     };
     std::sync::Arc::new(run)
 }
 
-/// Other orders to add the pages of `input` in, as indexes into its pages, to tell whether a result
-/// follows the order. The pages of one template always stay together and in order (11ty).
-///
-/// A list of the pages differs in two opposite orders if any two of its pages can swap, but a value
-/// made from them needn't: a tag list keeps the first place each tag is seen, and a value every page
-/// overwrites is the last page's, so those can follow a group that is neither first nor last in
-/// both. So each group that moves as one (a load group, see
-/// [`brrrty_core::CollectionPage::load_group`], or a template that can't be placed) is also first in
-/// one order and last in another: every rotation of the groups.
-fn other_orders(input: &brrrty_core::CollectionInput) -> Vec<Vec<usize>> {
-    fn gather<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<Vec<usize>> {
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        let mut seen = std::collections::HashMap::new();
-        for (i, key) in keys.enumerate() {
-            let at = *seen.entry(key).or_insert(groups.len());
-            if at == groups.len() {
-                groups.push(Vec::new());
-            }
-            groups[at].push(i);
-        }
-        groups
-    }
-    let groups = gather(input.pages.iter().map(|p| match p.load_group {
-        Some(g) => (Some(g), ""),
-        None => (None, p.input_path.as_str()),
-    }));
-    // The opposite order comes first: it tells most results that follow the order at once. Beside
-    // a template that can't be placed, no order is taken as known, so every template is reversed.
-    let opposite = if input.pages.iter().all(|p| p.load_group.is_some()) {
-        groups.iter().rev().flatten().copied().collect()
-    } else {
-        let templates = gather(input.pages.iter().map(|p| p.input_path.as_str()));
-        templates.into_iter().rev().flatten().collect()
+/// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config).
+fn lists_in_orders(v: &Value) -> Option<brrrty_core::ListInOrders> {
+    let numbers = |v: &Value| -> Option<Vec<usize>> {
+        let Value::Array(list) = v else { return None };
+        list.iter()
+            .map(|n| {
+                let Value::Number(n) = n else { return None };
+                Some(*n as usize)
+            })
+            .collect()
     };
-    let rotated = (0..groups.len()).map(|first| {
-        let (before, from) = groups.split_at(first);
-        from.iter().chain(before).flatten().copied().collect()
-    });
-    std::iter::once(opposite).chain(rotated).collect()
+    let Value::Array(lists) = get(v, "brrrty:lists")? else {
+        return None;
+    };
+    Some(brrrty_core::ListInOrders {
+        lists: lists.iter().map(numbers).collect::<Option<_>>()?,
+        by_order: numbers(get(v, "brrrty:by-order")?)?,
+    })
 }
 
 /// A collection callback's result, with the earlier collections it sorted and what it wrote onto
@@ -1578,12 +1584,18 @@ struct Transform {
     h: brrrty_js::FnHandle,
     name: String,
     stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+    /// First added once the queued plugins had started.
+    queued: bool,
 }
 
 /// Transforms from the JS config that follow one another, called as 11ty's
 /// `TransformsUtil.runAll` does: each with `this = { inputPath, outputPath, url, page }` and
-/// `(content, outputPath)`, awaited, and handed what the one before gave.
-fn chain(run: Vec<Transform>, early: bool, shown: &Path) -> brrrty_core::JsConfigTransform {
+/// `(content, outputPath)`, awaited, and handed what the one before gave. They run at `stage`.
+fn chain(
+    run: Vec<Transform>,
+    stage: TransformStage,
+    shown: &Path,
+) -> brrrty_core::JsConfigTransform {
     use brrrty_js::functions::{ChainStop, Settle, This, times_each_function};
     let shown = shown.display().to_string();
     let name = run
@@ -1647,7 +1659,7 @@ fn chain(run: Vec<Transform>, early: bool, shown: &Path) -> brrrty_core::JsConfi
             Err((at, ChainStop::Failed(why))) => Err(fail(at, why)),
         }
     });
-    brrrty_core::JsConfigTransform { name, early, run }
+    brrrty_core::JsConfigTransform { name, stage, run }
 }
 
 /// The posthtml pass of the config's plugins, called in Node as 11ty's `HtmlTransformer` does:

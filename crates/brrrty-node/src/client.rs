@@ -271,6 +271,9 @@ type Planned = (Vec<Request<'static>>, Shape, Option<PageId>, &'static str);
 pub(crate) struct Mux {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
+    /// Where lines for stdin go while another thread holds it (the replay check, which writes
+    /// its requests ahead).
+    stdin_lines: Mutex<Option<mpsc::Sender<String>>>,
     /// Where Brrrty answers the worker's questions (a filter a JavaScript
     /// template calls on `this`).
     answers: Mutex<Option<Box<dyn Write + Send>>>,
@@ -407,8 +410,34 @@ impl Mux {
         }
         .to_string()
         .into();
-        self.send_answer(&reply)?;
+        self.deliver(frame, &reply)?;
         Ok(reply)
+    }
+
+    /// Send `reply` to the question `frame` asked: on the answers pipe, where Node blocks for
+    /// it, or, for a question it goes on running beside ([`later`]), on its stdin.
+    fn deliver(&self, frame: &Frame, reply: &str) -> Result<(), String> {
+        let Some(seq) = later(frame) else {
+            return self.send_answer(reply);
+        };
+        let line = format!(
+            "{{\"op\":\"answer\",\"id\":{},\"seq\":{seq},{}",
+            frame.id,
+            reply.strip_prefix('{').unwrap_or(reply)
+        );
+        if let Some(lines) = locked(&self.stdin_lines).as_ref() {
+            return lines
+                .send(line)
+                .map_err(|_| "Node stopped reading requests".to_string());
+        }
+        match locked(&self.stdin).as_mut() {
+            Some(s) => s
+                .write_all(line.as_bytes())
+                .and_then(|_| s.write_all(b"\n"))
+                .and_then(|_| s.flush())
+                .map_err(|e| format!("cannot answer Node: {e}")),
+            None => Err("Node stopped reading requests".to_string()),
+        }
     }
 
     fn send_answer(&self, reply: &str) -> Result<(), String> {
@@ -421,6 +450,12 @@ impl Mux {
             None => Err("Node asked a question it can't be answered on".to_string()),
         }
     }
+}
+
+/// The place in its request of a question Node doesn't block for (`renderTransforms`, whose
+/// transforms run in Node).
+fn later(frame: &Frame) -> Option<u64> {
+    frame.head.get("seq").and_then(Json::as_u64)
 }
 
 /// What `callerPage` in the worker sent: `{page}`, `{unknown: why}`, or neither for a call on
@@ -472,6 +507,9 @@ struct Sent {
     on_collection: Vec<String>,
     /// [`Record::stood`].
     stood: usize,
+    /// Which call of its function this is, in one of several renders of a page
+    /// ([`brrrty_js::traps::next_call`]).
+    nth: Option<usize>,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -593,6 +631,8 @@ pub struct Worker {
     /// load's reply said so.
     fixed: std::collections::HashSet<(bool, PathBuf)>,
     last_fixed: bool,
+    /// The data files with a function that waited (see [`JsRuntime::waited`]).
+    waited: std::collections::HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -636,8 +676,8 @@ pub struct Worker {
     /// How long a request may take before the worker is given up on (the
     /// replay check's workers only).
     pub(crate) deadline: Option<Duration>,
-    /// The template id of the last `templateLoad` reply.
-    last_template: Option<u64>,
+    /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
+    last_template: Option<(u64, bool)>,
     next_ticket: u64,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
@@ -736,8 +776,8 @@ impl Worker {
         self.cli_dirs = (input, output);
     }
 
-    /// The replay check doesn't run calls of this function again: the site's markdown library's
-    /// render, which 11ty calls as one library, and not a function whose state the pages share.
+    /// The replay check doesn't run calls of this function again: the site promised that its
+    /// result follows from its arguments. (The markdown library's: see `markdown_setup`.)
     pub fn skip_replay_of(&mut self, handle: u32) {
         self.replay_exempt.insert(handle);
     }
@@ -825,6 +865,7 @@ impl Worker {
         let mux = Arc::new(Mux {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
+            stdin_lines: Mutex::new(None),
             answers: Mutex::new(answers),
             writes: Mutex::new(None),
             routes: Mutex::new(HashMap::new()),
@@ -879,6 +920,7 @@ impl Worker {
             earlier: None,
             fixed: std::collections::HashSet::new(),
             last_fixed: false,
+            waited: std::collections::HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
@@ -1152,6 +1194,16 @@ impl Worker {
                 if let Some(ms) = brrrty_js::clock::stopped() {
                     let _ = write!(lines, "\"now\":{ms},");
                 }
+                let mut nth = None;
+                if logged(req.op)
+                    && let Some((n, handed)) =
+                        brrrty_js::traps::next_call(req.op, req.handle.map_or(u64::MAX, u64::from))
+                {
+                    nth = Some(n);
+                    if let Some(drew) = handed {
+                        let _ = write!(lines, "\"feed\":{drew},");
+                    }
+                }
                 lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
                 lines.push('\n');
                 if !req.one_way {
@@ -1168,6 +1220,7 @@ impl Worker {
                     on_collection: req.on_collection,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
+                    nth,
                 });
             }
         }
@@ -1269,21 +1322,30 @@ impl Worker {
                 }
             }
             if req.op == "templateLoad" {
-                self.last_template = frame
-                    .as_ref()
-                    .and_then(|f| f.head.get("template"))
-                    .and_then(Json::as_u64);
+                self.last_template = frame.as_ref().and_then(|f| {
+                    let id = f.head.get("template").and_then(Json::as_u64)?;
+                    Some((id, f.head.get("ownText").is_some()))
+                });
             }
             if req.op == "load" {
                 self.last_fixed = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("fixed").is_some());
+                if let (Some(f), Some(path)) = (&frame, &req.path)
+                    && f.head.get("waited").is_some()
+                {
+                    self.waited.insert(PathBuf::from(path));
+                }
             }
             let body = frame
                 .as_mut()
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            if let (Some(nth), Some(drew)) = (req.nth, &clock) {
+                let f = req.handle.map_or(u64::MAX, u64::from);
+                brrrty_js::traps::note_drawn(req.op, f, nth, drew);
+            }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
@@ -1816,6 +1878,12 @@ impl Worker {
         locked(&self.mux.stdin).take()
     }
 
+    /// Where an answer that goes on stdin is sent while the caller holds it
+    /// ([`Worker::take_stdin`]); `None` when it no longer does.
+    pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
+        *locked(&self.mux.stdin_lines) = lines;
+    }
+
     /// The next request id, and the line that sends `text` under it, with
     /// the clock and random values `feed` when the replay check hands the
     /// first run's back.
@@ -1861,7 +1929,13 @@ impl Worker {
                     _ => r#"{"refused":"asks for a filter the first run didn't ask for at this point"}"#
                         .into(),
                 };
-                self.mux.send_answer(&reply)?;
+                self.mux.deliver(frame, &reply)?;
+                reply
+            }
+            // This wait holds the worker, which what such a question runs would need.
+            None if later(frame).is_some() => {
+                let reply: Box<str> = r#"{"refused":"is called where Brrrty can't run the transforms while it waits"}"#.into();
+                self.mux.deliver(frame, &reply)?;
                 reply
             }
             None => self.mux.answer(frame, filters)?,
@@ -2297,9 +2371,10 @@ impl Worker {
         );
         match r {
             JsResult::Ok(data) => match self.last_template {
-                Some(id) => JsResult::Ok(LoadedTemplate {
+                Some((id, own_text)) => JsResult::Ok(LoadedTemplate {
                     id: TemplateId(id),
                     data,
+                    own_text,
                 }),
                 None => JsResult::Failed(self.fail("templateLoad gave no template id")),
             },
@@ -2307,6 +2382,27 @@ impl Worker {
             JsResult::Refused(r) => JsResult::Refused(r),
             JsResult::Failed(f) => JsResult::Failed(f),
         }
+    }
+}
+
+impl Worker {
+    /// The names the worker says `f` reads of `what`.
+    fn names_read(&mut self, f: FnHandle, what: &str) -> Option<Vec<String>> {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"{what}\":true", f.0);
+        });
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "what a function reads")
+        else {
+            return None;
+        };
+        let Value::Array(names) = d.value else {
+            return None;
+        };
+        let name = |v: &Value| {
+            let Value::String(s) = v else { return None };
+            Some(s.to_string())
+        };
+        names.iter().map(name).collect()
     }
 }
 
@@ -2352,6 +2448,10 @@ impl JsRuntime for Worker {
             self.last_loaded.insert(key, d.clone());
         }
         r
+    }
+
+    fn waited(&self, file: &Path) -> bool {
+        self.waited.contains(file)
     }
 
     /// Evaluate the `---js` front matter `code` of `file` the way 11ty 3 does.
@@ -2509,6 +2609,14 @@ impl JsRuntime for Worker {
             JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
             _ => false,
         }
+    }
+
+    fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
+        self.names_read(f, "ofThis")
+    }
+
+    fn reads_of_ctx(&mut self, f: FnHandle) -> Option<Vec<String>> {
+        self.names_read(f, "ofCtx")
     }
 
     fn purity(&mut self, f: FnHandle) -> Purity {
@@ -2837,6 +2945,23 @@ impl JsRuntime for Worker {
         ))
     }
 
+    fn markdown_setup(&mut self, library: FnHandle) -> JsResult<()> {
+        let text = op_text("markdownSetup", |t| {
+            let _ = write!(t, ",\"handle\":{}", library.0);
+        });
+        let set_up = unit(self.request(
+            Request::new("markdownSetup", text),
+            "the markdown library's setup",
+        ));
+        // The replay check's workers set their library up too, with this request. Only then can
+        // they do without the renders, which 11ty makes as one library: a library that no request
+        // sets up is set up by the first render, and a filter that shares it depends on that.
+        if matches!(set_up, JsResult::Ok(())) {
+            self.replay_exempt.insert(library.0);
+        }
+        set_up
+    }
+
     fn load_template(&mut self, file: &Path, layout: bool) -> JsResult<LoadedTemplate> {
         self.load_template_as(file, layout, None)
     }
@@ -2976,7 +3101,10 @@ impl JsRuntime for Worker {
         }
         match a.and(b) {
             Ok(()) => JsResult::Ok(()),
-            Err(crate::replay::Failure::Differs(..)) if !self.serial => {
+            Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
+                if trace() {
+                    eprintln!("note: the build is made again, one page at a time: {why}");
+                }
                 // 11ty renders in one order and Brrrty in whichever its
                 // threads reach: the build runs again one page at a time in
                 // 11ty's order, and what still differs then is refused.

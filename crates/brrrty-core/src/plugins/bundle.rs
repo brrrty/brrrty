@@ -12,8 +12,8 @@
 //! the content of matching elements into the bundle (a posthtml step) and makes the bundle
 //! "delayed": its placeholders are swapped in after the page's posthtml pass, before the config's
 //! transforms ([`Swap::AfterPosthtml`]). `delayed: true` (with or without a selector) swaps them
-//! after the config's transforms instead ([`Swap::AfterTransforms`]); the transforms see the
-//! placeholder. A bundle's own `transforms` run over its code at each `getBundle` and
+//! after the config's own transforms instead ([`Swap::AfterTransforms`]) and ahead of its plugins':
+//! the former see the placeholder, the latter the code. A bundle's own `transforms` run over its code at each `getBundle` and
 //! `getBundleFileUrl`. Not supported (named refusal): `shortcodeName`.
 
 use std::collections::{HashMap, HashSet};
@@ -113,7 +113,7 @@ pub enum Swap {
     Now,
     /// After the posthtml pass, before the config's transforms: a bundle with a selector.
     AfterPosthtml,
-    /// After the config's transforms: `delayed: true`, whether or not there is a selector.
+    /// After the config's own transforms, before its plugins': `delayed: true`, whether or not there is a selector.
     AfterTransforms,
 }
 
@@ -737,7 +737,7 @@ impl Bundles {
         self.replace_entry(page, html, Swap::AfterPosthtml)
     }
 
-    /// The last stage, after the config's transforms: the swap for the `delayed` bundles, and the
+    /// The last bundle stage, after the config's own transforms: the swap for the `delayed` bundles, and the
     /// page (`page`, its data) forgets what it collected.
     pub fn finish_delayed(
         &self,

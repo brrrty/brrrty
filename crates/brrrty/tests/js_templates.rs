@@ -436,33 +436,71 @@ fn a_site_builds_the_same_bytes_every_time() {
     }
 }
 
+/// Real 11ty stops on each of these, or writes the template's instance object where only its text
+/// can be known (corpus `probes/override-*`). What it builds is in the `js-engine-override` fixture.
 #[test]
-fn an_engine_override_on_a_javascript_template_is_refused() {
+fn an_engine_override_that_11ty_cannot_run_is_refused() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", ON),
+    let js = |over: &str, rest: &str| {
+        format!(
+            "module.exports = {{ data: {{ templateEngineOverride: {over} }}, render: () => {rest} }};\n"
+        )
+    };
+    let (njk, md, html, array, printed) = (
+        js("'njk'", "'x'"),
+        js("'md'", "'x'"),
+        js("false", "'x'"),
+        js("'11ty.js,md'", "['x']"),
+        js("'liquid'", "'x', toString: () => 'mine'"),
+    );
+    let cases: [(&str, &str, &str); 8] = [
         (
-            "src/over.11ty.js",
-            "module.exports = { data: { templateEngineOverride: 'njk' }, render: () => 'x' };\n",
+            "njk.11ty.js",
+            &njk,
+            "gives Nunjucks the template's instance object",
         ),
         (
-            "src/fine.njk",
-            "---\ntemplateEngineOverride: 11ty.js\n---\nx",
+            "md.11ty.js",
+            &md,
+            "gives Markdown the template's instance object",
         ),
-    ]);
-    let o = build(t.path(), &[]);
-    let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("`templateEngineOverride` on a JavaScript template"),
-        "{out}"
-    );
-    assert!(
-        out.contains("templateEngineOverride `11ty.js` uses 11ty.js"),
-        "{out}"
-    );
+        (
+            "html.11ty.js",
+            &html,
+            "writes the template's instance object",
+        ),
+        ("array.11ty.js", &array, "Markdown can only render text"),
+        ("printed.11ty.js", &printed, "its own `toString`"),
+        (
+            "empty.md",
+            "---\ntemplateEngineOverride: 11ty.js,md\n---\n",
+            "has no text, so 11ty imports the file as JavaScript",
+        ),
+        (
+            "computed.md",
+            "---\ntemplateEngineOverride: 11ty.js\neleventyComputed:\n  x: \"\"\n---\nx",
+            "an empty computed value",
+        ),
+        (
+            "two.md",
+            "---\ntemplateEngineOverride: 11ty.js,njk\n---\nx",
+            "mixes template languages",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (name, source, why) in cases {
+            s.spawn(move || {
+                let page = format!("src/{name}");
+                let t = site(&[("brrrty.config.rhai", ON), (&page, source)]);
+                let o = build(t.path(), &[]);
+                let out = text(&o);
+                assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+                assert!(out.contains(why) && out.contains(name), "{name}: {out}");
+            });
+        }
+    });
 }
 
 #[test]
@@ -1501,32 +1539,35 @@ fn a_throwing_config_filter_on_this_reports_its_error() {
 }
 
 /// Paginating the whole `collections` object makes a page per key, and the
-/// key order sets each page's number and neighbours, so it is refused with
-/// the order unknown, like listing the names.
+/// key order sets each page's number and neighbours: with the order unknown,
+/// a page that shows one is refused, and one that doesn't builds.
 #[test]
-fn paginating_all_collections_is_refused_with_the_order_unknown() {
+fn paginating_all_collections_is_refused_where_the_order_shows() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", ON),
-        (
-            "src/job.11ty.js",
-            "module.exports = { data: { tags: 'job', date: '2024-02-01', title: 'Js' }, render: () => 'js job' };\n",
-        ),
-        (
-            "src/tags.njk",
-            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{ tag }}/\"\n---\n{{ tag }}",
-        ),
-    ]);
-    let o = build(t.path(), &[]);
-    let out = text(&o);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("this page paginates the names in `collections`, whose order 11ty decides by file-read timing"),
-        "{out}"
-    );
-    assert!(!t.path().join("_site/tags").exists(), "{out}");
+    for (body, builds) in [("{{ tag }}", true), ("{{ pagination.pageNumber }}", false)] {
+        let t = site(&[
+            ("brrrty.config.rhai", ON),
+            (
+                "src/job.11ty.js",
+                "module.exports = { data: { tags: 'job', date: '2024-02-01', title: 'Js' }, render: () => 'js job' };\n",
+            ),
+            (
+                "src/tags.njk",
+                &format!(
+                    "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\npermalink: \"tags/{{{{ tag }}}}/\"\n---\n{body}"
+                ),
+            ),
+        ]);
+        let o = build(t.path(), &[]);
+        let out = text(&o);
+        assert_eq!(o.status.success(), builds, "{body}: {out}");
+        assert_eq!(t.path().join("_site/tags/job").exists(), builds, "{out}");
+        if !builds {
+            assert!(out.contains("whose order 11ty decides"), "{out}");
+        }
+    }
 }
 
 /// A refused template that paginates the names in `collections` but is
@@ -1868,10 +1909,11 @@ fn get_all_tried_in_every_order_reads_the_items_and_records_the_result_once() {
         .lines()
         .find(|l| l.starts_with("note: collection result tried in "))
         .unwrap_or_else(|| panic!("no trial: {out}"));
-    // The three pages and the index; the usual order twice, its opposite, and four rotations.
+    // The three pages and the index, each a set of its own: the usual order twice, and eleven others
+    // (see `set_orders`).
     assert_eq!(
         note,
-        "note: collection result tried in 7 orders: 4 items, 4 item reads, 1 results recorded"
+        "note: collection result tried in 13 orders: 4 items, 4 item reads, 1 results recorded"
     );
 }
 

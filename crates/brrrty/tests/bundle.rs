@@ -1523,3 +1523,37 @@ fn bundle_3_added_after_a_nested_bundle_1_prunes_empty_tags() {
         "<style>a{}</style>"
     );
 }
+
+/// 11ty adds the `delayed` swap from a plugin queued ahead of the config's own, so it runs after
+/// the transforms the config adds itself (or through an `immediate` plugin) and before those of its
+/// plugins. A name a plugin adds again keeps its first place. The output is real 11ty 3.1.8's
+/// (probe `delayed-order` in brrrty/corpus).
+#[test]
+fn a_delayed_bundle_swaps_its_code_in_before_the_plugins_transforms() {
+    if !has_node() {
+        return;
+    }
+    let cfg = r#"module.exports = (c) => {
+  const mark = (name) => (h) => h.replace("<p>", "<p>" + name + (h.includes("<b>") ? ":in " : ":out "));
+  c.addPlugin((c) => { c.addTransform("queued", mark("queued")); c.addTransform("shared", mark("sharedPlugin")); });
+  c.addPlugin((c) => { c.addTransform("immediate", mark("immediate")); }, { immediate: true });
+  c.addBundle("svg", { hoist: false, delayed: true });
+  c.addTransform("direct", mark("direct"));
+  c.addTransform("shared", mark("sharedConfig"));
+  c.on("eleventy.before", () => {});
+};
+"#;
+    let t = bundle_site(&[
+        ("eleventy.config.js", cfg),
+        (
+            "index.njk",
+            "{% svg %}<b>x</b>{% endsvg %}<p></p><div>{% getBundle \"svg\" %}</div>\n",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<p>queued:in sharedPlugin:out direct:out immediate:out </p><div><b>x</b></div>\n"
+    );
+}

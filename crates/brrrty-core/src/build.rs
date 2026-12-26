@@ -29,20 +29,22 @@ use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::item_links::{OldItem, Remade};
 use crate::layout::{ChainError, LayoutFile, Layouts};
+use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate};
+use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{
-    LateExtensions, Located, Locator, Permalink, allows_missing_extension, moved_to,
-};
+use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
-use crate::render::{DataEngine, Engines, Job, Pipeline, body_line, engines_for};
+use crate::render::{
+    DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
+    names_js, override_engines,
+};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
@@ -222,7 +224,13 @@ impl Prepared {
     /// The page as the collections first hold it: without the values a
     /// computed function sets once they are built.
     fn collection_page(&self) -> Page {
-        if self.deferred.is_empty() {
+        // The item in a list is the one made in the first order, so it can't
+        // say what differs between them (see `ItemsWithheld::add_page`).
+        let varies = self
+            .places
+            .as_ref()
+            .is_some_and(any_order::pagination_varies);
+        if self.deferred.is_empty() && !varies {
             return Page::new(
                 &self.data,
                 self.page_number,
@@ -233,6 +241,9 @@ impl Prepared {
         let mut data = self.data.clone();
         for d in &self.deferred {
             data.shift_remove(d.root());
+        }
+        if varies {
+            data.shift_remove("pagination");
         }
         Page::new(
             &data,
@@ -319,6 +330,37 @@ fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
     None
 }
 
+/// The templates as `load_orders` sees them, in the order given.
+fn load_site(
+    templates: &[Templ],
+    data: &DirDataIndex,
+    layouts: HashMap<String, OrderLayout>,
+    input_dir: String,
+    timing: &'static Timing,
+) -> Site {
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    files.sort();
+    files.dedup();
+    let set = |(i, t): (usize, &Templ)| {
+        if t.order.unplaced.is_some() || t.js_data.iter().any(|f| data.waits(f)) {
+            SetOf::Alone(i)
+        } else if t.js_data.is_empty() {
+            SetOf::NoFiles
+        } else {
+            files
+                .binary_search(&&t.js_data)
+                .map_or(SetOf::Alone(i), SetOf::Files)
+        }
+    };
+    Site {
+        templates: templates.iter().map(|t| t.order.clone()).collect(),
+        sets: templates.iter().enumerate().map(set).collect(),
+        layouts,
+        input_dir,
+        timing,
+    }
+}
+
 /// The pages of a template: made, or waiting for the collections they
 /// paginate.
 enum Pages {
@@ -401,6 +443,7 @@ struct Shared<'a> {
     /// `setDateTimeZone` from the JS config.
     date_time_zone: Option<&'static brrrty_js::tz::Zone>,
     /// The permalinks without an extension, when the config's collections may move their pages.
+    extensions: ExtensionCheck,
     late_extensions: Option<LateExtensions>,
 }
 
@@ -417,6 +460,8 @@ struct JsTemplate {
     /// `htmlTemplateEngine` extension, not a template of its own: its text and front matter are
     /// read as usual.
     pre: Option<Pre>,
+    /// See [`brrrty_js::runtime::LoadedTemplate::own_text`].
+    own_text: bool,
 }
 
 /// Which page format a custom engine runs on.
@@ -688,6 +733,7 @@ fn load_js_templates(
                     id: t.id,
                     data: Data::new(),
                     pre: Some(kind),
+                    own_text: t.own_text,
                 }),
                 Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
                 Ok(Some((JsTemplateLoad::Unavailable, _))) | Ok(None) => return None,
@@ -730,12 +776,14 @@ fn load_js_templates(
                         id: t.id,
                         data,
                         pre: None,
+                        own_text: t.own_text,
                     }
                 }),
                 None => js_template_data(&t.data, &shown).map(|data| JsTemplate {
                     id: t.id,
                     data,
                     pre: None,
+                    own_text: t.own_text,
                 }),
             },
             Ok((JsTemplateLoad::Failed(p), _)) => Err(p),
@@ -770,12 +818,7 @@ fn load_js_templates(
                 .map(|c| c.name.clone());
             if !is_js && custom.is_none() {
                 // Another language's layout names the next by its front matter.
-                if let Ok(text) = fs::read_to_string(&full)
-                    && let Ok((front, _)) =
-                        crate::frontmatter::split_front_matter_js(&text, layouts.front_js(), &full)
-                {
-                    names.extend(layout_name(&front));
-                }
+                names.extend(front_layout(&full, layouts.front_js()));
                 continue;
             }
             let shown = crate::options::root_relative(root, &full);
@@ -819,6 +862,45 @@ fn load_js_templates(
     Some((pages, found))
 }
 
+/// Whether `file` has the extension of Markdown files. 11ty makes its Markdown engine for it
+/// whatever the file's `templateEngineOverride` or the config's `addExtension` say.
+fn is_md(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// Whether the layouts `names` name, or those they name in turn, include a Markdown one. `js`
+/// holds the JavaScript layouts' own data.
+fn names_md_layout(
+    mut names: Vec<String>,
+    layouts: &Layouts<'_>,
+    js: &crate::layout::JsLayouts,
+) -> bool {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(name) = names.pop() {
+        let Some(file) = layouts.find_file(&name).filter(|f| seen.insert(f.clone())) else {
+            continue;
+        };
+        if is_md(&file) {
+            return true;
+        }
+        let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+        names.extend(match js.get(&real) {
+            Some(Ok((_, data))) => layout_name(data),
+            Some(Err(_)) => None,
+            None => front_layout(&file, layouts.front_js()),
+        });
+    }
+    false
+}
+
+/// The layout the front matter of `file` names.
+fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, file).ok()?;
+    layout_name(&front)
+}
+
 /// The custom extension that renders the Markdown or HTML page at `rel` first, when
 /// `markdownTemplateEngine` or `htmlTemplateEngine` names one.
 fn pre_extension<'a>(
@@ -837,17 +919,13 @@ fn pre_extension<'a>(
     Some((config.custom_extensions[i].name.as_str(), kind))
 }
 
-/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
-/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
-fn load_custom_page(
-    js: &mut JsSession<'_>,
+/// The text of a file of a custom extension, its front matter, and its body after an excerpt.
+fn read_custom_text(
     front_js: &FrontJs,
     full: &Path,
     shown: &Path,
-    ext: &str,
-    layout: bool,
     excerpt: Option<&crate::options::FrontMatterExcerpt>,
-) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
+) -> Result<(String, Data, String), Problem> {
     let bytes = fs::read(full).map_err(|e| {
         Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
             .with_path(shown)
@@ -865,8 +943,23 @@ fn load_custom_page(
         .transpose()
         .map_err(|p| p.with_path(shown))?
         .flatten();
-    let body = excerpted.as_deref().unwrap_or(body);
-    match js.load_custom_template(full, shown, ext, body, layout) {
+    let body = excerpted.unwrap_or_else(|| body.to_string());
+    Ok((text, front, body))
+}
+
+/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
+/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
+fn load_custom_page(
+    js: &mut JsSession<'_>,
+    front_js: &FrontJs,
+    full: &Path,
+    shown: &Path,
+    ext: &str,
+    layout: bool,
+    excerpt: Option<&crate::options::FrontMatterExcerpt>,
+) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
+    let (_, front, body) = read_custom_text(front_js, full, shown, excerpt)?;
+    match js.load_custom_template(full, shown, ext, &body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
     }
@@ -889,15 +982,28 @@ impl ItemsWithheld {
     /// page computes after the collections is withheld until then.
     fn add(&mut self, items: &[Page], pages: &[Prepared]) {
         for (item, page) in items.iter().zip(pages) {
-            let mut withheld = page.source.withheld.clone();
-            for d in &page.deferred {
-                let root = d.root().to_string();
-                if !withheld.iter().any(|(k, _)| *k == root) {
-                    withheld.push((root, Withheld::AfterCollections));
-                }
-            }
-            self.add_item(&item.item, &withheld);
+            self.add_page(&item.item, page);
         }
+    }
+
+    /// Register the item made for `page`.
+    fn add_page(&mut self, item: &Value, page: &Prepared) {
+        let mut withheld = page.source.withheld.clone();
+        for d in &page.deferred {
+            let root = d.root().to_string();
+            if !withheld.iter().any(|(k, _)| *k == root) {
+                withheld.push((root, Withheld::AfterCollections));
+            }
+        }
+        // Left out of the item: see `Prepared::collection_page`.
+        if page
+            .places
+            .as_ref()
+            .is_some_and(any_order::pagination_varies)
+        {
+            withheld.push(("pagination".to_string(), Withheld::NameOrder));
+        }
+        self.add_item(item, &withheld);
     }
 
     /// Register one item's `data` as lacking `withheld`.
@@ -949,6 +1055,9 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
+    /// It differs with the order of the names in `collections`, which 11ty
+    /// doesn't keep from build to build.
+    NameOrder,
 }
 
 impl Withheld {
@@ -967,6 +1076,9 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
+            ),
+            Withheld::NameOrder => format!(
+                "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
             ),
         }
     }
@@ -1003,7 +1115,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections => continue,
+                Withheld::AfterCollections | Withheld::NameOrder => continue,
             });
         }
         Ok(())
@@ -1646,32 +1758,74 @@ fn load_page_inner(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let over = data.get("templateEngineOverride");
+    let js_import = over.is_some_and(names_js);
+    let loaded_in_node = js.is_some();
+    // With an override 11ty renders a custom extension's file as the text it is, with the
+    // override's engine: the extension's `compile` never runs.
+    let custom = js.and_then(|_| {
+        shared
+            .custom_extensions
+            .iter()
+            .find(|c| rel_has_extension(rel, &c.name))
+    });
+    let custom_text = match (custom, over) {
+        (Some(c), Some(over)) => {
+            check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
+            Some(match virt {
+                Some(f) => (f.content.clone(), f.content.clone()),
+                None => read_custom_text(shared.front_js, &full, &shown, shared.excerpt)
+                    .map(|(text, _, body)| (text, body))?,
+            })
+        }
+        _ => None,
+    };
+    let js = js.filter(|_| custom_text.is_none());
+    let (text, body, source_body_line) = match &custom_text {
+        Some((text, body)) => (
+            text.as_str(),
+            body.as_str(),
+            split_front_matter_js(text, shared.front_js, &full)
+                .map_or(source_body_line, |(_, b)| body_line(text, b)),
+        ),
+        None => (text.as_str(), body, source_body_line),
+    };
     let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
-            key_line(&text, "templateEngineOverride"),
+            key_line(text, "templateEngineOverride"),
         )
     };
-    let (mut engines, syntax) = match js {
-        // 11ty would render the instance object as the override's text.
-        Some(_) if over.is_some() => {
-            return Err(over_problem(
-                Problem::error(
-                    codes::TEMPLATE_ENGINE_UNSUPPORTED,
-                    "`templateEngineOverride` on a JavaScript template: 11ty would render its instance object as a template",
-                )
-                .with_help("Remove `templateEngineOverride` from this template's data."),
-            ));
+    // What 11ty's `getKey` gives for the file, without an override: an extension's own name.
+    let custom_syntax = || custom.map(|c| c.name.clone());
+    let mut js_text = None;
+    let (mut engines, syntax, js_data_engine) = match (js, over) {
+        (Some(t), Some(over)) => {
+            let o = js_override(t.id, t.own_text, over, shared.template_engines)
+                .map_err(over_problem)?;
+            js_text = o.text;
+            (o.engines, o.syntax, Some(o.data_engine))
         }
-        Some(t) => (Engines::Js(t.id), "11ty.js".to_string()),
+        (Some(t), None) => (
+            Engines::Js(t.id),
+            custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
+            Some(DataEngine::raw()),
+        ),
         // `templateEngineOverride` picks 11ty's own engines, not the custom one.
-        None => match pre {
-            Some((id, Pre::Markdown)) if over.is_none() => {
-                (Engines::MarkdownJs(id), "md".to_string())
+        (None, over) => match (pre, over) {
+            (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
+            (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+            (_, Some(over)) if custom.is_some() => {
+                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
+                // 11ty uses the page's permalink as the extension says, or as written.
+                (engines, syntax, Some(DataEngine::raw()))
             }
-            Some((id, Pre::Html)) if over.is_none() => (Engines::HtmlJs(id), "html".to_string()),
-            _ => engines_for(&ext, over, shared.template_engines).map_err(over_problem)?,
+            _ => {
+                let (engines, syntax) =
+                    engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
+                (engines, syntax, None)
+            }
         },
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
@@ -1726,7 +1880,7 @@ fn load_page_inner(
         Err(p) => {
             let p = p.with_path(&shown);
             let p = if front.get("date").is_some_and(Value::js_truthy) {
-                at(p, key_line(&text, "date"))
+                at(p, key_line(text, "date"))
             } else if let Some(from) = data
                 .get("date")
                 .filter(|v| v.js_truthy())
@@ -1749,14 +1903,18 @@ fn load_page_inner(
         log.lang(
             &shown,
             match engines {
-                Engines::Raw | Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_) => None,
+                Engines::Raw
+                | Engines::Js(_)
+                | Engines::MarkdownJs(_)
+                | Engines::HtmlJs(_)
+                | Engines::JsMarkdown(_) => None,
                 Engines::Template(l) => Some(l),
                 Engines::Markdown { pre } => pre,
             },
         );
     }
-    let data_engine = match js {
-        Some(_) => DataEngine::raw(),
+    let data_engine = match js_data_engine {
+        Some(e) => e,
         None => DataEngine::new(&ext, over, shared.template_engines).map_err(over_problem)?,
     };
     if let Some(log) = shared.survey {
@@ -1764,7 +1922,7 @@ fn load_page_inner(
         for key in ["permalink", "eleventyComputed"] {
             if let Some(v) = data.get(key) {
                 let line = if front.contains_key(key) {
-                    key_line(&text, key)
+                    key_line(text, key)
                 } else {
                     None
                 };
@@ -1857,8 +2015,16 @@ fn load_page_inner(
                 crate::options::JsContent::Same => {
                     preprocessed = js.is_none().then_some(out.content)
                 }
+                crate::options::JsContent::Text(_) if js_text.is_some() => {
+                    return Err(refuse(format!(
+                        "the preprocessor {names} replaced the content of this JavaScript template, whose `templateEngineOverride` runs Liquid on it, which Brrrty doesn't model yet"
+                    )));
+                }
                 crate::options::JsContent::Text(text) => {
-                    engines = Engines::Raw;
+                    engines = match engines {
+                        Engines::JsMarkdown(_) => Engines::Markdown { pre: None },
+                        _ => Engines::Raw,
+                    };
                     js_replaced = true;
                     preprocessed = Some(text);
                 }
@@ -1872,6 +2038,9 @@ fn load_page_inner(
     }
     let unpreprocessed = preprocessed.is_some().then_some(body);
     let body = preprocessed.as_deref().unwrap_or(body);
+    if js.is_none() && virt.is_none() && body.is_empty() && js_import {
+        return Err(empty_js_text("this page has no text").with_path(&shown));
+    }
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
@@ -1917,12 +2086,12 @@ fn load_page_inner(
         computed_plan(
             &with_render_data(&data),
             &shown,
-            &text,
+            text,
             data_engine,
             extension,
         )?
     } else {
-        computed_plan(&data, &shown, &text, data_engine, extension)?
+        computed_plan(&data, &shown, text, data_engine, extension)?
     };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
@@ -1957,7 +2126,7 @@ fn load_page_inner(
         from: from("permalink"),
         line: front
             .contains_key("permalink")
-            .then(|| key_line(&text, "permalink"))
+            .then(|| key_line(text, "permalink"))
             .flatten(),
         subdir: None,
         traps: &traps,
@@ -1965,13 +2134,14 @@ fn load_page_inner(
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
         pre: pre_ext.clone(),
+        extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
     let source = Arc::new(Source {
         input_path: rel.to_path_buf(),
         shown: shown.clone(),
         real: virt.is_none().then(|| full.clone()),
-        body: body.to_string(),
+        body: js_text.unwrap_or(body).to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
         body_line: source_body_line,
@@ -1987,7 +2157,7 @@ fn load_page_inner(
     // into the collection graph yet (`eleventyExcludeFromCollections` it can).
     let computed_tags = plan.as_ref().is_some_and(|p| p.sets_root("tags"));
     let spec = Spec::new(&values, shared.before_gets_functions).map_err(|p| {
-        pagination_problem(p, from("pagination"), key_line(&text, "pagination"), &shown)
+        pagination_problem(p, from("pagination"), key_line(text, "pagination"), &shown)
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
@@ -2029,10 +2199,10 @@ fn load_page_inner(
     let engine = engine_of(shared, rel);
     let unplaced = match &engine {
         OrderEngine::Extension(_) if virt.is_none() => None,
-        OrderEngine::Extension(name) | OrderEngine::Unmeasured(name) if js.is_some() => {
+        OrderEngine::Extension(name) | OrderEngine::Unmeasured(name) if loaded_in_node => {
             Some(format!("a page a config extension compiles (`.{name}`)"))
         }
-        _ if js.is_some() => Some(JS_TEMPLATE.to_string()),
+        _ if loaded_in_node => Some(JS_TEMPLATE.to_string()),
         _ => None,
     }
     .or_else(|| {
@@ -2122,7 +2292,7 @@ fn load_page_inner(
             places: None,
         }]));
     };
-    let pagination_line = key_line(&text, "pagination");
+    let pagination_line = key_line(text, "pagination");
     if membership.pagination.is_some()
         || spec.path.first().map(String::as_str) == Some("collections")
     {
@@ -2527,22 +2697,13 @@ impl Deferred {
                 })
                 .collect()
         }
-        let place = |names: &Arc<IndexMap<String, Value>>| match self.run(shared, names) {
-            Ok(pages) => Ok(Some(pages)),
-            // It may have read one of those.
-            Err(_) if !unsure.is_empty() => Ok(None),
-            Err(p) => Err(p),
-        };
         // The pages' data may hold the time, which isn't what is compared.
         let _clock = StopGuard::now();
         let mut runs: Vec<Vec<Prepared>> = Vec::new();
         // Every run warns of the same things: the first one's stay.
         let mut warned = None;
         for names in any_order::reordered(&known) {
-            let Some(pages) = place(&names)? else {
-                return Ok(None);
-            };
-            runs.push(pages);
+            runs.push(self.run(shared, &names)?);
             let mut warnings = lock(&shared.warnings);
             let len = *warned.get_or_insert(warnings.len());
             warnings.truncate(len);
@@ -2584,6 +2745,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
             pre: self.pre.clone(),
+            extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
         let place = Place {
@@ -2648,6 +2810,54 @@ fn with_render_data(data: &Data) -> Data {
     }
     out.insert("eleventyComputed".into(), Value::Object(Arc::new(computed)));
     out
+}
+
+/// What Brrrty can't follow of a `templateEngineOverride` on a file of the custom extension `c`.
+///
+/// 11ty swaps the page's engine for the override's the first time it compiles one of its strings,
+/// so which engine a computed value or permalink gets, and whether the extension's options still
+/// count, depends on what ran before it.
+fn check_custom_override(
+    c: &crate::options::CustomExtension,
+    over: &Value,
+    data: &Data,
+    shared: &Shared<'_>,
+) -> Result<(), Problem> {
+    let refuse = |why: String| {
+        Err(Problem::error(
+            codes::TEMPLATE_ENGINE_UNSUPPORTED,
+            format!("`templateEngineOverride` on a page of the `.{}` extension: {why}, which Brrrty doesn't follow yet", c.name),
+        )
+        .with_help("Remove `templateEngineOverride` from this page's data."))
+    };
+    if !c.reads_text {
+        return refuse(
+            "it is an alias of `11ty.js` or imports its files, so 11ty gives the override's engine an object, not text".to_string(),
+        );
+    }
+    if !c.use_layouts && data.get("layout").is_some_and(Value::js_truthy) {
+        return refuse(
+            "the extension has `useLayouts: false`, and with an override 11ty wraps the page in its layout anyway".to_string(),
+        );
+    }
+    let mut computed = Vec::new();
+    for key in ["eleventyComputed", "renderData"] {
+        if let Some(v) = data.get(key)
+            && (key == "eleventyComputed"
+                || renders_render_data(&shared.global, data.contains_key("pagination")))
+        {
+            template_strings(key, v, None, &mut computed);
+        }
+    }
+    if let Some((key, _, _)) = computed.first() {
+        return refuse(format!("it has a computed string (`{key}`)"));
+    }
+    if c.permalink_fn && DataEngine::new("", Some(over), shared.template_engines)?.is_custom() {
+        return refuse(
+            "the extension has a `compileOptions.permalink` function, and `markdownTemplateEngine` is a custom engine".to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// The page's computed data, if it has any: refused when 11ty would abort,
@@ -2788,10 +2998,14 @@ fn collections_problem(
                 ));
             }
         } else if let Some(problem) = broken.get(name) {
-            return Some(broken_problem(
-                format!("this page reads `collections.{name}`"),
-                problem,
-            ));
+            let problem = broken_problem(format!("this page reads `collections.{name}`"), problem);
+            let mut tried = undefined.iter();
+            return Some(
+                match tried.find_map(|n| n.strip_prefix(any_order::TRIED_PREFIX)) {
+                    Some(why) => problem.with_help(why),
+                    None => problem,
+                },
+            );
         } else if let Some(by) = poisoned.get(name) {
             return Some(poisoned_problem(
                 format!("this page reads `collections.{name}`"),
@@ -2992,12 +3206,23 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    let mut ordered: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::NameOrder => ordered.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if failed.is_empty() && !ordered.is_empty() {
+        return Some(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "this page uses {} of a page made from the names in `collections`, whose order 11ty changes from build to build on this site",
+                names(&ordered)
+            ),
+        ));
     }
     if failed.is_empty() {
         return Some(
@@ -3732,6 +3957,8 @@ fn build_once(
         lex: opts.config.nunjucks_lex,
     });
     nunjucks.enable_set_async();
+    let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
+    nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
@@ -3925,7 +4152,11 @@ fn build_once(
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
-        i18n_own.into_iter().chain(native_this).collect(),
+        i18n_own
+            .into_iter()
+            .chain(native_this)
+            .chain([("renderTransforms".to_string(), transforms_filter())])
+            .collect(),
         bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));
@@ -4174,6 +4405,18 @@ fn build_once(
         }
     }
     layouts.set_front_js(front_js.clone());
+    // The config's markdown library is set up before any page's call when 11ty reads a `.md`
+    // file: a template, or a layout some page uses.
+    let md_template = discovery
+        .templates
+        .iter()
+        .chain(&discovery.unsupported)
+        .any(|t| is_md(t));
+    let ask_md_layouts = opts.config.js_markdown.is_some()
+        && !md_template
+        && layouts.files().iter().any(|f| is_md(f));
+    let mut used_layouts: Vec<String> = Vec::new();
+    let mut js_fallback: HashMap<PathBuf, String> = HashMap::new();
     // JavaScript templates and layouts load now, with the data: their
     // instances stay in Node for the renders.
     let js_loaded = if js_wanted {
@@ -4183,8 +4426,7 @@ fn build_once(
         // (`frontMatter.layout || local.layout || global.layout`), and the
         // chain from there.
         let mut names: Vec<String> = Vec::new();
-        let mut js_fallback: HashMap<PathBuf, String> = HashMap::new();
-        if !layouts.js_files().is_empty() {
+        if ask_md_layouts || !layouts.js_files().is_empty() {
             for rel in &loadable {
                 let fallback = dir_data
                     .local(rel)
@@ -4200,19 +4442,12 @@ fn build_once(
                 }
                 let front = match virtuals.get(rel) {
                     Some(f) => layout_name(&f.data),
-                    None => fs::read_to_string(input.join(rel)).ok().and_then(|text| {
-                        crate::frontmatter::split_front_matter_js(
-                            &text,
-                            layouts.front_js(),
-                            &input.join(rel),
-                        )
-                        .ok()
-                        .and_then(|(front, _)| layout_name(&front))
-                    }),
+                    None => front_layout(&input.join(rel), layouts.front_js()),
                 };
                 names.extend(front.or(fallback));
             }
         }
+        used_layouts.clone_from(&names);
         // The Markdown pages a custom `markdownTemplateEngine` runs load in Node too.
         let to_load: Vec<PathBuf> = discovery
             .unsupported
@@ -4244,13 +4479,24 @@ fn build_once(
         report.problems.push(p);
         return finish(report, strict, start);
     }
+    let md_layout;
     let js_templates: HashMap<PathBuf, Result<JsTemplate, Problem>> = match js_loaded {
         Some((pages, found)) => {
+            for (rel, page) in &pages {
+                if let Ok(t) = page {
+                    used_layouts
+                        .extend(layout_name(&t.data).or_else(|| js_fallback.get(rel).cloned()));
+                }
+            }
+            md_layout = ask_md_layouts && names_md_layout(used_layouts, &layouts, &found);
             layouts.set_js(found);
             pages
         }
         // Refused one by one as they load.
-        None => HashMap::new(),
+        None => {
+            md_layout = ask_md_layouts && names_md_layout(used_layouts, &layouts, &HashMap::new());
+            HashMap::new()
+        }
     };
     // What the JavaScript data read inside the project: `serve` rebuilds when one changes.
     for p in js.reads() {
@@ -4265,6 +4511,11 @@ fn build_once(
     // component or a layout may hold expressions), so there is no second list.
     if js_wanted {
         js.start();
+    }
+    if let Some(md) = &opts.config.js_markdown
+        && (md_template || md_layout)
+    {
+        js.set_up_markdown(md.library);
     }
     let js_calls = js.take_calls();
     if let Some(p) = js.failed.take() {
@@ -4336,6 +4587,7 @@ fn build_once(
         preprocessors: opts.config.js_preprocessors.as_ref(),
         date_parsing: opts.config.js_date_parsing.as_ref(),
         url_transforms: opts.config.js_url_transforms.as_ref(),
+        extensions: ExtensionCheck::of(&brrrty_js::eleventy_version(&root)),
         late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
             .then(LateExtensions::default),
         date_time_zone: opts
@@ -4438,35 +4690,31 @@ fn build_once(
     } else {
         None
     };
-    // The templates that move together in that order: those one set of data
-    // files covers. One Brrrty can't place moves on its own.
-    let load_groups: Vec<Vec<PathBuf>> = if order_unknown.is_some() {
-        let mut sets: Vec<Vec<PathBuf>> = templates
-            .iter()
-            .filter(|t| t.order.unplaced.is_none())
-            .map(|t| t.js_data.clone())
-            .collect();
-        sets.sort();
-        sets.dedup();
-        sets
-    } else {
-        Vec::new()
-    };
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let entry_indexes = crate::order::entry_order_on_node(
+    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
+    let placed = crate::order::entry_order_on_node(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
         brrrty_js::eleventy_version(&root).major(),
-        || opts.node_major.as_ref().and_then(|n| (n.0)()),
+        node_major,
     );
     if crate::trace::enabled() {
-        crate::order::trace_keys(&order_inputs, &entry_indexes);
+        crate::order::trace_keys(&order_inputs, &placed);
     }
-    let templates: Vec<Templ> = entry_indexes
+    let templates: Vec<Templ> = placed
         .into_iter()
         .filter_map(|i| by_index[i].take())
         .collect();
+    let load_site = order_unknown.is_some().then(|| {
+        load_site(
+            &templates,
+            &dir_data,
+            order_layouts,
+            slash_path(&input_rel),
+            Timing::on_node(brrrty_js::eleventy_version(&root).major(), node_major),
+        )
+    });
     let config_names: HashSet<String> = opts
         .config
         .collections
@@ -4521,10 +4769,6 @@ fn build_once(
         let poison = t.date_problem.is_some();
         report.problems.extend(t.date_problem);
         entries.push(Entry {
-            load_group: match t.order.unplaced {
-                None => load_groups.binary_search(&t.js_data).ok(),
-                Some(_) => None,
-            },
             input_path,
             membership: t.membership,
             all_excluded: t.all_excluded,
@@ -4539,6 +4783,8 @@ fn build_once(
     // The config's collections that failed.
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
+    // The lists of those that follow the order 11ty adds the pages in.
+    let mut in_orders: BTreeMap<String, any_order::Lists> = BTreeMap::new();
     let mut made: Vec<Option<Vec<Prepared>>> = slots.iter().map(|_| None).collect();
     // Each template's place in 11ty's order, which is file order until the
     // collections give the real one.
@@ -4552,6 +4798,10 @@ fn build_once(
         .iter()
         .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
         .collect();
+    let publishes: Vec<Vec<String>> = entries.iter().map(|e| e.membership.publishes()).collect();
+    // The collections that hold pages made from the names in an order that
+    // isn't known.
+    let mut held: BTreeSet<String> = BTreeSet::new();
     // The collection each deferred template paginates.
     let targets: Vec<Option<String>> = entries
         .iter()
@@ -4560,15 +4810,35 @@ fn build_once(
     // The pages a config collection's function moved where 11ty can't write.
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
+        let classic = brrrty_js::eleventy_version(&root).orders_with_classic_graphs();
+        let add_orders = load_site.map(|site| {
+            let config = &opts.config.collections;
+            Arc::new(collections::AddOrders::new(site, &entries, config, classic))
+        });
         let built = collections::build(
             entries,
             &opts.config.collections,
-            order_unknown.as_deref(),
-            brrrty_js::eleventy_version(&root).orders_with_classic_graphs(),
+            order_unknown.as_deref().zip(add_orders.as_ref()),
+            classic,
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
                 };
+                if let Some(t) = targets[i].as_deref()
+                    && held.contains(t)
+                    && let Some(why) = &order_unknown
+                {
+                    return Err(pagination_problem(
+                        Problem::error(
+                            codes::DATA_UNSUPPORTED,
+                            format!("this page paginates `collections.{t}`, which holds the pages made from the names in `collections`, {why}"),
+                        )
+                        .with_help("Set `eleventyExcludeFromCollections: true` on the template that makes a page per name."),
+                        d.pagination_from.clone(),
+                        d.pagination_line,
+                        &d.shown,
+                    ));
+                }
                 // Paginating the whole object lists every key: refused where
                 // listing them is.
                 if targets[i].as_deref() == Some("[keys]") {
@@ -4593,16 +4863,21 @@ fn build_once(
                                 help,
                             )
                         };
-                        if in_collections[i] {
+                        // A config collection's function is given the pages in one
+                        // order, and may keep anything it sees there.
+                        if in_collections[i] && !opts.config.collections.is_empty() {
                             return Err(refused(
-                                "The template's own pages are in `collections` too, in an order that changes with the order its files load. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                                "The template's own pages are in `collections` too, in an order that changes with the order its files load, and the config's collections are given them in that order. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         }
                         let known = names
                             // A function that keeps state, or the I18n plugin's map of
                             // pages, may follow the order the pages come in.
                             .filter(|_| tries_orders && opts.config.i18n.is_none())
-                            .map(|unsure| d.run_in_any_order(&shared, so_far, unsure))
+                            .map(|unsure| {
+                                let unsure = unsure.union(&held).cloned().collect();
+                                d.run_in_any_order(&shared, so_far, &unsure)
+                            })
                             .transpose()?
                             .flatten();
                         let Some(pages) = known else {
@@ -4610,8 +4885,16 @@ fn build_once(
                                 "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         };
+                        if !in_collections[i] {
+                            made[i] = Some(pages);
+                            return Ok(Vec::new());
+                        }
+                        held.extend(publishes[i].iter().cloned());
+                        let items: Vec<Page> = pages.iter().map(|p| p.collection_page()).collect();
+                        lock(&shared.items_withheld).add(&items, &pages);
+                        slot_items[i] = items.iter().map(|x| x.item.clone()).collect();
                         made[i] = Some(pages);
-                        return Ok(Vec::new());
+                        return Ok(items);
                     }
                 }
                 // With the order unknown, the template gets the one collection
@@ -4680,7 +4963,7 @@ fn build_once(
                             &p.source.shown,
                             &shared.output_shown,
                             path,
-                            allows_missing_extension(&p.data),
+                            shared.extensions.allows(&p.data),
                         ) {
                             Ok(to) => {
                                 p.moved = p.output_rel.replace(to).map(|from| Moved {
@@ -4735,6 +5018,9 @@ fn build_once(
         poisoned = built.poisoned;
         broken = built.broken;
         only_the_list = built.only_the_list;
+        in_orders = built.in_orders;
+        // Every object answers for these names, so a read of one traps nothing.
+        in_orders.retain(|name, _| !OBJECT_MEMBERS.contains(&name.as_str()));
         for (i, problem) in built.failed {
             if let (Some(log), Slot::Deferred(d)) = (log, &slots[i]) {
                 log.problem(&d.shown, &problem);
@@ -4910,7 +5196,10 @@ fn build_once(
             // as a marker it can't read (see `render::js_traps`).
             None if matches!(
                 p.source.engines,
-                Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
+                Engines::Js(_)
+                    | Engines::MarkdownJs(_)
+                    | Engines::HtmlJs(_)
+                    | Engines::JsMarkdown(_)
             ) || p
                 .layouts()
                 .iter()
@@ -4935,14 +5224,33 @@ fn build_once(
             }
             let result = if collections_value.is_some() {
                 let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
-                run_deferred(
+                let before = brrrty_js::traps::swap_reads(Default::default());
+                // A function is handed the data whole, and what it reads of it isn't seen.
+                let unseen = p.deferred.iter().any(AfterCollections::is_function);
+                let ran = run_deferred(
                     &mut p.data,
                     &p.deferred,
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
-                )
-                .and_then(|undefined| {
+                );
+                let mut reads = brrrty_js::traps::swap_reads(before);
+                let shows = order_unknown
+                    .as_ref()
+                    .filter(|_| held.iter().any(|n| unseen || reads.reads(n)));
+                brrrty_js::traps::swap_reads({
+                    reads.add(brrrty_js::traps::swap_reads(Default::default()));
+                    reads
+                });
+                ran.and_then(|undefined| {
+                    if let Some(why) = shows {
+                        return Err(Problem::error(
+                            codes::DATA_UNSUPPORTED,
+                            format!("a computed function reads a collection that holds the pages made from the names in `collections`, {why}"),
+                        )
+                        .with_path(&p.source.shown)
+                        .with_help("Set `eleventyExcludeFromCollections: true` on the template that makes a page per name."));
+                    }
                     // The same check every other render gets.
                     let items_withheld = lock(&shared.items_withheld).reasons.clone();
                     let state = CollectionsState {
@@ -5020,6 +5328,15 @@ fn build_once(
                 remade.update(v);
             }
             let rebuilt = Arc::new(rebuilt);
+            // An item made again is withheld from as the one before it.
+            for (p, item) in prepared.iter().zip(&page_items) {
+                if let (Some(_), Some(item)) = (&p.places, item) {
+                    lock(&shared.items_withheld).add_page(item, p);
+                }
+            }
+            for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
+                remade.update(list);
+            }
             for p in &mut prepared {
                 // Every other holder of an item (`pagination.items`, data
                 // copied from them) takes the late one too.
@@ -5189,6 +5506,7 @@ fn build_once(
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
         layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
+        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
@@ -5207,7 +5525,7 @@ fn build_once(
     // render of it keeps as `this.page` for every page.
     let mut first_pages: HashMap<*const Source, &Value> = HashMap::new();
     for p in &prepared {
-        if matches!(p.source.engines, Engines::Js(_))
+        if matches!(p.source.engines, Engines::Js(_) | Engines::JsMarkdown(_))
             && let Some(page) = p.data.get("page")
         {
             first_pages.entry(Arc::as_ptr(&p.source)).or_insert(page);
@@ -5215,12 +5533,58 @@ fn build_once(
     }
     // The orders to try a page in that depends on the order of the names in
     // `collections`, when 11ty's isn't known.
+    let known_lists: BTreeSet<String> = in_orders.keys().cloned().collect();
+    for (name, l) in &in_orders {
+        brrrty_js::traps::add_collection_lists(name, &l.lists);
+    }
+    let tried_guards = Mutex::new(Vec::new());
+    let guard_tried = |c: &Arc<IndexMap<String, Value>>, whole: bool| {
+        // One with every list lacks only what no order gives.
+        let lacks =
+            !whole || !poisoned.is_empty() || broken.keys().any(|n| !known_lists.contains(n));
+        let open = lacks.then(|| open_for(c)).flatten();
+        let unordered = (!whole).then(|| unordered_for(c)).flatten();
+        lock(&tried_guards).push((open, unordered, watched_for(c)));
+    };
     let names = order_unknown
         .as_ref()
         .filter(|_| tries_orders)
         .map(|why| Names {
             why: why.clone(),
-            collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+            collections: {
+                let mut variants = page_collections.as_ref().map(|c| any_order::reordered(c));
+                if let Some(variants) = variants.as_mut().filter(|_| !held.is_empty()) {
+                    let mut templates: BTreeMap<usize, Vec<any_order::Kept<'_>>> = BTreeMap::new();
+                    for ((p, item), &t) in prepared.iter().zip(&page_items).zip(&page_template) {
+                        if let (Some(places), Some(item)) = (&p.places, item) {
+                            templates
+                                .entry(t)
+                                .or_default()
+                                .push(any_order::Kept { item, places });
+                        }
+                    }
+                    let templates: Vec<_> = templates.into_values().collect();
+                    any_order::rearrange(variants, &held, &templates);
+                }
+                variants
+            },
+            held: held.clone(),
+            unsettled: page_collections
+                .as_ref()
+                .filter(|_| !in_orders.is_empty())
+                .map(|c| any_order::Unsettled {
+                    base: c.clone(),
+                    max_calls: any_order::max_calls(prepared.len()),
+                    traps: Arc::new(
+                        known_lists
+                            .iter()
+                            .map(|n| format!("{}{n}", traps::OPEN_PREFIX))
+                            .collect(),
+                    ),
+                    lists: std::mem::take(&mut in_orders),
+                    guard: &guard_tried,
+                    made: Mutex::default(),
+                }),
         });
     let _names_open: Vec<_> = names
         .iter()
@@ -5391,6 +5755,11 @@ fn build_once(
                     note(log, shown, p, *other);
                 }
             })?;
+            // A JavaScript layout may read the collections, in Node.
+            let may_read = p
+                .layouts()
+                .iter()
+                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
             let render = |job: &Job<'_>| {
                 let mut tries = 0;
                 // Each try is a render of its own to the replay check.
@@ -5403,7 +5772,18 @@ fn build_once(
                 // yet reads it as pending; every page has rendered by now, so the
                 // layouts run again, with the content sent this time.
                 loop {
+                    let before = traps::swap_reads(Default::default());
+                    let handed = traps::swap_handed(false);
                     let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let unseen = traps::swap_handed(handed) || may_read;
+                    // What this render read, then back with what came before.
+                    let mine = traps::swap_reads(Default::default());
+                    let held = names.as_ref().is_some_and(|n| {
+                        n.shows(&mine) || unseen && !n.held.is_empty()
+                    });
+                    let mut all = before;
+                    all.add(mine);
+                    traps::swap_reads(all);
                     let reads = traps::take_item_reads();
                     if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
                         tries += 1;
@@ -5412,6 +5792,7 @@ fn build_once(
                     break Attempt {
                         result: rendered,
                         reads,
+                        held,
                         more: (),
                     };
                 }
@@ -5423,11 +5804,6 @@ fn build_once(
                 ..
             } = any_order::render(names.as_ref(), &jobs[i].job, places, render);
             let mut drawn = draws.finish();
-            // A JavaScript layout may read the collections, in Node.
-            let may_read = p
-                .layouts()
-                .iter()
-                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
             drawn.touched |= may_read;
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
@@ -5468,7 +5844,7 @@ fn build_once(
                     p.page_extension(),
                 )
             {
-                if opts.config.js_transforms.iter().any(|t| t.early) {
+                if opts.config.js_transforms.iter().any(|t| t.stage == crate::options::TransformStage::First) {
                     let (what, func) = if opts
                         .config
                         .custom_extensions
@@ -5837,11 +6213,17 @@ fn build_once(
     // refused with an error of its own (`OpenGuard`, and `PartialGuard` while the collections are
     // made). Every object answers for the names in `OBJECT_MEMBERS`, so those trap nothing.
     let trapped = |name: &&String| !OBJECT_MEMBERS.contains(&name.as_str());
-    for refusal in (only_the_list.iter().filter(trapped)).filter_map(|n| broken.get(n)) {
+    let refusals = only_the_list.iter().filter(trapped);
+    for (name, refusal) in refusals.filter_map(|n| Some((n, broken.get(n)?))) {
         for p in &mut report.problems {
             if p.path == refusal.path && p.message == refusal.message {
                 p.severity = Severity::Warning;
-                p.help = Some("only a page that reads this collection is refused".to_string());
+                let which = if known_lists.contains(name) {
+                    "only a page that shows the order of this collection, or makes too many calls to tell, is refused"
+                } else {
+                    "only a page that reads this collection is refused"
+                };
+                p.help = Some(which.to_string());
             }
         }
     }
@@ -5864,7 +6246,10 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
+            Withheld::JsValue { .. }
+            | Withheld::Failed
+            | Withheld::AfterCollections
+            | Withheld::NameOrder => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
@@ -6518,8 +6903,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
-/// config's in Node, then the URL callbacks), then the bundles' last stage and the rest of the
-/// config's transforms. `on` is the page they are for, `extension` its output
+/// config's in Node, then the URL callbacks), then the bundles with a selector, the config's own
+/// transforms, the `delayed` bundles and the plugins' transforms. `on` is the page they are for, `extension` its output
 /// path's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
 /// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
 /// runs last of the URL callbacks.
@@ -6534,6 +6919,7 @@ pub(crate) fn run_transforms(
     base: Option<(&str, Option<&str>)>,
     mut buffer: bool,
 ) -> Result<String, TransformFail> {
+    use crate::options::TransformStage;
     // `buffer`: the content is a Buffer 11ty hands the first transform as it is; what a transform
     // returns is text from then on.
     let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
@@ -6558,7 +6944,13 @@ pub(crate) fn run_transforms(
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
-    for t in config.js_transforms.iter().filter(|t| t.early) {
+    let at = |stage| {
+        config
+            .js_transforms
+            .iter()
+            .filter(move |t| t.stage == stage)
+    };
+    for t in at(TransformStage::First) {
         if bundles.is_some_and(|b| b.has_placeholder(&html)) {
             let mut f = TransformFail::new(
                 codes::JS_DATA_FUNCTION,
@@ -6664,7 +7056,8 @@ pub(crate) fn run_transforms(
     }
     // The bundles' next stage: the code of a bundle with a selector goes in. 11ty has it in
     // before the config's transforms run (they see code, never a placeholder), unless the
-    // bundle is `delayed`: that one goes in after them.
+    // bundle is `delayed`: that one goes in after the config's own transforms and before its
+    // plugins'.
     if let Some(b) = bundles {
         html = if entry {
             b.finish_entry(on.page, html)
@@ -6674,13 +7067,16 @@ pub(crate) fn run_transforms(
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
     }
-    for t in config.js_transforms.iter().filter(|t| !t.early) {
+    for t in at(TransformStage::Config) {
         html = run_js(t, &html)?;
     }
     if let Some(b) = bundles {
         html = b
             .finish_delayed(on.page, html, entry)
             .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+    }
+    for t in at(TransformStage::Plugin) {
+        html = run_js(t, &html)?;
     }
     Ok(html)
 }

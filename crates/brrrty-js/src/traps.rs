@@ -35,13 +35,13 @@
 //! that was given an earlier one keeps it, as it is now.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use indexmap::IndexMap;
 
-use crate::Value;
+use crate::{FnHandle, Value};
 
 /// Properties that are traps when they hold `undefined`.
 pub const TRAP_KEYS: [&str; 5] = [
@@ -156,6 +156,7 @@ thread_local! {
     static SOURCE: RefCell<Option<Arc<dyn ContentSource>>> = const { RefCell::new(None) };
     static ITEM_READS: RefCell<Vec<(usize, Outcome)>> = const { RefCell::new(Vec::new()) };
     static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_NAMES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
@@ -214,13 +215,35 @@ pub fn swap_touched(to: bool) -> bool {
     TOUCHED.with(|t| t.replace(to))
 }
 
+/// Whether `o` is a watched object (see [`watch`]).
+pub fn is_watched(o: &IndexMap<String, Value>) -> bool {
+    WATCHED_COUNT.load(Ordering::Relaxed) != 0
+        && WATCHED.read().is_ok_and(|w| w.contains(&object_id(o)))
+}
+
+/// Note that a request to the site's code holds a watched object, wherever in it: what the code
+/// reads of that can't be seen (see [`swap_handed`]). For what writes the request, which meets
+/// every value in it.
+pub fn note_handed() {
+    HANDED.with(|h| h.set(true));
+}
+
+/// A copy of `o` to change. Reads of the copy aren't seen, so making it counts as reading all of
+/// a watched object.
+pub fn copy(o: &IndexMap<String, Value>) -> IndexMap<String, Value> {
+    touch(o, None);
+    o.clone()
+}
+
+/// Whether this thread handed a watched object to a function since the flag was last set, and set
+/// it to `to`.
+pub fn swap_handed(to: bool) -> bool {
+    HANDED.with(|h| h.replace(to))
+}
+
 /// A read of `o`: of the property `key`, or (`None`) of all of them.
 fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
-    if WATCHED_COUNT.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    let id = object_id(o);
-    if WATCHED.read().is_ok_and(|v| v.contains(&id)) {
+    if is_watched(o) {
         TOUCHED.with(|t| t.set(true));
         match key {
             Some(k) => READ_NAMES.with(|n| {
@@ -289,6 +312,19 @@ pub fn set_collection_lists(collections: &IndexMap<String, Value>) {
                 }
             })
             .collect();
+        v.sort_unstable();
+    }
+}
+
+/// Register more lists that the collection `name` may hold, besides those
+/// of [`set_collection_lists`].
+pub fn add_collection_lists(name: &str, lists: &[Value]) {
+    if let Ok(mut v) = COLLECTION_LISTS.write() {
+        for list in lists {
+            if let Value::Array(l) = list {
+                v.push((Arc::as_ptr(l) as usize, name.to_string()));
+            }
+        }
         v.sort_unstable();
     }
 }
@@ -554,7 +590,364 @@ pub fn record(name: String) {
     hit(name);
 }
 
+/// What the renders of one page share while it is tried with several `collections`.
+#[derive(Default)]
+pub struct Shared {
+    /// What the calls of the render that is kept read of the clock and of random numbers, as the
+    /// runtime words it: by the kind of call, the function, and which of the render's calls of it
+    /// that was.
+    draws: HashMap<(&'static str, u64, usize), Box<str>>,
+    /// What the render that is kept asked of the site's code that may keep something between
+    /// calls, in order. `None` for what can't be answered from here.
+    log: Vec<Option<Noted>>,
+    /// The calls made in any of the renders to functions known to keep nothing, by a hash of the
+    /// function and what it was given.
+    seen: HashSet<u64>,
+    /// Those of them that the last render was the first to make.
+    newly: Vec<u64>,
+}
+
+/// A call the render that is kept made, and what it gave.
+pub struct Noted {
+    pub asked: Asked,
+    pub answer: Value,
+    /// The answer is a `SafeString`'s text.
+    pub safe: bool,
+}
+
+/// All that a call hands a function.
+#[derive(Clone)]
+pub struct Asked {
+    pub f: FnHandle,
+    pub awaits: bool,
+    pub safe_args: Vec<usize>,
+    /// Whether it keeps its result for another call, and whether it takes one.
+    pub linked: (bool, bool),
+    pub args: Vec<Value>,
+    /// The function's `this`, and a word for what kind that is.
+    pub this: (&'static str, Value),
+    /// The template's variables it reads, when it was sent them. (When it wasn't, it read none.)
+    pub vars: Option<Vec<(String, Value)>>,
+}
+
+impl Shared {
+    /// The last render was given up and is made again: it counts for nothing, so that how far it
+    /// came, which other pages have a part in, doesn't show.
+    pub fn forget_last(&mut self) {
+        for key in std::mem::take(&mut self.newly) {
+            self.seen.remove(&key);
+        }
+    }
+}
+
+impl Asked {
+    /// Whether this call hands its function just what the one made, `made`, did.
+    fn is(&self, made: &Asked) -> bool {
+        let same = |a: &[Value], b: &[Value]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| identical(x, y))
+        };
+        self.f == made.f
+            && self.awaits == made.awaits
+            && self.safe_args == made.safe_args
+            && self.linked == made.linked
+            && self.this.0 == made.this.0
+            && identical(&self.this.1, &made.this.1)
+            && same(&self.args, &made.args)
+            && match (&made.vars, &self.vars) {
+                // It gave its answer without them, so it would again.
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(a), Some(b)) => {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b)
+                            .all(|((k, x), (l, y))| k == l && identical(x, y))
+                }
+            }
+    }
+}
+
+/// Whether no function can tell `a` from `b`: the same value, or one made again just as it was.
+pub fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            Arc::ptr_eq(x, y)
+                || x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| identical(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            Arc::ptr_eq(x, y)
+                // What is registered of an object isn't in its values.
+                || ![x, y].iter().any(|o| {
+                    links(o).is_some() || withheld(o).is_some() || is_guarded_object(o)
+                }) && x.len() == y.len()
+                    && x.iter()
+                        .zip(y.iter())
+                        .all(|((k, p), (l, q))| k == l && identical(p, q))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            Arc::ptr_eq(x, y)
+                || x.len() == y.len()
+                    && x.iter()
+                        .zip(y.iter())
+                        .all(|((k, p), (l, q))| identical(k, l) && identical(p, q))
+        }
+        // `-0` isn't `0`, and `NaN` is `NaN`.
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        // value-wildcard-ok: any other two values are compared whole
+        _ => a == b,
+    }
+}
+
+/// How a page is rendered while it is tried with several `collections`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trying {
+    /// To see what it reads: no other render is compared with this one.
+    First,
+    /// The one that is kept: it makes all its calls, and the others are compared with it.
+    Kept,
+    /// Compared, as long as it asks functions that may keep something just what the kept one asked,
+    /// in the same order. Until a call differs nothing has reached them that depends on the order,
+    /// so they are where they were in the kept render, and would answer the same: none is made.
+    /// At the first that differs the render is given up (see [`TryGuard::strayed`]).
+    Follows,
+    /// Compared: only a call to a function known to keep nothing may be answered from before.
+    Compared,
+    /// Compared, and makes all its calls.
+    CallsAll,
+}
+
+/// One of several renders of a page, each with other lists in `collections`
+/// (see [`TryGuard`]).
+struct Try {
+    /// The traps after which the render is thrown away.
+    wanted: Arc<BTreeSet<String>>,
+    /// Those that were hit.
+    met: Vec<String>,
+    how: Trying,
+    /// The links of the calls that were answered from before ([`crate::functions::Link::keep`]).
+    reused: Vec<u64>,
+    shared: Arc<Mutex<Shared>>,
+    /// How many of the kept render's calls were asked again.
+    followed: usize,
+    strayed: bool,
+    /// How many calls of each function there were.
+    calls: HashMap<(&'static str, u64), usize>,
+    /// How many calls it asked for that the page hadn't, or that have to be made each time.
+    new_calls: usize,
+}
+
+impl Try {
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+thread_local! {
+    static TRY: RefCell<Option<Try>> = const { RefCell::new(None) };
+}
+
+/// While it lives, this thread renders a page to see what it reads or gives
+/// with one of several `collections`.
+pub struct TryGuard(Option<Try>);
+
+impl TryGuard {
+    /// `wanted` are the traps whose hit means the render is thrown away and
+    /// made again with what it asked for. A render that is compared with
+    /// another is handed what that one drew, from `shared`: a random number
+    /// that differs says nothing of the order.
+    pub fn enter(
+        wanted: Arc<BTreeSet<String>>,
+        how: Trying,
+        shared: Arc<Mutex<Shared>>,
+    ) -> TryGuard {
+        {
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.newly.clear();
+            if matches!(how, Trying::First | Trying::Kept) {
+                shared.draws.clear();
+                shared.log.clear();
+            }
+        }
+        let new = Try {
+            wanted,
+            met: Vec::new(),
+            how,
+            reused: Vec::new(),
+            shared,
+            followed: 0,
+            strayed: false,
+            calls: HashMap::new(),
+            new_calls: 0,
+        };
+        TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
+    }
+
+    /// How many calls the render asked for that its page hadn't asked before, or that have to be
+    /// made each time. What other pages asked doesn't change it.
+    pub fn new_calls(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.new_calls))
+    }
+
+    /// How much the kept render asked of code that may keep something between calls.
+    pub fn kept_calls(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.shared().log.len()))
+    }
+
+    /// Whether a render that [`Trying::Follows`] asked something else than the kept one, or less.
+    pub fn strayed(&self) -> bool {
+        TRY.with(|t| {
+            t.borrow().as_ref().is_some_and(|t| {
+                t.how == Trying::Follows && (t.strayed || t.followed != t.shared().log.len())
+            })
+        })
+    }
+
+    /// The wanted traps hit so far.
+    pub fn met(&self) -> Vec<String> {
+        TRY.with(|t| t.borrow().as_ref().map_or(Vec::new(), |t| t.met.clone()))
+    }
+}
+
+impl Drop for TryGuard {
+    fn drop(&mut self) {
+        TRY.with(|t| *t.borrow_mut() = self.0.take());
+    }
+}
+
+/// Whether what renders now is sure to be thrown away (see [`TryGuard`]): a
+/// function of the site's isn't called with values that are missing only here.
+pub fn is_discarded() -> bool {
+    TRY.with(|t| t.borrow().as_ref().is_some_and(|t| !t.met.is_empty()))
+}
+
+/// How the page that renders now is tried, when it is.
+pub fn trying() -> Option<Trying> {
+    TRY.with(|t| t.borrow().as_ref().map(|t| t.how))
+}
+
+/// Count a call to a function known to keep nothing, `key` being a hash of all it is given.
+pub fn count_known(key: u64) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            let new = t.shared().seen.insert(key);
+            if new {
+                t.shared().newly.push(key);
+                t.new_calls += 1;
+            }
+        }
+    });
+}
+
+/// Count something asked of the site's code that has to be done each time.
+pub fn count_made() {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            t.new_calls += 1;
+        }
+    });
+}
+
+/// What the kept render was answered to this same call, for a render that follows it. `None` when it
+/// asked something else there, or can't be answered: the render is given up.
+pub fn follow(asked: &Asked) -> Option<(Value, bool)> {
+    TRY.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = t.as_mut()?;
+        let answer = if t.strayed {
+            None
+        } else {
+            let shared = t.shared();
+            let made = shared.log.get(t.followed).and_then(Option::as_ref);
+            made.filter(|made| asked.is(&made.asked))
+                .map(|made| (made.answer.clone(), made.safe))
+        };
+        match answer {
+            Some(_) => t.followed += 1,
+            None => t.strayed = true,
+        }
+        answer
+    })
+}
+
+/// Note what the kept render asked and was answered: `None` for anything that isn't a call to a
+/// function, or whose answer says more than its value.
+pub fn note_asked(noted: Option<Noted>) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            match t.how {
+                Trying::Kept => t.shared().log.push(noted),
+                Trying::Follows => t.strayed = true,
+                Trying::First | Trying::Compared | Trying::CallsAll => {}
+            }
+        }
+    });
+}
+
+/// Which call of `f` of its kind the next one is among those of this render, when it is one of
+/// several, and what it is to be handed as its clock and random numbers.
+pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> {
+    TRY.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = t.as_mut()?;
+        let count = t.calls.entry((op, f)).or_default();
+        let nth = *count;
+        *count += 1;
+        let handed = match t.how {
+            Trying::First | Trying::Kept => None,
+            Trying::Follows | Trying::Compared | Trying::CallsAll => {
+                t.shared().draws.get(&(op, f, nth)).cloned()
+            }
+        };
+        Some((nth, handed))
+    })
+}
+
+/// Note what that call read of the clock and of random numbers.
+pub fn note_drawn(op: &'static str, f: u64, nth: usize, drew: &str) {
+    TRY.with(|t| {
+        if let Some(t) = &*t.borrow()
+            && matches!(t.how, Trying::First | Trying::Kept)
+        {
+            t.shared().draws.insert((op, f, nth), drew.into());
+        }
+    });
+}
+
+/// Note that the call that keeps its result under `link` wasn't made.
+pub fn note_reused(link: u64) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            t.reused.push(link);
+        }
+    });
+}
+
+/// Whether [`note_reused`] was told of `link`: the runtime has no result to
+/// hand over under it.
+pub fn was_reused(link: u64) -> bool {
+    TRY.with(|t| {
+        t.borrow()
+            .as_ref()
+            .is_some_and(|t| t.reused.contains(&link))
+    })
+}
+
+/// How many item content reads and traps this thread has on record.
+pub fn recorded() -> (usize, usize) {
+    (
+        ITEM_READS.with(|r| r.borrow().len()),
+        HITS.with(|h| h.borrow().len()),
+    )
+}
+
 fn hit(name: String) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut()
+            && t.wanted.contains(&name)
+        {
+            t.met.push(name.clone());
+        }
+    });
     HITS.with(|h| {
         h.borrow_mut().insert(name);
     });
@@ -939,6 +1332,9 @@ mod tests {
         assert!(swap_touched(false));
         entries(&o);
         assert!(swap_touched(false));
+        swap_reads(Reads::default());
+        assert_eq!(copy(&o), o);
+        assert!(swap_reads(Reads::default()).all && swap_touched(false));
         unwatch(object_id(&o));
         read(&o, "post", o.get("post").cloned());
         assert!(!swap_touched(false));

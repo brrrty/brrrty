@@ -10,16 +10,18 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use brrrty_js::Value;
 use indexmap::IndexMap;
+use rayon::prelude::*;
 
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade};
+use crate::load_orders::{self, SetOf};
 use crate::options::{
-    CollectionError, CollectionInput, CollectionPage, ConfigCollection, UndatedPage,
+    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -672,8 +674,215 @@ pub(crate) struct Entry {
     /// sort by): every collection it publishes to is poisoned from where
     /// 11ty adds it.
     pub poison: bool,
-    /// See [`CollectionPage::load_group`].
-    pub load_group: Option<usize>,
+}
+
+/// The orders 11ty may visit the templates in, when that follows how fast data files load.
+pub(crate) struct AddOrders {
+    site: load_orders::Site,
+    /// The templates (without their pages), as [`build`] has them and as `site` does.
+    entries: Vec<Entry>,
+    config: Vec<String>,
+    classic: bool,
+    /// Made when first asked for: most sites never do. The first is the one [`build`] goes by.
+    found: OnceLock<Option<Found>>,
+}
+
+struct Found {
+    visits: Vec<Visits>,
+    /// See [`load_orders::Orders::every`].
+    every: bool,
+}
+
+/// One order.
+struct Visits {
+    /// Each template's place before 11ty's graph.
+    places: Vec<usize>,
+    /// The templates.
+    entries: Vec<usize>,
+    /// The collections, each with how many templates come before it.
+    collections: Vec<(String, usize)>,
+}
+
+impl AddOrders {
+    pub fn new(
+        site: load_orders::Site,
+        entries: &[Entry],
+        config: &[ConfigCollection],
+        classic: bool,
+    ) -> AddOrders {
+        let bare = |e: &Entry| Entry {
+            input_path: e.input_path.clone(),
+            membership: e.membership.clone(),
+            all_excluded: e.all_excluded,
+            pages: None,
+            poison: e.poison,
+        };
+        AddOrders {
+            site,
+            entries: entries.iter().map(bare).collect(),
+            config: config.iter().map(|c| c.name.clone()).collect(),
+            classic,
+            found: OnceLock::new(),
+        }
+    }
+
+    fn found(&self) -> Option<&Found> {
+        let find = || {
+            let known: Vec<usize> = (0..self.entries.len()).collect();
+            let load_orders::Orders { orders, every } = load_orders::load_orders(&self.site)?;
+            let visits = self.visited(std::iter::once(known).chain(orders).collect());
+            Some(Found { visits, every })
+        };
+        self.found.get_or_init(find).as_ref()
+    }
+
+    /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
+    /// of another set.
+    fn moved(&self, v: &Visits, entries: &[usize]) -> bool {
+        // The last place so far, and the last among the templates of the other sets.
+        let mut last: Option<(usize, SetOf)> = None;
+        let mut other: Option<(usize, SetOf)> = None;
+        for &e in entries {
+            let here = (v.places[e], self.site.sets[e]);
+            let past = |l: Option<(usize, SetOf)>| l.is_some_and(|l| l.1 != here.1 && l.0 > here.0);
+            if past(last) || past(other) {
+                return true;
+            }
+            if last.is_none_or(|l| l.0 < here.0) {
+                if last.is_some_and(|l| l.1 != here.1) {
+                    other = last;
+                }
+                last = Some(here);
+            } else if last.is_some_and(|l| l.1 != here.1) && other.is_none_or(|o| o.0 < here.0) {
+                other = Some(here);
+            }
+        }
+        false
+    }
+
+    /// What 11ty's graph makes of each of the orders `all`.
+    fn visited(&self, all: Vec<Vec<usize>>) -> Vec<Visits> {
+        let index: HashMap<&str, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.input_path.as_str(), i))
+            .collect();
+        let visit = |order: &Vec<usize>| {
+            let nodes = visits(
+                order.iter().map(|&i| &self.entries[i]),
+                &self.config,
+                self.classic,
+            );
+            let mut entries = Vec::new();
+            let mut collections = Vec::new();
+            for node in nodes {
+                match index.get(node.as_str()) {
+                    Some(&i) => entries.push(i),
+                    None => collections.push((node, entries.len())),
+                }
+            }
+            let mut places = vec![0; order.len()];
+            for (place, &i) in order.iter().enumerate() {
+                places[i] = place;
+            }
+            Visits {
+                places,
+                entries,
+                collections,
+            }
+        };
+        all.par_iter().map(visit).collect()
+    }
+}
+
+/// [`AddOrders`] for the pages one config collection is given.
+#[derive(Clone)]
+pub(crate) struct OtherOrders {
+    orders: Arc<AddOrders>,
+    /// The collection's place among [`Visits::collections`]: its name there, and how many times it was
+    /// made before.
+    node: (String, usize),
+    /// The template of each page.
+    of: Vec<usize>,
+}
+
+impl std::fmt::Debug for OtherOrders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OtherOrders").field(&self.node).finish()
+    }
+}
+
+impl OtherOrders {
+    /// The pages in each order. `None` when it can't be told, as when another order has other pages by
+    /// the time the collection is made.
+    pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
+        let mut pages: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (page, &of) in self.of.iter().enumerate() {
+            pages.entry(of).or_default().push(page);
+        }
+        let (known, others) = self.orders.found()?.visits.split_first()?;
+        let known: HashSet<usize> = self.before(known)?.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut orders = Vec::new();
+        for other in others {
+            let entries = self.before(other)?;
+            if entries.len() != known.len() || entries.iter().any(|e| !known.contains(e)) {
+                return None;
+            }
+            let order: Vec<usize> = entries
+                .iter()
+                .filter_map(|e| pages.get(e))
+                .flatten()
+                .copied()
+                .collect();
+            if order.len() != self.of.len() {
+                return None;
+            }
+            if seen.insert(order.clone()) {
+                orders.push(order);
+            }
+        }
+        Some(orders)
+    }
+
+    /// The templates `v` visits before the collection is made.
+    fn before<'a>(&self, v: &'a Visits) -> Option<&'a [usize]> {
+        let (name, times) = &self.node;
+        let mut made = v.collections.iter().filter(|(n, _)| n == name);
+        let (_, count) = made.nth(*times)?;
+        v.entries.get(..*count)
+    }
+
+    /// Whether [`OtherOrders::of_pages`] cover what a page can tell of a list of these `pages`. They
+    /// do when they are all there are. When not, [`load_orders`] covers it before 11ty's graph, and so
+    /// they do as long as the graph moves no template past one of another set, or none of the list's
+    /// past each other: the list is then in the order its templates were added in.
+    ///
+    /// If neither happens in any of these orders, it does in none at all. The graph moves a template
+    /// for two reasons only. One reads a collection the other is in, so it always comes second: some
+    /// order has them the other way round before the graph. Or two are in one collection, and come
+    /// together: some order has the first of them before any third one.
+    pub fn cover(&self, pages: &BTreeSet<usize>) -> bool {
+        let Some(found) = self.orders.found() else {
+            return false;
+        };
+        let listed: HashSet<usize> = pages
+            .iter()
+            .filter_map(|p| self.of.get(*p).copied())
+            .collect();
+        let every = |holds: &dyn Fn(&Visits, &[usize]) -> bool| {
+            let others = found.visits.iter().skip(1);
+            let mut all = others.map(|v| self.before(v).is_some_and(|before| holds(v, before)));
+            all.all(|held| held)
+        };
+        found.every
+            || every(&|v, before| !self.orders.moved(v, before))
+            || every(&|v, before| {
+                let own = before.iter().filter(|e| listed.contains(e));
+                own.map(|e| v.places[*e]).is_sorted()
+            })
+    }
 }
 
 /// What the config's collections wrote onto their items. 11ty's are the live pages, shared by all
@@ -862,6 +1071,8 @@ pub(crate) struct Built {
     /// Those of `broken` whose callback did nothing but fail to give its list
     /// ([`CollectionError::OnlyTheList`]).
     pub only_the_list: BTreeSet<String>,
+    /// The lists of those of `only_the_list` whose lists are known.
+    pub in_orders: BTreeMap<String, crate::any_order::Lists>,
     /// The add order of the templates isn't known and a page has an Invalid Date, whose date
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
@@ -892,7 +1103,6 @@ fn collection_input(
     sorted: &mut Vec<usize>,
     dirty: &mut bool,
     undated: &[UndatedPage],
-    load_groups: &HashMap<String, usize>,
 ) -> CollectionInput {
     sort_added(added, sorted, dirty);
     CollectionInput {
@@ -902,7 +1112,6 @@ fn collection_input(
                 item: p.item.clone(),
                 input_path: p.input_path.clone(),
                 tags: p.tags.iter().filter(|t| *t != "all").cloned().collect(),
-                load_group: load_groups.get(&p.input_path).copied(),
             })
             .collect(),
         sorted: sorted.clone(),
@@ -926,6 +1135,7 @@ fn collection_input(
         },
         undated: undated.to_vec(),
         unordered: None,
+        orders: None,
     }
 }
 
@@ -1073,7 +1283,7 @@ fn names_in_any_order(
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
-    unordered: Option<&str>,
+    unordered: Option<(&str, &Arc<AddOrders>)>,
     // 11ty 3.0.0 and before order templates with `classic_order` and run the
     // templates that paginate `collections` and `collections.all` in two
     // passes after all the others (`TemplateMap.cache`).
@@ -1098,11 +1308,8 @@ pub(crate) fn build(
         .map(|(i, e)| (e.input_path.clone(), i))
         .collect();
 
-    let load_groups: HashMap<String, usize> = entries
-        .iter()
-        .filter_map(|e| Some((e.input_path.clone(), e.load_group?)))
-        .collect();
-
+    // How many times each config collection was made.
+    let mut runs: HashMap<String, usize> = HashMap::new();
     let mut added: Vec<Page> = Vec::new();
     let mut sorted: Vec<usize> = Vec::new();
     let mut dirty = false;
@@ -1118,6 +1325,7 @@ pub(crate) fn build(
     let mut refused: Vec<(usize, String)> = Vec::new();
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
+    let mut in_orders: BTreeMap<String, ListInOrders> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
@@ -1140,15 +1348,24 @@ pub(crate) fn build(
     // `setCollectionByTagName` for a config collection: its function, given
     // the pages added so far.
     macro_rules! run_config {
-        ($name:expr) => {{
+        ($name:expr, $node:expr) => {{
             let name: &ConfigCollection = $name;
-            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated, &load_groups);
-            input.unordered = unordered.map(str::to_string);
+            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
+            input.unordered = unordered.map(|(why, _)| why.to_string());
+            let times = runs.entry($node.clone()).or_default();
+            input.orders = unordered.map(|(_, orders)| OtherOrders {
+                orders: orders.clone(),
+                node: ($node.clone(), *times),
+                of: added.iter().filter_map(|p| by_path.get(&p.input_path).copied()).collect(),
+            });
+            *times += 1;
             let key = name.name.clone();
             // The config's collections are computed in 11ty's order, so state their
             // functions share is what it is in 11ty: their calls stay in this order in
             // the replay check.
             let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
+            only_the_list.remove(&key);
+            in_orders.remove(&key);
             match (name.run)(&input) {
                 Ok(out) => {
                     poisoned.remove(&key);
@@ -1175,10 +1392,13 @@ pub(crate) fn build(
                     data.shift_remove(&key);
                     poisoned.insert(key, by);
                 }
-                Err(CollectionError::OnlyTheList(problem)) => {
+                Err(CollectionError::OnlyTheList(problem, lists)) => {
                     writes.resend(&mut added);
                     data.shift_remove(&key);
                     only_the_list.insert(key.clone());
+                    if let Some(lists) = lists {
+                        in_orders.insert(key.clone(), lists);
+                    }
                     broken.insert(key, problem);
                 }
                 Err(CollectionError::Failed(problem)) => {
@@ -1196,7 +1416,7 @@ pub(crate) fn build(
             // `setCollectionByTagName("all")`: the config's `all` when it
             // has one, the same path as every named collection.
             if let Some(c) = config.iter().find(|c| c.name == "all") {
-                run_config!(c);
+                run_config!(c, node);
             } else {
                 let v = snapshot(&added, &mut sorted, &mut dirty, "all");
                 set(&mut data, &mut poisoned, &poison_in, "all", v);
@@ -1205,7 +1425,7 @@ pub(crate) fn build(
             .strip_prefix(PREFIX)
             .and_then(|n| config.iter().find(|c| c.name == n))
         {
-            run_config!(name);
+            run_config!(name, node);
         } else if let Some(tag) = node.strip_prefix(PREFIX) {
             let v = snapshot(&added, &mut sorted, &mut dirty, tag);
             set(&mut data, &mut poisoned, &poison_in, tag, v);
@@ -1274,6 +1494,24 @@ pub(crate) fn build(
     }
     let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
     let collections = Arc::new(writes.current(&data, &added));
+    let in_orders = in_orders
+        .into_iter()
+        .map(|(name, found)| {
+            let mut lists: Vec<Value> = found
+                .lists
+                .iter()
+                .map(|l| {
+                    let items = l.iter().filter_map(|&i| added.get(i));
+                    Value::Array(Arc::new(items.map(|p| p.item.clone()).collect()))
+                })
+                .collect();
+            for list in &mut lists {
+                writes.remade.update(list);
+            }
+            let by_order = found.by_order;
+            (name, crate::any_order::Lists { lists, by_order })
+        })
+        .collect();
     Built {
         order_blind,
         collections,
@@ -1287,6 +1525,7 @@ pub(crate) fn build(
         refused,
         broken,
         only_the_list,
+        in_orders,
     }
 }
 
@@ -1360,12 +1599,178 @@ mod tests {
             all_excluded: false,
             pages: None,
             poison: false,
-            load_group: None,
         }
     }
 
     fn files_of(order: Vec<String>) -> Vec<String> {
         order.into_iter().filter(|n| n.starts_with("./")).collect()
+    }
+
+    /// Every order of `getAll()` 11ty 3.1.8 gave when each data file took 0, 150 or 300 ms to import,
+    /// in every combination, twice: https://github.com/brrrty/corpus/actions/runs/51796226727
+    #[test]
+    fn a_tag_brings_its_pages_together_in_every_order() {
+        let pages: [(&str, &[&str]); 10] = [
+            // It shows the list, and isn't in it.
+            ("all.njk", &[]),
+            ("n1.md", &["u"]),
+            ("a/1.njk", &["t"]),
+            ("a/2.njk", &[]),
+            ("a/3.md", &["u"]),
+            ("b/1.njk", &["t"]),
+            ("b/2.md", &[]),
+            ("b/3.njk", &["u", "t"]),
+            ("c/1.njk", &[]),
+            ("c/2.njk", &["t"]),
+        ];
+        let entries: Vec<Entry> = pages
+            .iter()
+            .map(|(p, tags)| entry(p, m(tags, None)))
+            .collect();
+        let site = load_orders::tests::site(&pages.map(|(p, _)| (p, "")), &[]);
+        let orders = OtherOrders {
+            orders: Arc::new(AddOrders {
+                site,
+                entries,
+                config: vec!["listed".to_string()],
+                classic: false,
+                found: OnceLock::new(),
+            }),
+            node: (format!("{PREFIX}listed"), 0),
+            of: (1..pages.len()).collect(),
+        };
+        let tried: BTreeSet<String> = orders
+            .of_pages()
+            .expect("orders")
+            .iter()
+            .map(|o| {
+                let names = o.iter().filter_map(|&i| pages[i + 1].0.split_once('.'));
+                names.map(|(name, _)| name).collect::<Vec<_>>().join(" ")
+            })
+            .collect();
+        let real = [
+            "a/1 b/1 b/3 c/2 a/2 n1 a/3 b/2 c/1",
+            "a/1 b/1 b/3 c/2 a/2 n1 a/3 c/1 b/2",
+            "a/1 c/2 b/1 b/3 a/2 c/1 n1 a/3 b/2",
+            "a/1 c/2 b/1 b/3 a/2 n1 a/3 c/1 b/2",
+            "b/1 b/3 a/1 c/2 n1 a/3 b/2 a/2 c/1",
+            "b/1 b/3 c/2 a/1 n1 a/3 b/2 c/1 a/2",
+            "b/1 b/3 c/2 a/1 n1 a/3 c/1 b/2 a/2",
+            "c/1 c/2 a/1 b/1 b/3 n1 a/3 a/2 b/2",
+            "c/1 c/2 b/1 b/3 a/1 n1 a/3 b/2 a/2",
+            "n1 a/3 b/3 a/1 b/1 c/2 a/2 b/2 c/1",
+            "n1 a/3 b/3 a/1 c/2 b/1 a/2 c/1 b/2",
+            "n1 a/3 b/3 c/1 c/2 a/1 b/1 a/2 b/2",
+            "n1 b/3 a/3 b/1 a/1 c/2 b/2 a/2 c/1",
+            "n1 b/3 a/3 b/1 c/2 a/1 b/2 c/1 a/2",
+        ];
+        let missed: Vec<_> = real.iter().filter(|o| !tried.contains(**o)).collect();
+        assert!(missed.is_empty(), "{missed:#?} of {tried:#?}");
+    }
+
+    /// The orders put together for many sets, after 11ty's graph, checked against every order there is,
+    /// on random sites with tags and templates that paginate one. Where they can't tell all that 11ty
+    /// may give, they must say so, and still have any two pages both ways round.
+    #[test]
+    fn what_tags_do_to_a_list_is_covered_or_refused() {
+        use load_orders::tests::{numbers, real_and_tried, some_site, told};
+        let mut any = numbers(4404);
+        let (mut covered, mut pairs_only) = (0, 0);
+        for nth in 0..300 {
+            let site = some_site(&mut any);
+            let tagged = 1 + any(4);
+            let entries: Vec<Entry> = site
+                .templates
+                .iter()
+                .map(|t| {
+                    let folder = t
+                        .rel
+                        .iter()
+                        .next()
+                        .map(|f| f.to_string_lossy().into_owned());
+                    let own = folder.unwrap_or_default();
+                    // `listed` is the name of the config's collection too.
+                    let tag = ["t", "u", &own, &own, &own, "listed"][any(6)];
+                    let tags: &[&str] = if any(4) < tagged { &[tag] } else { &[] };
+                    let from = ["t", "u", &own][any(3)];
+                    entry(
+                        &t.rel.to_string_lossy(),
+                        m(tags, (any(12) == 0).then_some(from)),
+                    )
+                })
+                .collect();
+            let (real, tried) = real_and_tried(&site);
+            let classic = any(4) == 0;
+            let all = AddOrders {
+                site,
+                entries,
+                config: vec!["listed".to_string()],
+                classic,
+                found: OnceLock::new(),
+            };
+            let found = |orders: Vec<Vec<usize>>, every: bool| {
+                let known = (0..all.entries.len()).collect();
+                let visits = all.visited(std::iter::once(known).chain(orders).collect());
+                let mut site = load_orders::tests::site(&[], &[]);
+                site.sets = all.site.sets.clone();
+                Arc::new(AddOrders {
+                    site,
+                    entries: Vec::new(),
+                    config: Vec::new(),
+                    classic,
+                    found: OnceLock::from(Some(Found { visits, every })),
+                })
+            };
+            let (real, tried) = (found(real, true), found(tried, false));
+            for _ in 0..6 {
+                let most = any(4);
+                // The templates that have pages by the time the collection is made.
+                let made = all.visited(vec![(0..all.entries.len()).collect()]);
+                let (_, count) = made[0]
+                    .collections
+                    .iter()
+                    .find(|(n, _)| n.ends_with("listed"))
+                    .unwrap();
+                let of = made[0].entries[..*count].to_vec();
+                let kept: Vec<bool> = of.iter().map(|_| any(4) >= most).collect();
+                let pages = |orders: &Arc<AddOrders>| {
+                    let node = (format!("{PREFIX}listed"), 0);
+                    let (orders, of) = (orders.clone(), of.clone());
+                    OtherOrders { orders, node, of }
+                };
+                let tried = pages(&tried);
+                let list: BTreeSet<usize> = (0..of.len()).filter(|p| kept[*p]).collect();
+                let cover = tried.cover(&list);
+                let Some(tried) = tried.of_pages() else {
+                    continue;
+                };
+                let real = pages(&real)
+                    .of_pages()
+                    .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
+                let what = |orders: &[Vec<usize>]| match cover {
+                    true => told(orders, &kept),
+                    // Which of any two comes first.
+                    false => {
+                        let pairs = |o: &Vec<usize>| -> Vec<Vec<usize>> {
+                            let after = |i: usize| o[i + 1..].iter().map(move |b| vec![o[i], *b]);
+                            (0..o.len()).flat_map(after).collect()
+                        };
+                        orders.iter().flat_map(pairs).collect()
+                    }
+                };
+                *(if cover { &mut covered } else { &mut pairs_only }) += 1;
+                let (real, tried) = (what(&real), what(&tried));
+                let missed: Vec<_> = real.difference(&tried).collect();
+                let shown: Vec<_> = of
+                    .iter()
+                    .zip(&kept)
+                    .filter_map(|(t, kept)| kept.then_some(t))
+                    .map(|&t| (&all.entries[t].input_path, &all.entries[t].membership.tags))
+                    .collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+            }
+        }
+        assert!(covered > 300 && pairs_only > 100, "{covered}, {pairs_only}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its

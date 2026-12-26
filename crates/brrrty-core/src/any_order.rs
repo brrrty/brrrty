@@ -7,13 +7,23 @@
 //! a template makes per name and doesn't show its neighbours. So a page
 //! that asks for the order is rendered once in each of several orders, and
 //! is refused only when the results differ.
+//!
+//! When the template that makes a page per name keeps them in the
+//! collections, the order also shows in the lists that hold them (`all`, its
+//! tags). Each of the orders then has those pages in its own places in them,
+//! and a page that reads one of those lists is tried the same way.
+//! The same goes for a collection of the config's whose list follows the
+//! order 11ty adds the pages in ([`Lists`]). A page that reads one is
+//! rendered with the list each order gives.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_js::traps::{ORDER_PREFIX, Outcome};
+use brrrty_js::traps::{
+    OPEN_PREFIX, ORDER_PREFIX, Outcome, Reads, Shared, TryGuard, Trying, object_id,
+};
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
@@ -35,8 +45,9 @@ use crate::render::{Job, Output};
 /// The halves themselves stay together in all of these, so two more orders
 /// deal the list out in two piles and in three. Those are a sample: entries
 /// kept from a long list may still be paired up the same way every time (see
-/// [`same_group`]).
-pub(crate) fn orders<T: Clone>(list: &[T]) -> Vec<Vec<T>> {
+/// [`same_group`]). The orders a config collection's callback is tried in
+/// have these too.
+pub fn orders<T: Clone>(list: &[T]) -> Vec<Vec<T>> {
     let len = list.len();
     let size = len.next_power_of_two();
     let mut tried: Vec<Vec<usize>> = (0..=size.trailing_zeros())
@@ -75,6 +86,8 @@ pub(crate) fn reordered(c: &IndexMap<String, Value>) -> Vec<Arc<IndexMap<String,
 /// What a page of a template that paginates the names has in one order.
 #[derive(Clone)]
 pub(crate) struct PagePlace {
+    /// Which of the template's pages it is: the first is 0.
+    at: usize,
     pagination: Value,
     /// The `page` of the template's first page.
     first: Value,
@@ -96,9 +109,10 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
     let base = runs.first()?;
     let mut places: Vec<Places> = base.iter().map(|_| Vec::new()).collect();
     for run in runs {
-        let by_output: HashMap<PathBuf, &Made<'_>> = run
+        let by_output: HashMap<PathBuf, (usize, &Made<'_>)> = run
             .iter()
-            .filter_map(|m| Some((m.output?.to_path_buf(), m)))
+            .enumerate()
+            .filter_map(|(at, m)| Some((m.output?.to_path_buf(), (at, m))))
             .collect();
         if run.len() != base.len() || by_output.len() != run.len() {
             return None;
@@ -109,19 +123,84 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
             .cloned()
             .unwrap_or(Value::Undefined);
         for (page, places) in base.iter().zip(&mut places) {
-            let twin = by_output.get(page.output?)?;
+            let &(at, twin) = by_output.get(page.output?)?;
             if !same_but_pagination(page.data, twin.data)
                 || base.len() > 1 && !same_group(page.data, twin.data)
             {
                 return None;
             }
             places.push(PagePlace {
+                at,
                 pagination: twin.data.get("pagination")?.clone(),
                 first: first.clone(),
             });
         }
     }
     Some(places)
+}
+
+/// Whether the page's `pagination` is another one in another order.
+pub(crate) fn pagination_varies(places: &Places) -> bool {
+    places
+        .windows(2)
+        .any(|w| !same(&w[0].pagination, &w[1].pagination))
+}
+
+/// A page one of those templates made that has a collection item.
+pub(crate) struct Kept<'a> {
+    pub item: &'a Value,
+    pub places: &'a Places,
+}
+
+/// `variants`, the collections in each order of the names, with the pages of
+/// each of `templates` in that order's places in the lists under `held`. A
+/// list has as many of them as before: all, or only the first.
+pub(crate) fn rearrange(
+    variants: &mut Vec<Arc<IndexMap<String, Value>>>,
+    held: &BTreeSet<String>,
+    templates: &[Vec<Kept<'_>>],
+) {
+    let orders = templates
+        .iter()
+        .flatten()
+        .map(|k| k.places.len())
+        .chain([variants.len()])
+        .max()
+        .unwrap_or(0);
+    *variants = variants.iter().cycle().take(orders).cloned().collect();
+    let id = |v: &Value| match v {
+        Value::Object(o) => Some(object_id(o)),
+        // value-wildcard-ok: only an object can be a collection item
+        _ => None,
+    };
+    for (n, variant) in variants.iter_mut().enumerate() {
+        let collections = Arc::make_mut(variant);
+        for pages in templates {
+            let mut in_order: Vec<(usize, &Kept<'_>)> = pages
+                .iter()
+                .filter_map(|k| Some((k.places.iter().cycle().nth(n)?.at, k)))
+                .collect();
+            in_order.sort_by_key(|(at, _)| *at);
+            let ids: HashSet<usize> = pages.iter().filter_map(|k| id(k.item)).collect();
+            let theirs = |v: &Value| id(v).is_some_and(|i| ids.contains(&i));
+            for name in held {
+                let Some(Value::Array(list)) = collections.get_mut(name) else {
+                    continue;
+                };
+                if !list.iter().any(theirs) {
+                    continue;
+                }
+                let mut next = in_order.iter();
+                for slot in Arc::make_mut(list) {
+                    if theirs(slot)
+                        && let Some((_, k)) = next.next()
+                    {
+                        *slot = k.item.clone();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether two pages that hold several items hold the same ones, in the same
@@ -172,12 +251,134 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The orders a build tries its pages in.
-pub(crate) struct Names {
+/// The lists a config collection may hold, by the order 11ty adds the pages in.
+pub(crate) struct Lists {
+    /// The different ones.
+    pub lists: Vec<Value>,
+    /// Which of them each order gives.
+    pub by_order: Vec<usize>,
+}
+
+type Collections = Arc<IndexMap<String, Value>>;
+
+/// More orders than this, and a page that depends on them is refused untried.
+const MAX_TRIES: usize = 128;
+
+/// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
+/// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
+/// are answered with what the same one gave before don't count.
+pub(crate) fn max_calls(pages: usize) -> usize {
+    (100_000 / pages.max(1)).clamp(200, 20_000)
+}
+
+/// The collections whose list follows the order 11ty adds the pages in, and
+/// `collections` with their lists in each order.
+pub(crate) struct Unsettled<'a> {
+    /// `collections` without them.
+    pub base: Collections,
+    pub lists: BTreeMap<String, Lists>,
+    /// See [`max_calls`].
+    pub max_calls: usize,
+    /// The trap a read of each of them is.
+    pub traps: Arc<BTreeSet<String>>,
+    /// Sets the traps of a `collections` made here, for as long as the build
+    /// renders. `whole` is said of one that lacks none of `lists`.
+    pub guard: &'a (dyn Fn(&Collections, bool) + Sync),
+    /// Those made, by the collections they have. Pages share them, so that
+    /// JavaScript is sent each once.
+    pub made: Mutex<HashMap<Asked, Option<Arc<Vec<Collections>>>>>,
+}
+
+/// What a page asked of the order.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Asked {
+    /// The collections of [`Unsettled`] it reads.
+    lists: BTreeSet<String>,
+    /// The order of the names.
+    names: bool,
+}
+
+impl Unsettled<'_> {
+    /// `collections` in each order that differs in what was asked. A read of
+    /// an unsettled collection that wasn't asked for is still a trap, so a
+    /// page that takes another path in one of these is noticed. `None` when
+    /// there are too many.
+    fn tries(&self, asked: &Asked) -> Option<Arc<Vec<Collections>>> {
+        let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = made.get(asked) {
+            return known.clone();
+        }
+        let tries = self.make(asked).map(Arc::new);
+        made.insert(asked.clone(), tries.clone());
+        tries
+    }
+
+    fn make(&self, asked: &Asked) -> Option<Vec<Collections>> {
+        let read: Vec<(&String, &Lists)> = self
+            .lists
+            .iter()
+            .filter(|(name, _)| asked.names || asked.lists.contains(*name))
+            .collect();
+        let orders = read.first().map_or(1, |(_, l)| l.by_order.len());
+        // Made when 11ty had added other pages: which order of the one goes
+        // with which of the other isn't known.
+        if read.iter().any(|(_, l)| l.by_order.len() != orders) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut tries: Vec<IndexMap<String, Value>> = Vec::new();
+        for n in 0..orders {
+            let which: Vec<usize> = read.iter().map(|(_, l)| l.by_order[n]).collect();
+            if !seen.insert(which.clone()) {
+                continue;
+            }
+            let mut c = self.base.as_ref().clone();
+            for ((name, l), at) in read.iter().zip(which) {
+                c.insert((*name).clone(), l.lists[at].clone());
+            }
+            tries.push(c);
+        }
+        let mut tries: Vec<Collections> = if asked.names {
+            // Every list with the names as they are, then every order of the
+            // names, each with one of the lists.
+            let names: Vec<_> = tries.iter().map(reordered).collect();
+            let most = names.first().map_or(0, Vec::len);
+            let first = names.iter().filter_map(|n| n.first());
+            let rest = (1..most).filter_map(|n| names[n % names.len()].get(n));
+            first.chain(rest).cloned().collect()
+        } else {
+            tries.into_iter().map(Arc::new).collect()
+        };
+        if tries.len() > MAX_TRIES {
+            return None;
+        }
+        tries.shrink_to_fit();
+        for c in &tries {
+            (self.guard)(c, asked.names);
+        }
+        Some(tries)
+    }
+}
+
+/// The orders a build tries its pages in: of the names in `collections`, and
+/// of the pages in some of them.
+pub(crate) struct Names<'a> {
     /// Why the order isn't known, as the refusals word it.
     pub why: String,
     /// `collections` in each order, when the build has them.
-    pub collections: Option<Vec<Arc<IndexMap<String, Value>>>>,
+    pub collections: Option<Vec<Collections>>,
+    /// The collections that hold pages made from the names, so their order
+    /// follows the names'.
+    pub held: BTreeSet<String>,
+    /// Set when some collections follow the order too.
+    pub unsettled: Option<Unsettled<'a>>,
+}
+
+impl Names<'_> {
+    /// Whether a render that read `reads` may show the order in one of those.
+    pub fn shows(&self, reads: &Reads) -> bool {
+        self.held.iter().any(|n| reads.reads(n))
+    }
 }
 
 /// One render of a page's content or layouts.
@@ -185,6 +386,8 @@ pub(crate) struct Attempt<T> {
     pub result: Result<Output, (Problem, BTreeSet<String>)>,
     /// The collection items whose content it read.
     pub reads: Vec<(usize, Outcome)>,
+    /// It read a collection that holds pages made from the names.
+    pub held: bool,
     pub more: T,
 }
 
@@ -199,13 +402,40 @@ impl<T> Attempt<T> {
             Err((p, undefined)) => p.message.contains(why) || named(undefined),
         }
     }
+
+    /// Add what this render asked of `unsettled` to `asked`: whether that is
+    /// anything new.
+    fn asks_more(&self, why: &str, unsettled: &Unsettled<'_>, asked: &mut Asked) -> bool {
+        let (message, undefined) = match &self.result {
+            Ok(o) => ("", &o.undefined),
+            Err((p, undefined)) => (p.message.as_str(), undefined),
+        };
+        let before = (asked.lists.len(), asked.names);
+        for name in unsettled.lists.keys() {
+            // A template's own read is noted by name, a function's in its refusal.
+            let own = format!("{OPEN_PREFIX}{name}");
+            let quoted = format!("`{own}`");
+            if undefined.contains(&own)
+                || message.contains(&quoted)
+                || undefined.iter().any(|u| u.contains(&quoted))
+            {
+                asked.lists.insert(name.clone());
+            }
+        }
+        let lists_names = |text: &str| text.contains("lists the names in `collections`");
+        asked.names |= self.asks_order(why)
+            || undefined.contains(&format!("{OPEN_PREFIX}*"))
+            || lists_names(message)
+            || undefined.iter().any(|u| lists_names(u));
+        before != (asked.lists.len(), asked.names)
+    }
 }
 
 /// Render `job` with `attempt`. When the page depends on the names' order
 /// (it lists them, or has `places`), it is rendered in every order, and
 /// refused when that shows.
 pub(crate) fn render<T>(
-    names: Option<&Names>,
+    names: Option<&Names<'_>>,
     job: &Job<'_>,
     places: Option<&Places>,
     attempt: impl Fn(&Job<'_>) -> Attempt<T>,
@@ -215,8 +445,11 @@ pub(crate) fn render<T>(
     };
     let mut refusal = None;
     if places.is_none() {
+        if let Some(unsettled) = &names.unsettled {
+            return in_every_order(names, unsettled, job, attempt);
+        }
         let first = attempt(job);
-        if !first.asks_order(&names.why) {
+        if !first.held && !first.asks_order(&names.why) {
             return first;
         }
         refusal = Some(first);
@@ -258,6 +491,127 @@ pub(crate) fn render<T>(
     kept.or(refusal).unwrap_or_else(|| attempt(job))
 }
 
+/// [`render`], for a build with unsettled collections. The first render lacks
+/// them, to see whether the page asks for one. Once a render has, it is only
+/// good for the refusal, and calls none of the site's functions any more: they
+/// would throw for the missing list.
+fn in_every_order<T>(
+    names: &Names<'_>,
+    unsettled: &Unsettled<'_>,
+    job: &Job<'_>,
+    attempt: impl Fn(&Job<'_>) -> Attempt<T>,
+) -> Attempt<T> {
+    let mut asked = Asked::default();
+    // The render, and whether it hit a trap that asks for one more of them.
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let new_calls = std::cell::Cell::new(0);
+    let strayed = std::cell::Cell::new(false);
+    let kept_calls = std::cell::Cell::new(0);
+    let forget_last = || {
+        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.forget_last();
+    };
+    let attempt = |job: &Job<'_>, asked: &mut Asked, how: Trying| {
+        let before = asked.lists.len();
+        let guard = TryGuard::enter(unsettled.traps.clone(), how, shared.clone());
+        let tried = attempt(job);
+        for met in guard.met() {
+            let name = met.strip_prefix(OPEN_PREFIX).unwrap_or(&met);
+            asked.lists.insert(name.to_string());
+        }
+        new_calls.set(guard.new_calls());
+        strayed.set(guard.strayed());
+        if how == Trying::Kept {
+            kept_calls.set(guard.kept_calls());
+        }
+        (tried, asked.lists.len() > before)
+    };
+    let (first, _) = attempt(job, &mut asked, Trying::First);
+    first.asks_more(&names.why, unsettled, &mut asked);
+    if asked == Asked::default() {
+        return first;
+    }
+    let _clock = brrrty_js::clock::StopGuard::now();
+    // Again whenever a try reads another of them, which only adds to `asked`.
+    'asked: loop {
+        let Some(tries) = unsettled.tries(&asked) else {
+            return refuse_reads(first, &asked, MANY_ORDERS);
+        };
+        let mut kept: Option<Attempt<T>> = None;
+        // Until one of them asks a function that may keep something what the kept one didn't.
+        let mut follows = true;
+        for c in tries.iter() {
+            let mut data = job.data.clone();
+            if let Some(own) = data.get_mut("collections") {
+                *own = Value::Object(c.clone());
+            }
+            let job = Job {
+                data: &data,
+                ..*job
+            };
+            // The one that is kept makes all its calls. The others are compared with it, and
+            // needn't make those that are sure to give the same answer: see `Trying`.
+            let compared = kept.is_some();
+            let how = match (compared, follows) {
+                (false, _) => Trying::Kept,
+                (true, true) => Trying::Follows,
+                (true, false) => Trying::Compared,
+            };
+            let (mut tried, mut more) = attempt(&job, &mut asked, how);
+            if strayed.get() && !more {
+                follows = false;
+                // It is to make about as many calls as the kept one, and so are the tries after it.
+                if kept_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
+                    return refuse_reads(first, &asked, MANY_CALLS);
+                }
+                forget_last();
+                (tried, more) = attempt(&job, &mut asked, Trying::Compared);
+            }
+            if compared && tried.result.is_err() && !more {
+                forget_last();
+                (tried, more) = attempt(&job, &mut asked, Trying::CallsAll);
+            }
+            if tried.asks_more(&names.why, unsettled, &mut asked) || more {
+                continue 'asked;
+            }
+            // It waits for other pages' content, or fails whatever the order.
+            if tried.result.is_err() || tried.reads.iter().any(|(_, o)| *o == Outcome::Pending) {
+                return tried;
+            }
+            // Told by the calls of one page alone, so it's the same in every build.
+            if compared && new_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
+                return refuse_reads(first, &asked, MANY_CALLS);
+            }
+            match &kept {
+                None => kept = Some(tried),
+                Some(k) if same_output(k, &tried) => {}
+                Some(_) => return refuse_reads(first, &asked, SHOWS),
+            }
+        }
+        return kept.unwrap_or(first);
+    }
+}
+
+/// `first`, which is refused for what was `asked`. It lacks those collections, and not every engine
+/// notes that when a function fails over it, so they are named here: the build then says why they
+/// are missing, not what that did to the render.
+fn refuse_reads<T>(mut first: Attempt<T>, asked: &Asked, why: &str) -> Attempt<T> {
+    let undefined = match &mut first.result {
+        Ok(o) => &mut o.undefined,
+        Err((_, undefined)) => undefined,
+    };
+    undefined.extend(asked.lists.iter().map(|n| format!("{OPEN_PREFIX}{n}")));
+    undefined.insert(format!("{TRIED_PREFIX}{why}"));
+    first
+}
+
+/// Prefix of what [`in_every_order`] notes on a page it gives up, like a trap; the rest is why, as the
+/// page's error says it.
+pub(crate) const TRIED_PREFIX: &str = "tried.";
+const SHOWS: &str = "This page shows the order of that collection, which changes from build to build in 11ty. Sort it in the page, or in the config file.";
+const MANY_ORDERS: &str = "Brrrty can't tell whether this page shows the order of that collection: there are too many orders to try. Sort it in the config file.";
+const MANY_CALLS: &str = "Brrrty can't tell whether this page shows the order of that collection: trying each order takes too many calls to the site's functions. Sort it in the config file.";
+
 fn same_output<T>(a: &Attempt<T>, b: &Attempt<T>) -> bool {
     match (&a.result, &b.result) {
         (Ok(a), Ok(b)) => {
@@ -281,7 +635,7 @@ fn refuse<T>(mut a: Attempt<T>, why: &str) -> Attempt<T> {
         && let Ok(o) = &mut a.result
     {
         o.undefined.insert(format!(
-            "{ORDER_PREFIX}reads its place among the pages made from the names in `collections` (like `pagination.pageNumber` or `pagination.href.next`), {why}"
+            "{ORDER_PREFIX}shows the order of the pages made from the names in `collections` (in a collection that holds them, like `collections.all`, or through `pagination.pageNumber` or `pagination.href.next`), {why}"
         ));
     }
     a

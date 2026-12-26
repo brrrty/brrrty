@@ -531,8 +531,14 @@ function fenceNames(source, name) {
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one (not before 11ty 2.0), then each `amendLibrary("md", fn)` in the order
 // added, once. A page renders as `lib.render(source, env)`; `env` holds the page's data (see below).
+//
+// The site's filters may share the library, and what they give follows whether it is set up. 11ty
+// does that as it reads the first `.md` template, before any page renders, so Brrrty asks for it
+// then (`markdownSetup`). Without a `.md` template (a page that only names `md` in its
+// `templateEngineOverride`) the first render does it, in 11ty too.
 function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
+  let failed = null;
   const make = () => {
     if (library === undefined) {
       let markdownIt;
@@ -554,8 +560,18 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     for (const amend of amendments) amend(library);
     return library;
   };
+  // Set up once: what the config's code throws there is what every render gets.
+  const ready = () => {
+    if (failed !== null) throw failed.error;
+    try {
+      return (lib ??= make());
+    } catch (error) {
+      failed = { error };
+      throw error;
+    }
+  };
   const run = (source, dataKeys, values) => {
-    lib ||= make();
+    ready();
     // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
     // (`values`) except `collections`, in one render. A read of a key the page's data has
     // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
@@ -617,7 +633,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     }
     return html;
   };
-  run.library = () => (lib ||= make());
+  run.library = ready;
   return run;
 }
 
@@ -1011,7 +1027,10 @@ function configRecorder() {
       const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
       const called = kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn;
       if (pure) declaredPure.add(called);
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), fn: called });
+      // 11ty keeps transforms in an object, and its `delayed` bundle swap is a plugin queued
+      // before any of the config's, so a transform first added from the queue on runs after it.
+      const late = kind === "transform" && pluginsStarted ? { afterDelayedBundles: true } : {};
+      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called });
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -1022,6 +1041,8 @@ function configRecorder() {
   // (nested) runs the inner plugin at once, so what it adds comes before what the outer plugin
   // adds after the call. Outside, the plugin waits in the queue.
   let executing = false;
+  // Set for good once the queue starts (`eleventy.config` handlers run after it).
+  let pluginsStarted = false;
   const enqueue = (item) => {
     if (!executing) {
       queue.push(item);
@@ -1603,6 +1624,29 @@ function configRecorder() {
       ["list", "map", "object"].every((k) =>
         a[k] === undefined || b[k] === undefined ? a[k] === b[k] : a[k].length === b[k].length && a[k].every((x, i) => sameCopy(x, b[k][i], met)));
   };
+  // Whether each of `paths` in the `data` of each of `items` is plain values all the way: no
+  // getter, and nothing else that runs code when it is read.
+  const heldIn = (items) => (paths) =>
+    !paths.flat().some((key) => getterKeys.has(key)) &&
+    items.every((item) => {
+      const data = ownDescriptor(unwrapProxy(item), "data");
+      return data !== undefined && "value" in data && paths.every((path) => {
+        let o = unwrapProxy(data.value);
+        for (const key of path) {
+          if (o === undefined || o === null) return true;
+          if (typeof o === "function" || isPatched(key)) return false;
+          if (typeof o !== "object") return true;
+          if (utilTypes.isProxy(o)) return false;
+          const d = ownDescriptor(o, key);
+          if (d === undefined) return Array.isArray(o) || isPlainObject11ty(o);
+          if (!("value" in d)) return false;
+          o = unwrapProxy(d.value);
+        }
+        return true;
+      });
+    });
+  // More lists than this from one callback, and the pages that read it would be tried too often.
+  const MAX_LISTS = 128;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
   const collectionsAdded = {};
   methods.getCollections = () => collectionsAdded;
@@ -1710,6 +1754,9 @@ function configRecorder() {
     // With `orders` (each the index of every item, in another order they could have been added
     // in), the callback is tried in each, and its result is given only when all agree: then it
     // doesn't depend on the order. Trying them here takes one request however many there are.
+    // When they don't agree, and the callback does nothing but list pages, Brrrty gets every list:
+    // the pages that read the collection are then tried with each. `lists` holds the different
+    // ones, as indexes into `items`, and `byOrder` which one each order gives, the usual one first.
     const inEveryOrder = async (orders, items, sorted, tags, unordered, byDate, ...rest) => {
       // What the trial costs beyond the callback's own work, for the trace: each read of the item
       // list goes through Brrrty's view of it, so it should be read once, not once per order.
@@ -1734,15 +1781,33 @@ function configRecorder() {
         return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
       };
       const usual = items.map((_, i) => i);
-      const first = copyOf(await inOrder(usual));
+      const firstResult = await inOrder(usual);
+      const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
       for (const order of [...orders, usual]) {
         result = await inOrder(order);
+        if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
-        // the callback also only lists pages, its result is all that follows the order, and Brrrty
-        // is told so by this name: only a page that reads the collection can show it.
-        if (!sameCopy(first, copyOf(result))) throw new Error(onlyListsPages(fn) ? "brrrty-only-the-result" : "the result follows the order the pages were added in");
+        // the callback also only lists pages, its result is all that follows the order: only a
+        // page that reads the collection can show it.
+        if (!onlyListsPages(fn, heldIn(items))) throw new Error("the result follows the order the pages were added in");
+        const at = new Map(items.map((item, i) => [item, i]));
+        const lists = [];
+        const byOrder = [];
+        const known = new Map();
+        const add = (list) => {
+          const places = list.map((item) => at.get(item));
+          const key = places.join();
+          if (!known.has(key)) known.set(key, lists.push(places) - 1);
+          byOrder.push(known.get(key));
+        };
+        add(firstResult);
+        for (const o of orders) {
+          add(await inOrder(o));
+          if (lists.length > MAX_LISTS) throw new Error("brrrty-only-the-result");
+        }
+        return { "brrrty:lists": lists, "brrrty:by-order": byOrder };
       }
       record(result);
       if (trace) {
@@ -1772,7 +1837,7 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
+        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport, readsText: !jsAlias && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         const permalink = entry.compileOptions?.permalink;
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
@@ -2407,6 +2472,7 @@ function configRecorder() {
       configFolder = configDir;
       await loadPackages(configDir);
       executing = true;
+      pluginsStarted = true;
       calls.pluginsBegin();
       for (let i = 0; i < queue.length; i++) {
         const { namespace } = queue[i];

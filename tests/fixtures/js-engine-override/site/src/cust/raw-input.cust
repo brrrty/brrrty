@@ -1,0 +1,6 @@
+---
+title: C
+templateEngineOverride: njk
+permalink: /raw-input/
+---
+{{ page.rawInput | length }} {{ page.fileSlug }} {{ page.outputFileExtension }}

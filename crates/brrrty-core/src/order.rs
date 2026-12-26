@@ -54,7 +54,7 @@
 //! warm-disk order (a first run on files just written can differ), the
 //! undated pages finish in the order the disk answers, and a JavaScript
 //! data file loads with `import()`. The first two are 11ty's own
-//! randomness; for the last the caller refuses collections.
+//! randomness; for the last, `load_orders` has the orders that can come of it.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -225,6 +225,14 @@ impl Timing {
     fn on_node_22(major: u64) -> Option<&'static Timing> {
         (major == 3).then_some(&ELEVENTY_3_NODE_22)
     }
+
+    /// The timing of the 11ty of this major version on the Node `node_major` finds, which is only
+    /// asked when it matters.
+    pub(crate) fn on_node(major: u64, node_major: impl FnOnce() -> Option<u32>) -> &'static Timing {
+        Timing::on_node_22(major)
+            .filter(|_| node_major() == Some(22))
+            .unwrap_or_else(|| Timing::of(major))
+    }
 }
 
 /// `TemplateContent.#getFrontMatterData` of a layout file: from resuming
@@ -266,6 +274,23 @@ pub(crate) struct OrderTemplate {
     pub unplaced: Option<String>,
     /// The engine its front matter needs.
     pub engine: OrderEngine,
+}
+
+impl OrderTemplate {
+    /// Whether 11ty reads the page's date from the disk, so adds it after all those it doesn't.
+    pub(crate) fn waits(&self, timing: &Timing) -> bool {
+        match self.date {
+            DateSource::Known => false,
+            DateSource::File => timing.file_date.is_none(),
+            DateSource::Git => true,
+        }
+    }
+
+    /// The order templates pass the barrier of the global data in, when none has a JavaScript data
+    /// file.
+    pub(crate) fn barrier_key(&self) -> (usize, bool, (usize, &Path)) {
+        (self.data_files, self.added_last, walk_key(&self.rel))
+    }
 }
 
 /// A layout file, by a name as written.
@@ -316,27 +341,10 @@ pub(crate) fn entry_order(
     input_dir: &str,
     timing: &'static Timing,
 ) -> Vec<usize> {
-    let mut barrier: Vec<usize> = (0..templates.len()).collect();
-    barrier.sort_by(|&a, &b| {
-        let (ta, tb) = (&templates[a], &templates[b]);
-        let ka = (ta.data_files, ta.added_last, walk_key(&ta.rel));
-        let kb = (tb.data_files, tb.added_last, walk_key(&tb.rel));
-        ka.cmp(&kb)
-    });
-    let mut sim = Sim::new(templates, layouts, input_dir, timing);
-    for &t in &barrier {
-        let p = sim.new_proc(Kind::Template(t), None);
-        sim.advance(p);
-    }
-    sim.running = true;
-    sim.run();
-    let waits = |t: usize| match templates[t].date {
-        DateSource::Known => false,
-        DateSource::File => timing.file_date.is_none(),
-        DateSource::Git => true,
-    };
-    let (first, last): (Vec<usize>, Vec<usize>) = sim.done.iter().partition(|&&t| !waits(t));
-    first.into_iter().chain(last).collect()
+    let mut every: Vec<usize> = (0..templates.len()).collect();
+    every.sort_by(|&a, &b| templates[a].barrier_key().cmp(&templates[b].barrier_key()));
+    let run = add_batches(templates, layouts, input_dir, timing, &[every], false);
+    run.added
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -381,6 +389,66 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             t.date
         );
     }
+}
+
+/// The microtasks a data file takes to read (see the module's docs).
+const DATA_FILE: usize = 3;
+
+/// What templates load that others then find loaded: an engine, or what is read of a layout.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Loads {
+    Engine(String),
+    Layout(&'static str, String),
+}
+
+/// Some templates as 11ty adds them when their data files load in several goes.
+pub(crate) struct Batches {
+    /// The templates in the order 11ty adds them.
+    pub added: Vec<usize>,
+    /// What they loaded.
+    pub loads: Vec<Loads>,
+}
+
+/// The order 11ty adds the templates of `batches` in, when those of one batch have their data at the
+/// same time, and those of the next only when nothing is left to do for the batch before. An
+/// `import()` waits for the disk and all else for microtasks, so two batches never mix (but for the
+/// pages that read the disk for their date, whose order isn't known: they end their batch here).
+///
+/// Each batch has its templates in the order their data is there. Templates that load late find the engines and layouts that earlier ones asked for. `apart`: the
+/// templates of a batch after the first don't meet at the barrier of the global data any more, so one
+/// with more data files comes later by the time those take.
+pub(crate) fn add_batches(
+    templates: &[OrderTemplate],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    timing: &'static Timing,
+    batches: &[Vec<usize>],
+    apart: bool,
+) -> Batches {
+    let mut sim = Sim::new(templates, layouts, input_dir, timing);
+    let mut added = Vec::new();
+    for (n, batch) in batches.iter().enumerate() {
+        sim.start(batch, apart && n > 0);
+        let done = std::mem::take(&mut sim.done);
+        let (first, last): (Vec<_>, Vec<_>) =
+            done.into_iter().partition(|t| !templates[*t].waits(timing));
+        added.extend(first.into_iter().chain(last));
+    }
+    let loads = sim
+        .shared
+        .keys()
+        .map(|s| {
+            let layout = |what, i: &usize| Loads::Layout(what, sim.names[*i].clone());
+            match s {
+                Shared::Engine(e) => Loads::Engine(format!("{:?}", sim.engines[*e])),
+                Shared::CustomClass => Loads::Engine(String::new()),
+                Shared::FrontMatter(i) => layout("front matter", i),
+                Shared::Map(i) => layout("map", i),
+                Shared::Data(i) => layout("data", i),
+            }
+        })
+        .collect();
+    Batches { added, loads }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -452,7 +520,9 @@ struct Sim<'a> {
     cache: HashMap<String, usize>,
     /// Layout instances: their engine and the parent name.
     instances: Vec<(usize, Option<String>)>,
-    /// Templates, as their data settles.
+    /// The name each was asked for by.
+    names: Vec<String>,
+    /// Templates, in the order their data settles.
     done: Vec<usize>,
 }
 
@@ -476,8 +546,27 @@ impl<'a> Sim<'a> {
             engines: Vec::new(),
             cache: HashMap::new(),
             instances: Vec::new(),
+            names: Vec::new(),
             done: Vec::new(),
         }
+    }
+
+    /// Start `templates`, one after another, and run until nothing is left to do.
+    /// `apart`: see [`add_batches`].
+    fn start(&mut self, templates: &[usize], apart: bool) {
+        let all = self.templates;
+        let files = templates.iter().map(|&t| all[t].data_files);
+        let least = files.min().unwrap_or(0);
+        self.running = false;
+        for &t in templates {
+            let p = self.new_proc(Kind::Template(t), None);
+            match (all[t].data_files - least) * DATA_FILE {
+                n if apart && n > 0 => self.push(Job::Delay(n, p)),
+                _ => self.advance(p),
+            }
+        }
+        self.running = true;
+        self.run();
     }
 
     fn engine_id(&mut self, engine: &OrderEngine) -> usize {
@@ -504,6 +593,7 @@ impl<'a> Sim<'a> {
         let engine = self.engine_id(&info.engine);
         let i = self.instances.len();
         self.instances.push((engine, info.parent));
+        self.names.push(name.to_string());
         self.cache.insert(full, i);
         self.cache.insert(info.normalized, i);
         Some(i)
@@ -623,10 +713,10 @@ impl<'a> Sim<'a> {
     /// once until its first await).
     fn advance(&mut self, p: usize) {
         match self.step(p) {
-            Next::Hop(n) => self.queue.push_back(Job::Delay(n, p)),
+            Next::Hop(n) => self.push(Job::Delay(n, p)),
             Next::Use(s) => {
                 let promise = self.shared(s);
-                self.queue.push_back(Job::Thenable(promise, p));
+                self.push(Job::Thenable(promise, p));
             }
             Next::Done => self.settle(p),
         }
@@ -636,24 +726,28 @@ impl<'a> Sim<'a> {
         if let Some(promise) = self.procs[p].promise {
             self.promises[promise].done = true;
             for s in std::mem::take(&mut self.promises[promise].subs) {
-                self.queue.push_back(Job::Reaction(s));
+                self.push(Job::Reaction(s));
             }
         }
+    }
+
+    fn push(&mut self, job: Job) {
+        self.queue.push_back(job);
     }
 
     fn run(&mut self) {
         while let Some(job) = self.queue.pop_front() {
             match job {
                 Job::Delay(1, p) => self.advance(p),
-                Job::Delay(n, p) => self.queue.push_back(Job::Delay(n - 1, p)),
+                Job::Delay(n, p) => self.push(Job::Delay(n - 1, p)),
                 Job::Thenable(promise, p) => {
                     if self.promises[promise].done {
-                        self.queue.push_back(Job::Delay(2, p));
+                        self.push(Job::Delay(2, p));
                     } else {
                         self.promises[promise].subs.push(p);
                     }
                 }
-                Job::Reaction(p) => self.queue.push_back(Job::Delay(1, p)),
+                Job::Reaction(p) => self.push(Job::Delay(1, p)),
             }
         }
     }
@@ -813,6 +907,7 @@ mod tests {
                     permalink_fn: false,
                     use_layouts: true,
                     plain_data: *plain_data,
+                    reads_text: true,
                 })
                 .collect()
         };

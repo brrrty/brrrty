@@ -40,14 +40,34 @@ pub(crate) enum Engines {
     /// The same for `.html` (`htmlTemplateEngine`): the `compile` result is the page's text,
     /// with no Markdown after it.
     HtmlJs(brrrty_js::runtime::TemplateId),
+    /// Markdown after a JavaScript template: its `templateEngineOverride` is `11ty.js,md`.
+    JsMarkdown(brrrty_js::runtime::TemplateId),
 }
 
-/// Template languages 11ty knows by default that Brrrty doesn't render.
-const OTHER_ENGINES: &[&str] = &["11ty.js"];
+/// 11ty's name for its JavaScript engine in a `templateEngineOverride`.
+const JS_ENGINE: &str = "11ty.js";
+
+/// What a `templateEngineOverride` names besides `md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Lang(Lang),
+    /// `11ty.js`. A text template's body goes to 11ty's JavaScript engine as a string, which it
+    /// gives back as it is; a JavaScript template's is its instance, which it renders.
+    Js,
+}
+
+impl Named {
+    fn name(self) -> &'static str {
+        match self {
+            Named::Lang(l) => l.name(),
+            Named::Js => JS_ENGINE,
+        }
+    }
+}
 
 fn override_error(message: String) -> Problem {
     Problem::error(codes::TEMPLATE_ENGINE_OVERRIDE_INVALID, message).with_help(
-        "use `liquid`, `njk`, `md` or `html`, or `md` with one of the others, like `njk,md`",
+        "use `liquid`, `njk`, `11ty.js`, `md` or `html`, or `md` with one of the others, like `njk,md`",
     )
 }
 
@@ -130,25 +150,50 @@ fn parse_override(over: &Json) -> Result<(bool, Option<String>), Problem> {
     Ok((markdown, engines.pop()))
 }
 
-/// The language an override names, refused when Brrrty doesn't run it.
-fn override_language(name: &str, over: &Json) -> Result<Lang, Problem> {
+/// What an override names, refused when 11ty doesn't know it.
+fn override_named(name: &str, over: &Json) -> Result<Named, Problem> {
+    if name == JS_ENGINE {
+        return Ok(Named::Js);
+    }
+    if let Some(lang) = Lang::from_name(name) {
+        return Ok(Named::Lang(lang));
+    }
     let text = match over {
         Json::String(s) => s.to_string(),
         other => crate::data::json_text(other),
     };
-    if let Some(lang) = Lang::from_name(name) {
-        return Ok(lang);
-    }
-    if OTHER_ENGINES.contains(&name) {
-        return Err(Problem::error(
-            codes::TEMPLATE_ENGINE_UNSUPPORTED,
-            format!("templateEngineOverride `{text}` uses {name}, which Brrrty doesn't support yet"),
-        )
-        .with_help("A JavaScript template is a `.11ty.js` file; 11ty doesn't run another template's text as JavaScript in a way Brrrty can follow. Use `liquid`, `njk`, `md` or `html`."));
-    }
     Err(override_error(format!(
         "templateEngineOverride `{text}` names an unknown template language `{name}`"
     )))
+}
+
+/// Whether an override names `11ty.js`: 11ty then imports a text template with no text as
+/// JavaScript.
+pub(crate) fn names_js(over: &Json) -> bool {
+    matches!(parse_override(over), Ok((_, Some(name))) if name == JS_ENGINE)
+}
+
+/// The refusal for a text template 11ty would import as JavaScript.
+pub(crate) fn empty_js_text(what: &str) -> Problem {
+    Problem::error(
+        codes::TEMPLATE_ENGINE_UNSUPPORTED,
+        format!(
+            "{what}, so 11ty imports the file as JavaScript because of its `templateEngineOverride` (`11ty.js`)"
+        ),
+    )
+    .with_help("11ty stops the whole build here. Give it some text, or remove `11ty.js` from the override.")
+}
+
+/// The override's `page.templateSyntax`: 11ty lists its engines last first. `None` for a falsy
+/// override, which keeps the page's default list though the page is written as is.
+fn override_syntax(over: &Json, named: Option<Named>, markdown: bool) -> Option<String> {
+    crate::js::js_truthy(over).then(|| {
+        let mut list: Vec<&str> = named.iter().map(|n| n.name()).collect();
+        if markdown {
+            list.push("md");
+        }
+        list.join(",")
+    })
 }
 
 /// The engines for a page and its `page.templateSyntax`, from its file
@@ -162,28 +207,115 @@ pub(crate) fn engines_for(
     let Some(over) = over else {
         return default_engines(ext, config);
     };
-    let (markdown, other) = parse_override(over)?;
-    let lang = other
-        .as_deref()
-        .map(|name| override_language(name, over))
-        .transpose()?;
-    // 11ty lists the override's engines last first; a falsy override keeps
-    // the default list, though the page is written as is.
-    let syntax = if crate::js::js_truthy(over) {
-        let mut list: Vec<&str> = lang.iter().map(|l| l.name()).collect();
-        if markdown {
-            list.push("md");
-        }
-        list.join(",")
-    } else {
-        default_engines(ext, config)?.1
-    };
-    let engine = match (lang, markdown) {
-        (pre, true) => Engines::Markdown { pre },
-        (Some(l), false) => Engines::Template(l),
-        (None, false) => Engines::Raw,
+    let (engine, syntax) = override_engines(over)?;
+    let syntax = match syntax {
+        Some(s) => s,
+        None => default_engines(ext, config)?.1,
     };
     Ok((engine, syntax))
+}
+
+/// The engines an override runs on a template's text, and its `page.templateSyntax` (see
+/// [`override_syntax`]).
+pub(crate) fn override_engines(over: &Json) -> Result<(Engines, Option<String>), Problem> {
+    let (markdown, other) = parse_override(over)?;
+    let named = other
+        .as_deref()
+        .map(|name| override_named(name, over))
+        .transpose()?;
+    let engine = match (named, markdown) {
+        (Some(Named::Lang(l)), true) => Engines::Markdown { pre: Some(l) },
+        (Some(Named::Js) | None, true) => Engines::Markdown { pre: None },
+        (Some(Named::Lang(l)), false) => Engines::Template(l),
+        (Some(Named::Js) | None, false) => Engines::Raw,
+    };
+    Ok((engine, override_syntax(over, named, markdown)))
+}
+
+/// What a JavaScript template with a `templateEngineOverride` renders with.
+pub(crate) struct JsOverride {
+    pub engines: Engines,
+    pub syntax: String,
+    pub data_engine: DataEngine,
+    /// The text Liquid makes of the template's instance, which the engines then render.
+    pub text: Option<&'static str>,
+}
+
+/// The engines of the JavaScript template `id` with the override `over`. 11ty gives the
+/// override's engine the template's instance object, not its text: only `11ty.js` renders it.
+/// Liquid prints it; `own_text` says it doesn't print as `[object Object]`.
+pub(crate) fn js_override(
+    id: brrrty_js::runtime::TemplateId,
+    own_text: bool,
+    over: &Json,
+    config: TemplateEngines,
+) -> Result<JsOverride, Problem> {
+    let refuse = |why: &str| {
+        Problem::error(
+            codes::TEMPLATE_ENGINE_UNSUPPORTED,
+            format!("`templateEngineOverride` on a JavaScript template: {why}"),
+        )
+        .with_help("Remove `templateEngineOverride` from this template's data, or use `11ty.js` or `11ty.js,md`.")
+    };
+    let (markdown, other) = parse_override(over)?;
+    let named = other
+        .as_deref()
+        .map(|name| override_named(name, over))
+        .transpose()?;
+    let (engines, text) = match (named, markdown) {
+        (Some(Named::Js), false) => (Engines::Js(id), None),
+        (Some(Named::Js), true) => (Engines::JsMarkdown(id), None),
+        (Some(Named::Lang(Lang::Liquid)), _) if own_text => {
+            return Err(refuse(
+                "Liquid prints the template's instance object with its own `toString`, which Brrrty doesn't follow",
+            ));
+        }
+        (Some(Named::Lang(Lang::Liquid)), _) => (
+            if markdown {
+                Engines::Markdown { pre: None }
+            } else {
+                Engines::Raw
+            },
+            Some("[object Object]"),
+        ),
+        (Some(Named::Lang(Lang::Nunjucks)), _) => {
+            return Err(refuse(
+                "11ty gives Nunjucks the template's instance object, not text, and stops the whole build",
+            ));
+        }
+        (Some(Named::Lang(Lang::Webc)), _) => {
+            return Err(refuse(
+                "11ty gives WebC the template's instance object, not text, which Brrrty doesn't follow",
+            ));
+        }
+        (None, true) => {
+            return Err(refuse(
+                "11ty gives Markdown the template's instance object, not text, and stops the whole build",
+            ));
+        }
+        (None, false) => {
+            return Err(refuse(
+                "11ty writes the template's instance object without rendering it: `[object Object]` in a layout, and an error without one",
+            ));
+        }
+    };
+    let data_engine = if named == Some(Named::Js) && !markdown {
+        DataEngine::raw()
+    } else {
+        DataEngine {
+            // 11ty's JavaScript engine compiles every string, and orders computed values by
+            // running them.
+            check: None,
+            symbols: None,
+            ..DataEngine::new("", Some(over), config)?
+        }
+    };
+    Ok(JsOverride {
+        engines,
+        syntax: override_syntax(over, named, markdown).unwrap_or_else(|| JS_ENGINE.to_string()),
+        data_engine,
+        text,
+    })
 }
 
 /// How a JavaScript read of `collections` that can't be built is refused.
@@ -237,6 +369,9 @@ pub(crate) struct DataEngine {
     /// (`parseForSymbols` of the page's preprocessor engine), or `None`
     /// when that engine has none.
     pub symbols: Option<Lang>,
+    /// The strings go to 11ty's JavaScript engine (an override of `11ty.js`): it gives them back
+    /// as written, but imports the template's file for an empty one.
+    imports_empty: bool,
 }
 
 impl DataEngine {
@@ -249,7 +384,14 @@ impl DataEngine {
             custom: None,
             check: None,
             symbols: None,
+            imports_empty: false,
         }
+    }
+
+    /// Whether a string would run through a custom `markdownTemplateEngine` or
+    /// `htmlTemplateEngine`.
+    pub fn is_custom(&self) -> bool {
+        self.custom.is_some()
     }
 
     /// The engine for a page with extension `ext` (lowercase).
@@ -271,12 +413,15 @@ impl DataEngine {
             "webc" => Some(Lang::Webc),
             _ => Some(Lang::Liquid),
         };
-        let lang = match over {
-            None => by_ext(ext),
+        let (lang, imports_empty) = match over {
+            None => (by_ext(ext), false),
             Some(over) => match parse_override(over)? {
-                (true, _) => md,
-                (false, Some(name)) => Some(override_language(&name, over)?),
-                (false, None) => None,
+                (true, _) => (md, false),
+                (false, Some(name)) => match override_named(&name, over)? {
+                    Named::Lang(l) => (Some(l), false),
+                    Named::Js => (None, true),
+                },
+                (false, None) => (None, false),
             },
         };
         let check = match ext {
@@ -307,6 +452,7 @@ impl DataEngine {
             custom,
             check,
             symbols: by_ext(ext),
+            imports_empty,
         })
     }
 
@@ -325,6 +471,11 @@ impl DataEngine {
             return Err(custom_refusal(
                 key,
                 "a permalink or computed value on this page",
+            ));
+        }
+        if self.imports_empty && s.is_empty() {
+            return Err(empty_js_text(
+                "this page has an empty computed value or permalink",
             ));
         }
         let Some(lang) = self.lang else {
@@ -421,6 +572,21 @@ pub(crate) struct Job<'a> {
     pub gap: Option<&'a str>,
 }
 
+impl Job<'_> {
+    /// Whether its content may read the collections where Brrrty doesn't
+    /// see it: a feed, or a JavaScript template, in Node.
+    pub fn may_read_collections_unseen(&self) -> bool {
+        self.feed.is_some()
+            || matches!(
+                self.engines,
+                Engines::Js(_)
+                    | Engines::MarkdownJs(_)
+                    | Engines::HtmlJs(_)
+                    | Engines::JsMarkdown(_)
+            )
+    }
+}
+
 /// A rendered page and the variables it read that nothing defined.
 pub(crate) struct Output {
     pub html: String,
@@ -451,6 +617,8 @@ pub(crate) struct Pipeline<'a> {
     pub entry_transforms: Option<&'a crate::plugins::rss::feed::EntryTransforms<'a>>,
     /// The keys besides `content` that the installed 11ty gives layouts the child's content as.
     pub layout_content_keys: &'static [&'static str],
+    /// Whether the site's `nunjucks` escapes a backslash, which a feed's template goes by.
+    pub escape_backslash: bool,
 }
 
 /// The help on a page whose code Brrrty can't highlight exactly.
@@ -511,7 +679,13 @@ impl Pipeline<'_> {
             Ok(text)
         };
         if let Some(feed) = job.feed {
-            let r = crate::plugins::rss::feed::render(feed, job.data, self.entry_transforms).map_err(|e| match e {
+            let r = crate::plugins::rss::feed::render(
+                feed,
+                job.data,
+                self.entry_transforms,
+                self.escape_backslash,
+            )
+            .map_err(|e| match e {
                 FeedError::Failed(why) => Problem::error(codes::FEED_FAILED, format!("this feed can't be built: {why}"))
                     .with_path(job.shown)
                     .with_help("11ty stops the whole build here. Fix the feed's options in brrrty.config.rhai, or the data it reads."),
@@ -550,6 +724,31 @@ impl Pipeline<'_> {
                         buffer: false,
                     }),
                 };
+            }
+            Engines::JsMarkdown(id) => {
+                let data = Value::Object(Arc::new(job.data.clone()));
+                let (made, buffer) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let what = match &made {
+                    Value::String(_) if buffer => "a Buffer".to_string(),
+                    Value::String(s) => {
+                        let html = self.render_markdown(s, job.shown, None, Some(job.data))?;
+                        return Ok(Output {
+                            html,
+                            undefined: std::mem::take(undefined),
+                            js: None,
+                            reversed: false,
+                            buffer: false,
+                        });
+                    }
+                    // value-wildcard-ok: Markdown throws on every value that isn't a string
+                    other => crate::data::json_text(other),
+                };
+                return Err(Problem::error(
+                    codes::JS_TEMPLATE_INVALID,
+                    format!("this template's `render` returned {what}, and Markdown can only render text (its `templateEngineOverride` has `md`)"),
+                )
+                .with_path(job.shown)
+                .with_help("11ty stops the whole build here. Return a string."));
             }
             Engines::MarkdownJs(id) | Engines::HtmlJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
@@ -919,9 +1118,10 @@ mod tests {
         assert_eq!(engines("njk", Some(json!(false))), ok(Raw, "njk"));
         assert_eq!(engines("liquid", Some(json!(null))), ok(Raw, "liquid"));
         assert_eq!(engines("liquid", Some(json!(""))), ok(Raw, "liquid"));
+        assert_eq!(engines("md", Some(json!("11ty.js"))), ok(Raw, "11ty.js"));
         assert_eq!(
-            engines("md", Some(json!("11ty.js"))),
-            Err(codes::TEMPLATE_ENGINE_UNSUPPORTED)
+            engines("njk", Some(json!("md, 11TY.js"))),
+            ok(Markdown { pre: None }, "11ty.js,md")
         );
         assert_eq!(
             engines("md", Some(json!("liquid,njk"))),

@@ -1463,3 +1463,129 @@ fn a_dotted_extension_page_reads_its_own_data_file() {
     assert_eq!(page("mod.css", "css"), "a.json");
     assert_eq!(page("css", "mod.css"), "a.mod.json");
 }
+
+const ENTRIES: &str = r#"function eleventyHtmlBasePlugin(c) {
+  c.addFilter("addPathPrefixToFullUrl", (u) => u);
+  c.htmlTransformer.addUrlTransform(["html"], (u) => u, { priority: -2 });
+}
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+module.exports = function (c) {
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addTransform("mark", async function (content) {
+    await new Promise((r) => setTimeout(r, 5));
+    return content + `<!--t ${this.page.url} ${this.page.outputPath}-->`;
+  });
+  c.addTemplateFormats("eng");
+  c.addExtension("eng", {
+    outputFileExtension: "xml",
+    compile(content) {
+      return async (data) => {
+        const f = c.getFilters().renderTransforms;
+        const post = data.collections.post[0].data.page;
+        const a = await f.call({ page: data.page }, content.trim(), post, "https://example.com/");
+        const b = await f.call({ page: data.page }, content.trim(), undefined, "https://example.com/");
+        return `${a}\n${b}\n`;
+      };
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+const BOTH: &str = r#"module.exports = class {
+  data() {
+    return { permalink: "js.xml" };
+  }
+  async render(data) {
+    const post = data.collections.post[0].data.page;
+    const both = await Promise.all([
+      this.renderTransforms('<a href="/y/">y</a>', post, "https://example.com/"),
+      this.renderTransforms('<a href="/z/">z</a>', undefined, "https://example.com/"),
+    ]);
+    return both.join("\n");
+  }
+};
+"#;
+
+/// The transforms run in Node while the template that asked for them waits there.
+#[test]
+fn render_transforms_is_callable_from_a_custom_engine_and_a_javascript_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("eleventy.config.js", ENTRIES),
+        ("src/post.html", "---\ntags: post\n---\n<p>post</p>\n"),
+        ("src/feed.eng", "<a href=\"/x/\">x</a>\n"),
+        ("src/js.11ty.js", BOTH),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    // Real 11ty 3.1.8 (corpus probe `render-transforms-from-js`). The `<base>` step goes by
+    // the passed page's output extension, and the page is the caller's when none is passed.
+    assert_eq!(
+        fs::read_to_string(out.join("feed.xml")).unwrap(),
+        "<a href=\"https://example.com/x/\">x</a><!--t /post/ ./_site/post/index.html-->\n<a href=\"/x/\">x</a><!--t /feed.xml ./_site/feed.xml-->\n<!--t /feed.xml ./_site/feed.xml-->"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("js.xml")).unwrap(),
+        "<a href=\"https://example.com/y/\">y</a><!--t /post/ ./_site/post/index.html-->\n<a href=\"/z/\">z</a><!--t /js.xml ./_site/js.xml--><!--t /js.xml ./_site/js.xml-->"
+    );
+}
+
+/// With an override 11ty renders an extension's computed and permalink strings with either engine,
+/// depending on which ran first, and wraps a page in layouts its extension turned off.
+#[test]
+fn an_engine_override_brrrty_cannot_follow_on_an_extension_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats(["cust", "bare", "hook", "tpl.js"]);
+  const compile = (s) => async () => s;
+  c.addExtension("cust", { compile });
+  c.addExtension("bare", { compile, useLayouts: false });
+  c.addExtension("hook", { compile, compileOptions: { permalink: (l) => `/x${l}` } });
+  c.addExtension("tpl.js", { key: "11ty.js" });
+};
+"#;
+    let cases = [
+        (
+            "a.cust",
+            "---\ntemplateEngineOverride: md\neleventyComputed:\n  x: \"{{ page.url }}\"\n---\nb",
+            "a computed string",
+        ),
+        (
+            "a.bare",
+            "---\ntemplateEngineOverride: md\nlayout: l.njk\n---\nb",
+            "`useLayouts: false`",
+        ),
+        (
+            "a.hook",
+            "---\ntemplateEngineOverride: md\npermalink: /a/\n---\nb",
+            "`compileOptions.permalink`",
+        ),
+        (
+            "a.tpl.js",
+            "module.exports = { data: { templateEngineOverride: 'md' }, render: () => 'x' };",
+            "an alias of `11ty.js`",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (name, source, why) in cases {
+            s.spawn(move || {
+                let page = format!("src/{name}");
+                let t = site(&[
+                    ("eleventy.config.js", config),
+                    ("src/_includes/l.njk", "[{{ content | safe }}]"),
+                    (&page, source),
+                ]);
+                let o = build(t.path());
+                let out = text(&o);
+                assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+                assert!(out.contains(why) && out.contains(name), "{name}: {out}");
+            });
+        }
+    });
+}

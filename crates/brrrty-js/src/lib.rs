@@ -145,6 +145,12 @@ impl EleventyVersion {
         self.major() < 3 || alpha.is_some_and(|n| n <= 10)
     }
 
+    /// Whether 11ty refuses a page written to a path without an extension: from 3.0.0-beta.2
+    /// (read in the published `src/TemplateMap.js` of each version).
+    pub fn refuses_missing_extensions(&self) -> bool {
+        self.major() >= 3 && !self.raw.starts_with("3.0.0-alpha.") && self.raw != "3.0.0-beta.1"
+    }
+
     /// The extra keys 11ty gives a layout holding the child's content, besides
     /// `content`. They are set after the page data, so they win over it.
     /// `layoutContent` before 3.0.0, and `_layoutContent` before 2.0.0
@@ -205,6 +211,39 @@ pub fn eleventy_version(root: &std::path::Path) -> EleventyVersion {
         .unwrap_or_else(|| EleventyVersion::new(ELEVENTY_VERSION))
 }
 
+/// Whether the `nunjucks` a build of `root` renders with escapes a backslash (`&#92;`), which
+/// it does from 3.2.4 (`lib.js` at the v3.2.3 and v3.2.4 tags). The version is the one 11ty's
+/// own `require` finds: the nearest `node_modules/nunjucks` from where 11ty is installed. With
+/// no 11ty or no `nunjucks` installed, or a version that can't be read, it is taken as current.
+pub fn nunjucks_escapes_backslash(root: &std::path::Path) -> bool {
+    installed_nunjucks(root)
+        .and_then(|v| {
+            let mut parts = v
+                .split(['-', '+'])
+                .next()?
+                .split('.')
+                .map(|p| p.parse::<u64>().ok());
+            Some([parts.next()??, parts.next()??, parts.next()??])
+        })
+        .is_none_or(|v| v >= [3, 2, 4])
+}
+
+fn installed_nunjucks(root: &std::path::Path) -> Option<String> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let eleventy = root
+        .ancestors()
+        .map(|dir| dir.join("node_modules/@11ty/eleventy"))
+        .find(|dir| dir.join("package.json").is_file())?;
+    // pnpm links the package in from its store, and Node resolves from the store.
+    let eleventy = eleventy.canonicalize().unwrap_or(eleventy);
+    let package = eleventy
+        .ancestors()
+        .filter(|dir| !dir.ends_with("node_modules"))
+        .find_map(|dir| std::fs::read(dir.join("node_modules/nunjucks/package.json")).ok())?;
+    let package = serde_json::from_slice::<serde_json::Value>(&package).ok()?;
+    Some(package.get("version")?.as_str()?.to_owned())
+}
+
 #[cfg(test)]
 mod eleventy_version_tests {
     use super::*;
@@ -219,6 +258,25 @@ mod eleventy_version_tests {
         assert_eq!(eleventy_version(t.path()).raw(), ELEVENTY_VERSION);
         std::fs::write(d.join("package.json"), r#"{"version":"3.1.6"}"#).unwrap();
         assert_eq!(eleventy_version(t.path()).raw(), "3.1.6");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_nunjucks_of_an_11ty_linked_in_from_a_store() {
+        let t = tempfile::tempdir().unwrap();
+        let store = t.path().join("node_modules/.pnpm/e/node_modules");
+        for (package, version) in [("@11ty/eleventy", "3.0.0"), ("nunjucks", "3.2.3")] {
+            std::fs::create_dir_all(store.join(package)).unwrap();
+            let json = format!("{{\"version\":\"{version}\"}}");
+            std::fs::write(store.join(package).join("package.json"), json).unwrap();
+        }
+        std::fs::create_dir_all(t.path().join("node_modules/@11ty")).unwrap();
+        std::os::unix::fs::symlink(
+            store.join("@11ty/eleventy"),
+            t.path().join("node_modules/@11ty/eleventy"),
+        )
+        .unwrap();
+        assert!(!nunjucks_escapes_backslash(t.path()));
     }
 
     #[test]
