@@ -4566,13 +4566,61 @@ fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
     assert!(o.status.success(), "{out}");
     assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
     assert!(out.contains("legacy.js is not in strict mode"), "{out}");
-    let parses: usize = out
-        .split_once("looked ahead of the config in ")
+    let parses = parses(&out);
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
+/// How many files the worker parsed before it loaded the config.
+fn parses(out: &str) -> usize {
+    out.split_once("looked ahead of the config in ")
         .and_then(|(_, r)| r.split_once(" ms, "))
         .and_then(|(_, r)| r.split(' ').next())
         .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("no count of parses: {out}"));
-    assert!(parses <= 5, "{parses} parses: {out}");
+        .unwrap_or_else(|| panic!("no count of parses: {out}"))
+}
+
+/// A package's file of several megabytes (sass has one) takes longer to parse than most sites take
+/// to build, only to learn that the build walks. The site's own files are still looked through:
+/// one may be data that is worth freezing.
+#[test]
+fn a_very_large_package_file_isnt_parsed_to_learn_that_the_build_walks() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let big = format!(
+        "var made = {{}};\nexports.mark = function (a) {{ return a + arguments.length; }};\n{}",
+        "// a line that makes the file large\n".repeat(40_000)
+    );
+    for (file, walks) in [("node_modules/big/index.js", true), ("lib/big.js", false)] {
+        let t = site(&[
+            (file, &big),
+            (
+                ".eleventy.js",
+                &format!(
+                    "'use strict';\nconst big = require('./{file}');\nmodule.exports = (c) => {{\n  c.addFilter('mark', (v) => big.mark(v));\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"
+                ),
+            ),
+            ("src/index.njk", "{{ 1 | mark }}"),
+        ]);
+        let o = build(
+            t.path(),
+            &["--js-config", "node", "--js-data", "node"],
+            &[TRACE],
+        );
+        let out = text(&o);
+        assert!(o.status.success(), "{file}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("2"),
+            "{file}: {out}"
+        );
+        assert_eq!(out.contains(FROZEN), !walks, "{file}: {out}");
+        if walks {
+            assert!(out.contains("too large to look through"), "{file}: {out}");
+            // The config alone, to see that it always loads the file.
+            assert!(parses(&out) <= 1, "{file}: {out}");
+        }
+    }
 }
 
 /// Asking which version Node is takes a Node of its own, about 50 ms, and the config's worker
