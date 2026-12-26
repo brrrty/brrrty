@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.194 - 2026-12-26
+
+- A JavaScript filter that sorts or reverses a shared list in place, such as `list.sort()` on a collection or a list from a JSON data file, no longer fails every page that calls it. Where Brrrty can follow the change, pages rendered later see the new order, as in 11ty. Where it can't, those pages are still refused (#1122, #1164).
+- A template can now read the fields of class instances that a Nunjucks filter returns. Before, the page failed. What only JavaScript can answer, such as calling a method, still fails the page (#1125, #1171).
+- `{% asyncAll %}` now runs as in Nunjucks. Before, every page that used it was refused. An asynchronous filter or shortcode reached inside one that loops over two or more items is still refused (#1119, #1158).
+- A property that a Nunjucks macro doesn't have now reads as undefined, as in 11ty. Before, the page was refused, for example where an imported macro has the same name as a data file (#1124, #1170).
+- Code blocks in Kotlin, Groovy, Zig, Makefile, Pug, C++ and Dockerfile are now highlighted. Before, those pages were refused (#1123, #1169).
+
 ## 0.2.193 - 2026-12-25
 
 - A `getAll()` collection whose pages come from several sets of JavaScript data files has no fixed order in 11ty. Brrrty refused every page that read one. A page is now tried with the orders 11ty's loading can give and written when they all come out the same, so only pages that show the order are refused, naming the collection. Some lists that shared tags can reorder are still refused (#973, #1089, #1070).
