@@ -414,8 +414,8 @@ fn run_to(
 }
 
 /// How long to wait before looking again whether a command that has run for `ran` is done.
-fn next_look(_ran: Duration) -> Duration {
-    Duration::from_millis(50)
+fn next_look(ran: Duration) -> Duration {
+    (ran / 200).clamp(Duration::from_millis(1), Duration::from_millis(50))
 }
 
 fn failed(msg: String) -> Step {
