@@ -12485,7 +12485,14 @@ module.exports = (c) => {
             (
                 "lib/info.js",
                 r#"const memo = {};
-module.exports = (slug) => (memo[slug] ??= { slug, data: { set: { lens: { name: slug === "p2" ? "wide" : "tele" } } } });
+// As `gray-matter` gives a file: some of its properties are hidden.
+const read = (slug) => {
+  const file = { slug, data: { date: new Date(0), set: { lens: { name: slug === "p2" ? "wide" : "tele" } } } };
+  Object.defineProperty(file, "orig", { value: Buffer.from(slug), enumerable: false });
+  Object.defineProperty(file, "stringify", { value: () => slug, enumerable: false });
+  return file;
+};
+module.exports = (slug) => (memo[slug] ??= read(slug));
 "#,
             ),
             (
