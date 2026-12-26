@@ -300,6 +300,8 @@ fn a_sort_of_a_list_a_function_kept_is_refused() {
         "(l) => { l.map((p, i, all) => { kept = all; }); return \"s\"; }",
         "function () { kept = arguments[0]; return \"s\"; }",
         "function () { kept = this.ctx.collections.post; return \"s\"; }",
+        "((l) => { kept = l; return \"s\"; }).bind(null)",
+        "new Proxy((l) => { kept = l; return \"s\"; }, {})",
     ] {
         let (page, out) = built(
             &format!(

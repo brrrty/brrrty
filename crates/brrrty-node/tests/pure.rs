@@ -714,6 +714,10 @@ const LETS_GO: &[(&str, bool)] = &[
     ("function () { return kept = arguments; }", false),
     ("(l) => l || kept", false),
     ("(l) => { x = l\n return 1; }", false),
+    // Their text is only `function () { [native code] }`, whatever they do.
+    ("((l) => { kept = l; }).bind(null)", false),
+    ("new Proxy((l) => { kept = l; }, {})", false),
+    ("[].push.bind([])", false),
 ];
 
 #[test]
