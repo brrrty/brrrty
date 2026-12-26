@@ -56,12 +56,20 @@ function withLiquidPage(target, context) {
 const NOT_VARIABLES = new Set(["toLiquid", "liquidMethodMissing", "then", "toJSON", "valueOf", "constructor"]);
 
 // LiquidJS's `globals`, where it looks for a variable no scope and no data has: an empty object
-// that notes the names, as Brrrty's own Liquid does.
+// that notes the names, as Brrrty's own Liquid does. It belongs to the engine, so in 11ty what a tag
+// writes there is in every template rendered after it, whatever renders those here: refused.
 function notingGlobals(missing) {
   const note = (key) => {
     if (typeof key === "string" && !NOT_VARIABLES.has(key)) missing.add(key);
   };
+  const written = (t, key) => {
+    throw refuse(`writes \`${String(key)}\` to LiquidJS's \`globals\`, which 11ty gives every template rendered after it`);
+  };
   return new Proxy({}, {
+    set: written,
+    defineProperty: written,
+    deleteProperty: written,
+    setPrototypeOf: () => written(null, "__proto__"),
     get(t, key) {
       note(key);
       return Reflect.get(t, key);
@@ -71,6 +79,17 @@ function notingGlobals(missing) {
       return Reflect.getOwnPropertyDescriptor(t, key);
     },
   });
+}
+
+// The first key at the top level of `env` that isn't as it was in `before`, now: `topLevelChanges`
+// without the list. Undefined when there is none.
+function firstTopLevelChange(env, before) {
+  for (const key of Reflect.ownKeys(env)) {
+    const was = before.get(key);
+    const now = Object.getOwnPropertyDescriptor(env, key);
+    if (was === undefined || now.get !== was.get || !Object.is(now.value, was.value)) return String(key);
+  }
+  return [...before.keys()].find((key) => !Object.hasOwn(env, key));
 }
 
 // Every change a render made to the top level of the data it was given, whichever tag made it and
@@ -130,7 +149,9 @@ function refusalIn(e) {
 // `bundles`, whether it has the plugin's `{% highlight %}`, and the tags it can't run here.
 //
 // Gives `{ html, undefined, set, removed, readAll, reads }`: the variables read that nothing defined,
-// what of `collections` was read (`notingReads`), and what the render changed at the top level of its data, as `[key, value]` pairs and names; or
+// what of `collections` was read (`notingReads`), what the render changed at the top level of its
+// data, as `[key, value]` pairs and names, and `changed`, a key it had changed when it read content,
+// also when it put it back; or
 // `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
 function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
   let engine = null;
@@ -216,6 +237,15 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       strictFilters: true,
       ...(timezoneOffset === undefined ? {} : { timezoneOffset }),
     });
+    // Also when a tag gets to them through the engine.
+    const globals = notingGlobals(new Set());
+    Object.defineProperty(engine.options, "globals", {
+      get: () => globals,
+      set() {
+        throw refuse("replaces LiquidJS's `globals`, which 11ty gives every template rendered after it");
+      },
+      enumerable: true,
+    });
     // The config's filters, then those Brrrty has under a name of their own or in their place.
     const ours = new Set(host.filters);
     for (const f of functions) {
@@ -287,6 +317,12 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       });
     }
     const before = new Map(Object.entries(Object.getOwnPropertyDescriptors(env)));
+    // 11ty stops a render at content that isn't there yet and starts it again later, with the data
+    // as the first try left it: so this looks at each such read. Once changed stays changed.
+    let changed;
+    const state = S();
+    const outer = state.noteChanges;
+    state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
     try {
       if (engine === null) {
         try {
@@ -299,12 +335,14 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       }
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
       const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
-      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], ...topLevelChanges(env, before) };
+      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...topLevelChanges(env, before) };
     } catch (e) {
       const refused = refusalIn(e);
       if (refused) throw refused;
       const [line, column] = typeof e?.token?.getPosition === "function" ? e.token.getPosition() : [];
       return { brrrtyThrew: String(e?.originalError?.message ?? e?.message ?? e), line, column, file: e?.token?.file };
+    } finally {
+      state.noteChanges = outer;
     }
   };
   // What a refusal says was running: a template of the site's, not this function.

@@ -619,6 +619,7 @@ fn same_output<T>(a: &Attempt<T>, b: &Attempt<T>) -> bool {
                 && a.undefined == b.undefined
                 && a.reversed == b.reversed
                 && a.buffer == b.buffer
+                && a.writes.changed() == b.writes.changed()
                 && a.writes.iter().count() == b.writes.iter().count()
                 && a.writes
                     .iter()

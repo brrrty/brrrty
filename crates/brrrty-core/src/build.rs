@@ -4934,6 +4934,8 @@ fn build_once(
         .iter()
         .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
         .collect();
+    // Whether all of a template's pages are in them, or only its first.
+    let adds_all: Vec<bool> = entries.iter().map(|e| e.membership.add_all).collect();
     let publishes: Vec<Vec<String>> = entries.iter().map(|e| e.membership.publishes()).collect();
     // The collections that hold pages made from the names in an order that
     // isn't known.
@@ -5278,6 +5280,8 @@ fn build_once(
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
     let mut page_item: Vec<Option<usize>> = Vec::new();
+    // Whether each page is in some collection.
+    let mut page_in_collections: Vec<bool> = Vec::new();
     // The item each page has in the collections.
     let mut page_items: Vec<Option<Value>> = Vec::new();
     for (i, (slot, made)) in slots.into_iter().zip(made).enumerate() {
@@ -5287,6 +5291,7 @@ fn build_once(
         };
         for (n, _) in pages.iter().enumerate() {
             page_template.push(template_order[i]);
+            page_in_collections.push(in_collections[i] && (n == 0 || adds_all[i]));
             // Registered even when the collections are refused: a page that
             // paginated one before that still holds its items.
             let item = match slot_items[i].get(n) {
@@ -5498,6 +5503,8 @@ fn build_once(
         page_template.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_item.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
@@ -5746,6 +5753,7 @@ fn build_once(
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),
                 traps: &p.source.traps,
                 gap: gap.as_ref().map(|g| g.why.as_str()),
+                in_collections: page_in_collections[i],
             },
             template: page_template[i],
             page_number: p.page_number,

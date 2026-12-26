@@ -237,22 +237,34 @@ pub(crate) struct Rendered {
 /// render here never changes its data: whoever asks for one has to say where its `Writes` go.
 #[derive(Debug, Clone, Default)]
 #[must_use]
-pub(crate) struct Writes(Vec<(String, Option<Value>)>);
+pub(crate) struct Writes {
+    /// Each key with its new value, or `None` for one it deleted.
+    left: Vec<(String, Option<Value>)>,
+    /// A key it changed and put back, when it read another page's content or asked Brrrty something
+    /// in between.
+    passing: Option<String>,
+}
 
 impl Writes {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.left.is_empty()
+    }
+
+    /// A key it changed, if it did, whether or not it put it back.
+    pub fn changed(&self) -> Option<&str> {
+        let left = self.left.first().map(|(k, _)| k.as_str());
+        left.or(self.passing.as_deref())
     }
 
     /// Each key it changed, with its new value, or `None` for one it deleted.
     pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&Value>)> {
-        self.0.iter().map(|(k, v)| (k.as_str(), v.as_ref()))
+        self.left.iter().map(|(k, v)| (k.as_str(), v.as_ref()))
     }
 
     /// `data` as it is after them.
     pub fn over<'d>(&self, data: &'d IndexMap<String, Value>) -> Cow<'d, IndexMap<String, Value>> {
         let mut data = Cow::Borrowed(data);
-        for (key, value) in &self.0 {
+        for (key, value) in &self.left {
             match value {
                 Some(v) => {
                     data.to_mut().insert(key.clone(), v.clone());
@@ -263,11 +275,6 @@ impl Writes {
             }
         }
         data
-    }
-
-    /// These, then `later`.
-    pub fn then(&mut self, later: Writes) {
-        self.0.extend(later.0);
     }
 }
 
@@ -348,7 +355,7 @@ impl Langs<'_> {
     /// collections see what a permalink or a computed value wrote).
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
         let r = self.render_chunked(t, data, ChunkMode::Free)?;
-        if let (Some((key, _)), Compiled::JsLiquid(w)) = (r.writes.iter().next(), t) {
+        if let (Some(key), Compiled::JsLiquid(w)) = (r.writes.changed(), t) {
             return Err(TplError::Liquid(LiquidError {
                 kind: brrrty_liquid::ErrorKind::Render,
                 message: format!(
@@ -614,7 +621,14 @@ impl Langs<'_> {
                 output: html.to_string(),
                 undefined,
                 reversed: false,
-                writes: Writes(writes),
+                writes: Writes {
+                    left: writes,
+                    passing: match out.get("changed") {
+                        Value::String(key) => Some(key.to_string()),
+                        // value-wildcard-ok: nothing was changed by then
+                        _ => None,
+                    },
+                },
             });
         }
         let number = |k: &str| match out.get(k) {

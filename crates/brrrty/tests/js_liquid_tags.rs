@@ -469,7 +469,8 @@ fn a_page_out_of_the_collections_that_writes_and_shows_content_is_refused() {
     assert_eq!(s.page("titles/index.html"), ".");
 }
 
-/// Before 11ty 3.0 a page's layouts write to the page's own data too. (11ty 2.0.1 shows `L` on `z`.)
+/// Before 11ty 3.0 a page's layouts write to the page's own data too, which the layouts of the pages
+/// rendered after it can read. (11ty 2.0.1 renders `z` before `a`, so `z` is `orig` here.)
 #[test]
 fn before_11ty_3_a_layout_that_writes_is_refused_for_a_page_in_the_collections() {
     let Some(m) = packages_of("js-config-liquid-tag-writes-2x") else {

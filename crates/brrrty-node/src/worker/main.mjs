@@ -108,6 +108,8 @@ function freshState() {
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
+    noteChanges: null,
     // The keys of the lists and objects the request read from collection items' data.
     itemKeys: new Set(),
     closed: false,
@@ -4734,6 +4736,7 @@ function askFilter(name, args, caller = {}) {
   if (answersFd === null) {
     throw refuse(`calls \`this.${name}\`, one of the filters 11ty gives a JavaScript template, which Brrrty can't run here`);
   }
+  S().noteChanges?.();
   let text;
   try {
     text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));
@@ -5098,7 +5101,9 @@ function fillContent(req) {
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
-      S().itemReadIds.add(id);
+      const s = S();
+      s.itemReadIds.add(id);
+      s.noteChanges?.();
       return v;
     };
     trapGetters.add(get);

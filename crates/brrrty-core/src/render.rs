@@ -570,6 +570,8 @@ pub(crate) struct Job<'a> {
     /// Why the page has no `collections`, when the collections can't be
     /// built: a JavaScript template or layout reading it is refused.
     pub gap: Option<&'a str>,
+    /// The page is in the collections, which hold its data.
+    pub in_collections: bool,
 }
 
 impl Job<'_> {
@@ -600,8 +602,8 @@ pub(crate) struct Output {
     pub reversed: bool,
     /// The page's own render resolved to a Buffer. Only a content render sets it.
     pub buffer: bool,
-    /// What the render left changed in the page's data: its layouts render with it, and the
-    /// collections, which hold that data, have it from then on.
+    /// What the page's own render changed in the page's data, for its layouts. Only a content
+    /// render sets it.
     pub writes: Writes,
 }
 
@@ -609,10 +611,25 @@ pub(crate) struct Output {
 /// transforms get `page`, and `content` and `collections` are what 11ty puts there.
 const KEYS_11TY_READS: &[&str] = &["layout", "page", "content", "collections"];
 
-/// Refuses writes 11ty acts on in ways Brrrty doesn't follow.
-fn check_writes(writes: &Writes, file: &Path) -> Result<(), Problem> {
+/// Refuses writes to the page's data that Brrrty doesn't follow: those 11ty itself acts on, and any
+/// on a page in the collections. They hold that same data, and other pages have more ways to it than
+/// Brrrty sees (a computed value, a list the config kept), so it is the page that writes that is
+/// refused, whoever reads it.
+fn check_writes(writes: &Writes, job: &Job<'_>, file: &Path) -> Result<(), Problem> {
     let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
-        return Ok(());
+        return match writes.changed() {
+            Some(key) if job.in_collections => Err(Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "a tag here writes to `{key}` in the page's data, which other pages can read through `collections`"
+                ),
+            )
+            .with_path(file)
+            .with_help(
+                "11ty builds this page; Brrrty can't show other pages what a tag wrote yet. Set `eleventyExcludeFromCollections: true` on the page (its layouts still get what the tag writes), or have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`.",
+            )),
+            _ => Ok(()),
+        };
     };
     Err(Problem::error(
         codes::DATA_UNSUPPORTED,
@@ -700,7 +717,7 @@ impl Pipeline<'_> {
                 .map_err(|e| self.problem(&e, job))?;
             let data = Value::Object(Arc::new(job.data.clone()));
             let r = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
-            check_writes(&r.writes, job.shown)?;
+            check_writes(&r.writes, job, job.shown)?;
             reversed.set(r.reversed);
             *writes.borrow_mut() = r.writes;
             Ok(r.output)
@@ -856,8 +873,6 @@ impl Pipeline<'_> {
     ) -> Result<Output, Problem> {
         let mut content = content.clone();
         let mut page_data = writes.over(job.data);
-        // What the layouts themselves leave changed.
-        let mut left = Writes::default();
         // 11ty 3 gives each layout a copy of the page's data, which its writes end with. Before,
         // the page's layouts share the page's own.
         let shares_data = !self.layout_content_keys.is_empty();
@@ -899,7 +914,7 @@ impl Pipeline<'_> {
             let mut template = |t: &Compiled, undefined: &mut BTreeSet<String>| {
                 let r = self.render(t, &layout_data, undefined, job, mode)?;
                 if shares_data {
-                    check_writes(&r.writes, &layout.shown)?;
+                    check_writes(&r.writes, job, &layout.shown)?;
                     wrote = r.writes;
                 }
                 Ok::<String, Problem>(r.output)
@@ -922,7 +937,6 @@ impl Pipeline<'_> {
             };
             if !wrote.is_empty() {
                 page_data = std::borrow::Cow::Owned(wrote.over(&page_data).into_owned());
-                left.then(wrote);
             }
         }
         Ok(match content {
@@ -932,7 +946,7 @@ impl Pipeline<'_> {
                 js: None,
                 reversed: false,
                 buffer: false,
-                writes: left,
+                writes: Writes::default(),
             },
             other => Output {
                 html: String::new(),
@@ -940,7 +954,7 @@ impl Pipeline<'_> {
                 js: Some(other),
                 reversed: false,
                 buffer: false,
-                writes: left,
+                writes: Writes::default(),
             },
         })
     }
