@@ -1607,6 +1607,126 @@ function noteWrite() {
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
 
+// The keys of an item's `data` that 11ty reads again to build, place or collect the page: Brrrty
+// has already used them, so a write to one is refused.
+const REREAD = new Set([
+  "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
+  "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
+  "templateEngineOverride",
+]);
+
+// What computed functions that read the collections wrote onto the data of the pages there, by
+// that data and by key. It stays theirs, so a later call may change it where it is.
+const pageSlots = new WeakMap();
+// The list or plain object each such value holds, to the slot it is in.
+const slotOf = new WeakMap();
+const pageNumbers = new WeakMap();
+let pagesNumbered = 0;
+
+// Whether a computed value holds a list or object written onto a page: in 11ty it is that one,
+// with what later calls add to it.
+function holdsWritten(value, met = new Set()) {
+  const v = unwrapProxy(value);
+  if (!isObject(v) || met.has(v) || isItem(v)) return false;
+  met.add(v);
+  return slotOf.has(v) || Object.values(v).some((x) => holdsWritten(x, met));
+}
+
+// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
+// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
+// the worker's copy of the item, which later calls are given too, and is sent back with the value.
+function pageWrites(own, by) {
+  // Each collection item's data, to the item.
+  const items = new Map();
+  const collections = ownDescriptor(own, "collections")?.value;
+  if (isObject(collections)) {
+    for (const list of Object.values(unwrapProxy(collections))) {
+      if (!Array.isArray(list)) continue;
+      for (const item of unwrapProxy(list)) {
+        const raw = unwrapProxy(item);
+        const data = isObject(raw) ? ownDescriptor(raw, "data")?.value : undefined;
+        if (isObject(data)) items.set(unwrapProxy(data), raw);
+      }
+    }
+  }
+  // The page's own item: in 11ty its data is the very object the function is given.
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : [...items.keys()].find((d) => dataKeyOf(d) === me);
+  for (const [key] of pageSlots.get(self) ?? []) own[key] = self[key];
+
+  const followable = (v, inside = new Set()) => {
+    if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
+    v = unwrapProxy(v);
+    if (items.has(v)) return false;
+    if (isItem(v)) return true;
+    // An object Brrrty sent is in other data too, where a later change to it wouldn't show.
+    if (idOf.has(v)) return false;
+    if (isDateValue(v)) return true;
+    if (inside.has(v) || utilTypes.isProxy(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
+    inside.add(v);
+    const ok = Reflect.ownKeys(v).every((k) => {
+      const d = ownDescriptor(v, k);
+      return typeof k === "string" && "value" in d && followable(d.value, inside);
+    });
+    inside.delete(v);
+    return ok;
+  };
+  // Each list and plain object in `value`, but for the items, with what it holds now.
+  const shapeOf = (value, slot, out = [], met = new Set()) => {
+    const v = unwrapProxy(value);
+    if (!isObject(v) || met.has(v) || isItem(v)) return out;
+    met.add(v);
+    slotOf.set(v, slot);
+    const entries = Object.entries(v);
+    out.push([v, entries]);
+    for (const [, x] of entries) shapeOf(x, slot, out, met);
+    return out;
+  };
+  const unchanged = (shape) =>
+    shape.every(([v, was]) => {
+      const now = Object.entries(v);
+      return now.length === was.length && now.every(([k, x], i) => k === was[i][0] && Object.is(x, was[i][1]));
+    });
+
+  return {
+    follows(target, key, value) {
+      const data = target === own ? self : target;
+      if (data !== undefined && items.has(data)) {
+        if (typeof key !== "string" || REREAD.has(key) || !followable(value)) return false;
+        let slots = pageSlots.get(data);
+        if (slots === undefined) pageSlots.set(data, (slots = new Map()));
+        const had = slots.get(key);
+        // 11ty runs every page's first computed key before any page's second.
+        if (had !== undefined && had.by !== by) return false;
+        const slot = had ?? { by, shape: null };
+        slot.shape = null;
+        slots.set(key, slot);
+        shapeOf(value, slot);
+        if (data !== target) data[key] = value;
+        return true;
+      }
+      return slotOf.get(target)?.by === by && followable(value);
+    },
+    // What this call left different, as `[inputPath, url, outputPath, key, value]`; null when a
+    // value can't be followed.
+    done() {
+      const out = [];
+      for (const [data, item] of items) {
+        for (const [key, slot] of pageSlots.get(data) ?? []) {
+          const value = data[key];
+          if (slot.shape !== null && unchanged(slot.shape) && slot.value === value) continue;
+          if (!followable(value)) return null;
+          slot.value = value;
+          slot.shape = shapeOf(value, slot);
+          const page = item.page;
+          out.push([item.inputPath, item.url, page?.outputPath ?? item.outputPath, key, value]);
+        }
+      }
+      return out;
+    },
+  };
+}
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1750,7 +1870,8 @@ const membrane = {
     return d;
   },
   set(t, k, v) {
-    if (itemWrites === null || !itemWrites.follows(t, k, unwrapProxy(v))) noteWrite();
+    const follower = itemWrites ?? S().follower ?? null;
+    if (follower === null || !follower.follows(t, k, unwrapProxy(v))) noteWrite();
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -6422,14 +6543,28 @@ async function handle(req) {
       // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
       const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
       // A computed value is set where it goes; a plain permalink isn't.
-      const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+      const follower = req.writes === true ? pageWrites(p.data, req.set) : null;
+      S().follower = follower;
+      let r;
+      let writes = [];
+      try {
+        r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+        if (follower !== null && r.refused === undefined) writes = follower.done();
+      } finally {
+        S().follower = null;
+      }
       if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
+      if (follower !== null && holdsWritten(r.value)) {
+        return { refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` };
+      }
+      if (writes === null) return { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
       if (typeof req.set === "string") {
         if (throughList(p.data, req.set)) return { refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` };
         ownPath(p.data, req.set);
         lodashSet(p.data, req.set, r.value);
       }
-      return { okText: r.okText };
+      if (writes.length === 0) return { okText: r.okText };
+      return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
     }
     case "pageSet": {
       const p = getPage(req.page);

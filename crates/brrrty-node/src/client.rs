@@ -2399,6 +2399,9 @@ fn call_request(
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
         }
+        if brrrty_js::traps::follows_writes() {
+            t.push_str(",\"writes\":true");
+        }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
             crate::wire::string(t, h.ext);

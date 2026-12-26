@@ -1537,13 +1537,6 @@ function configRecorder() {
     }
     return out;
   };
-  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
-  // collect the page: Brrrty has already used them, so a write to one is refused.
-  const REREAD = new Set([
-    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
-    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
-    "templateEngineOverride",
-  ]);
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();

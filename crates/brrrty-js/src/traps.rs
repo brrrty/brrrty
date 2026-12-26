@@ -34,7 +34,7 @@
 //! made again because its page's data changed (see [`stand_for`]). A runtime
 //! that was given an earlier one keeps it, as it is now.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -407,6 +407,21 @@ pub fn swap_reorders(to: Option<Vec<Reorder>>) -> Option<Vec<Reorder>> {
 /// Whether a call made now may reorder a list (see [`swap_reorders`]).
 pub fn follows_reorders() -> bool {
     REORDERS.with(|r| r.borrow().is_some())
+}
+
+thread_local! {
+    static FOLLOW_WRITES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on, or no longer, computed functions called on this thread may write onto the data of
+/// the pages in their collections, and send back what they wrote. Gives what it was.
+pub fn swap_follow_writes(on: bool) -> bool {
+    FOLLOW_WRITES.with(|f| f.replace(on))
+}
+
+/// Whether a computed function called now may write onto other pages (see [`swap_follow_writes`]).
+pub fn follows_writes() -> bool {
+    FOLLOW_WRITES.with(Cell::get)
 }
 
 /// How many reorders are noted since [`swap_reorders`].

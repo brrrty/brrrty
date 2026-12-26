@@ -126,15 +126,48 @@ impl AfterCollections {
     }
 }
 
+/// What a deferred function wrote onto the data of a page in its collections.
+pub(crate) struct PageWrite {
+    /// The item's `inputPath`, `url` and `outputPath`.
+    pub page: [Value; 3],
+    pub key: String,
+    pub value: Value,
+}
+
+/// A function's result, without what it wrote onto pages, which goes to `writes`.
+fn take_writes(v: Value, writes: &mut Vec<PageWrite>) -> Value {
+    let Value::Object(o) = &v else {
+        return v;
+    };
+    let (Some(result), Some(Value::Array(list))) = (o.get("brrrty:result"), o.get("brrrty:writes"))
+    else {
+        return v;
+    };
+    for w in list.iter() {
+        if let Value::Array(w) = w
+            && let [input, url, output, Value::String(key), value] = w.as_slice()
+        {
+            writes.push(PageWrite {
+                page: [input.clone(), url.clone(), output.clone()],
+                key: key.to_string(),
+                value: value.clone(),
+            });
+        }
+    }
+    result.clone()
+}
+
 /// Run the entries a page's computed data deferred, in order, on its data
 /// with the collections in it, and set each result. Gives back what the
-/// renders read as undefined, for the caller's `missing_data_problem` check.
+/// renders read as undefined, for the caller's `missing_data_problem` check, and puts what the
+/// functions wrote onto pages in `writes`.
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
     traps: &[(String, String)],
     langs: &Langs<'_>,
     shown: &Path,
+    writes: &mut Vec<PageWrite>,
 ) -> Result<BTreeSet<String>, Problem> {
     let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
@@ -209,7 +242,10 @@ pub(crate) fn run_deferred(
             page = Some(p);
         }
         let p = page.as_mut().expect("just made");
-        let values = p.run(&run).map_err(|(which, e)| match which {
+        let following = brrrty_js::traps::swap_follow_writes(true);
+        let values = p.run(&run);
+        brrrty_js::traps::swap_follow_writes(following);
+        let values = values.map_err(|(which, e)| match which {
             Some(n) => Problem {
                 message: format!("{} (computing `{}`)", e.message, deferred[from + n].key),
                 ..e
@@ -217,7 +253,7 @@ pub(crate) fn run_deferred(
             None => e,
         })?;
         for (d, value) in deferred[from..at].iter().zip(values) {
-            set(data, d, value)?;
+            set(data, d, take_writes(value, writes))?;
         }
     }
     if let Some(p) = page {

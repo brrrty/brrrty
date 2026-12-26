@@ -21,9 +21,9 @@ use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
     AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
-    JsTemplateLoad, Local, OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem,
-    is_js, js_help, js_object, key_line, load_global, merge, page_data, reserved_keys,
-    reserved_problem, run_deferred,
+    JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global, frozen_keys,
+    frozen_problem, is_js, js_help, js_object, key_line, load_global, merge, page_data,
+    reserved_keys, reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
@@ -2996,6 +2996,67 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
+/// Why what computed functions write onto other pages can't be followed on this site, if it can't.
+fn writes_unfollowable(pages: &[Prepared], order_unknown: Option<&str>) -> Option<String> {
+    if let Some(why) = order_unknown {
+        return Some(format!(
+            "and the order 11ty runs them in isn't known, {why}"
+        ));
+    }
+    // 11ty runs every page's first such value before any page's second, and Brrrty a page at a
+    // time.
+    if pages.iter().any(|p| p.deferred.len() > 1) {
+        return Some(
+            "and a page has more than one computed value that reads `collections`".to_string(),
+        );
+    }
+    // A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
+    pages
+        .iter()
+        .any(|p| p.deferred.iter().any(|d| !d.is_function()))
+        .then(|| "and a page has a computed string that reads `collections`".to_string())
+}
+
+/// Puts what a computed function wrote onto pages in their data, noting which in `written`.
+/// `Err`: why it can't be.
+fn apply_writes(
+    pages: &mut [Prepared],
+    writes: Vec<PageWrite>,
+    unfollowable: Option<&str>,
+    written: &mut BTreeSet<usize>,
+) -> Result<(), String> {
+    if let Some(why) = unfollowable {
+        return Err(why.to_string());
+    }
+    for w in writes {
+        let is = |p: &Prepared| {
+            p.data.get("page").is_some_and(|page| {
+                ["inputPath", "url", "outputPath"]
+                    .iter()
+                    .zip(&w.page)
+                    .all(|(k, v)| page.get(k) == *v)
+            })
+        };
+        let mut found = pages.iter().enumerate().filter(|(_, p)| is(p));
+        let (Some((j, _)), None) = (found.next(), found.next()) else {
+            return Err("and Brrrty can't tell which page".to_string());
+        };
+        drop(found);
+        let target = &mut pages[j];
+        if target.source.withheld.iter().any(|(k, _)| *k == w.key)
+            || target.deferred.iter().any(|d| d.root() == w.key)
+        {
+            return Err(format!(
+                "and the page's own `{}` isn't one Brrrty has yet",
+                w.key
+            ));
+        }
+        target.data.insert(w.key, w.value);
+        written.insert(j);
+    }
+    Ok(())
+}
+
 /// What a page's reads of `collections` are checked against.
 #[derive(Clone, Copy, Default)]
 struct CollectionsState<'a> {
@@ -5402,12 +5463,34 @@ fn build_once(
     if prepared.iter().any(|p| !p.deferred.is_empty()) {
         let mut refused: Vec<bool> = vec![false; prepared.len()];
         let mut late: Vec<usize> = Vec::new();
-        for (i, p) in prepared.iter_mut().enumerate() {
-            if p.deferred.is_empty() {
+        // Pages a computed function wrote onto.
+        let mut written: BTreeSet<usize> = BTreeSet::new();
+        // A function failed after writes: what the later ones would see isn't known.
+        let mut lost = false;
+        let writes_unfollowable = writes_unfollowable(&prepared, order_unknown.as_deref());
+        // Where writes are followed, these calls are in 11ty's order, so what one leaves for the
+        // next is what it is there: they stay in that order in the replay check.
+        let calls = writes_unfollowable
+            .is_none()
+            .then(|| brrrty_js::functions::Unit::new("4 computed"));
+        for i in 0..prepared.len() {
+            if prepared[i].deferred.is_empty() {
                 continue;
             }
-            let result = if collections_value.is_some() {
-                let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
+            let mut writes = Vec::new();
+            let p = &mut prepared[i];
+            let result = if lost {
+                Err(Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    "a computed function before this page's failed after one wrote onto other pages' data",
+                )
+                .with_path(&p.source.shown)
+                .following("Fix the problem reported above."))
+            } else if collections_value.is_some() {
+                let _unit = match &calls {
+                    Some(calls) => UnitGuard::resume(calls),
+                    None => UnitGuard::enter(format!("4 computed {}", p.label())),
+                };
                 let before = brrrty_js::traps::swap_reads(Default::default());
                 // A function is handed the data whole, and what it reads of it isn't seen.
                 let unseen = p.deferred.iter().any(AfterCollections::is_function);
@@ -5417,6 +5500,7 @@ fn build_once(
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
+                    &mut writes,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
@@ -5466,9 +5550,27 @@ fn build_once(
                 }
                 Err(problem)
             };
+            let result = result.and_then(|()| {
+                if writes.is_empty() {
+                    return Ok(());
+                }
+                let shown = prepared[i].source.shown.clone();
+                apply_writes(&mut prepared, writes, writes_unfollowable.as_deref(), &mut written)
+                    .map_err(|why| {
+                        lost = true;
+                        Problem::error(
+                            codes::DATA_UNSUPPORTED,
+                            format!("a computed function writes onto other pages' data, {why}"),
+                        )
+                        .with_path(&shown)
+                        .with_help("Build the list in a collection (`addCollection`) instead, and read it from there.")
+                    })
+            });
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
+                    lost |= !written.is_empty();
+                    let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.
                     if let Some(log) = log {
@@ -5486,7 +5588,7 @@ fn build_once(
                 .zip(&prepared)
                 .enumerate()
                 .map(|(i, (item, p))| {
-                    let late = late.binary_search(&i).is_ok();
+                    let late = late.binary_search(&i).is_ok() || written.contains(&i);
                     OldItem {
                         versions: item.iter().cloned().collect(),
                         data: late.then(|| {
