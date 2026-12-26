@@ -209,6 +209,30 @@ fn a_tag_that_writes_a_key_11ty_goes_by_is_refused_by_name() {
     }
 }
 
+/// What 11ty 3.1.8 writes for the page. It is out of the collections because Brrrty can't tell which
+/// of them a JavaScript layout reads.
+#[test]
+fn a_javascript_layout_gets_what_a_tag_wrote() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            (
+                "a.liquid",
+                "---\nlayout: j.11ty.js\ntitle: orig\neleventyExcludeFromCollections: true\n---\n{% put title W %}{% put zed Z %}{{ title }}",
+            ),
+            (
+                "_includes/j.11ty.js",
+                "module.exports = (d) => `<${d.content}|${d.title}|${d.zed}>`;",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "<W|W|Z>");
+}
+
 /// In 11ty the page's content, its layouts and the collections then have what the tag wrote.
 #[test]
 fn a_tag_that_writes_data_from_a_permalink_or_computed_data_is_refused() {
@@ -330,6 +354,55 @@ fn bundles_highlighting_and_collections_are_the_same_with_and_without_a_tag() {
     );
     assert!(page.ends_with("/a/,/b/,2"), "{page}");
     assert_eq!(page, s.page("b/index.html"));
+}
+
+/// The same when the read is made in Node: by the site's LiquidJS, or by a tag's own code. (11ty 3.1.8
+/// writes `W` for `a`, `y` and `z`.)
+#[test]
+fn a_read_of_what_a_tag_wrote_made_in_node_is_refused_too() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!(
+            r#"{PUT} {HI} c.addLiquidTag("titles", () => ({{
+              render: (ctx) => String(ctx.environments.collections.t.map((p) => p.data.title)),
+            }}));"#
+        ),
+        "",
+        &[
+            ("a.liquid", "---\nlayout: t.liquid\n---\na"),
+            (
+                "m.liquid",
+                "---\ntags: t\ntitle: orig\n---\n{% put title W %}{{ title }}",
+            ),
+            ("u.liquid", "---\ntags: u\ntitle: U\n---\nu"),
+            (
+                "v.liquid",
+                "{% hi %}{% for p in collections.u %}{{ p.data.title }}{% endfor %}",
+            ),
+            (
+                "y.liquid",
+                "{% hi %}{% for p in collections.t %}{{ p.data.title }}{% endfor %}",
+            ),
+            ("z.liquid", "{% titles %}"),
+            (
+                "_includes/t.liquid",
+                "{% hi %}{% for p in collections.t %}{{ p.data.title }}{% endfor %}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for refused in ["a", "y", "z"] {
+        assert_eq!(s.page(&format!("{refused}/index.html")), "", "{text}");
+        assert!(
+            text.contains(&format!(
+                "src/{refused}.liquid: this page reads the collection `t`"
+            )),
+            "{text}"
+        );
+    }
+    assert_eq!(s.page("m/index.html"), "W");
+    assert_eq!(s.page("v/index.html"), "HIU");
 }
 
 /// Data Brrrty can't give is refused when the template reads it, not left empty.

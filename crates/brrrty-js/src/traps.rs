@@ -241,6 +241,22 @@ pub fn swap_handed(to: bool) -> bool {
     HANDED.with(|h| h.replace(to))
 }
 
+/// Note reads of the watched `collections` that code in Node made and reported: of these names, and
+/// (`all`) of every one.
+pub fn note_reads(names: impl IntoIterator<Item = String>, all: bool) {
+    READ_NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        let before = n.len();
+        n.extend(names);
+        if all || n.len() > before {
+            TOUCHED.with(|t| t.set(true));
+        }
+    });
+    if all {
+        READ_ALL.with(|a| a.set(true));
+    }
+}
+
 /// A read of `o`: of the property `key`, or (`None`) of all of them.
 fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
     if is_watched(o) {

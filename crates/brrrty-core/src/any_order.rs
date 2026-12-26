@@ -619,6 +619,18 @@ fn same_output<T>(a: &Attempt<T>, b: &Attempt<T>) -> bool {
                 && a.undefined == b.undefined
                 && a.reversed == b.reversed
                 && a.buffer == b.buffer
+                && a.writes.iter().count() == b.writes.iter().count()
+                && a.writes
+                    .iter()
+                    .zip(b.writes.iter())
+                    .all(|((k, x), (l, y))| {
+                        k == l
+                            && match (x, y) {
+                                (None, None) => true,
+                                (Some(x), Some(y)) => same(x, y),
+                                _ => false,
+                            }
+                    })
                 && match (&a.js, &b.js) {
                     (None, None) => true,
                     (Some(x), Some(y)) => same(x, y),

@@ -1,6 +1,6 @@
 # `addLiquidTag` tags that write to the top level of the page's data (set, set to undefined,
 # delete), and `increment` next to one: the page's layouts get the changed data, whatever renders
-# them (Liquid with and without a custom tag, Nunjucks, JavaScript, Markdown), other pages of the
+# them (Liquid with and without a custom tag, Nunjucks, Markdown), other pages of the
 # same template don't, and what a layout writes stays in that layout. Built by 11ty 3.1.8.
 node = true
 input = "src"

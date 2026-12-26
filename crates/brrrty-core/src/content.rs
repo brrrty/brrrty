@@ -28,6 +28,7 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
+use crate::templates::Writes;
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -61,6 +62,8 @@ enum State {
         /// Its render reversed the page's `pagination.items` in place, so
         /// its layouts must see the new order.
         reversed: bool,
+        /// What its render changed in the page's data, for its layouts and the collections.
+        writes: Writes,
         /// Its render resolved to a Buffer (an `addExtension` render function or an async
         /// `11ty.js` `render`).
         buffer: bool,
@@ -317,6 +320,7 @@ impl Run<'_, '_> {
                     js,
                     reversed,
                     buffer,
+                    writes,
                 }),
             ) => match (self.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
@@ -324,6 +328,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
+                    writes,
                     buffer,
                     reads: ready,
                     highlight,
@@ -693,6 +698,14 @@ impl Contents {
     /// Whether page `i`'s render reversed its chunk in place.
     pub fn reversed(&self, i: usize) -> bool {
         matches!(self.states[i], State::Done { reversed: true, .. })
+    }
+
+    /// What page `i`'s render changed in its data, if it rendered.
+    pub fn writes(&self, i: usize) -> Option<&Writes> {
+        match &self.states[i] {
+            State::Done { writes, .. } => Some(writes),
+            _ => None,
+        }
     }
 
     /// Whether 11ty renders page `i` at all.

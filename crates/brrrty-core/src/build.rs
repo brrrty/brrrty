@@ -43,7 +43,7 @@ use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
 use crate::render::{DataEngine, Engines, Job, Pipeline, body_line, engines_for};
 use crate::survey::{Log, Mode};
-use crate::templates::Langs;
+use crate::templates::{Compiled, Lang, Langs};
 use brrrty_js::functions::UnitGuard;
 use brrrty_js::traps::{self, Outcome};
 
@@ -5701,6 +5701,7 @@ fn build_once(
         .input_path_to_url
         .then(|| shared_map.get())
         .flatten();
+    let no_writes = crate::templates::Writes::default();
     let ready: Vec<Ready<'_>> = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
@@ -5759,7 +5760,12 @@ fn build_once(
                 loop {
                     let before = traps::swap_reads(Default::default());
                     let handed = traps::swap_handed(false);
-                    let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let rendered = pipeline.layouts(
+                        job,
+                        content,
+                        contents.reversed(i),
+                        contents.writes(i).unwrap_or(&no_writes),
+                    );
                     let unseen = traps::swap_handed(handed) || may_read;
                     // What this render read, then back with what came before.
                     let mine = traps::swap_reads(Default::default());
@@ -5793,6 +5799,7 @@ fn build_once(
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
+                wrote: rendered.as_ref().is_ok_and(|o| !o.writes.is_empty()),
                 reads: reads
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
@@ -6004,6 +6011,102 @@ fn build_once(
                 )
                 .with_path(shown)
                 .with_help("Sort or change a copy in the filter (`[...list].sort()`).");
+                if let Some(log) = log {
+                    log.problem(shown, &problem);
+                }
+                *r = Err(Refused::Page(problem, None));
+            }
+        }
+    }
+    // A collection holds its pages' own data, so in 11ty a page that reads one sees what a template
+    // wrote to the data of a page in it: every layout does, as they render after all the content,
+    // and so does the content of a page that renders after that one. The items here have the data
+    // as it was, so such a page is refused.
+    let writers: Vec<usize> = (0..prepared.len())
+        .filter(|&i| {
+            page_item[i].is_some()
+                && (contents.writes(i).is_some_and(|w| !w.is_empty())
+                    || layout_drawn[i].as_ref().is_some_and(|l| l.wrote))
+        })
+        .collect();
+    if let (false, Some(collections)) = (writers.is_empty(), &page_collections) {
+        // The writers each collection may hold. One that isn't a plain list of pages may hold any.
+        let held: Vec<(&String, Vec<usize>)> = collections
+            .iter()
+            .map(|(name, c)| {
+                let pages: Option<HashSet<usize>> = match c {
+                    Value::Array(items) => items
+                        .iter()
+                        .map(|v| match v {
+                            Value::Object(o) => contents.page_of(traps::object_id(o)),
+                            // value-wildcard-ok: not a page, so nothing is known of the list
+                            _ => None,
+                        })
+                        .collect(),
+                    // value-wildcard-ok: not a list, so nothing is known of it
+                    _ => None,
+                };
+                let of = |w: &&usize| pages.as_ref().is_none_or(|p| p.contains(w));
+                (name, writers.iter().filter(of).copied().collect())
+            })
+            .collect();
+        // Engines that read the collections in Node without saying which.
+        let unseen = |lang: Lang| match lang {
+            Lang::Webc => true,
+            Lang::Nunjucks => opts.config.js_njk.is_some(),
+            Lang::Liquid => false,
+        };
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let content_unseen = match prepared[i].source.engines {
+                Engines::Template(lang) | Engines::Markdown { pre: Some(lang) } => unseen(lang),
+                _ => false,
+            };
+            let layout_unseen = prepared[i].layouts().iter().any(|l| match &l.kind {
+                crate::layout::Kind::Template(t) | crate::layout::Kind::Markdown(Some(t)) => {
+                    match t {
+                        Compiled::JsNunjucks(_) | Compiled::Webc(_) => true,
+                        Compiled::Liquid(_) | Compiled::Nunjucks(_) | Compiled::JsLiquid(_) => {
+                            false
+                        }
+                    }
+                }
+                _ => false,
+            });
+            let paginated = |name: &str| prepared[i].drawn.reads.reads(name);
+            let in_content = |name: &str| {
+                content_unseen
+                    || paginated(name)
+                    || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
+            };
+            let in_layout = |name: &str| {
+                layout_unseen
+                    || !prepared[i].layouts().is_empty() && paginated(name)
+                    || layout_drawn[i]
+                        .as_ref()
+                        .is_some_and(|l| l.drawn.reads.reads(name))
+            };
+            let place = |i: usize| (page_template[i], i);
+            let hit = held.iter().find_map(|(name, writers)| {
+                let seen = |w: &&usize| {
+                    in_layout(name)
+                        || place(i) >= place(**w)
+                            && contents.writes(**w).is_some_and(|w| !w.is_empty())
+                            && in_content(name)
+                };
+                Some((name, *writers.iter().find(seen)?))
+            });
+            if let Some((name, writer)) = hit {
+                let problem = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!(
+                        "this page reads the collection `{name}`, which holds {}: a tag there writes to that page's data, and 11ty shows the change here; Brrrty has the data as it was",
+                        prepared[writer].source.shown.display(),
+                    ),
+                )
+                .with_path(shown)
+                .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or leave the page that uses it out of this collection.");
                 if let Some(log) = log {
                     log.problem(shown, &problem);
                 }
@@ -6301,6 +6404,8 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
 struct LayoutDrawn {
     drawn: Drawn,
     reads: Vec<usize>,
+    /// A layout left the page's data changed.
+    wrote: bool,
 }
 
 /// How a page shows another page's random output.

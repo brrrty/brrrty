@@ -73,6 +73,52 @@ function notingGlobals(missing) {
   });
 }
 
+// Every change a render made to the top level of the data it was given, whichever tag made it and
+// however: `before` is each own property as it was. 11ty renders with the page's own data object, so
+// its layouts, and the collections, have these after it.
+function topLevelChanges(env, before) {
+  const set = [];
+  for (const key of Reflect.ownKeys(env)) {
+    const now = Object.getOwnPropertyDescriptor(env, key);
+    const was = before.get(key);
+    if (was !== undefined && now.get === was.get && Object.is(now.value, was.value)) continue;
+    if (typeof key === "symbol") throw refuse("writes a symbol key to the page's data, which Brrrty can't give the page's layouts");
+    if (now.get || now.set) throw refuse(`defines \`${key}\` in the page's data with a getter or a setter, which Brrrty can't give the page's layouts`);
+    set.push([key, now.value]);
+  }
+  const removed = [...before.keys()].filter((key) => !Object.hasOwn(env, key));
+  return { set, removed };
+}
+
+// `collections` as a template here gets it: the same object, but `reads` says which names were read
+// (`names`) or that all were listed (`all`), as Brrrty's own engines note.
+function notingReads(collections, reads) {
+  const note = (key) => {
+    if (typeof key === "string") reads.names.add(key);
+  };
+  const view = new Proxy(collections, {
+    get(t, key) {
+      note(key);
+      return Reflect.get(t, key);
+    },
+    has(t, key) {
+      note(key);
+      return Reflect.has(t, key);
+    },
+    getOwnPropertyDescriptor(t, key) {
+      note(key);
+      return Reflect.getOwnPropertyDescriptor(t, key);
+    },
+    ownKeys(t) {
+      reads.all = true;
+      return Reflect.ownKeys(t);
+    },
+  });
+  // Handed back to Brrrty, it is the object it stands for.
+  targetOf.set(view, unwrapProxy(collections));
+  return view;
+}
+
 // The refusal behind an error LiquidJS wrapped, or null.
 function refusalIn(e) {
   for (let i = 0; e && i < 100; i++, e = e.originalError) if (e.brrrtyRefusal) return e;
@@ -83,7 +129,8 @@ function refusalIn(e) {
 // besides the config's own functions (`LiquidHost` in Rust): `filters` it runs itself, the
 // `bundles`, whether it has the plugin's `{% highlight %}`, and the tags it can't run here.
 //
-// Gives `{ html, undefined }`, the second the variables read that nothing defined, or
+// Gives `{ html, undefined, set, removed, readAll, reads }`: the variables read that nothing defined,
+// what of `collections` was read (`notingReads`), and what the render changed at the top level of its data, as `[key, value]` pairs and names; or
 // `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
 function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
   let engine = null;
@@ -210,31 +257,36 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
 
   const run = async (source, data, file, host) => {
     const missing = new Set();
-    // The page's own copy of the top level, which `increment` writes. A key that refuses to be
-    // read keeps doing so, and one with nothing in it counts as missing when it is read.
+    const reads = { all: false, names: new Set() };
+    // A copy of the top level for the template to write to (`increment` does, and a tag may): see
+    // `topLevelChanges`. A key that refuses to be read keeps doing so, and one with nothing in it
+    // counts as missing when it is read; writing either makes it a plain one.
     const env = {};
-    for (const key of Object.keys(data)) {
-      const d = Object.getOwnPropertyDescriptor(data, key);
-      if (d && d.get && trapGetters.has(d.get)) {
-        Object.defineProperty(env, key, d);
-        continue;
-      }
-      const value = data[key];
-      if (value !== undefined) {
-        env[key] = value;
-        continue;
-      }
+    const accessor = (key, get) =>
       Object.defineProperty(env, key, {
-        get() {
-          missing.add(key);
-        },
+        get,
         set(v) {
           Object.defineProperty(env, key, { value: v, writable: true, enumerable: true, configurable: true });
         },
         enumerable: true,
         configurable: true,
       });
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) {
+        accessor(key, d.get);
+        continue;
+      }
+      const value = data[key];
+      if (value !== undefined) {
+        env[key] = key === "collections" && isObject(value) ? notingReads(value, reads) : value;
+        continue;
+      }
+      accessor(key, () => {
+        missing.add(key);
+      });
     }
+    const before = new Map(Object.entries(Object.getOwnPropertyDescriptors(env)));
     try {
       if (engine === null) {
         try {
@@ -247,7 +299,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       }
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
       const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
-      return { html, undefined: [...missing] };
+      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], ...topLevelChanges(env, before) };
     } catch (e) {
       const refused = refusalIn(e);
       if (refused) throw refused;

@@ -4,6 +4,7 @@
 //! Every Nunjucks compile and render runs inside [`crate::contain::catch`]:
 //! a panic in the engine refuses the page instead of ending the build.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use brrrty_js::{Loader, Value};
 use brrrty_liquid::LiquidError;
 use brrrty_nunjucks::{ChunkMode, NunjucksError};
+use indexmap::IndexMap;
 
 use crate::loader::FsLoader;
 pub(crate) use crate::options::TemplateLanguage as Lang;
@@ -225,6 +227,47 @@ pub(crate) struct Rendered {
     pub undefined: Vec<String>,
     /// It reversed the page's `pagination.items` in place (Nunjucks).
     pub reversed: bool,
+    /// What it changed at the top level of the data it was given.
+    pub writes: Writes,
+}
+
+/// What a render changed at the top level of its data. 11ty renders a page's content with the
+/// page's own data object, so a change stays there for what renders or reads that data later. A
+/// render here never changes its data: whoever asks for one has to say where its `Writes` go.
+#[derive(Debug, Clone, Default)]
+#[must_use]
+pub(crate) struct Writes(Vec<(String, Option<Value>)>);
+
+impl Writes {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Each key it changed, with its new value, or `None` for one it deleted.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&Value>)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_ref()))
+    }
+
+    /// `data` as it is after them.
+    pub fn over<'d>(&self, data: &'d IndexMap<String, Value>) -> Cow<'d, IndexMap<String, Value>> {
+        let mut data = Cow::Borrowed(data);
+        for (key, value) in &self.0 {
+            match value {
+                Some(v) => {
+                    data.to_mut().insert(key.clone(), v.clone());
+                }
+                None => {
+                    data.to_mut().shift_remove(key);
+                }
+            }
+        }
+        data
+    }
+
+    /// These, then `later`.
+    pub fn then(&mut self, later: Writes) {
+        self.0.extend(later.0);
+    }
 }
 
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
@@ -299,9 +342,24 @@ impl Langs<'_> {
         }
     }
 
-    /// Renders `t` with `data`.
+    /// Renders `t`, which isn't a page's content or layout, with `data`. One that changes the top
+    /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
+    /// collections see what a permalink or a computed value wrote).
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
-        self.render_chunked(t, data, ChunkMode::Free)
+        let r = self.render_chunked(t, data, ChunkMode::Free)?;
+        if let (Some((key, _)), Compiled::JsLiquid(w)) = (r.writes.iter().next(), t) {
+            return Err(TplError::Liquid(LiquidError {
+                kind: brrrty_liquid::ErrorKind::Render,
+                message: format!(
+                    "a tag here writes to `{key}` in the data it renders with, which 11ty then gives the page's content, layouts and collections; Brrrty follows that only from a page's content"
+                ),
+                template: w.name.clone(),
+                line: 1,
+                column: 1,
+                help: Some(JS_LIQUID_GAP_HELP.to_string()),
+            }));
+        }
+        Ok(r)
     }
 
     /// Renders `t` with `data`, treating the page's pagination chunk as
@@ -320,6 +378,7 @@ impl Langs<'_> {
                     output: r.output,
                     undefined: r.undefined,
                     reversed: false,
+                    writes: Writes::default(),
                 })
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
@@ -332,6 +391,7 @@ impl Langs<'_> {
                         output: r.output,
                         undefined: r.undefined,
                         reversed: r.reversed,
+                        writes: Writes::default(),
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
@@ -350,6 +410,7 @@ impl Langs<'_> {
                         output,
                         undefined: Vec::new(),
                         reversed: false,
+                        writes: Writes::default(),
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(&w.name, why))),
@@ -413,6 +474,7 @@ impl Langs<'_> {
                             output: r.html,
                             undefined: Vec::new(),
                             reversed: false,
+                            writes: Writes::default(),
                         })
                     }
                     Ok(Err(error)) => Err(TplError::Webc {
@@ -526,10 +588,30 @@ impl Langs<'_> {
                 // value-wildcard-ok: the worker always sends a list
                 _ => Vec::new(),
             };
+            if let Value::Array(names) = out.get("reads") {
+                brrrty_js::traps::note_reads(
+                    names.iter().map(|n| n.to_js_string()),
+                    matches!(out.get("readAll"), Value::Bool(true)),
+                );
+            }
+            let mut writes = Vec::new();
+            if let Value::Array(set) = out.get("set") {
+                for pair in set.iter() {
+                    if let Value::Array(pair) = pair
+                        && let [key, value] = pair.as_slice()
+                    {
+                        writes.push((key.to_js_string(), Some(value.clone())));
+                    }
+                }
+            }
+            if let Value::Array(removed) = out.get("removed") {
+                writes.extend(removed.iter().map(|k| (k.to_js_string(), None)));
+            }
             return Ok(Rendered {
                 output: html.to_string(),
                 undefined,
                 reversed: false,
+                writes: Writes(writes),
             });
         }
         let number = |k: &str| match out.get(k) {
