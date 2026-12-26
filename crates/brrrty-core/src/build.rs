@@ -2996,6 +2996,9 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
+const WRITES_HELP: &str =
+    "Build the list in a collection (`addCollection`) instead, and read it from there.";
+
 /// Why what computed functions write onto other pages can't be followed on this site, if it can't.
 fn writes_unfollowable(pages: &[Prepared], order_unknown: Option<&str>) -> Option<String> {
     if let Some(why) = order_unknown {
@@ -5465,8 +5468,9 @@ fn build_once(
         let mut late: Vec<usize> = Vec::new();
         // Pages a computed function wrote onto.
         let mut written: BTreeSet<usize> = BTreeSet::new();
-        // A function failed after writes: what the later ones would see isn't known.
-        let mut lost = false;
+        // A function failed after writes: what the later ones would see isn't known. With why
+        // their writes can't be followed, when that is it.
+        let mut lost: Option<Option<String>> = None;
         let writes_unfollowable = writes_unfollowable(&prepared, order_unknown.as_deref());
         // Where writes are followed, these calls are in 11ty's order, so what one leaves for the
         // next is what it is there: they stay in that order in the replay check.
@@ -5479,13 +5483,19 @@ fn build_once(
             }
             let mut writes = Vec::new();
             let p = &mut prepared[i];
-            let result = if lost {
-                Err(Problem::error(
+            let result = if let Some(why) = &lost {
+                let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
-                    "a computed function before this page's failed after one wrote onto other pages' data",
+                    match why {
+                        Some(why) => format!("computed functions write onto other pages' data, {why}"),
+                        None => "a computed function before this page's failed after one wrote onto other pages' data".to_string(),
+                    },
                 )
-                .with_path(&p.source.shown)
-                .following("Fix the problem reported above."))
+                .with_path(&p.source.shown);
+                Err(match why {
+                    Some(_) => problem.with_help(WRITES_HELP),
+                    None => problem.following("Fix the problem reported above."),
+                })
             } else if collections_value.is_some() {
                 let _unit = match &calls {
                     Some(calls) => UnitGuard::resume(calls),
@@ -5555,21 +5565,28 @@ fn build_once(
                     return Ok(());
                 }
                 let shown = prepared[i].source.shown.clone();
-                apply_writes(&mut prepared, writes, writes_unfollowable.as_deref(), &mut written)
-                    .map_err(|why| {
-                        lost = true;
-                        Problem::error(
-                            codes::DATA_UNSUPPORTED,
-                            format!("a computed function writes onto other pages' data, {why}"),
-                        )
-                        .with_path(&shown)
-                        .with_help("Build the list in a collection (`addCollection`) instead, and read it from there.")
-                    })
+                apply_writes(
+                    &mut prepared,
+                    writes,
+                    writes_unfollowable.as_deref(),
+                    &mut written,
+                )
+                .map_err(|why| {
+                    lost = Some(Some(why.clone()));
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("a computed function writes onto other pages' data, {why}"),
+                    )
+                    .with_path(&shown)
+                    .with_help(WRITES_HELP)
+                })
             });
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
-                    lost |= !written.is_empty();
+                    if lost.is_none() && !written.is_empty() {
+                        lost = Some(None);
+                    }
                     let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.
