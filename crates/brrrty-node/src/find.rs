@@ -96,13 +96,48 @@ pub fn find_node(env_override: Option<&OsStr>) -> Result<NodeInfo, NodeMissing> 
     Ok(found)
 }
 
+/// [`find_node`], asked in the background: a worker can start meanwhile, as it runs none of the
+/// site's code before its first request.
+pub struct AskedNode {
+    path: PathBuf,
+    answer: std::thread::JoinHandle<Result<NodeInfo, NodeMissing>>,
+}
+
+/// Ask what `env_override`, else `node` on `PATH`, is.
+pub fn ask_node(env_override: Option<&OsStr>) -> AskedNode {
+    let asked = env_override.map(OsStr::to_os_string);
+    AskedNode {
+        path: node_program(env_override).into(),
+        answer: std::thread::spawn(move || find_node(asked.as_deref())),
+    }
+}
+
+impl AskedNode {
+    /// What would run. It may not be there, or not be Node: see [`AskedNode::answer`].
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Wait for the answer.
+    pub fn answer(self) -> Result<NodeInfo, NodeMissing> {
+        self.answer
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+}
+
+fn node_program(env_override: Option<&OsStr>) -> OsString {
+    match env_override {
+        Some(p) if !p.is_empty() => p.to_os_string(),
+        _ => "node".into(),
+    }
+}
+
 fn probe_node(env_override: Option<&OsStr>) -> Result<NodeInfo, NodeMissing> {
-    let (program, tried): (OsString, Vec<String>) = match env_override {
-        Some(p) if !p.is_empty() => (
-            p.to_os_string(),
-            vec![format!("BRRRTY_NODE={}", p.to_string_lossy())],
-        ),
-        _ => ("node".into(), vec!["node on PATH".to_string()]),
+    let program = node_program(env_override);
+    let tried = match env_override {
+        Some(p) if !p.is_empty() => vec![format!("BRRRTY_NODE={}", p.to_string_lossy())],
+        _ => vec!["node on PATH".to_string()],
     };
     // The last item names the runtime: Bun and Deno answer like Node, but
     // load modules and read files their own way.

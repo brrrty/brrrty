@@ -4612,6 +4612,40 @@ fn the_worker_starts_while_node_says_what_it_is() {
     );
 }
 
+/// What was started as the worker before it turned out not to be Node is stopped, not waited for.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_isnt_node_is_stopped_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = site(&[
+        (
+            "not-node",
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then\n  echo '[\"v24.3.0\",\"2025b\",\"77.1\",\"function\",\"Bun\"]'\nelse\n  exec sleep 60\nfi\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = () => ({ dir: { input: 'src', output: '_site' } });\n",
+        ),
+        ("src/index.njk", "a"),
+    ]);
+    let node = t.path().join("not-node");
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let o = build(
+        t.path(),
+        &["--js-config", "node"],
+        &[("BRRRTY_NODE", node.to_str().unwrap())],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("the 11ty config can't run") && out.contains("it is Bun"),
+        "{out}"
+    );
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}: {out}");
+}
+
 /// Only files that are sure to load count: one the config names but may never load, or that
 /// only a `require` would find, doesn't make the build walk.
 #[test]

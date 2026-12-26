@@ -55,23 +55,15 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
             .map(|p| p.to_string_lossy().into_owned()),
     );
     if js_config == Some(JsData::Node) {
-        match brrrty_node::find_node(std::env::var_os("BRRRTY_NODE").as_deref()) {
-            Ok(node) => crate::js_config::apply(
-                root,
-                &node,
-                &mut config,
-                &mut dir,
-                run_mode,
-                order_check,
-                cli_dirs.clone(),
-            )?,
-            Err(missing) => {
-                return Err(vec![Problem::error(
-                    brrrty_core::codes::CONFIG_ERROR,
-                    format!("the 11ty config can't run: {missing}"),
-                )]);
-            }
-        }
+        crate::js_config::apply(
+            root,
+            brrrty_node::ask_node(std::env::var_os("BRRRTY_NODE").as_deref()),
+            &mut config,
+            &mut dir,
+            run_mode,
+            order_check,
+            cli_dirs.clone(),
+        )?;
     }
     // `.rhai` data files work with or without a config file.
     config.data = Some(brrrty_config::data_runner(
@@ -171,7 +163,7 @@ fn js_options(
                 let w = loop {
                     let mut w = match config_file.as_ref().filter(|_| started.is_some()) {
                         Some(file) => brrrty_node::Worker::start_for_config(
-                            &info,
+                            &info.path,
                             &root,
                             mode,
                             order_check,

@@ -75,13 +75,23 @@ impl Drop for ConfigFiles<'_> {
 /// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
 pub fn apply(
     root: &Path,
-    node: &brrrty_node::NodeInfo,
+    node: brrrty_node::AskedNode,
     config: &mut ConfigOptions,
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
     order_check: bool,
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
+    let program = node.path().to_path_buf();
+    let mut asked = Some(node);
+    // Whether that is a Node the config can run in: known before any of the site's code runs.
+    let mut is_node = || match asked.take().map(brrrty_node::AskedNode::answer) {
+        Some(Err(missing)) => Err(vec![Problem::error(
+            codes::CONFIG_ERROR,
+            format!("the 11ty config can't run: {missing}"),
+        )]),
+        _ => Ok(()),
+    };
     // The config 11ty reads: the build script's `--config`, else the first default name.
     let named = brrrty_config::eleventy_cli::current_config(root);
     let Some(file) = named
@@ -89,6 +99,7 @@ pub fn apply(
         .map(|n| root.join(n))
         .filter(|f| f.is_file())
     else {
+        is_node()?;
         config.unported = Some(
             Problem::error(
                 codes::CONFIG_TODO,
@@ -106,18 +117,24 @@ pub fn apply(
     brrrty_js::rerun::begin(root);
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
-        let mut worker =
-            brrrty_node::Worker::start_for_config(node, root, run_mode, order_check, &file)
-                .map_err(|e| {
-                    vec![problem(
-                        format!(
-                            "Brrrty could not start Node to load {}: {e}",
-                            shown.display()
-                        ),
-                        None,
-                        None,
-                    )]
-                })?;
+        let started =
+            brrrty_node::Worker::start_for_config(&program, root, run_mode, order_check, &file);
+        if let Err(problems) = is_node() {
+            if let Ok(worker) = started {
+                worker.discard();
+            }
+            return Err(problems);
+        }
+        let mut worker = started.map_err(|e| {
+            vec![problem(
+                format!(
+                    "Brrrty could not start Node to load {}: {e}",
+                    shown.display()
+                ),
+                None,
+                None,
+            )]
+        })?;
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
