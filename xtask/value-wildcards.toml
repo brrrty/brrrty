@@ -43,7 +43,7 @@
 "crates/brrrty-core/src/yaml.rs" = 1
 "crates/brrrty-core/tests/nunjucks.rs" = 1
 "crates/brrrty-js/src/eleventy.rs" = 3
-"crates/brrrty-js/src/traps.rs" = 2
+"crates/brrrty-js/src/traps.rs" = 1
 "crates/brrrty-js/src/value.rs" = 6
 "crates/brrrty-liquid/src/context.rs" = 2
 "crates/brrrty-liquid/src/filters/array.rs" = 5

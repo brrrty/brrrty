@@ -491,8 +491,8 @@ fn replaced(v: &Value, orders: &Orders) -> Option<Value> {
             }
             out.map(|o| Value::Object(Arc::new(o)))
         }
-        // value-wildcard-ok: nothing else holds a list to follow, and an item's data keeps the
-        // order a list was made in.
+        // An item's data keeps the order a list was made in.
+        // value-wildcard-ok: nothing else holds a list to follow.
         _ => None,
     }
 }
