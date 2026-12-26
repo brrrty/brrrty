@@ -1793,7 +1793,7 @@ fn load_page_inner(
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
-            key_line(&text, "templateEngineOverride"),
+            key_line(text, "templateEngineOverride"),
         )
     };
     // What 11ty's `getKey` gives for the file, without an override: an extension's own name.
@@ -1880,7 +1880,7 @@ fn load_page_inner(
         Err(p) => {
             let p = p.with_path(&shown);
             let p = if front.get("date").is_some_and(Value::js_truthy) {
-                at(p, key_line(&text, "date"))
+                at(p, key_line(text, "date"))
             } else if let Some(from) = data
                 .get("date")
                 .filter(|v| v.js_truthy())
@@ -1922,7 +1922,7 @@ fn load_page_inner(
         for key in ["permalink", "eleventyComputed"] {
             if let Some(v) = data.get(key) {
                 let line = if front.contains_key(key) {
-                    key_line(&text, key)
+                    key_line(text, key)
                 } else {
                     None
                 };
@@ -2086,12 +2086,12 @@ fn load_page_inner(
         computed_plan(
             &with_render_data(&data),
             &shown,
-            &text,
+            text,
             data_engine,
             extension,
         )?
     } else {
-        computed_plan(&data, &shown, &text, data_engine, extension)?
+        computed_plan(&data, &shown, text, data_engine, extension)?
     };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
@@ -2126,7 +2126,7 @@ fn load_page_inner(
         from: from("permalink"),
         line: front
             .contains_key("permalink")
-            .then(|| key_line(&text, "permalink"))
+            .then(|| key_line(text, "permalink"))
             .flatten(),
         subdir: None,
         traps: &traps,
@@ -2157,7 +2157,7 @@ fn load_page_inner(
     // into the collection graph yet (`eleventyExcludeFromCollections` it can).
     let computed_tags = plan.as_ref().is_some_and(|p| p.sets_root("tags"));
     let spec = Spec::new(&values, shared.before_gets_functions).map_err(|p| {
-        pagination_problem(p, from("pagination"), key_line(&text, "pagination"), &shown)
+        pagination_problem(p, from("pagination"), key_line(text, "pagination"), &shown)
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
@@ -2292,7 +2292,7 @@ fn load_page_inner(
             places: None,
         }]));
     };
-    let pagination_line = key_line(&text, "pagination");
+    let pagination_line = key_line(text, "pagination");
     if membership.pagination.is_some()
         || spec.path.first().map(String::as_str) == Some("collections")
     {

@@ -1118,9 +1118,10 @@ mod tests {
         assert_eq!(engines("njk", Some(json!(false))), ok(Raw, "njk"));
         assert_eq!(engines("liquid", Some(json!(null))), ok(Raw, "liquid"));
         assert_eq!(engines("liquid", Some(json!(""))), ok(Raw, "liquid"));
+        assert_eq!(engines("md", Some(json!("11ty.js"))), ok(Raw, "11ty.js"));
         assert_eq!(
-            engines("md", Some(json!("11ty.js"))),
-            Err(codes::TEMPLATE_ENGINE_UNSUPPORTED)
+            engines("njk", Some(json!("md, 11TY.js"))),
+            ok(Markdown { pre: None }, "11ty.js,md")
         );
         assert_eq!(
             engines("md", Some(json!("liquid,njk"))),
