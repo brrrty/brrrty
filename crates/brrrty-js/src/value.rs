@@ -419,7 +419,16 @@ impl Value {
             Value::Refused(what) if what.fields.is_some() => match i {
                 Value::String(k) => self.get(k),
                 Value::Number(_) | Value::Bool(_) => self.get(&i.to_js_string()),
-                _ => {
+                Value::Undefined
+                | Value::Null
+                | Value::Array(_)
+                | Value::Object(_)
+                | Value::Date(_)
+                | Value::Map(_)
+                | Value::Function(_)
+                | Value::Url(_)
+                | Value::Printable(_)
+                | Value::Refused(_) => {
                     crate::functions::used_refused(what, "reads a property of");
                     Value::Undefined
                 }
