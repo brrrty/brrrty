@@ -4442,17 +4442,58 @@ function hasOwnText(inst) {
 // `compile(content, inputPath)` makes the render function (once), which the page's data goes
 // to. `undefined` from `compile` skips the page. `init` runs before the first compile.
 // The config a custom extension's `compile` and `init` see as `this.config`. 11ty gives the
-// resolved config; Brrrty models `directories`, `dir` and `pathPrefix`, and refuses to read the rest
-// rather than hand back `undefined` where 11ty has a value.
+// resolved config; Brrrty models some of it, and refuses to read the rest rather than hand back
+// `undefined` where 11ty has a value.
 function customThisConfig() {
-  return new Proxy(customConfig, {
-    get(t, key) {
-      if (typeof key === "symbol" || key === "then") return Reflect.get(t, key);
-      if (key === "directories" || key === "ignores" || key === "dir" || key === "pathPrefix") return t[key];
-      // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
-      if (key === "javascriptFunctions") return withBundleShortcodes(filterFunctions(AS_CALLED));
-      throw new Error(`\`this.config.${key}\` in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`);
+  return configStandIn({}, (does) => new Error(`${does} in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`), "this.config");
+}
+
+// 11ty's resolved config: what Brrrty has of it, and `more`.
+function configStandIn(more, error, name) {
+  const keys = {
+    dir: () => customConfig.dir,
+    ignores: () => customConfig.ignores,
+    // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
+    javascriptFunctions: () => withBundleShortcodes(filterFunctions(AS_CALLED)),
+    pathPrefix: () => customConfig.pathPrefix,
+    ...more,
+  };
+  // New in 11ty 3: before it, there is no such key.
+  const absent = eleventyMajor() < 3 ? ["directories"] : [];
+  if (absent.length === 0) keys.directories = () => customConfig.directories;
+  return standInFor(name, "11ty's `config`", keys, error, absent);
+}
+
+// The one way to hand the site's code an object of 11ty's that Brrrty has only part of. `keys` has
+// a getter for each key Brrrty has and `absent` the keys it knows 11ty's doesn't have: reading one
+// or asking `in` answers as 11ty does. Anything else (another key, listing the keys, a write, the
+// prototype) throws `error(what)`, never looks empty. `name` is what the code calls the object
+// and `what` whose it is.
+function standInFor(name, what, keys, error, absent = []) {
+  const has = (key) => typeof key === "string" && Object.hasOwn(keys, key);
+  const at = (key) => `\`${name ? `${name}.` : ""}${String(key)}\``;
+  const fail = (does) => {
+    throw error(does);
+  };
+  return new Proxy({}, {
+    get(_, key) {
+      if (has(key)) return keys[key]();
+      // `await` reads `then`, and turning it into text or a tag reads symbols: 11ty's has neither.
+      if (typeof key === "symbol" || key === "then" || absent.includes(key)) return undefined;
+      return fail(at(key));
     },
+    has(_, key) {
+      return has(key) || (absent.includes(key) ? false : fail(`${at(key)} (asked with \`in\`)`));
+    },
+    ownKeys: () => fail(`listing the keys of ${what}`),
+    getOwnPropertyDescriptor: (_, key) => fail(`the property ${at(key)}`),
+    set: (_, key) => fail(`writing ${at(key)}`),
+    defineProperty: (_, key) => fail(`writing ${at(key)}`),
+    deleteProperty: (_, key) => fail(`deleting ${at(key)}`),
+    getPrototypeOf: () => fail(`the prototype of ${what}`),
+    setPrototypeOf: () => fail(`writing the prototype of ${what}`),
+    isExtensible: () => fail(`whether ${what} is frozen`),
+    preventExtensions: () => fail(`freezing ${what}`),
   });
 }
 
@@ -4596,11 +4637,12 @@ async function renderPermalinkValue(ext, file, value, data) {
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
   const overridden = data?.templateEngineOverride !== undefined;
-  const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  const run = await permalinkCaller(entry, inputPath);
+  const made = text(await run(entry.compileOptions.permalink, value, inputPath));
   // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
   // permalink as it is (11ty's `_getLink`), `undefined` the default.
   if ((value === undefined || value === false) && typeof made !== "function") return made;
-  if (typeof made === "function") return text(await made.call(filtersThis(false), data));
+  if (typeof made === "function") return text(await run(made, data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
   }
@@ -4613,6 +4655,46 @@ async function renderPermalinkValue(ext, file, value, data) {
   const inst = customInstance(ext, inputPath, made);
   if (made !== undefined) lastCustomRender = inst;
   return inst.render(data);
+}
+
+// How 11ty calls a permalink function (`TemplateContent._renderFunction`): with its JavaScript
+// functions as `this`. A plugin may have replaced that method on the site's own 11ty
+// (eleventy-sass does, to hand its hook the template for a revision hash): then the replacement
+// makes the call, with what of 11ty's Template Brrrty has as its `this`.
+async function permalinkCaller(entry, inputPath) {
+  // 11ty makes a `Template`, which inherits the method from `TemplateContent`.
+  const replaced = (await replacedMethodEvenUnseen("Template", "_renderFunction")) ?? (await replacedMethodEvenUnseen("TemplateContent", "_renderFunction"));
+  if (!replaced) return (fn, ...args) => fn.call(filtersThis(false), ...args);
+  const template = templateStandIn(entry, inputPath);
+  return (fn, ...args) => replaced.call(template, fn, ...args);
+}
+
+// The `this` of a replaced `_renderFunction`: 11ty's Template, as far as Brrrty has it. Anything
+// else asked of it refuses the page.
+function templateStandIn(entry, inputPath) {
+  const error = (does) => refuse(`runs through a \`TemplateContent._renderFunction\` a plugin replaced, which needs ${does} from 11ty's Template, and Brrrty doesn't have it`);
+  // Brrrty tracks what a build reads itself, so a dependency has nowhere to go.
+  const addDependency = () => {};
+  const uses = standInFor("config.uses", "11ty's `config.uses`", { addDependency: () => addDependency }, error);
+  const config = configStandIn({ uses: () => uses }, error, "config");
+  let content;
+  return standInFor("", "11ty's Template", {
+    config: () => config,
+    inputPath: () => inputPath,
+    inputContent: () => (content ??= Promise.resolve(templateInputContent(entry, inputPath, error))),
+  }, error);
+}
+
+// 11ty's `TemplateContent.getInputContent`: a virtual template's content, or the whole file, front
+// matter and all. An extension with `read: false` has none.
+function templateInputContent(entry, inputPath, error) {
+  const file = path.resolve(root, inputPath);
+  const virtual = virtualTemplates.find((t) => path.resolve(root, customConfig.directories.input, t.inputPath) === file);
+  if (virtual) return virtual.content;
+  if (entry.useJavaScriptImport || (!("read" in entry) && isJsAlias(entry))) throw error("the `inputContent` of a template 11ty runs as JavaScript");
+  if ("read" in entry && !entry.read) return "";
+  if (!fs.existsSync(file)) throw error("the `inputContent` of a template that isn't a file");
+  return fs.readFileSync(file, "utf8");
 }
 
 // The instance the latest permalink string was rendered by, for the refusal's wording.
