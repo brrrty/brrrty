@@ -1,0 +1,36 @@
+---
+items: [b, a, c]
+pairs: [[x, 1], [y, 2]]
+obj: {m: 1, n: 2}
+sized: {length: 3}
+none: []
+word: ""
+---
+<h1>loop</h1>
+{% asyncAll item in items %}
+{{ item }} {{ loop.index }} {{ loop.index0 }} {{ loop.revindex }} {{ loop.revindex0 }} {{ loop.first }} {{ loop.last }} {{ loop.length }}
+{% endall %}
+{% asyncAll k, v in pairs %}{{ k }}={{ v }}:{{ loop.index }} {% include "seen.njk" %};{% endall %}
+{% asyncAll k, v in obj %}{{ k }}={{ v }}:{{ loop.index }}/{{ loop.length }};{% endall %}
+{% asyncAll name in items %}{% include "seen.njk" %}{% endall %}
+{% asyncAll item in items %}{% from "row.njk" import row with context %}{{ row("r") }};{% endall %}
+<h1>else</h1>
+{% asyncAll item in none %}{{ item }}{% else %}empty array{% endall %}
+{% asyncAll item in items %}{{ item }}{% else %}not empty{% endall %}
+{% asyncAll k, v in obj %}{{ k }}{% else %} and else for an object{% endall %}
+{% asyncAll k, v in sized %}{{ k }}{% else %} no else when the object has a length{% endall %}
+{% asyncAll item in word %}x{% else %}empty string{% endall %}
+{% asyncAll item in false %}x{% else %}false{% endall %}
+[{% asyncAll item in missing %}x{% endall %}]
+<h1>set</h1>
+{% set outer = "before" %}
+{% asyncAll item in items %}({{ seen }}{% set seen = item %}{% set outer = item %}{% set item = "set " + item %}{{ item }}){% endall %}
+[{{ seen }}][{{ outer }}][{{ item }}][{{ loop.index }}]
+<h1>order</h1>
+{% asyncAll item in items %}{% asyncAll n in [1, 2] %}{{ item }}{{ n }}.{{ loop.index }} {% endall %}{{ loop.index }};{% endall %}
+{% for i in [1, 2] %}{{ i }}:{% asyncAll item in items %}{{ item }}{% endall %}{{ loop.index }} {% else %}none{% endfor %}
+{% for k, v in pairs %}{% include "seen.njk" %}{% asyncAll item in items %}{{ item }}{% endall %}{% endfor %}
+{% for i in none %}{% asyncAll item in items %}{{ item }}{% endall %}{% else %}for else{% endfor %}
+{% if items %}{% asyncAll item in items %}{{ item }}{% endall %}{% elif none %}no{% endif %} after if
+{% set captured %}{% asyncAll item in items %}{{ item }}{% endall %}!{% endset %}{{ captured }}
+{% macro list(xs) %}{% asyncAll x in xs %}<{{ x }}>{% endall %}{% endmacro %}{{ list(items) }}
