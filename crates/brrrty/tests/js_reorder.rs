@@ -40,7 +40,7 @@ fn built(
     for (title, rank) in [("one", 2), ("two", 3), ("three", 1)] {
         write(
             &format!("src/p/{title}.md"),
-            &format!("---\ntitle: {title}\nrank: {rank}\ntags: post\n---\nx\n"),
+            &format!("---\ntitle: {title}\nrank: {rank}\ndate: 2024-01-01\ntags: post\n---\nx\n"),
         );
     }
     for (path, text) in files {
@@ -117,6 +117,8 @@ fn a_list_the_sites_code_made_is_refused() {
         &[
             ("_data/d.js", "module.exports = { list: [2, 1] };\n"),
             ("_data/e.json", "{\"list\":[2,1]}"),
+            // No part of the build.
+            ("../scripts/edit.js", "data.e.list.push(1);\n"),
             ("a.njk", "{{ d.list | up }}"),
             ("b.njk", "{{ e.list | up }}"),
             ("c.njk", "{{ e.list }}"),
