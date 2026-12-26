@@ -4575,6 +4575,43 @@ fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
     assert!(parses <= 5, "{parses} parses: {out}");
 }
 
+/// Asking which version Node is takes a Node of its own, about 50 ms, and the config's worker
+/// doesn't have to wait for the answer to start (#1152).
+#[cfg(unix)]
+#[test]
+fn the_worker_starts_while_node_says_what_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "slow-node",
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then\n  sleep 1\n  echo answered >> order.txt\nelse\n  echo worker >> order.txt\nfi\nexec node \"$@\"\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = (c) => {\n  c.addFilter('tag', (s) => '<' + s + '>');\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ]);
+    let node = t.path().join("slow-node");
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--no-order-check"],
+        &[("BRRRTY_NODE", node.to_str().unwrap())],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<a>"), "{out}");
+    assert_eq!(
+        written(&t, "../order.txt").as_deref(),
+        Some("worker\nanswered\n"),
+        "{out}"
+    );
+}
+
 /// Only files that are sure to load count: one the config names but may never load, or that
 /// only a `require` would find, doesn't make the build walk.
 #[test]
