@@ -774,7 +774,10 @@ function letsListsGo(fn, i) {
 }
 
 function letsParameterGo(fn, i) {
-  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  const source = Function.prototype.toString.call(fn);
+  // The text of a bound function, a proxy or a built-in says nothing of what it does.
+  if (source.includes("[native code]")) return false;
+  const tokens = pureTokens(source);
   if (tokens === null || tokens.some((t) => t.t === "id" && ["arguments", "eval", "with"].includes(t.v))) return false;
   const is = (k, v) => tokens[k] !== undefined && tokens[k].t === "p" && tokens[k].v === v;
   const word = (k, v) => tokens[k] !== undefined && tokens[k].t === "id" && tokens[k].v === v;
