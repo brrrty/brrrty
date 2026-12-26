@@ -48,6 +48,7 @@ fn built(
     }
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
         .current_dir(t.path())
         .output()
         .unwrap();
@@ -729,4 +730,75 @@ fn a_custom_engine_that_changes_the_data_another_way_is_refused() {
         assert_eq!(page("a"), None, "{change}: {out}");
         assert!(out.contains("changes the data it is given"), "{out}");
     }
+}
+
+/// Following a reorder renders pages again. One that draws a random number gives the first again.
+#[test]
+fn a_page_rendered_again_draws_the_same_random_numbers() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "",
+        &[
+            (
+                "draws",
+                "(d) => `${Math.random()} ${titles(d.collections.post)}`",
+            ),
+            REVERSES,
+            SHOWS,
+        ],
+    );
+    let text = |b: &str| {
+        let (page, out) = built(&config, &[("a.tt", "draws"), ("b.tt", b)]);
+        page("a").unwrap_or_else(|| panic!("{out}"))
+    };
+    assert_eq!(text("rev"), text("shows"));
+}
+
+/// A feed that reverses a collection of the config's and waits for the transforms of each entry.
+#[test]
+fn a_reverse_by_a_render_that_waits_for_transforms_is_followed() {
+    if !has_node() {
+        return;
+    }
+    let entries = "async (d) => {
+      const f = c.getFilters().renderTransforms;
+      let out = \"\";
+      for (const p of d.collections.list.reverse()) {
+        out += p.data.title + (await f.call({ page: d.page }, p.content, p.data.page, \"https://example.com/\")).trim();
+      }
+      return out;
+    }";
+    let base = "function eleventyHtmlBasePlugin(c) {
+    c.addFilter(\"addPathPrefixToFullUrl\", (u) => u);
+    c.htmlTransformer.addUrlTransform([\"html\"], (u) => u, { priority: -2 });
+  }
+  eleventyHtmlBasePlugin.eleventyPackage = \"@11ty/eleventy/html-base-plugin\";
+  c.addPlugin(eleventyHtmlBasePlugin);
+  c.addTransform(\"up\", async (s) => { await new Promise((r) => setTimeout(r, 2)); return s.toUpperCase(); });
+  c.addCollection(\"list\", (api) => { return [...api.getFilteredByGlob(\"src/p/*.md\")]; });";
+    let config = engine(
+        base,
+        &[
+            ("rev", "(d) => titles(d.collections.list.reverse())"),
+            ("shows", "(d) => titles(d.collections.list)"),
+            ("entries", entries),
+        ],
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.tt", "rev"),
+            (
+                "b.tt",
+                "---\neleventyExcludeFromCollections: true\n---\nentries",
+            ),
+            ("c.tt", "shows"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("TWO,THREE,ONE"), "{out}");
+    let entries = "ONE<P>X</P>THREE<P>X</P>TWO<P>X</P>";
+    assert_eq!(page("b").as_deref(), Some(entries), "{out}");
+    assert_eq!(page("c").as_deref(), Some("ONE,THREE,TWO"), "{out}");
 }

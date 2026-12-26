@@ -1059,10 +1059,46 @@ pub fn note_asked(noted: Option<Noted>) {
     });
 }
 
+type Drew = HashMap<(&'static str, u64, usize), Box<str>>;
+
+/// What the calls of a page's render read of the clock and of random numbers, for when Brrrty
+/// renders the page once more than 11ty does: it is to give the same but for what changed.
+#[derive(Default)]
+pub struct Draws(Drew);
+
+struct Drawing {
+    drew: Drew,
+    /// The calls are handed what is in `drew`.
+    again: bool,
+    calls: HashMap<(&'static str, u64), usize>,
+}
+
+thread_local! {
+    static DRAWING: RefCell<Option<Drawing>> = const { RefCell::new(None) };
+}
+
+/// Note what this thread's calls draw from now on, and with `Some` hand them what is in it.
+pub fn start_draws(before: Option<Draws>) {
+    let again = before.is_some();
+    let drew = before.unwrap_or_default().0;
+    DRAWING.with(|d| {
+        *d.borrow_mut() = Some(Drawing {
+            drew,
+            again,
+            calls: HashMap::new(),
+        });
+    });
+}
+
+/// What was drawn since [`start_draws`], which ends here.
+pub fn finish_draws() -> Draws {
+    DRAWING.with(|d| Draws(d.borrow_mut().take().map(|d| d.drew).unwrap_or_default()))
+}
+
 /// Which call of `f` of its kind the next one is among those of this render, when it is one of
 /// several, and what it is to be handed as its clock and random numbers.
 pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> {
-    TRY.with(|t| {
+    let tried = TRY.with(|t| {
         let mut t = t.borrow_mut();
         let t = t.as_mut()?;
         let count = t.calls.entry((op, f)).or_default();
@@ -1075,6 +1111,17 @@ pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> 
             }
         };
         Some((nth, handed))
+    });
+    tried.or_else(|| {
+        DRAWING.with(|d| {
+            let mut d = d.borrow_mut();
+            let d = d.as_mut()?;
+            let count = d.calls.entry((op, f)).or_default();
+            let nth = *count;
+            *count += 1;
+            let handed = d.again.then(|| d.drew.get(&(op, f, nth)).cloned());
+            Some((nth, handed.flatten()))
+        })
     })
 }
 
@@ -1085,6 +1132,11 @@ pub fn note_drawn(op: &'static str, f: u64, nth: usize, drew: &str) {
             && matches!(t.how, Trying::First | Trying::Kept)
         {
             t.shared().draws.insert((op, f, nth), drew.into());
+        }
+    });
+    DRAWING.with(|d| {
+        if let Some(d) = &mut *d.borrow_mut() {
+            d.drew.insert((op, f, nth), drew.into());
         }
     });
 }

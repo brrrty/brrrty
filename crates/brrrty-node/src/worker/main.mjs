@@ -5307,9 +5307,10 @@ async function renderWith(t, data, first, scope, follows) {
   }
   if (scope === null) return { okText: text };
   const moves = scope.end();
+  if (moves === null) noteWrite();
   if (moves === null || (moves.length > 0 && !follows)) {
-    noteWrite();
-    return renderRefusal(inst, scope);
+    // The lists it reordered are its own: what the worker keeps is as it was.
+    return renderRefusal(inst, scope) ?? changesData(inst, scope);
   }
   const reply = { okText: text, names: [...scope.names].filter((k) => typeof k === "string").sort() };
   if (moves.length > 0) reply.moves = moves;
@@ -5352,13 +5353,16 @@ function renderRefusal(inst, scope = null) {
   if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
   if (wroteData) {
     dropPersistent();
-    return {
-      refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
-      dropShared: true,
-      changed: scope?.changed(),
-    };
+    return { ...changesData(inst, scope), dropShared: true };
   }
   return null;
+}
+
+function changesData(inst, scope) {
+  return {
+    refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
+    changed: scope?.changed(),
+  };
 }
 
 // --- Errors. ---

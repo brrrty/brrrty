@@ -177,6 +177,8 @@ struct Left {
     seen: Reads,
     /// The lists and objects it read from collection items' data.
     through: Reads,
+    /// The times and random numbers its functions read.
+    draws: traps::Draws,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -229,10 +231,15 @@ impl Run<'_, '_> {
             let unnamed = traps::swap_unnamed(false);
             let others = traps::swap_reorders(follows.then(Vec::new));
             traps::swap_item_data(self.turns.is_some());
+            if let Some(turns) = self.turns {
+                let before = std::mem::take(&mut lock(&self.left[i]).draws);
+                traps::start_draws(turns.again().then_some(before));
+            }
             let adding = self.with.bundles.map(|b| b.start(Render::Content(i)));
             let result = self.with.pipeline.content(job);
             drop(adding);
             let through = traps::swap_item_data(false);
+            let drew = traps::finish_draws();
             let made = traps::swap_reorders(others).unwrap_or_default();
             let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
             let unnamed = traps::swap_unnamed(unnamed) || job.feed.is_some();
@@ -245,6 +252,7 @@ impl Run<'_, '_> {
                 made,
                 seen,
                 through,
+                draws: drew,
             };
             Attempt {
                 result,

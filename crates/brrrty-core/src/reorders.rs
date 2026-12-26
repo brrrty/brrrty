@@ -583,6 +583,11 @@ impl<'a> Turns<'a> {
         self.data[i].as_ref()
     }
 
+    /// Whether every page was rendered before.
+    pub fn again(&self) -> bool {
+        self.rounds > 0
+    }
+
     pub fn follows(&self, i: usize) -> bool {
         !self.refused[i]
     }
