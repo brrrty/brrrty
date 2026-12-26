@@ -1,0 +1,22 @@
+---
+title: Home & <away>
+layout: base.liquid
+eleventyExcludeFromCollections: true
+kinds: [one, two]
+cards:
+  - kind: parts/card
+    heading: First
+    tags_in: [a, b]
+  - kind: parts/card
+    heading: Second
+when: 2024-03-05
+---
+{% rule %}{%- rule -%}
+{% set_local total = cards.size | plus: 2 %}total {{ total }}
+{% for c in cards %}{% part c.kind, c %}{% endfor %}
+{% part "parts/card", nothing %}
+{% for k in kinds %}{% box k %}{{ forloop.index0 }} {{ k | upcase }}{% if forloop.last %} last{% endif %}{% box "in" %}{{ title | escape | slugify }}{% endbox %}{% endbox %}{% endfor %}
+{% render "parts/plain", who: "render" %}{% include "parts/plain", who: "include" %}
+{% badge "x" 3 %}{% badge title, total %}{% quiet "n" %}{{ "a b" | slug }}{% rule %}{% endquiet %}
+{{ "/deep/" | url }} {{ "" | where_am_i }} {{ when | date: "%Y-%m-%d" }} {{ nil }}|{{ 3 | divided_by: 2.0 }}
+{% assign n = 1 %}{% increment hits %}{% increment hits %}{% cycle "a", "b" %}{% cycle "a", "b" %}

@@ -545,6 +545,103 @@ fn i18n_filters(
     ]
 }
 
+/// What Brrrty adds to the site's own LiquidJS besides the config's functions, for the worker's
+/// `liquidRunner`: the filters Brrrty runs (11ty's own the config didn't replace, those from
+/// brrrty.config.rhai and from the plugins, which replace the config's, as in the build's own
+/// engine), the bundles, the highlighter's tag, and the tags it can't run there.
+fn liquid_host(
+    config: &crate::ConfigOptions,
+    rss: bool,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    highlight: bool,
+) -> Value {
+    let prefix = config.path_prefix.as_deref();
+    let map = crate::plugins::i18n::Shared::default();
+    let of_config = |name: &str| {
+        config
+            .js_filters
+            .iter()
+            .any(|f| f.engine != crate::options::FilterEngine::Nunjucks && f.name == name)
+    };
+    let elevens = brrrty_js::eleventy_filters_with(prefix)
+        .into_iter()
+        .map(|(n, _)| n.to_string())
+        .chain(["inputPathToUrl".to_string(), "renderTransforms".to_string()])
+        .chain(
+            crate::plugins::collection_item::filters()
+                .into_iter()
+                .map(|(n, _)| n.to_string()),
+        )
+        .chain(
+            i18n_filters(config.i18n.as_ref(), &map)
+                .into_iter()
+                .map(|(n, _)| n),
+        )
+        .filter(|n| !of_config(n));
+    let later = config.filters.iter().map(|f| f.name.clone()).chain(
+        plugin_filters(rss, config.html_base, prefix.unwrap_or("/"))
+            .into_iter()
+            .map(|(n, _)| n.to_string()),
+    );
+    let render_plugin: &[&str] = if config.render_plugin {
+        &["renderTemplate", "renderFile"]
+    } else {
+        &[]
+    };
+    // Its filter is refused when it is called, by name.
+    let render_filter = config
+        .render_plugin
+        .then(|| "renderContent".to_string())
+        .into_iter();
+    let list = |names: Vec<String>| {
+        Value::Array(Arc::new(
+            names.into_iter().map(|n| Value::String(n.into())).collect(),
+        ))
+    };
+    let host: IndexMap<String, Value> = [
+        (
+            "filters",
+            list(elevens.chain(later).chain(render_filter).collect()),
+        ),
+        ("i18n", Value::Bool(config.i18n.is_some())),
+        (
+            "bundles",
+            list(bundles.map(|b| b.names()).unwrap_or_default()),
+        ),
+        ("highlight", Value::Bool(highlight)),
+        (
+            "refused",
+            list(render_plugin.iter().map(|n| n.to_string()).collect()),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    Value::Object(Arc::new(host))
+}
+
+/// The syntax highlighting plugin's `{% highlight args %}body{% endhighlight %}`, which LiquidJS
+/// asks for from Node: `(args, body)`, each as written.
+fn highlight_liquid_tag(
+    plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
+) -> brrrty_liquid::ArgsFilterFn {
+    use crate::plugins::syntaxhighlight::Error;
+    let plugin = plugin.clone();
+    Arc::new(move |input, args, _| {
+        let body = args.first().cloned().unwrap_or(Value::Undefined);
+        plugin
+            .liquid_tag(&input.to_js_string(), &body.to_js_string())
+            .map(|html| Value::String(html.into()))
+            .map_err(|e| match e {
+                Error::Unsupported(why) => format!(
+                    "{}can't highlight this the way 11ty does: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                ),
+                Error::Thrown(why) => why,
+            })
+    })
+}
+
 /// The syntax highlighting plugin's `highlight` JavaScript function.
 fn highlight_js_function(
     plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
@@ -4076,7 +4173,17 @@ fn build_once(
         ),
         _ => "Turn on JavaScript data with `--js-data node`, or `config.set_js_data(\"node\")` in brrrty.config.rhai, or add a JS config.".to_string(),
     };
+    // What LiquidJS gets from Brrrty when it renders a template with a custom tag, in Node.
+    let js_liquid = opts.config.js_liquid.as_ref().map(|js| {
+        let own_highlight = highlight
+            .as_ref()
+            .is_some_and(|p| p.options.has_format("liquid"))
+            && !user_highlight;
+        let host = liquid_host(&opts.config, rss, bundles.as_deref(), own_highlight);
+        crate::templates::LiquidInNode::new(js, host)
+    });
     let langs = Langs {
+        js_liquid,
         webc_runtime_help,
         bundles: bundles.as_deref(),
         webc: &webc,
@@ -4176,6 +4283,11 @@ fn build_once(
         i18n_own
             .into_iter()
             .chain(native_this)
+            .chain(
+                highlight
+                    .as_ref()
+                    .map(|p| ("{% highlight %}".to_string(), highlight_liquid_tag(p))),
+            )
             .chain([("renderTransforms".to_string(), transforms_filter())])
             .collect(),
         bundles.clone(),
@@ -4822,6 +4934,8 @@ fn build_once(
         .iter()
         .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
         .collect();
+    // Whether all of a template's pages are in them, or only its first.
+    let adds_all: Vec<bool> = entries.iter().map(|e| e.membership.add_all).collect();
     let publishes: Vec<Vec<String>> = entries.iter().map(|e| e.membership.publishes()).collect();
     // The collections that hold pages made from the names in an order that
     // isn't known.
@@ -5166,6 +5280,8 @@ fn build_once(
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
     let mut page_item: Vec<Option<usize>> = Vec::new();
+    // Whether each page is in some collection.
+    let mut page_in_collections: Vec<bool> = Vec::new();
     // The item each page has in the collections.
     let mut page_items: Vec<Option<Value>> = Vec::new();
     for (i, (slot, made)) in slots.into_iter().zip(made).enumerate() {
@@ -5175,6 +5291,7 @@ fn build_once(
         };
         for (n, _) in pages.iter().enumerate() {
             page_template.push(template_order[i]);
+            page_in_collections.push(in_collections[i] && (n == 0 || adds_all[i]));
             // Registered even when the collections are refused: a page that
             // paginated one before that still holds its items.
             let item = match slot_items[i].get(n) {
@@ -5386,6 +5503,8 @@ fn build_once(
         page_template.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_item.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
@@ -5634,6 +5753,7 @@ fn build_once(
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),
                 traps: &p.source.traps,
                 gap: gap.as_ref().map(|g| g.why.as_str()),
+                in_collections: page_in_collections[i],
             },
             template: page_template[i],
             page_number: p.page_number,
@@ -5781,6 +5901,7 @@ fn build_once(
         .input_path_to_url
         .then(|| shared_map.get())
         .flatten();
+    let no_writes = crate::templates::Writes::default();
     let ready: Vec<Ready<'_>> = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
@@ -5844,7 +5965,12 @@ fn build_once(
                     let others = traps::swap_reorders(follow.then(Vec::new));
                     traps::swap_item_data(turns.is_some());
                     let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
-                    let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let rendered = pipeline.layouts(
+                        job,
+                        content,
+                        contents.reversed(i),
+                        contents.writes(i).unwrap_or(&no_writes),
+                    );
                     drop(adding);
                     through.borrow_mut().add(traps::swap_item_data(false));
                     let made = traps::swap_reorders(others).unwrap_or_default();
@@ -6359,6 +6485,12 @@ fn build_once(
     report
         .problems
         .extend(random_notes(&prepared, &randomness, &written_pages));
+    // 11ty renders a page without output too, and what a custom Liquid tag writes there is in other
+    // pages: its refusal counts, whether or not a page reads its content.
+    pointed.extend(
+        (0..prepared.len())
+            .filter(|&i| !writes(&prepared[i]) && pipeline.runs_liquid_tag(&jobs[i].job)),
+    );
     let mut explained: BTreeSet<usize> = BTreeSet::new();
     while let Some(j) = pointed.pop() {
         if writes(&prepared[j]) || !contents.renders(j) || !explained.insert(j) {

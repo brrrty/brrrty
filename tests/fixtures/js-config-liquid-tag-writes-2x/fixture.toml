@@ -1,0 +1,6 @@
+# The same site as `js-config-liquid-tag-writes`. Before 3.0 a page's layouts share one data
+# object, so what the inner layout writes is there in the outer one. Built by 11ty 2.0.1.
+eleventy = "2.0.1"
+node = true
+input = "src"
+tz = "America/Chicago"

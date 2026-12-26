@@ -1,0 +1,10 @@
+---
+title: Paged
+pagination:
+  data: rows
+  size: 1
+  alias: row
+rows: [r1, r2]
+permalink: "/loop/{{ row }}/"
+---
+{% set_local up = row | shout %}{{ up }} {{ pagination.pageNumber }}{% rule %}

@@ -1,0 +1,8 @@
+---
+layout: plain.liquid
+title: orig
+items: [1, 2]
+pagination: {data: items, size: 1, alias: it}
+permalink: "paged/{{ it }}/index.html"
+---
+[{{ title }}{{ zed }}]{% if it == 1 %}{% put title W %}{% put zed Z %}{% endif %}

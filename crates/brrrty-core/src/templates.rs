@@ -4,13 +4,15 @@
 //! Every Nunjucks compile and render runs inside [`crate::contain::catch`]:
 //! a panic in the engine refuses the page instead of ending the build.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use brrrty_js::{Loader, Value};
 use brrrty_liquid::LiquidError;
 use brrrty_nunjucks::{ChunkMode, NunjucksError};
+use indexmap::IndexMap;
 
 use crate::loader::FsLoader;
 pub(crate) use crate::options::TemplateLanguage as Lang;
@@ -21,6 +23,19 @@ const NUNJUCKS_BUG_HELP: &str = "this is a bug in Brrrty's Nunjucks engine, not 
 
 /// The help on a failure of the site's own Nunjucks environment that is Brrrty's, not the site's.
 const JS_NJK_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the Nunjucks environment from `setLibrary(\"njk\", ...)`, not a problem in your site";
+
+/// The help on a failure of a template with custom Liquid tags that is Brrrty's, not the site's.
+const JS_LIQUID_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the tags from `addLiquidTag`, not a problem in your site";
+
+/// The file names LiquidJS looks for when a template names the partial `name`: with `.liquid`
+/// when it has no extension, then as written.
+pub(crate) fn liquid_partial_names(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_string()];
+    if Path::new(name).extension().is_none() {
+        names.insert(0, format!("{name}.liquid"));
+    }
+    names
+}
 
 /// Both engines and their loaders.
 pub(crate) struct Langs<'a> {
@@ -33,6 +48,9 @@ pub(crate) struct Langs<'a> {
     /// The site's own Nunjucks environment, in Node, which renders every Nunjucks template
     /// instead of `nunjucks`.
     pub js_njk: Option<&'a crate::options::JsNjk>,
+    /// The custom Liquid tags of the JS config (`addLiquidTag`): a template that uses one renders
+    /// in Node, with the site's own LiquidJS, instead of `liquid`.
+    pub js_liquid: Option<LiquidInNode<'a>>,
     /// The WebC renderer, for `.webc` files and `htmlTemplateEngine: "webc"`.
     pub webc: &'a brrrty_webc::Webc,
     /// What to tell a page whose WebC expressions can't run: how to get a
@@ -40,6 +58,52 @@ pub(crate) struct Langs<'a> {
     pub webc_runtime_help: String,
     /// The bundles the config added: a WebC page's `<style>` and `<script>` go into them.
     pub bundles: Option<&'a crate::plugins::bundle::Bundles>,
+}
+
+/// What renders the Liquid templates that use a custom tag.
+pub(crate) struct LiquidInNode<'a> {
+    pub js: &'a crate::options::JsLiquid,
+    /// What Brrrty adds to LiquidJS besides the config's own functions (`liquidRunner`'s `host`).
+    pub host: Value,
+    /// Whether each partial, by its canonical path, uses a custom tag.
+    partials: Mutex<HashMap<String, bool>>,
+}
+
+impl<'a> LiquidInNode<'a> {
+    pub fn new(js: &'a crate::options::JsLiquid, host: Value) -> Self {
+        LiquidInNode {
+            js,
+            host,
+            partials: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether `source` has a custom tag of its own: `{% name`, or a line of `{% liquid %}`. A
+    /// tag inside a comment or a `raw` counts too, which only costs a trip to Node.
+    fn has_tag(&self, source: &str) -> bool {
+        let names = |word: &str| self.js.tags.iter().any(|t| t == word);
+        tag_starts(source).any(|(name, rest)| {
+            names(name)
+                || (name == "liquid" && {
+                    let body = rest.split("%}").next().unwrap_or(rest);
+                    body.lines()
+                        .any(|l| names(l.split_whitespace().next().unwrap_or("")))
+                })
+        })
+    }
+}
+
+/// The tags of a Liquid source: each name as LiquidJS reads it, and the text after it.
+fn tag_starts(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    source.split("{%").skip(1).map(|tag| {
+        let tag = tag.strip_prefix('-').unwrap_or(tag).trim_start();
+        let end = tag
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '?')) && c.is_ascii())
+            .unwrap_or(tag.len());
+        // `{% name-%}`: the dash is the tag's end.
+        let name = tag[..end].trim_end_matches('-');
+        (name, &tag[name.len()..])
+    })
 }
 
 /// Runs a WebC component's expressions in the build's JavaScript runtime.
@@ -94,6 +158,8 @@ pub(crate) enum Compiled {
     Webc(Arc<WebcSource>),
     /// A Nunjucks template the site's own environment renders, in Node.
     JsNunjucks(Arc<WebcSource>),
+    /// A Liquid template that uses a custom tag: the site's own LiquidJS renders it, in Node.
+    JsLiquid(Arc<WebcSource>),
 }
 
 /// A WebC template: it is parsed with its components when it renders.
@@ -110,6 +176,7 @@ impl std::fmt::Debug for Compiled {
             Compiled::Liquid(t) => f.debug_tuple("Liquid").field(t).finish(),
             Compiled::Nunjucks(c) => f.debug_tuple("Nunjucks").field(&c.name()).finish(),
             Compiled::Webc(w) => f.debug_tuple("Webc").field(&w.name).finish(),
+            Compiled::JsLiquid(w) => f.debug_tuple("JsLiquid").field(&w.name).finish(),
             Compiled::JsNunjucks(w) => f.debug_tuple("JsNunjucks").field(&w.name).finish(),
         }
     }
@@ -161,6 +228,54 @@ pub(crate) struct Rendered {
     pub undefined: Vec<String>,
     /// It reversed the page's `pagination.items` in place (Nunjucks).
     pub reversed: bool,
+    /// What it changed at the top level of the data it was given.
+    pub writes: Writes,
+}
+
+/// What a render changed at the top level of its data. 11ty renders a page's content with the
+/// page's own data object, so a change stays there for what renders or reads that data later. A
+/// render here never changes its data: whoever asks for one has to say where its `Writes` go.
+#[derive(Debug, Clone, Default)]
+#[must_use]
+pub(crate) struct Writes {
+    /// Each key with its new value, or `None` for one it deleted.
+    left: Vec<(String, Option<Value>)>,
+    /// A key it changed and put back, when it read another page's content or asked Brrrty something
+    /// in between.
+    passing: Option<String>,
+}
+
+impl Writes {
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// A key it changed, if it did, whether or not it put it back.
+    pub fn changed(&self) -> Option<&str> {
+        let left = self.left.first().map(|(k, _)| k.as_str());
+        left.or(self.passing.as_deref())
+    }
+
+    /// Each key it changed, with its new value, or `None` for one it deleted.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&Value>)> {
+        self.left.iter().map(|(k, v)| (k.as_str(), v.as_ref()))
+    }
+
+    /// `data` as it is after them.
+    pub fn over<'d>(&self, data: &'d IndexMap<String, Value>) -> Cow<'d, IndexMap<String, Value>> {
+        let mut data = Cow::Borrowed(data);
+        for (key, value) in &self.left {
+            match value {
+                Some(v) => {
+                    data.to_mut().insert(key.clone(), v.clone());
+                }
+                None => {
+                    data.to_mut().shift_remove(key);
+                }
+            }
+        }
+        data
+    }
 }
 
 /// Whether `source` has anything `lang` would run: 11ty leaves a string
@@ -196,6 +311,13 @@ impl Langs<'_> {
         source: &str,
     ) -> Result<Compiled, TplError> {
         match lang {
+            Lang::Liquid if self.liquid_in_node(source) => {
+                Ok(Compiled::JsLiquid(Arc::new(WebcSource {
+                    name: name.to_string(),
+                    path: path.map(Path::to_path_buf),
+                    source: source.to_string(),
+                })))
+            }
             Lang::Liquid => self
                 .liquid
                 .parse(name, source)
@@ -228,9 +350,25 @@ impl Langs<'_> {
         }
     }
 
-    /// Renders `t` with `data`.
+    /// Renders `t`, which isn't a page's content or layout, with `data`. One that changes the top
+    /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
+    /// collections see what a permalink or a computed value wrote).
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
-        self.render_chunked(t, data, ChunkMode::Free)
+        let r = self.render_chunked(t, data, ChunkMode::Free)?;
+        if let (Some(key), Compiled::JsLiquid(w)) = (r.writes.changed(), t) {
+            return Err(TplError::Liquid(LiquidError {
+                kind: brrrty_liquid::ErrorKind::Render,
+                message: format!(
+                    "a tag here writes to `{key}` in the data it renders with, which 11ty then gives the page's content, layouts and collections; Brrrty follows that only from a page's content"
+                ),
+                template: w.name.clone(),
+                line: 1,
+                column: 1,
+                help: Some(JS_LIQUID_GAP_HELP.to_string()),
+                undefined: None,
+            }));
+        }
+        Ok(r)
     }
 
     /// Renders `t` with `data`, treating the page's pagination chunk as
@@ -249,6 +387,7 @@ impl Langs<'_> {
                     output: r.output,
                     undefined: r.undefined,
                     reversed: false,
+                    writes: Writes::default(),
                 })
                 .map_err(TplError::Liquid),
             Compiled::Nunjucks(c) => {
@@ -261,10 +400,15 @@ impl Langs<'_> {
                         output: r.output,
                         undefined: r.undefined,
                         reversed: r.reversed,
+                        writes: Writes::default(),
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(c.name(), why))),
                 }
+            }
+            Compiled::JsLiquid(w) => {
+                let node = self.js_liquid.as_ref().expect("compiled for LiquidJS");
+                self.run_js_liquid(node, w, data).map_err(TplError::Liquid)
             }
             Compiled::JsNunjucks(w) => {
                 let js = self.js_njk.expect("compiled for the site's environment");
@@ -275,6 +419,7 @@ impl Langs<'_> {
                         output,
                         undefined: Vec::new(),
                         reversed: false,
+                        writes: Writes::default(),
                     }),
                     Ok(Err(e)) => Err(TplError::Nunjucks(e)),
                     Err(why) => Err(TplError::Nunjucks(crashed(&w.name, why))),
@@ -338,6 +483,7 @@ impl Langs<'_> {
                             output: r.html,
                             undefined: Vec::new(),
                             reversed: false,
+                            writes: Writes::default(),
                         })
                     }
                     Ok(Err(error)) => Err(TplError::Webc {
@@ -353,6 +499,157 @@ impl Langs<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the site's own LiquidJS renders this Liquid source: it uses a custom tag
+    /// (`addLiquidTag`), or includes a partial that does, or one only the render can name.
+    pub fn liquid_in_node(&self, source: &str) -> bool {
+        let Some(node) = &self.js_liquid else {
+            return false;
+        };
+        let mut seen = HashSet::new();
+        let uses = self.reaches_tag(node, source, &mut seen);
+        if !uses {
+            // Nothing any of them includes has a tag. (When one does, the others aren't all seen.)
+            let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
+            known.extend(seen.into_iter().map(|p| (p, false)));
+        }
+        uses
+    }
+
+    fn reaches_tag(
+        &self,
+        node: &LiquidInNode<'_>,
+        source: &str,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        if node.has_tag(source) {
+            return true;
+        }
+        // Most templates have no partial, and need no parse to say so.
+        if !tag_starts(source).any(|(n, _)| matches!(n, "include" | "render" | "layout" | "liquid"))
+        {
+            return false;
+        }
+        // One that doesn't parse has the same error either way; Brrrty's own is the better one.
+        let Ok(t) = self.liquid.parse_unchecked("", source) else {
+            return false;
+        };
+        let (names, unnamed) = crate::scan::liquid_partials(&t);
+        unnamed
+            || names.iter().any(|name| {
+                let Some((real, source)) = liquid_partial_names(name)
+                    .iter()
+                    .find_map(|n| self.liquid_loader.load(n).ok())
+                else {
+                    return false;
+                };
+                let known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(known) = known.get(&real).copied() {
+                    return known;
+                }
+                drop(known);
+                if !seen.insert(real.clone()) {
+                    return false;
+                }
+                let uses = self.reaches_tag(node, &source, seen);
+                if uses {
+                    let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
+                    known.insert(real, true);
+                }
+                uses
+            })
+    }
+
+    /// The site's own LiquidJS renders `w`, once: a filter or tag Brrrty runs itself is answered
+    /// during that render.
+    fn run_js_liquid(
+        &self,
+        node: &LiquidInNode<'_>,
+        w: &WebcSource,
+        data: &Value,
+    ) -> Result<Rendered, LiquidError> {
+        let error = |message: String, at: Option<(String, usize, usize)>, help: &str| {
+            let (template, line, column) = at.unwrap_or_else(|| (w.name.clone(), 1, 1));
+            LiquidError {
+                kind: brrrty_liquid::ErrorKind::Render,
+                message,
+                template,
+                line,
+                column,
+                help: Some(help.to_string()),
+                undefined: None,
+            }
+        };
+        let file = w.path.as_ref().map(|p| p.display().to_string());
+        let out = (node.js.run)(&w.source, data, file.as_deref(), &node.host).map_err(|why| {
+            let why = why.strip_prefix(brrrty_js::REFUSAL_PREFIX).unwrap_or(&why);
+            error(
+                format!(
+                    "rendering with the site's own LiquidJS, for its `addLiquidTag` tags: {why}"
+                ),
+                None,
+                JS_LIQUID_GAP_HELP,
+            )
+        })?;
+        if let Value::String(html) = out.get("html") {
+            let undefined = match out.get("undefined") {
+                Value::Array(names) => names.iter().map(|n| n.to_js_string()).collect(),
+                // value-wildcard-ok: the worker always sends a list
+                _ => Vec::new(),
+            };
+            if let Value::Array(names) = out.get("reads") {
+                brrrty_js::traps::note_reads(
+                    names.iter().map(|n| n.to_js_string()),
+                    matches!(out.get("readAll"), Value::Bool(true)),
+                );
+            }
+            let mut writes = Vec::new();
+            if let Value::Array(set) = out.get("set") {
+                for pair in set.iter() {
+                    if let Value::Array(pair) = pair
+                        && let [key, value] = pair.as_slice()
+                    {
+                        writes.push((key.to_js_string(), Some(value.clone())));
+                    }
+                }
+            }
+            if let Value::Array(removed) = out.get("removed") {
+                writes.extend(removed.iter().map(|k| (k.to_js_string(), None)));
+            }
+            return Ok(Rendered {
+                output: html.to_string(),
+                undefined,
+                reversed: false,
+                writes: Writes {
+                    left: writes,
+                    passing: match out.get("changed") {
+                        Value::String(key) => Some(key.to_string()),
+                        // value-wildcard-ok: nothing was changed by then
+                        _ => None,
+                    },
+                },
+            });
+        }
+        let number = |k: &str| match out.get(k) {
+            Value::Number(n) if n >= 1.0 => Some(n as usize),
+            // value-wildcard-ok: an error with no place in a template
+            _ => None,
+        };
+        // A partial is named by its path, the template itself by what LiquidJS was given.
+        let template = match out.get("file") {
+            Value::String(f) if Path::new(&*f).is_absolute() => f.to_string(),
+            // value-wildcard-ok: any other name is this template's
+            _ => w.name.clone(),
+        };
+        let at = number("line")
+            .zip(number("column"))
+            .map(|(line, column)| (template, line, column));
+        Err(error(
+            out.get("brrrtyThrew").to_js_string(),
+            at,
+            "11ty stops the build when a Liquid template, or a tag, filter or shortcode it uses, throws",
+        ))
     }
 
     /// The site's own Nunjucks environment renders `w`, once: a filter it lacks but Brrrty has
@@ -518,4 +815,45 @@ pub(crate) fn nunjucks_problem(
         }
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(tags: &[&str]) -> crate::options::JsLiquid {
+        crate::options::JsLiquid {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            run: Arc::new(|_, _, _, _| Err("not run".to_string())),
+        }
+    }
+
+    #[test]
+    fn a_custom_tag_is_found_however_it_is_written() {
+        let js = node(&["hi", "assign_local"]);
+        let l = LiquidInNode::new(&js, Value::Undefined);
+        for yes in [
+            "{% hi %}",
+            "{%hi%}",
+            "a {%- hi -%} b",
+            "{%-hi-%}",
+            "{%\n  hi 'x'\n%}",
+            "{% if a %}{% assign_local b = 1 %}{% endif %}",
+            "{% liquid\n  assign a = 1\n  hi a\n%}",
+        ] {
+            assert!(l.has_tag(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "hi",
+            "{{ hi }}",
+            "{% high %}",
+            "{% hi_there %}",
+            "{% hi-there %}",
+            "{% assign hi = 1 %}",
+            "{% liquid\n  assign hi = 1\n%} hi",
+        ] {
+            assert!(!l.has_tag(no), "{no}");
+        }
+    }
 }
