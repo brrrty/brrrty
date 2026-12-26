@@ -236,3 +236,140 @@ fn a_collection_the_rhai_config_does_not_have_is_refused_in_the_first_round_too(
         }
     }
 }
+
+/// A page that paginates `data` in one go, dated after the posts.
+fn late_page(data: &str, permalink: &str, front: &str, body: &str) -> String {
+    let filter = if data == "collections" {
+        "  filter: []\n"
+    } else {
+        ""
+    };
+    format!(
+        "---\ndate: 2020-02-01\npagination:\n  data: {data}\n  size: 1000\n  alias: tag\n{filter}permalink: \"{permalink}\"\n{front}---\n{body}"
+    )
+}
+
+const EXCLUDED: &str = "eleventyExcludeFromCollections: true\n";
+
+/// Build `files` as 11ty `version` with `urls` and a collection of every page, and read `page`.
+fn late_build(version: &str, files: &[(&str, &str)], page: &str) -> String {
+    let package = format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\"}}");
+    let config = CONFIG.replace(
+        "  return {",
+        "  c.addCollection(\"every\", (api) => api.getAllSorted());\n  c.addFilter(\"urls\", (l) => (Array.isArray(l) ? l.map((p) => p.url).join(\",\") : String(l)));\n  return {",
+    );
+    let mut all = vec![
+        ("eleventy.config.js", config.as_str()),
+        ("node_modules/@11ty/eleventy/package.json", &package),
+    ];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let out = text(&build(t.path()));
+    fs::read_to_string(t.path().join("_site").join(page))
+        .unwrap_or_else(|e| panic!("{version} {page}: {e}: {out}"))
+}
+
+const POSTS: &str = "/posts/p1/,/posts/p2/,/posts/p3/";
+
+/// 11ty 3.0.0 and before run the templates that paginate `collections`, then those that paginate
+/// `collections.all`, each as a graph: the ones in `all`, then `all`, then the excluded ones
+/// (bytes from 11ty 2.0.1: https://github.com/brrrty/corpus/actions/runs/51923855705, and with
+/// tags on 3.0.0: https://github.com/brrrty/corpus/actions/runs/51925525692).
+#[test]
+fn an_excluded_late_template_reads_all_with_the_late_pages_in_it() {
+    if !has_node() {
+        return;
+    }
+    let computed = "eleventyComputed:\n  a: \"{{ collections['all'] | urls }}\"\n";
+    // 3.0.0 has an excluded template without tags in `all`, so only a tagged one comes after it.
+    for (version, tags) in [("2.0.1", ""), ("3.0.0", "tags: [Zed]\n")] {
+        for ext in ["njk", "liquid"] {
+            let (a, m) = (format!("src/a.{ext}"), format!("src/m.{ext}"));
+            let size = if ext == "njk" { "length" } else { "size" };
+            let perm = format!("a-{{{{ collections.all | {size} }}}}.txt");
+            let front = format!("{EXCLUDED}{tags}");
+            let with_all = format!("{POSTS},/m.txt");
+            for (data, permalink, front, body, page, expected) in [
+                (
+                    "collections",
+                    "a.txt",
+                    format!("{front}{computed}"),
+                    "{{ a }}",
+                    "a.txt",
+                    with_all.as_str(),
+                ),
+                ("collections", &perm, front.clone(), "a", "a-4.txt", "a"),
+                (
+                    "collections.all",
+                    "a.txt",
+                    front.clone(),
+                    "{{ tag | urls }}",
+                    "a.txt",
+                    &with_all,
+                ),
+            ] {
+                let files = [
+                    (a.as_str(), late_page(data, permalink, &front, body)),
+                    (m.as_str(), late_page(data, "m.txt", "", "m")),
+                ];
+                let files = files.each_ref().map(|(f, b)| (*f, b.as_str()));
+                assert_eq!(
+                    late_build(version, &files, page),
+                    expected,
+                    "{version} {ext} {data} {permalink}"
+                );
+            }
+        }
+    }
+}
+
+/// `eleventyImport.collections` is in those graphs too: the collection is made again, with the late
+/// pages in it, before the template that imports it (from 11ty 2.0.1 and 3.0.0:
+/// https://github.com/brrrty/corpus/actions/runs/51925525855,
+/// https://github.com/brrrty/corpus/actions/runs/51925525692).
+#[test]
+fn a_late_template_gets_the_collections_it_imports_made_again() {
+    if !has_node() {
+        return;
+    }
+    for version in ["2.0.1", "3.0.0"] {
+        for data in ["collections", "collections.all"] {
+            let front = format!(
+                "{EXCLUDED}tags: [Zed]\neleventyImport:\n  collections: [every, Red]\neleventyComputed:\n  a: \"{{{{ collections['every'] | urls }}}} {{{{ collections['Red'] | urls }}}}\"\n"
+            );
+            let a = late_page(data, "a.txt", &front, "{{ a }}");
+            let m = late_page(data, "m.txt", "tags: [Red]\n", "m");
+            assert_eq!(
+                late_build(version, &[("src/a.njk", &a), ("src/m.njk", &m)], "a.txt"),
+                format!("{POSTS},/m.txt {POSTS},/m.txt"),
+                "{version} {data}"
+            );
+        }
+    }
+}
+
+/// Only `collections` and `collections.all` are held back: `collections['all']` is paginated with
+/// the tags, before the config's collections (same runs).
+#[test]
+fn a_bracketed_all_is_not_paginated_late() {
+    if !has_node() {
+        return;
+    }
+    let front = format!(
+        "{EXCLUDED}tags: [Zed]\neleventyComputed:\n  a: \"{{{{ collections['every'] | urls }}}}\"\n"
+    );
+    let a = late_page(
+        "collections['all']",
+        "a.txt",
+        &front,
+        "{{ tag | urls }} {{ a }}",
+    );
+    let c = late_page("collections.cats", "c.txt", "", "c");
+    for version in ["2.0.1", "3.0.0"] {
+        assert_eq!(
+            late_build(version, &[("src/a.njk", &a), ("src/c.njk", &c)], "a.txt"),
+            format!("{POSTS} undefined"),
+            "{version}"
+        );
+    }
+}
