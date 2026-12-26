@@ -3777,10 +3777,9 @@ async function startWatcher() {
 // Let go of the inspector before Node exits, or Node says it is waiting
 // for a debugger.
 function stopWatcher() {
-  const live = watcher || launched;
-  if (!live || live.stopped) return;
-  live.stopped = true;
-  const { thread, flags } = live;
+  if (launched === null || launched.stopped) return;
+  launched.stopped = true;
+  const { thread, flags } = launched;
   watcher = null;
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the watcher stopped at ${Atomics.load(flags, 3)} exceptions (${process.env.BRRRTY_ROLE_NAME || "worker"})\n`);
   try {
@@ -6014,8 +6013,11 @@ async function handle(req) {
     }
     case "asWritten": {
       // The replay check of a build that walks: nothing is frozen, so there
-      // is nothing a file loaded as strict would help to see.
+      // is nothing a file loaded as strict would help to see, nor anything
+      // for the watcher, whose debugger slows the config's load.
       noStrictify = true;
+      await watching;
+      stopWatcher();
       return { okText: "null" };
     }
     case "configLoad": {
