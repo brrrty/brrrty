@@ -14,7 +14,7 @@ fn has_node() -> bool {
     ok
 }
 
-const LIST: &str = "{% for p in collections.post %}{{ p.data.seen | join(' ') }};{% endfor %}";
+const LIST: &str = "{% for p in collections.post %}{% if p.data.seen %}{{ p.data.seen | join(' ') }}{% endif %};{% endfor %}";
 
 /// Two posts and a page that lists their `seen`, with `computed` as the site's global computed
 /// values. Returns that page, or what the build printed when it failed.
