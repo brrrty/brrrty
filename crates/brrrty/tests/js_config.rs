@@ -9157,7 +9157,7 @@ fn js_collection_returning_kept_changed_items_names_the_cause() {
         return;
     }
     let config = r#"let cache;
-const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.url = "/x/"; return p; }));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("first", (c) => all(c));
   eleventyConfig.addCollection("second", (c) => all(c).filter(() => true));
@@ -12391,7 +12391,10 @@ fn js_collection_properties_it_sets_on_its_items_are_read_back() {
                 "src/p/one.md",
                 "---\ntags: post\ndate: 2020-03-01\nlabel: own\n---\n{{ label }}\n",
             ),
-            ("src/p/two.md", "---\ntags: post\ndate: 2021-03-01\n---\ntwo\n"),
+            (
+                "src/p/two.md",
+                "---\ntags: post\ndate: 2021-03-01\n---\ntwo\n",
+            ),
             (
                 "src/a.njk",
                 "{% for p in collections.dated %}{{ p.label }} {% endfor %}|{% for p in collections.sorted %}{{ p.year }} {% endfor %}|{% for p in collections.post %}{{ p.label }} {{ p.year }} {{ p.meta.slug }} {{ p.meta.tags | join(\",\") }} {{ p.data.label }};{% endfor %}|{% for p in collections.all %}{{ p.year }},{% endfor %}|{{ collections.later | join(\" \") }}\n",
