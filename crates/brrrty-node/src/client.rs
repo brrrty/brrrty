@@ -3184,16 +3184,15 @@ impl JsRuntime for Worker {
                 );
             }
         }
+        // The order Node started them in, not the order the render threads
+        // took their replies: the replay check's orders are made from this
+        // one, and must differ from it.
+        let mut records = std::mem::take(&mut self.call_log);
+        records.sort_by_key(|r| r.at);
         let calls = Arc::new(crate::replay::Calls {
             missed,
-            records: {
-                // The order Node started them in, not the order the render
-                // threads took their replies: the replay check's orders are
-                // made from this one, and must differ from it.
-                let mut records = std::mem::take(&mut self.call_log);
-                records.sort_by_key(|r| r.at);
-                records
-            },
+            feeds: crate::replay::feeds(&records),
+            records,
             load_handles: self.load_handles,
             slowest: self.slowest,
             dynamic: std::mem::take(&mut self.table.dynamic),
