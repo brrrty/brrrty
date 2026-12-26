@@ -719,3 +719,17 @@ fn without_liquidjs_installed_the_tag_is_refused() {
         "{text}"
     );
 }
+
+#[test]
+fn a_shortcode_that_reads_this_ctx_through_a_helper_is_refused_not_given_nothing() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        r#"const read = (t) => t["c" + "tx"];
+        c.addShortcode("h", function () { return typeof read(this); });"#,
+        "",
+        &[("a.liquid", "{% h %}")],
+    );
+    let (ok, said) = s.build(Some(&m));
+    assert!(!ok, "{said}");
+    assert!(said.contains("this.ctx"), "{said}");
+}
