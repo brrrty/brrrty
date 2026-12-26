@@ -3903,7 +3903,7 @@ fn build_once(
     }
     let events = events.filter(|_| writes).map(|(e, _)| e);
 
-    let discovery = match discover(opts) {
+    let mut discovery = match discover(opts) {
         Ok(d) => d,
         Err(p) => {
             report.problems.push(p);
@@ -4406,6 +4406,35 @@ fn build_once(
         .chain(&discovery.unsupported)
         .cloned()
         .collect();
+    // 11ty warns about a virtual template in a format the project doesn't list and builds nothing
+    // for it. A file at that path isn't a template either: 11ty copies it as it is.
+    let mut unlisted = |rel: &Path, report: &mut BuildReport| {
+        let name = rel.file_name().unwrap_or_default().to_string_lossy();
+        if crate::discover::template_kind(&opts.config, &name).is_some() {
+            return false;
+        }
+        let formats = match &opts.config.template_formats {
+            Some(f) => f.join(", "),
+            None => "liquid, md, njk, html, 11ty.js".to_string(),
+        };
+        let copied = input.join(rel).is_file();
+        if copied && !discovery.copies.iter().any(|c| c == rel) {
+            discovery.copies.push(rel.to_path_buf());
+        }
+        report.problems.push(
+            Problem::warning(
+                codes::TEMPLATE_FORMAT_UNLISTED,
+                format!(
+                    "a virtual template (`addTemplate`) isn't built: its format isn't one of the project's template formats ({formats}){}",
+                    if copied { "; the file at the same path is copied as it is" } else { "" }
+                ),
+            )
+            .with_path(input_rel.join(rel))
+            .with_help("add its format to `templateFormats`, or call `addTemplateFormats`"),
+        );
+        true
+    };
+    let mut added: HashSet<PathBuf> = HashSet::new();
     for t in &opts.config.virtual_templates {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
@@ -4423,7 +4452,7 @@ fn build_once(
             continue;
         }
         // A later call with the same path replaces nothing in 11ty: it stops the build.
-        if virtuals.contains_key(&rel) {
+        if !added.insert(rel.clone()) {
             report.problems.push(
                 Problem::error(
                     codes::TEMPLATE_UNREADABLE,
@@ -4434,6 +4463,9 @@ fn build_once(
                 )
                 .with_path(input_rel.join(&rel)),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());
@@ -4460,6 +4492,9 @@ fn build_once(
                 .with_path(input_rel.join(&rel))
                 .with_help("11ty stops the whole build here (\"A virtual template had the same path as a file on the file system\"). Give the feed another `input_path`, or rename the file."),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());

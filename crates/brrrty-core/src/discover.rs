@@ -1,5 +1,5 @@
 use crate::ignore_files::IgnoreRules;
-use crate::options::{BuildOptions, root_relative};
+use crate::options::{BuildOptions, ConfigOptions, root_relative};
 use crate::problem::{Problem, codes};
 use ignore::WalkBuilder;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,38 @@ pub fn is_template_language(name: &str) -> bool {
             .iter()
             .chain(UNSUPPORTED_EXTS)
             .any(|x| &x[1..] == name)
+}
+
+/// How a template is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TemplateKind {
+    /// A JavaScript template or a custom extension (`addExtension`): it runs in Node.
+    Node,
+    /// Markdown, HTML, Liquid or Nunjucks.
+    Native,
+    Webc,
+}
+
+/// What kind of template a file name (any case) is under the config's template formats, or `None`
+/// when no listed format builds it. The one answer for files and for virtual templates.
+pub(crate) fn template_kind(config: &ConfigOptions, name: &str) -> Option<TemplateKind> {
+    let name = name.to_lowercase();
+    if config.custom_extension(Path::new(&name)).is_some() {
+        return Some(TemplateKind::Node);
+    }
+    if name.ends_with(".webc") && config.webc_enabled() {
+        return Some(TemplateKind::Webc);
+    }
+    if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
+        // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
+        && (config.has_format("11ty.js") || config.has_format(&x[1..]))
+    {
+        return Some(TemplateKind::Node);
+    }
+    TEMPLATE_EXTS
+        .iter()
+        .any(|x| name.ends_with(x) && config.has_format(&x[1..]))
+        .then_some(TemplateKind::Native)
 }
 
 /// Template types 11ty only picks up when a plugin registers them.
@@ -129,23 +161,17 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             })?
             .to_path_buf();
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if opts.config.custom_extension(Path::new(&name)).is_some() {
-            // A custom extension (`addExtension`) runs in Node, as a JavaScript template does.
-            found.unsupported.push(rel);
-        } else if name.ends_with(".webc") && opts.config.webc_enabled() {
-            let path = crate::options::normalize(entry.path());
-            if !components.as_ref().is_some_and(|c| path.starts_with(c)) {
-                found.templates.push(rel);
+        if let Some(kind) = template_kind(&opts.config, &name) {
+            match kind {
+                TemplateKind::Node => found.unsupported.push(rel),
+                TemplateKind::Native => found.templates.push(rel),
+                TemplateKind::Webc => {
+                    let path = crate::options::normalize(entry.path());
+                    if !components.as_ref().is_some_and(|c| path.starts_with(c)) {
+                        found.templates.push(rel);
+                    }
+                }
             }
-        } else if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
-            // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
-            && (opts.config.has_format("11ty.js") || opts.config.has_format(&x[1..]))
-        {
-            found.unsupported.push(rel);
-        } else if let Some(x) = TEMPLATE_EXTS.iter().find(|x| name.ends_with(**x))
-            && opts.config.has_format(&x[1..])
-        {
-            found.templates.push(rel);
         } else if opts.config.is_copy_extension(&name) {
             // Listed in `templateFormats` and built by no engine: 11ty copies it, even when
             // it is a plugin-only type.

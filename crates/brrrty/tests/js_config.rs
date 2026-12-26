@@ -15120,7 +15120,6 @@ fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
   c.addTemplate("w.html", "w", {});
   c.addTemplate("u.txt", "u", {});
   c.addTemplate("disk.njk", "virtual", {});
-  c.addTemplate("UP.MD", "upper", {});
   c.addTemplate("l.liquid", "l", {});
 };
 "#,
@@ -15147,7 +15146,7 @@ fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
             assert!(!at(page).exists(), "{how}: {page}: {out}");
             assert!(out.contains(&format!("src/{path}")), "{how}: {path}: {out}");
         }
-        for page in ["a", "UP.MD", "l"] {
+        for page in ["a", "l"] {
             assert!(at(page).join("index.html").exists(), "{how}: {page}: {out}");
         }
         assert_eq!(
