@@ -1003,3 +1003,61 @@ fn a_raw_exclusion_on_a_paginated_template_keeps_it_out_of_all() {
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
     assert_eq!(read(t.path(), "n.html"), "all=/n.html post=0");
 }
+
+/// Probed with 11ty 0.12.1, 1.0.2 and 2.0.1, and with 3.0.0 and 3.1.8
+/// (https://github.com/brrrty/corpus/actions/runs/51923971461 and the four
+/// runs after it): before 3.0 any truthy `eleventyExcludeFromCollections`
+/// keeps a page out of every collection; from 3.0 only `true` does, and a
+/// list or a string names the tags to keep it out of.
+#[test]
+fn which_values_exclude_a_page_follows_the_11ty_version() {
+    let values = [
+        ("btrue", "true"),
+        ("bfalse", "false"),
+        ("strue", "\"true\""),
+        ("sfalse", "\"false\""),
+        ("scomma", "true,"),
+        ("sempty", "\"\""),
+        ("nnull", "null"),
+        ("none", "1"),
+        ("nzero", "0"),
+        ("aempty", "[]"),
+        ("atag", "[t]"),
+        ("aother", "[x]"),
+        ("stag", "t"),
+        ("slist", "t,u"),
+        ("oempty", "{}"),
+    ];
+    let truthy = "all: bfalse nnull nzero sempty\nt: bfalse nnull nzero sempty";
+    let listed = "all: aempty aother atag bfalse nnull none nzero oempty scomma sempty sfalse slist stag strue\nt: aempty aother bfalse nnull none nzero oempty scomma sempty sfalse strue";
+    for (version, expected) in [
+        ("0.12.1", truthy),
+        ("1.0.2", truthy),
+        ("2.0.1", truthy),
+        ("3.0.0", listed),
+        ("3.1.8", listed),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        for (name, value) in values {
+            write(
+                root,
+                &format!("src/{name}.md"),
+                &format!("---\ntags: [t]\neleventyExcludeFromCollections: {value}\n---\n{name}\n"),
+            );
+        }
+        write(
+            root,
+            "src/list.njk",
+            "---\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\nall:{% for p in collections.all | sort(false, false, \"inputPath\") %} {{ p.fileSlug }}{% endfor %}\nt:{% for p in collections.t | sort(false, false, \"inputPath\") %} {{ p.fileSlug }}{% endfor %}",
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+        assert_eq!(read(root, "list.txt"), expected, "11ty {version}");
+    }
+}
