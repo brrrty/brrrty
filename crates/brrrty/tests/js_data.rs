@@ -4798,6 +4798,39 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
     assert!(!out.contains("2 files run as strict (replay)"), "{out}");
 }
 
+/// Where the build walks, nothing is frozen and no file runs as strict, so the replay check's
+/// workers have nothing to watch for: errors the config catches while it loads don't stop them,
+/// and they load it no slower than the build did (#604).
+#[test]
+fn a_walking_builds_replay_check_does_not_watch_the_config_load() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            "require('node:vm');\nconst made = {};\nfor (let i = 0; i < 300; i++) { try { throw new Error('caught'); } catch {} }\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', (s) => made[s] || (made[s] = '<' + s + '>'));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/a.njk", "{{ 'a' | tag | safe }}"),
+        ("src/b.njk", "{{ 'b' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "a/index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("the replay check took"), "{out}");
+    let stops: Vec<usize> = out
+        .lines()
+        .filter_map(|l| {
+            let (_, n) = l.split_once("the watcher stopped at ")?;
+            n.split(' ').next()?.parse().ok()
+        })
+        .collect();
+    // The build's own worker and the two replays'.
+    assert_eq!(stops.len(), 3, "{out}");
+    assert!(stops.iter().all(|n| *n < 300), "{stops:?}\n{out}");
+}
+
 /// The trace says what each function cost a replay. The worker sends quick
 /// replies together, so the time once went to whichever function's reply came
 /// first in a batch: here to `quick`, on a real site to a filter that reads a
