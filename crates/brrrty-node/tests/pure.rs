@@ -242,6 +242,41 @@ const CASES: &[(&str, bool)] = &[
         "(v) => { const Date = Object; const d = new Date(v); return new Intl.DateTimeFormat(\"en\").formatToParts(d); }",
         false,
     ),
+    // a name that holds a date outside may be another one here, `undefined` until it is given a value
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); var d; return s; } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { if (v) { var d; } return new Intl.DateTimeFormat(\"en\").format(d); } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); var a = 1, d\n return s; } return h(); }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); { let a = 1, d\n return new Intl.DateTimeFormat(\"en\").format(d); } }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); { let a = 1, { d } = {}; return new Intl.DateTimeFormat(\"en\").format(d); } }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); function h() { const s = new Intl.DateTimeFormat(\"en\").format(d); { function d() {} } return s; } return h(); }",
+        false,
+    ),
+    // the same for an object made here: the one written to is the argument
+    (
+        "(v) => { const o = {}; function h() { for (const n of [1, 2]) { if (n > 1) { o.x = n; } var o = v; } } h(); return o.x; }",
+        false,
+    ),
+    (
+        "(v) => { const d = new Date(v); var a = 1, b = 2; return a + b + new Intl.DateTimeFormat(\"en\").format(d); }",
+        true,
+    ),
+    ("(v) => { var o = {}; o.x = v; return o.x; }", true),
     ("(v) => { Intl.n = v; return v; }", false),
     // a key of an object reads nothing, but `case` takes a list of values
     ("(v) => { const o = { a: v, b: 1 }; return o.a; }", true),

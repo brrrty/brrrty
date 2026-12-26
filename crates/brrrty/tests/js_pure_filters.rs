@@ -307,6 +307,58 @@ fn a_filter_that_changes_the_time_zone_stops_a_build_that_remembers_dates() {
     assert_eq!(got.trim(), "21");
 }
 
+/// A proven filter that never sees a date doesn't depend on the time zone (#533).
+#[test]
+fn a_filter_that_changes_the_time_zone_is_fine_where_no_date_is_remembered() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => s.toUpperCase());
+  eleventyConfig.addFilter("same", (a, b) => (a === b ? "same" : "other"));
+  eleventyConfig.addFilter("zone", (z) => { process.env.TZ = z; return z; });
+  return { dir: { input: "src" } };
+}
+"#;
+    // `same` is given two dates, so it isn't remembered either.
+    let page = "---\ndate: 2024-01-02\n---\n{{ \"a\" | up }} {{ page.date | same(page.date) }} {{ \"Asia/Tokyo\" | zone }} {{ \"b\" | up }}";
+    let t = site(config, &[("src/a.njk".into(), page.into())]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert!(
+        got.starts_with("A ") && got.trim().ends_with(" Asia/Tokyo B"),
+        "{got}"
+    );
+}
+
+/// A filter that names no `Date` shows the zone too once it is given one, alone or in an object,
+/// before the zone changes or after.
+#[test]
+fn a_filter_that_changes_the_time_zone_stops_a_build_that_remembers_a_given_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("hour", (d) => typeof d === "string" ? d : d.getHours());
+  eleventyConfig.addFilter("hourOf", (o) => o.at.getHours());
+  eleventyConfig.addFilter("zone", (z) => { process.env.TZ = z; return z; });
+  return { dir: { input: "src" } };
+}
+"#;
+    for uses in [
+        "{{ page.date | hour }}{{ \"Asia/Tokyo\" | zone }}",
+        "{{ \"a\" | hour }}{{ \"Asia/Tokyo\" | zone }}{{ page.date | hour }}",
+        "{{ { at: page.date } | hourOf }}{{ \"Asia/Tokyo\" | zone }}",
+    ] {
+        let page = format!("---\ndate: 2024-01-02\n---\n{uses}");
+        let t = site(config, &[("src/a.njk".into(), page)]);
+        let o = build(t.path());
+        assert!(!o.status.success(), "{uses}\n{}", text(&o));
+        assert!(text(&o).contains("process.env.TZ"), "{uses}\n{}", text(&o));
+    }
+}
+
 /// Two `Date`s of the same time can be one object or two, which `===` tells apart and a remembered
 /// call wouldn't.
 #[test]
