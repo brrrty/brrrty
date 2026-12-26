@@ -382,3 +382,132 @@ fn a_data_files_list_is_never_in_the_old_order_through_an_item() {
         assert!(out.contains("Brrrty can't follow"), "{out}");
     }
 }
+
+const SAME: &str = "c.addGlobalData(\"eleventyComputed\", { same: (d) => d.collections.post });";
+
+/// A page can have a collection's list from its computed data, whatever the page itself reads:
+/// real 11ty 3.1.8 gives it the order the sort left (corpus probes `1164r2-computedcoll`,
+/// `1164r3-compcontent`, `1164r3-compobj` and `1164r3-compsort`).
+#[test]
+fn a_computed_value_that_is_the_list_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let object =
+        "c.addGlobalData(\"eleventyComputed\", { o: (d) => ({ l: d.collections.post }) });";
+    let loops = "{% for p in same %}{{ p.data.title }},{% endfor %}";
+    for (config, file, sorts, reads, eleventy) in [
+        (SAME, "b.njk", SORTS, "{{ same | titles }}", SORTED),
+        (SAME, "b.njk", SORTS, loops, "two,one,three,"),
+        (SAME, "b.liquid", SORTS, loops, "two,one,three,"),
+        (object, "b.njk", SORTS, "{{ o.l | titles }}", SORTED),
+        (object, "b.liquid", SORTS, "{{ o.l | titles }}", SORTED),
+        (SAME, "b.njk", "{{ same | byRank | titles }}", READS, SORTED),
+        (
+            SAME,
+            "b.njk",
+            "{{ same | byRank | titles }}",
+            "{{ same | titles }}",
+            SORTED,
+        ),
+    ] {
+        let (page, out) = built(config, &[("a.njk", sorts), (file, reads)]);
+        expect(page("a"), SORTED, &out);
+        expect(page("b"), eleventy, &out);
+    }
+}
+
+/// Corpus probe `1164r3-complayout`: the layout shows the computed value, another layout sorts.
+#[test]
+fn a_layout_that_shows_a_computed_list_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        SAME,
+        &[
+            (
+                "_includes/s.njk",
+                &format!("{SORTS}{{{{ content | safe }}}}"),
+            ),
+            ("_includes/r.njk", "{{ same | titles }}{{ content | safe }}"),
+            ("a.njk", "---\nlayout: s.njk\n---\na"),
+            ("b.njk", "---\nlayout: r.njk\n---\nb"),
+        ],
+    );
+    expect(page("a"), "two,one,threea", &out);
+    expect(page("b"), "two,one,threeb", &out);
+}
+
+/// Corpus probe `1164r3-pagvalues`: the page's data holds the lists, and the page never reads
+/// `collections`.
+#[test]
+fn a_pagination_of_the_collections_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let front = "pagination:\n  data: collections\n  size: 1\n  resolve: values\n  alias: l\npermalink: '/b/{{ pagination.pageNumber }}/'";
+    for reads in ["{{ l | titles }}", "{{ pagination.items[0] | titles }}"] {
+        let b = format!("---\n{front}\n---\n{reads}");
+        let (page, out) = built("", &[("a.njk", SORTS), ("b.njk", &b)]);
+        expect(page("a"), SORTED, &out);
+        for n in ["b/0", "b/1"] {
+            if let Some(text) = page(n) {
+                assert_ne!(text, "one,three,two", "{n} {reads}: {out}");
+            }
+        }
+    }
+}
+
+/// The same where the sort is refused: a page that shows the list is refused too.
+#[test]
+fn a_page_with_a_computed_list_is_refused_after_a_refused_sort() {
+    if !has_node() {
+        return;
+    }
+    let twice = format!("{SORTS} {READS}{{{{ collections.post | byRank | titles }}}}");
+    let first = format!("{READS} {twice}");
+    let (page, out) = built(
+        SAME,
+        &[
+            ("_includes/r.njk", "{{ same | titles }}{{ content | safe }}"),
+            ("a.njk", &first),
+            ("b.njk", "{{ same | titles }}"),
+            ("c.njk", "---\nlayout: r.njk\n---\nc"),
+            ("d.njk", "d"),
+        ],
+    );
+    for p in ["a", "b", "c"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+    assert_eq!(page("d").as_deref(), Some("d"), "{out}");
+}
+
+/// A JavaScript template has the list from its computed data too; its place isn't known.
+#[test]
+fn a_sort_is_refused_where_a_javascript_template_has_the_list_computed() {
+    if !has_node() {
+        return;
+    }
+    let js =
+        "module.exports = class { render(d) { return d.same.map((p) => p.data.title).join(); } };";
+    let (page, out) = built(SAME, &[("a.njk", SORTS), ("z.11ty.js", js)]);
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("z"), None, "{out}");
+}
+
+/// A post's computed value is in the collection item's data as well.
+#[test]
+fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    for reads in [
+        "{{ collections.post[0].data.same | titles }}",
+        "{% set d = collections.post[0].data %}{{ d.same | titles }}",
+    ] {
+        let (page, out) = built(SAME, &[("a.njk", SORTS), ("b.njk", reads)]);
+        expect(page("a"), SORTED, &out);
+        expect(page("b"), SORTED, &out);
+    }
+}
