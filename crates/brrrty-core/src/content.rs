@@ -179,6 +179,8 @@ struct Left {
     through: Reads,
     /// The times and random numbers its functions read.
     draws: traps::Draws,
+    /// Each try at it, to the replay check ([`brrrty_js::functions::Unit::id`]).
+    units: Vec<u64>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -193,6 +195,8 @@ struct Run<'a, 'p> {
     with: With<'a>,
     pages: &'a [ContentPage<'p>],
     turns: Option<&'a Turns<'a>>,
+    /// Whether pages had content before this pass, which Node may have.
+    again: bool,
     left: Vec<Mutex<Left>>,
     live: Arc<Live>,
     waits: Mutex<Waits>,
@@ -222,6 +226,10 @@ impl Run<'_, '_> {
                 format!("5 content {}", page.label()),
                 i,
             );
+            let mut before = std::mem::take(&mut *lock(&self.left[i]));
+            before
+                .units
+                .extend(brrrty_js::functions::unit().map(|u| u.id));
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
@@ -232,8 +240,7 @@ impl Run<'_, '_> {
             let others = traps::swap_reorders(follows.then(Vec::new));
             traps::swap_item_data(self.turns.is_some());
             if let Some(turns) = self.turns {
-                let before = std::mem::take(&mut lock(&self.left[i]).draws);
-                traps::start_draws(turns.again().then_some(before));
+                traps::start_draws(turns.again().then_some(before.draws));
             }
             let adding = self.with.bundles.map(|b| b.start(Render::Content(i)));
             let result = self.with.pipeline.content(job);
@@ -253,6 +260,7 @@ impl Run<'_, '_> {
                 seen,
                 through,
                 draws: drew,
+                units: before.units,
             };
             Attempt {
                 result,
@@ -389,6 +397,9 @@ impl Run<'_, '_> {
         *lock(&self.states[i]) = Some(state);
         let done = matches!(fin, Final::Done(_));
         if self.live.cells[i].set(fin).is_ok() && done && self.live.items[i] != 0 {
+            if self.again {
+                traps::note_content_changed(self.live.items[i]);
+            }
             lock(&self.live.ready).push(self.live.items[i]);
         }
 
@@ -484,8 +495,9 @@ fn render_pass(
     turns: Option<&Turns<'_>>,
 ) -> Contents {
     let n = pages.len();
+    let again = before.is_some();
     // The pages to render, and the states of the others from the pass before.
-    let (redo, mut kept, left) = match before {
+    let (redo, mut kept, mut left) = match before {
         Some((b, flipped)) => {
             let redo = b.affected(&flipped);
             (redo, b.states.into_iter().map(Some).collect(), b.left)
@@ -525,10 +537,23 @@ fn render_pass(
         }
         states.push(Mutex::new(state));
     }
+    // Before any starts: none may read the content another had, and nothing the earlier renders read
+    // is used.
+    if again {
+        for i in (0..n).filter(|&i| redo[i]) {
+            for unit in std::mem::take(&mut left[i].units) {
+                brrrty_js::functions::supersede(unit);
+            }
+            if live.items[i] != 0 {
+                traps::note_content_changed(live.items[i]);
+            }
+        }
+    }
     let run = Run {
         with,
         pages,
         turns,
+        again,
         left: left.into_iter().map(Mutex::new).collect(),
         live,
         waits: Mutex::new(Waits {

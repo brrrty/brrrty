@@ -3263,6 +3263,11 @@ impl JsRuntime for Worker {
         // one, and must differ from it.
         let mut records = std::mem::take(&mut self.call_log);
         records.sort_by_key(|r| r.at);
+        for r in &mut records {
+            // A page that showed content which another one gives now. (The functions a call made are
+            // matched with the replay's by its reply.)
+            r.unchecked |= !r.made && brrrty_js::functions::is_superseded(r.unit);
+        }
         let calls = Arc::new(crate::replay::Calls {
             missed,
             feeds: crate::replay::feeds(&records),

@@ -5438,9 +5438,21 @@ const CONTENT_KEY_NAMES = new Set(["templateContent", "content"]);
 
 // A definition's content for an item, sent once the item's page rendered:
 // the item reads it from then on, and says so.
+// Without `v`, its page renders again: the item is as it was before it had content.
+const unfilledContent = new WeakMap();
 function fillContent(req) {
   const o = objects[req.id];
   if (o === undefined || o === null || typeof o !== "object") return;
+  if (!("v" in req)) {
+    for (const [k, was] of unfilledContent.get(o) ?? []) {
+      if (was !== undefined) Object.defineProperty(o, k, was);
+      else delete o[k];
+    }
+    return;
+  }
+  if (!unfilledContent.has(o)) {
+    unfilledContent.set(o, [...CONTENT_KEY_NAMES].map((k) => [k, Object.getOwnPropertyDescriptor(o, k)]));
+  }
   const v = fromWire(req.v);
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {

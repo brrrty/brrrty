@@ -1237,6 +1237,25 @@ pub fn peek_content(id: usize) -> Option<Content> {
     SOURCE.with(|s| s.borrow().as_ref().and_then(|src| src.content(id)))
 }
 
+static CONTENT_CHANGED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Note that the content the item at `id` ([`object_id`]) had is no longer its content: its page
+/// renders again, or did.
+pub fn note_content_changed(id: usize) {
+    if let Ok(mut v) = CONTENT_CHANGED.lock() {
+        v.push(id);
+    }
+}
+
+/// The items noted by [`note_content_changed`], from the `from`th on.
+pub fn content_changed_since(from: usize) -> Vec<usize> {
+    CONTENT_CHANGED
+        .lock()
+        .ok()
+        .and_then(|v| v.get(from..).map(<[usize]>::to_vec))
+        .unwrap_or_default()
+}
+
 /// The items whose content the installed source made ready, from the
 /// `from`th on (see [`ContentSource::ready_since`]).
 pub fn ready_since(from: usize) -> Vec<usize> {
