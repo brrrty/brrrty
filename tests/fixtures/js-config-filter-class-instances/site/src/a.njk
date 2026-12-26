@@ -10,3 +10,5 @@
 {% if item %}{{ loop.index }}{% endif %} {{ item.missing }}|{{ item.missing is undefined }}|{{ item.id | upper }}
 {%- endfor %}
 {% for item in summary %}{% set kid = item.children[0] %}{{ kid.id if kid else "none" }};{% endfor %}
+{% for item in summary %}{{ "name" in item }},{{ "add" in item }},{{ "constructor" in item }},{{ "missing" in item }};{% endfor %}
+{{ summary | length }}|{{ (summary | first_two | first).name }}|{{ summary[1]["id"] }}|{{ summary[0] is mapping }},{{ summary[0] is iterable }},{{ summary[0] is defined }}

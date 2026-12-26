@@ -15018,7 +15018,6 @@ module.exports = (config) => {
         ("join", "{{ list | join(',') }}"),
         ("dump", "{{ e | dump }}"),
         ("keys", "{% for k, v in e %}{{ k }}{% endfor %}"),
-        ("has", "{% if 'name' in e %}y{% endif %}"),
         ("compare", "{% if e == list[1] %}y{% endif %}"),
         ("handback", "{{ e | name_of }}"),
     ] {
