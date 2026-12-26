@@ -1,0 +1,721 @@
+//! `addLiquidTag` in the JS config: a template that uses the tag renders with the site's own
+//! LiquidJS, in Node. What it writes is compared with 11ty's in the `js-config-liquid-tags`
+//! fixture; these are the edges: errors, refusals, and what Brrrty adds to that engine.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const HI: &str = r#"c.addLiquidTag("hi", () => ({ render: () => "HI" }));"#;
+
+/// The npm packages of the `js-config-liquid-tags` fixture (11ty 3.1.8 and its LiquidJS).
+fn packages() -> Option<std::path::PathBuf> {
+    packages_of("js-config-liquid-tags")
+}
+
+/// The npm packages of a fixture, installed there when they aren't yet; `None` when they can't be.
+fn packages_of(fixture: &str) -> Option<std::path::PathBuf> {
+    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let site = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(fixture)
+        .join("site");
+    let modules = site.join("node_modules");
+    let ci = std::env::var_os("CI").is_some();
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(!ci, "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+        return None;
+    }
+    if !modules.join("liquidjs/package.json").is_file() {
+        let out = Command::new("npm")
+            .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+            .current_dir(&site)
+            .output();
+        let ok = matches!(&out, Ok(o) if o.status.success());
+        assert!(ok || !ci, "npm ci failed: {out:?}");
+        if !ok {
+            return None;
+        }
+    }
+    Some(modules)
+}
+
+struct Site(tempfile::TempDir);
+
+impl Site {
+    /// A site whose config function has `config` as its body, with `files` under `src`.
+    fn new(config: &str, rhai: &str, files: &[(&str, &str)]) -> Site {
+        let t = tempfile::tempdir().unwrap();
+        let write = |rel: &str, body: &str| {
+            let p = t.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        };
+        write(
+            "brrrty.config.rhai",
+            &format!("config.set_js_config(\"node\");\n{rhai}\n"),
+        );
+        write(
+            "eleventy.config.js",
+            &format!("module.exports = function (c) {{\n{config}\n}};\n"),
+        );
+        for (rel, body) in files {
+            write(&format!("src/{rel}"), body);
+        }
+        Site(t)
+    }
+
+    /// Builds with the npm `modules`; what it said, and whether it succeeded.
+    fn build(&self, modules: Option<&Path>) -> (bool, String) {
+        if let Some(m) = modules {
+            std::os::unix::fs::symlink(m, self.0.path().join("node_modules")).unwrap();
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(self.0.path())
+            .args(["build", "--input", "src"])
+            .env_remove("BRRRTY_NODE")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .env("COLUMNS", "1000")
+            .output()
+            .expect("run brrrty");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        // Messages wrap with a margin: read them as one line.
+        let text = text
+            .split_whitespace()
+            .filter(|w| *w != "│")
+            .collect::<Vec<_>>()
+            .join(" ");
+        (o.status.success(), text)
+    }
+
+    fn page(&self, name: &str) -> String {
+        fs::read_to_string(self.0.path().join("_site").join(name)).unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_tag_in_a_partial_or_only_named_at_render_is_found() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        HI,
+        "",
+        &[
+            (
+                "a.liquid",
+                "{% assign f = 'p' %}{% include f %}{% liquid\n hi\n%}",
+            ),
+            ("b.liquid", "{% layout 'q' %}{% block m %}in{% endblock %}"),
+            // `one` and `two` include each other, and only `two` reaches the tag.
+            ("c.liquid", "{% include 'one', stop: false %}"),
+            ("_includes/p.liquid", "[{%- hi-%} ]"),
+            ("_includes/q.liquid", "<{% block m %}{% endblock %}{%hi%}>"),
+            (
+                "_includes/one.liquid",
+                "1{% unless stop %}{% include 'two' %}{% endunless %}",
+            ),
+            (
+                "_includes/two.liquid",
+                "2{% include 'one', stop: true %}{% include 'p' %}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "[HI]HI");
+    assert_eq!(s.page("b/index.html"), "<inHI>");
+    assert_eq!(s.page("c/index.html"), "121[HI]");
+}
+
+#[test]
+fn an_error_names_the_file_and_line_it_is_in() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        r#"c.addLiquidTag("hi", () => ({ render() { throw new Error("no good"); } }));"#,
+        "",
+        &[
+            ("a.liquid", "---\nx: 1\n---\none\ntwo {% hi %}"),
+            ("b.liquid", "{% include 'p' %}"),
+            ("c.liquid", "{% hi %}{{ x | nofilter }}"),
+            ("_includes/p.liquid", "l1\n  {% hi %}"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert!(text.contains("× no good"), "{text}");
+    assert!(text.contains("[src/a.liquid:5:5]"), "{text}");
+    assert!(
+        text.contains("no good while rendering src/b.liquid"),
+        "{text}"
+    );
+    assert!(text.contains("[src/_includes/p.liquid:2:3]"), "{text}");
+    assert!(text.contains("undefined filter: nofilter"), "{text}");
+}
+
+#[test]
+fn a_tag_that_changes_the_sites_data_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        r#"c.addLiquidTag("put", () => ({ render(ctx) { ctx.getSync(["o"]).z = 1; return ""; } }));"#,
+        "",
+        &[("a.liquid", "---\no: {a: 1}\n---\n{% put %}{{ o.z }}")],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains(
+            "this template, or a tag, filter or shortcode it uses, changes the data it is given"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("brrrty-worker-source"), "{text}");
+}
+
+/// `{% put key value %}` writes to the top level of the data it renders with.
+const PUT: &str = r#"c.addLiquidTag("put", () => ({
+  parse(t) { [this.k, this.v] = t.args.split(" "); },
+  render(ctx) { ctx.environments[this.k] = this.v; return ""; },
+}));"#;
+
+/// 11ty goes by these keys of a page's data after its content rendered: `layout` picks the layout,
+/// `page` is what the transforms get. (What layouts read is in the `js-config-liquid-tag-writes`
+/// fixtures.)
+#[test]
+fn a_tag_that_writes_a_key_11ty_goes_by_is_refused_by_name() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            ("a.liquid", "{% put layout l.liquid %}a"),
+            (
+                "b.liquid",
+                "---\neleventyExcludeFromCollections: true\n---\n{% put page x %}b",
+            ),
+            (
+                "c.liquid",
+                "---\nlayout: l.liquid\n---\n{% put content x %}c",
+            ),
+            ("d.liquid", "{% put collections x %}d"),
+            ("_includes/l.liquid", "<{{ content }}>"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for key in ["layout", "page", "content", "collections"] {
+        assert!(
+            text.contains(&format!("writes to `{key}` in the page's data")),
+            "{key}: {text}"
+        );
+    }
+}
+
+/// What 11ty 3.1.8 writes for the page.
+#[test]
+fn a_javascript_layout_gets_what_a_tag_wrote() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            (
+                "a.liquid",
+                "---\nlayout: j.11ty.js\ntitle: orig\neleventyExcludeFromCollections: true\n---\n{% put title W %}{% put zed Z %}{{ title }}",
+            ),
+            (
+                "_includes/j.11ty.js",
+                "module.exports = (d) => `<${d.content}|${d.title}|${d.zed}>`;",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "<W|W|Z>");
+}
+
+/// In 11ty the page's content, its layouts and the collections then have what the tag wrote.
+#[test]
+fn a_tag_that_writes_data_from_a_permalink_or_computed_data_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            (
+                "a.liquid",
+                "---\npermalink: \"a{% put title P %}/index.html\"\n---\n{{ title }}",
+            ),
+            (
+                "b.liquid",
+                "---\neleventyComputed:\n  other: \"{% put title C %}o\"\n---\n{{ title }}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(
+        text.matches("writes to `title` in the data it renders with")
+            .count(),
+        2,
+        "{text}"
+    );
+}
+
+/// `{% add key %}` appends a `+` to a top-level value, so a page that renders twice shows it.
+const ADD: &str = r#"c.addLiquidTag("add", () => ({
+  parse(t) { this.k = t.args.trim(); },
+  render(ctx) { ctx.environments[this.k] = (ctx.environments[this.k] ?? "") + "+"; return ""; },
+}));"#;
+
+const CONTENT_OF_T: &str = "{% for p in collections.t %}{{ p.templateContent }}{% endfor %}";
+const TITLES_OF_T: &str = "{% for p in collections.t %}{{ p.data.title }}{% endfor %}";
+
+/// Whether the problem `what` is reported for the page `src/{name}.liquid`, which isn't written.
+fn assert_refused(s: &Site, text: &str, name: &str, what: &str) {
+    assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
+    assert!(
+        text.contains(&format!("src/{name}.liquid: {what}")),
+        "{name}: {text}"
+    );
+}
+
+/// The start of the problem on a page in the collections that writes `key`.
+fn seen_by_others(key: &str) -> String {
+    format!(
+        "a tag here writes to `{key}` in the page's data, which other pages can read through `collections`"
+    )
+}
+
+/// The collections hold each page's data itself, and there are many ways to it: by a collection's
+/// name, through a computed value, or in a list the config kept. So it is the page that writes that is
+/// refused, whoever reads it. (11ty 3.1.8 shows `W` on each of the other pages here, except `orig` on
+/// `early` and `W|W` on `again`.)
+#[test]
+fn a_page_in_the_collections_with_a_tag_that_writes_is_refused_by_name() {
+    let Some(m) = packages() else { return };
+    let titles = format!("---\nlayout: t.liquid\n---\n{TITLES_OF_T}");
+    let again = format!("{TITLES_OF_T}|{CONTENT_OF_T}");
+    let writer = (
+        "m.liquid",
+        "---\ntags: t\ntitle: orig\ndate: 2020-01-01\n---\n{% put title W %}{{ title }}",
+    );
+    let computed = "module.exports = { eleventyComputed: { posts: (d) => d.collections.t } };";
+    let readers: &[(&str, &str)] = &[
+        ("early.liquid", TITLES_OF_T),
+        ("again.liquid", &again),
+        ("z.liquid", &titles),
+        ("computed.liquid", "{{ posts[0].data.title }}"),
+        ("computed.11tydata.js", computed),
+        ("computednjk.njk", "{{ posts[0].data.title }}"),
+        ("computednjk.11tydata.js", computed),
+        ("dir/dir.11tydata.js", computed),
+        ("dir/p.liquid", "---\nlayout: posts.liquid\n---\n"),
+        ("prev.liquid", "{{ prev.data.title }}"),
+        (
+            "prev.11tydata.js",
+            "module.exports = { eleventyComputed: { prev: (d) => d.collections.t[0] } };",
+        ),
+        ("kept.liquid", "{{ 1 | kept }}"),
+        ("tag.liquid", "{% titles %}"),
+        ("_includes/t.liquid", TITLES_OF_T),
+        ("_includes/posts.liquid", "{{ posts[0].data.title }}"),
+    ];
+    let config = format!(
+        r#"{PUT}
+        let list;
+        c.addCollection("kept", (api) => (list = api.getFilteredByTag("t")));
+        c.addFilter("kept", () => list.map((p) => p.data.title).join());
+        c.addLiquidTag("titles", () => ({{
+          render: (ctx) => String(ctx.environments.collections.t.map((p) => p.data.title)),
+        }}));"#
+    );
+    let feed = r#"config.add_plugin("rss", #{ type: "atom", output_path: "/feed.xml", collection: #{ name: "t", limit: 0 }, metadata: #{ title: "T", subtitle: "S", language: "en", base: "https://example.com/", author: #{ name: "A" } } });"#;
+    for (rhai, readers) in [("", readers), (feed, &[][..]), ("", &[][..])] {
+        let files: Vec<_> = std::iter::once(writer)
+            .chain(readers.iter().copied())
+            .collect();
+        let s = Site::new(&config, rhai, &files);
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{text}");
+        assert_refused(&s, &text, "m", &seen_by_others("title"));
+        assert!(text.contains("eleventyExcludeFromCollections"), "{text}");
+    }
+}
+
+/// Whatever changes the top level, on every page that does and no other. `net` puts the value back,
+/// but 11ty's first try at it stops before that, and shows what it had to other pages.
+#[test]
+fn every_kind_of_write_on_a_page_in_the_collections_is_refused() {
+    let Some(m) = packages() else { return };
+    let paged = "---\npagination: {data: n, size: 1, alias: x}\nn: [1, 2]\npermalink: \"paged/{{ x }}/\"\n---\n{% if x == 1 %}{% add title %}{% endif %}{% hi %}";
+    let net = format!(
+        "---\ntitle: o\n---\n{{% put title W %}}{CONTENT_OF_T}{{% put title o %}}{{{{ title }}}}"
+    );
+    let s = Site::new(
+        &format!(
+            r#"{HI}{PUT}{ADD} c.addLiquidTag("remove", () => ({{ render(ctx) {{ delete ctx.environments.title; return ""; }} }}));"#
+        ),
+        "",
+        &[
+            ("count.liquid", "{% hi %}{% increment n %}"),
+            ("net.liquid", &net),
+            ("paged.liquid", paged),
+            ("removed.liquid", "---\ntitle: o\n---\n{% remove %}"),
+            ("t.liquid", "---\ntags: t\n---\n{% hi %}"),
+            (
+                "scope.liquid",
+                "{% hi %}{% assign title = 'x' %}{{ title }}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_refused(&s, &text, "count", &seen_by_others("n"));
+    assert_refused(&s, &text, "net", &seen_by_others("title"));
+    assert_refused(&s, &text, "removed", &seen_by_others("title"));
+    assert!(
+        text.contains(&format!("src/paged.liquid: {}", seen_by_others("title"))),
+        "{text}"
+    );
+    assert_eq!(s.page("paged/1/index.html"), "");
+    assert_eq!(s.page("paged/2/index.html"), "HI");
+    assert_eq!(s.page("t/index.html"), "HI");
+    assert_eq!(s.page("scope/index.html"), "HIx");
+}
+
+/// 11ty renders a page again, after the others, when it shows content that isn't there yet, and all of
+/// its template's pages with it. The second render starts from what the first one wrote. (11ty 3.1.8:
+/// `a` is `<o++|o++M>`, `n` is `<2|1M>`.) Layouts render once.
+#[test]
+fn a_page_out_of_the_collections_that_writes_and_shows_content_is_refused() {
+    let Some(m) = packages() else { return };
+    let page = |more: &str, body: &str| {
+        format!("---\neleventyExcludeFromCollections: true\n{more}\n---\n{body}")
+    };
+    let a = page(
+        "title: o\nlayout: l.liquid",
+        &format!("{{% add title %}}{{{{ title }}}}{CONTENT_OF_T}"),
+    );
+    let n = page(
+        "layout: l.liquid",
+        &format!("{{% hi %}}{{% increment n %}}{CONTENT_OF_T}"),
+    );
+    let net = page(
+        "title: o",
+        &format!("{{{{ title }}}}{{% put title W %}}{CONTENT_OF_T}{{% put title o %}}"),
+    );
+    let paged = page(
+        "pagination: {data: n, size: 1, alias: x}\nn: [1, 2]\npermalink: \"paged/{{ x }}/\"",
+        &format!(
+            "{{% if x == 1 %}}{{% add title %}}{{% else %}}{{% hi %}}{CONTENT_OF_T}{{% endif %}}"
+        ),
+    );
+    // Where 11ty renders a JavaScript template among the others isn't known.
+    let js = page(
+        "",
+        "{% add n %}{% for p in collections.j %}{{ p.templateContent }}{% endfor %}",
+    );
+    let layout = page("title: o\nlayout: c.liquid", "{% put title W %}{{ title }}");
+    let s = Site::new(
+        &format!("{HI}{PUT}{ADD}"),
+        "",
+        &[
+            ("a.liquid", &a),
+            ("n.liquid", &n),
+            ("net.liquid", &net),
+            ("paged.liquid", &paged),
+            ("js.liquid", &js),
+            ("layout.liquid", &layout),
+            (
+                "titles.liquid",
+                "{% for p in collections.all %}{{ p.data.title }}{% endfor %}.",
+            ),
+            ("z.liquid", "---\ntags: t\n---\nM"),
+            (
+                "j.11ty.js",
+                "exports.data = { tags: 'j' }; exports.render = () => 'J';",
+            ),
+            ("_includes/l.liquid", "<{{ title }}|{{ content }}>"),
+            (
+                "_includes/c.liquid",
+                &format!("<{{{{ title }}}}|{CONTENT_OF_T}|{{{{ content }}}}>"),
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for name in ["a", "n", "net", "js"] {
+        assert_refused(
+            &s,
+            &text,
+            name,
+            "a tag here writes to the page's data, and the page shows the content of other pages",
+        );
+    }
+    assert!(
+        text.contains("src/paged.liquid: a tag here writes to the page's data, and another page of its template shows the content of other pages"),
+        "{text}"
+    );
+    assert_eq!(s.page("paged/1/index.html"), "");
+    assert_eq!(s.page("paged/2/index.html"), "HIM");
+    assert_eq!(s.page("layout/index.html"), "<W|M|W>");
+    assert_eq!(s.page("titles/index.html"), ".");
+}
+
+/// Before 11ty 3.0 a page's layouts write to the page's own data too, which the layouts of the pages
+/// rendered after it can read. (11ty 2.0.1 renders `z` before `a`, so `z` is `orig` here.)
+#[test]
+fn before_11ty_3_a_layout_that_writes_is_refused_for_a_page_in_the_collections() {
+    let Some(m) = packages_of("js-config-liquid-tag-writes-2x") else {
+        return;
+    };
+    let list = format!("---\nlayout: t.liquid\n---\n{TITLES_OF_T}");
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            (
+                "a.liquid",
+                "---\ntags: t\ntitle: orig\nlayout: l.liquid\n---\na",
+            ),
+            (
+                "b.liquid",
+                "---\neleventyExcludeFromCollections: true\ntitle: orig\nlayout: l.liquid\n---\nb",
+            ),
+            ("z.liquid", &list),
+            ("_includes/l.liquid", "{% put title L %}<{{ title }}>"),
+            ("_includes/t.liquid", TITLES_OF_T),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "", "{text}");
+    assert!(text.contains(&seen_by_others("title")), "{text}");
+    assert_eq!(s.page("b/index.html"), "<L>");
+}
+
+/// LiquidJS's globals belong to the engine: 11ty shows what a tag puts there in the page's layout and
+/// on every later page, whatever renders them. (11ty 3.1.8 writes `A` for `b`.)
+#[test]
+fn a_tag_that_writes_to_liquidjss_globals_is_refused() {
+    let Some(m) = packages() else { return };
+    let render = |body: &str| {
+        format!(
+            r#"c.addLiquidTag("setg", (liquid) => ({{ render(ctx) {{ {body}; return ""; }} }}));"#
+        )
+    };
+    for tag in [
+        render("ctx.globals.v = 'A'"),
+        render("Object.defineProperty(ctx.globals, 'v', { value: 'A', enumerable: true })"),
+        render("liquid.options.globals.v = 'A'"),
+        render("liquid.options.globals = { v: 'A' }"),
+        r#"c.addLiquidTag("setg", (liquid) => { liquid.options.globals.v = "A"; return { render: () => "" }; });"#
+            .to_string(),
+    ] {
+        let s = Site::new(
+            &tag,
+            "",
+            &[("a.liquid", "{% setg %}a"), ("b.liquid", "{{ v }}")],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{tag}: {text}");
+        assert_eq!(s.page("a/index.html"), "", "{tag}: {text}");
+        assert!(
+            text.contains("writes `v` to LiquidJS's `globals`")
+                || text.contains("replaces LiquidJS's `globals`"),
+            "{tag}: {text}"
+        );
+    }
+}
+
+/// 11ty renders a page with `permalink: false` too, so what its tag writes is there for the other
+/// pages. (11ty 3.1.8 and 2.0.1 write `[W]` and `[A]` for `z`.)
+#[test]
+fn a_page_without_output_whose_tag_writes_is_refused() {
+    let Some(m) = packages() else { return };
+    let setg =
+        r#"c.addLiquidTag("setg", () => ({ render(ctx) { ctx.globals.v = "A"; return ""; } }));"#;
+    for (body, reader, why) in [
+        (
+            "{% put title W %}",
+            "{% for p in collections.t %}[{{ p.data.title }}]{% endfor %}",
+            seen_by_others("title"),
+        ),
+        (
+            "{% setg %}",
+            "[{{ v }}]",
+            "writes `v` to LiquidJS's `globals`".to_string(),
+        ),
+    ] {
+        let page = format!("---\ntags: t\ntitle: o\npermalink: false\n---\n{body}");
+        let s = Site::new(
+            &format!("{PUT}{setg}"),
+            "",
+            &[("m.liquid", &page), ("z.liquid", reader)],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{body}: {text}");
+        assert!(text.contains(&why), "{body}: {text}");
+        assert!(text.contains("src/m.liquid"), "{body}: {text}");
+    }
+}
+
+/// 11ty renders every Liquid template with one engine, so a filter or tag a custom tag replaces
+/// there, or an option it sets, is in the templates without the tag too: 11ty 3.1.8 and 2.0.1 show
+/// the change in `b`. A new name is no change to those.
+#[test]
+fn a_tag_that_changes_the_liquidjs_engine_is_refused() {
+    let Some(m) = packages() else { return };
+    let upcase = "{{ 'x' | upcase }}";
+    for (make, render, b, why) in [
+        (
+            "l.registerFilter('upcase', () => 'MINE')",
+            "",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+        (
+            "",
+            "l.registerFilter('upcase', () => 'MINE')",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+        (
+            "l.registerTag('assign', { render: () => 'MINE' })",
+            "",
+            "{% assign x = 1 %}",
+            "replaces the tag `assign` of the site's LiquidJS",
+        ),
+        (
+            "l.options.jsTruthy = true",
+            "",
+            "{% if '' %}T{% else %}F{% endif %}",
+            "sets the option `jsTruthy` of the site's LiquidJS",
+        ),
+        (
+            "l.filters.upcase = () => 'MINE'",
+            "",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+    ] {
+        let config = format!(
+            r#"c.addLiquidTag("hi", (l) => {{ {make}; return {{ render() {{ {render}; return "HI"; }} }}; }});"#
+        );
+        let s = Site::new(&config, "", &[("a.liquid", "{% hi %}"), ("b.liquid", b)]);
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{config}: {text}");
+        assert_eq!(s.page("a/index.html"), "", "{config}: {text}");
+        assert!(text.contains(why), "{config}: {text}");
+    }
+    let s = Site::new(
+        r#"c.addLiquidTag("hi", (l) => {
+            l.registerFilter("mine", () => "MINE");
+            l.registerTag("bye", { render: () => "BYE" });
+            return { render: () => "HI" };
+        });"#,
+        "",
+        &[("a.liquid", "{% hi %}{% bye %}{{ 1 | mine }}")],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "HIBYEMINE");
+}
+
+/// The render plugin's tags run in Brrrty's own Liquid only.
+#[test]
+fn the_render_plugins_tag_next_to_a_custom_one_is_refused_by_name() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!(r#"{HI} c.addPlugin(require("@11ty/eleventy").RenderPlugin);"#),
+        "",
+        &[
+            (
+                "a.liquid",
+                "{% hi %}{% renderTemplate 'md' %}*a*{% endrenderTemplate %}",
+            ),
+            (
+                "b.liquid",
+                "{% renderTemplate 'md' %}*b*{% endrenderTemplate %}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains(
+            "uses `{% renderTemplate %}` in a template that also uses a tag from `addLiquidTag`"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("src/b.liquid"), "{text}");
+}
+
+/// Each page with the custom tag is the same as the one Brrrty's own Liquid renders without it.
+#[test]
+fn bundles_highlighting_and_collections_are_the_same_with_and_without_a_tag() {
+    let Some(m) = packages() else { return };
+    let body = "{% css %}a{color:red}{% endcss %}<style>{% getBundle 'css' %}</style>\
+        {% highlight js %}\nlet a = \"{{ x }}\";\n{% endhighlight %}\
+        {% for p in collections.t %}{{ p.url }},{% endfor %}{{ collections.none }}{{ collections.t | size }}";
+    let tagged = format!("---\ntags: t\n---\n{{% hi %}}{body}");
+    let plain = format!("---\ntags: t\n---\nHI{body}");
+    let s = Site::new(
+        &format!(r#"{HI} c.addBundle("css");"#),
+        "config.add_plugin(\"syntaxhighlight\");",
+        &[("a.liquid", tagged.as_str()), ("b.liquid", plain.as_str())],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    let page = s.page("a/index.html");
+    assert!(
+        page.starts_with("HI<style>a{color:red}</style><pre class=\"language-js\">"),
+        "{page}"
+    );
+    assert!(page.ends_with("/a/,/b/,2"), "{page}");
+    assert_eq!(page, s.page("b/index.html"));
+}
+
+/// Data Brrrty can't give is refused when the template reads it, not left empty.
+#[test]
+fn a_read_of_collections_that_cant_be_built_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        HI,
+        "",
+        &[
+            ("a.liquid", "{% hi %}{{ collections.all | size }}"),
+            ("b.liquid", "---\nlayout: missing\n---\nb"),
+            ("c.liquid", "{% hi %}"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("src/a.liquid: this page uses `collections`, but"),
+        "{text}"
+    );
+    assert_eq!(s.page("a/index.html"), "");
+    assert_eq!(s.page("c/index.html"), "HI");
+}
+
+#[test]
+fn without_liquidjs_installed_the_tag_is_refused() {
+    if packages().is_none() {
+        return;
+    }
+    let s = Site::new(HI, "", &[("a.liquid", "{% hi %}")]);
+    let (ok, text) = s.build(None);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("addLiquidTag (without the site's `liquidjs` installed"),
+        "{text}"
+    );
+}

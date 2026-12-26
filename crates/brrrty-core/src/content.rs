@@ -30,6 +30,7 @@ use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight,
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
 use crate::reorders::{Given, Seen, Turns, View};
+use crate::templates::Writes;
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -63,6 +64,8 @@ enum State {
         /// Its render reversed the page's `pagination.items` in place, so
         /// its layouts must see the new order.
         reversed: bool,
+        /// What its render changed in the page's data, for its layouts.
+        writes: Writes,
         /// Its render resolved to a Buffer (an `addExtension` render function or an async
         /// `11ty.js` `render`).
         buffer: bool,
@@ -349,6 +352,7 @@ impl Run<'_, '_> {
                     js,
                     reversed,
                     buffer,
+                    writes,
                 }),
             ) => match (self.with.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
@@ -356,6 +360,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
+                    writes,
                     buffer,
                     reads: ready,
                     highlight,
@@ -449,6 +454,7 @@ pub(crate) fn render_all(
             flipped = contents.next_turns(&order, pages, turns, with.bundles);
         }
         if flipped.is_empty() {
+            contents.refuse_second_renders(pages);
             enter(Stage::Layouts);
             return contents;
         }
@@ -742,6 +748,59 @@ impl Contents {
         rendered
     }
 
+    /// Refuses the pages that change their data in a template 11ty may render twice: the second
+    /// render starts from what the first one wrote. It renders a template again when one of its pages
+    /// shows content that isn't there yet. Whether it was there isn't always known (next to a
+    /// JavaScript template), so showing any page's content counts. Only for pages out of the
+    /// collections: the others are refused for any change.
+    fn refuse_second_renders(&mut self, pages: &[ContentPage<'_>]) {
+        let changes =
+            |s: &State| matches!(s, State::Done { writes, .. } if writes.changed().is_some());
+        if !self.states.iter().any(changes) {
+            return;
+        }
+        // By template: a page that shows content (true), or that has no content here (false).
+        let mut stops: HashMap<usize, (usize, bool)> = HashMap::new();
+        for (i, state) in self.states.iter().enumerate() {
+            let shows = match state {
+                State::Unrendered => continue,
+                State::Done { reads, .. } if reads.is_empty() => continue,
+                State::Done { .. } | State::Needs(_) | State::Blocked(_) => true,
+                State::Failed(_) => false,
+            };
+            let stop = stops.entry(pages[i].template).or_insert((i, shows));
+            if shows && !stop.1 {
+                *stop = (i, true);
+            }
+        }
+        let own =
+            |i: usize| matches!(&self.states[i], State::Done { reads, .. } if !reads.is_empty());
+        let refused: Vec<(usize, Problem)> = (0..pages.len())
+            .filter(|&i| changes(&self.states[i]))
+            .filter_map(|i| {
+                let &(_, shows) = stops.get(&pages[i].template)?;
+                let why = if own(i) {
+                    "the page shows the content of other pages (`templateContent`)"
+                } else if shows {
+                    "another page of its template shows the content of other pages (`templateContent`)"
+                } else {
+                    "another page of its template has a problem of its own"
+                };
+                let p = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    self.on_page(i, format!(
+                        "a tag here writes to the page's data, and {why}: 11ty may render it twice, the second time with what the first one wrote"
+                    )),
+                )
+                .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or show that content in a layout: layouts render once, after every page's content.");
+                Some((i, self.at(i, p)))
+            })
+            .collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+    }
+
     /// The pages to render again, with lists reordered as the pages before them leave them:
     /// see [`Turns::next`]. `order` is the pages with content, in 11ty's order.
     fn next_turns(
@@ -833,6 +892,14 @@ impl Contents {
     /// Whether page `i`'s render reversed its chunk in place.
     pub fn reversed(&self, i: usize) -> bool {
         matches!(self.states[i], State::Done { reversed: true, .. })
+    }
+
+    /// What page `i`'s render changed in its data, if it rendered.
+    pub fn writes(&self, i: usize) -> Option<&Writes> {
+        match &self.states[i] {
+            State::Done { writes, .. } => Some(writes),
+            _ => None,
+        }
     }
 
     /// Whether 11ty renders page `i` at all.

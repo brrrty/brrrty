@@ -1,0 +1,6 @@
+---
+title: All
+date: 2020-01-01
+eleventyExcludeFromCollections: false
+---
+{% for p in collections.all %}{{ p.url }} {{ p.data.title }};{% endfor %}

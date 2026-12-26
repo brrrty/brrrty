@@ -30,6 +30,8 @@ struct Found {
     filters: Vec<(String, usize, usize)>,
     reads: Vec<(String, usize, usize)>,
     partials: Vec<String>,
+    /// It names a partial with something other than plain text.
+    unnamed: bool,
     /// Names the template sets itself, which hide data of the same name.
     bound: BTreeSet<String>,
 }
@@ -161,6 +163,8 @@ impl<'a> Scanner<'a> {
             }
             let mut found = Found::default();
             match lang {
+                // LiquidJS renders it: its tags aren't Brrrty's to know.
+                Lang::Liquid if self.langs.liquid_in_node(text) => continue,
                 Lang::Liquid => match self.langs.liquid.parse_unchecked(&name, text) {
                     Ok(t) => liquid::nodes(&t.nodes, &mut found),
                     Err(_) => continue,
@@ -240,6 +244,8 @@ impl<'a> Scanner<'a> {
         let found = match lang {
             // WebC components don't read data through filters or partials Brrrty could follow.
             Lang::Webc => return out,
+            // LiquidJS renders it: its tags aren't Brrrty's to know.
+            Lang::Liquid if self.langs.liquid_in_node(body) => return out,
             Lang::Liquid => match self.langs.liquid.parse_unchecked(&name, body) {
                 Ok(t) => {
                     let mut f = Found::default();
@@ -299,11 +305,11 @@ impl<'a> Scanner<'a> {
             Lang::Webc => return out,
         };
         for partial in &found.partials {
-            let mut names = vec![partial.clone()];
-            // LiquidJS adds `.liquid` to a name without an extension.
-            if lang == Lang::Liquid && Path::new(partial).extension().is_none() {
-                names.insert(0, format!("{partial}.liquid"));
-            }
+            let names = if lang == Lang::Liquid {
+                crate::templates::liquid_partial_names(partial)
+            } else {
+                vec![partial.clone()]
+            };
             for n in names {
                 if let Ok((real, _)) = loader.load(&n) {
                     let real = PathBuf::from(real);
@@ -328,6 +334,13 @@ fn js_read(var: &str, file: &Path, suffix: &str) -> Problem {
         ),
     )
     .with_help(js_help(file))
+}
+
+/// The partials a Liquid template names, and whether it names one the text doesn't tell.
+pub(crate) fn liquid_partials(t: &brrrty_liquid::Template) -> (Vec<String>, bool) {
+    let mut found = Found::default();
+    liquid::nodes(&t.nodes, &mut found);
+    (found.partials, found.unnamed)
 }
 
 mod liquid {
@@ -466,8 +479,14 @@ mod liquid {
     fn file(path: &FilePath, f: &mut Found) {
         match path {
             FilePath::Name(n) => f.partials.push(n.clone()),
-            FilePath::Template(n) => nodes(n, f),
-            FilePath::Expr(e) => expr(e, f),
+            FilePath::Template(n) => {
+                f.unnamed = true;
+                nodes(n, f);
+            }
+            FilePath::Expr(e) => {
+                f.unnamed = true;
+                expr(e, f);
+            }
             FilePath::None => {}
         }
     }

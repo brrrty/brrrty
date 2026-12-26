@@ -377,6 +377,9 @@ pub struct ConfigOptions {
     /// The site's own Nunjucks environment from the JS config (`setLibrary("njk", env)`): it
     /// renders every Nunjucks template, in Node.
     pub js_njk: Option<JsNjk>,
+    /// The tags the JS config added with `addLiquidTag`, and what renders the templates that use
+    /// them.
+    pub js_liquid: Option<JsLiquid>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
@@ -1000,6 +1003,37 @@ pub type NjkFn = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// The custom Liquid tags of the JS config (`addLiquidTag`). They are written against LiquidJS, so
+/// a template that uses one renders with the site's own, in Node.
+#[derive(Clone)]
+pub struct JsLiquid {
+    /// The tags' names.
+    pub tags: Vec<String>,
+    /// `run(source, data, file, host)`: LiquidJS's render of one template.
+    pub run: LiquidFn,
+}
+
+/// `(template source, its data, its file, what Brrrty adds to the engine) -> what it gave`:
+/// `{ html, undefined }`, or `{ brrrtyThrew, line, column, file }` (the site's own code threw).
+pub type LiquidFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &brrrty_js::Value,
+            Option<&str>,
+            &brrrty_js::Value,
+        ) -> Result<brrrty_js::Value, String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsLiquid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsLiquid")
+            .field("tags", &self.tags)
+            .finish_non_exhaustive()
+    }
+}
 
 impl std::fmt::Debug for JsNjk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

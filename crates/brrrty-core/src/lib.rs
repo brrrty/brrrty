@@ -59,12 +59,12 @@ pub use options::{
     ConfigOptions, CustomExtension, DataFn, DataRequest, DataRunner, DateParsingFn, EventsFn,
     FileReads, FilterEngine, FormatEngine, FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite,
     JsBundle, JsConfigFilter, JsConfigShortcode, JsConfigTransform, JsContent, JsData,
-    JsDataSource, JsDateParsing, JsEvents, JsFunctionStats, JsLiquidShortcode, JsMarkdown, JsNjk,
-    JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter,
-    JsThis, JsUnsupported, JsUrlTransforms, LateProblems, ListInOrders, MarkdownFn, MarkdownRules,
-    NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
-    SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage, TransformStage,
-    UndatedPage, UrlTransformFn, VirtualTemplate,
+    JsDataSource, JsDateParsing, JsEvents, JsFunctionStats, JsLiquid, JsLiquidShortcode,
+    JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin,
+    JsPreprocessors, JsStarter, JsThis, JsUnsupported, JsUrlTransforms, LateProblems, LiquidFn,
+    ListInOrders, MarkdownFn, MarkdownRules, NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn,
+    PreprocessFn, Preprocessed, RunMode, SERVE_STAGING_DIR, StartedJs, TemplateEngines,
+    TemplateLanguage, TransformPage, TransformStage, UndatedPage, UrlTransformFn, VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

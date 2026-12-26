@@ -1,0 +1,2 @@
+<p>{{ heading | shout }}/{{ title }}/{{ forloop.index }} of {{ forloop.length }}</p>
+{%- if tags_in %}{% for t in tags_in %}{% set_local both = heading | append: "-" | append: t %}[{{ both }}]{% endfor %}{% endif %}

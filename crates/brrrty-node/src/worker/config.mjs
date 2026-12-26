@@ -1329,6 +1329,19 @@ function configRecorder() {
     if (typeof fn !== "function") throw new Error('amendLibrary("md", fn): fn must be a function');
     markdownAmendments.push(fn);
   };
+  // `addLiquidTag(name, (liquid) => ({ parse, render }))`: a template that uses the tag renders in
+  // Node, with the site's own LiquidJS (see `liquidRunner`).
+  const liquidTags = [];
+  methods.addLiquidTag = (name, fn) => {
+    if (typeof fn !== "function") {
+      throw new Error(`EleventyConfig.addLiquidTag expects a callback function to be passed in for ${name}: addLiquidTag(name, function(liquidEngine) { return { parse: …, render: … } })`);
+    }
+    const tag = { name: namespaced(name), fn, at: configPlace() };
+    // 11ty keeps tags in an object: a later one of a name takes the earlier one's place.
+    const same = liquidTags.findIndex((t) => t.name === tag.name);
+    if (same === -1) liquidTags.push(tag);
+    else liquidTags[same] = tag;
+  };
   let markdownRun;
   const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
@@ -2499,6 +2512,18 @@ function configRecorder() {
       }
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
+      }
+      if (liquidTags.length > 0) {
+        // As `installedEleventy` reads it; with no 11ty installed, the latest's way.
+        const major = parseInt(installedEleventy(root) ?? "3", 10);
+        const lib = await loadLiquidjs(major);
+        if (lib === null) for (const { at } of liquidTags) unsupported.push({ method: "addLiquidTag (without the site's `liquidjs` installed, which runs the tag)", at });
+        else {
+          values.liquidTags = liquidTags.map((t) => t.name);
+          // 11ty 4's `setDateTimeZone` is LiquidJS's zone too, unless `timezoneOffset` is set.
+          const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
+          functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
+        }
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.

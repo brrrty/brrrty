@@ -885,6 +885,7 @@ fn add_filters(
     let mut events_runner = None;
     let mut markdown_runner = None;
     let mut njk_runner = None;
+    let mut liquid_runner = None;
     let mut date_runner = None;
     let mut url_runner = None;
     for f in fns.iter() {
@@ -898,6 +899,12 @@ fn add_filters(
             Some("njkRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     njk_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("liquidRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    liquid_runner = Some(*h);
                 }
                 continue;
             }
@@ -1234,6 +1241,17 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_njk = Some(brrrty_core::JsNjk {
             run: njk_run(runner, shown, stats),
+        });
+    }
+    if let Some(runner) = liquid_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
+            "Liquid tags",
+            "Liquid tags",
+        ));
+        config.js_functions.push(stats.clone());
+        config.js_liquid = Some(brrrty_core::JsLiquid {
+            tags: strings(get(v, "values").and_then(|x| get(x, "liquidTags"))),
+            run: liquid_run(runner, stats),
         });
     }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
@@ -1892,6 +1910,31 @@ fn njk_run(
                 data.clone(),
                 Value::String(name.into()),
                 file.map_or(Value::Undefined, |f| Value::String(f.into())),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            called
+        },
+    )
+}
+
+/// [`brrrty_core::JsLiquid::run`]: LiquidJS renders one template in Node, awaited, as 11ty does.
+fn liquid_run(
+    runner: brrrty_js::FnHandle,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::LiquidFn {
+    use brrrty_js::functions::{Settle, This};
+    std::sync::Arc::new(
+        move |source: &str, data: &Value, file: Option<&str>, host: &Value| {
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err("Node isn't running".to_string());
+            };
+            let args = [
+                Value::String(source.into()),
+                data.clone(),
+                file.map_or(Value::Undefined, |f| Value::String(f.into())),
+                host.clone(),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
