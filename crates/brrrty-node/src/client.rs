@@ -505,6 +505,8 @@ struct Sent {
     dynamic: Vec<u32>,
     /// The collections whose lists a call was handed.
     on_collection: Vec<String>,
+    /// See [`Request::lists`].
+    lists: Vec<Option<Arc<Vec<Value>>>>,
     /// [`Record::stood`].
     stood: usize,
     /// Which call of its function this is, in one of several renders of a page
@@ -728,6 +730,25 @@ struct Request<'a> {
     one_way: bool,
     /// The collections whose lists a call was handed.
     on_collection: Vec<String>,
+    /// The arguments that are lists, by place, for a call that may reorder one
+    /// ([`brrrty_js::traps::Reorder`]).
+    lists: Vec<Option<Arc<Vec<Value>>>>,
+}
+
+/// The list a reply's `reordered` is about, and the same in its new order.
+#[allow(clippy::type_complexity)]
+fn reordered(
+    moved: &Json,
+    lists: &[Option<Arc<Vec<Value>>>],
+) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
+    let list = lists.get(moved.get("arg")?.as_u64()? as usize)?.clone()?;
+    let after = moved
+        .get("order")?
+        .as_array()?
+        .iter()
+        .map(|i| list.get(i.as_u64()? as usize).cloned())
+        .collect::<Option<Vec<Value>>>()?;
+    (after.len() == list.len()).then(|| (list, Arc::new(after)))
 }
 
 impl<'a> Request<'a> {
@@ -740,6 +761,7 @@ impl<'a> Request<'a> {
             path: None,
             one_way: false,
             on_collection: Vec::new(),
+            lists: Vec::new(),
         }
     }
 }
@@ -1218,6 +1240,7 @@ impl Worker {
                     made: req.added.made,
                     dynamic: req.added.dynamic,
                     on_collection: req.on_collection,
+                    lists: req.lists,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
@@ -1286,6 +1309,7 @@ impl Worker {
         let mut asked = asked.into_iter();
         for req in sent {
             let on_collection = req.on_collection;
+            let lists = req.lists;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -1422,7 +1446,25 @@ impl Worker {
                 }));
             }
             let frame_dropped = frame.head.get("dropShared").is_some();
-            let r = self.interpret(frame, &what);
+            let moved = frame.head.get("reordered").cloned();
+            let mut r = self.interpret(frame, &what);
+            if let Some(moved) = moved
+                && let JsResult::Ok(d) = &mut r
+            {
+                match reordered(&moved, &lists) {
+                    Some((list, after)) => {
+                        if moved.get("same").and_then(Json::as_bool) == Some(true) {
+                            d.value = Value::Array(after.clone());
+                        }
+                        brrrty_js::traps::note_reorder(brrrty_js::traps::Reorder {
+                            list,
+                            after,
+                            function: brrrty_js::functions::calling(),
+                        });
+                    }
+                    None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
+                }
+            }
             if !on_collection.is_empty()
                 && frame_dropped
                 && let JsResult::Refused(Refusal { why, .. }) = &r
@@ -1655,9 +1697,26 @@ impl Worker {
                     text.push_str(",\"guard\":");
                     self.table.argument(&list, false, &mut text, &mut added)?;
                 }
+                let follows = brrrty_js::traps::follows_reorders()
+                    && args.iter().any(|a| matches!(a, Value::Array(_)));
+                if follows {
+                    text.push_str(",\"follows\":true");
+                }
                 text.push('}');
+                let list_of = |a: &Value| {
+                    if let Value::Array(l) = a {
+                        Some(l.clone())
+                    } else {
+                        None
+                    }
+                };
+                let lists = match follows {
+                    true => args.iter().map(list_of).collect(),
+                    false => Vec::new(),
+                };
                 let req = Request {
                     added,
+                    lists,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2057,6 +2116,27 @@ impl Worker {
             return JsResult::Failed(self.fail(&format!("the worker refused a request: {p}")));
         }
         self.note_item_reads(&reply);
+        for key in reply
+            .get("itemKeys")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_item_key(key);
+            }
+        }
+        for id in reply
+            .get("held")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
+            if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
+                brrrty_js::traps::note_held_list(&l);
+            }
+        }
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.

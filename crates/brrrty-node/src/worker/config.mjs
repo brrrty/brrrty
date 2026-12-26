@@ -1817,7 +1817,7 @@ function configRecorder() {
     };
     const run = (orders, ...input) => (orders ? inEveryOrder(orders, ...input) : once(...input));
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
-    functions.push({ kind: "collection", name: String(name), fn: run });
+    functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
   // template; `compile(content, inputPath)` makes its render function. The extension is

@@ -1,0 +1,8 @@
+---
+pagination:
+  data: collections.ranks
+  size: 1
+  alias: r
+permalink: "rank/{{ r }}/"
+---
+{% from "list.njk" import show %}{{ show(collections.tagged | only(r)) }}

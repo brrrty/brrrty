@@ -1028,6 +1028,9 @@ fn result(body: &str) -> Json {
     if let Json::Object(o) = &mut j {
         o.remove("itemReads");
         o.remove("itemTraps");
+        o.remove("itemKeys");
+        // Told once each, by the build's worker alone.
+        o.remove("held");
     }
     j
 }

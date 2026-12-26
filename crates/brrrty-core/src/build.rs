@@ -37,6 +37,7 @@ use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, Severity, codes};
@@ -45,6 +46,7 @@ use crate::render::{
     DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
     names_js, override_engines,
 };
+use crate::reorders::{self, LayoutMove, Reach, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
@@ -5364,6 +5366,8 @@ fn build_once(
                 p.data
                     .insert("collections".to_string(), Value::Object(rebuilt.clone()));
             }
+            // A call handed one of these is known to work on a collection, as before.
+            traps::set_collection_lists(&rebuilt);
             _open = open_for(&rebuilt);
             _unordered = unordered_for(&rebuilt);
             _watched = Some(watched_for(&rebuilt));
@@ -5562,6 +5566,7 @@ fn build_once(
         let unordered = (!whole).then(|| unordered_for(c)).flatten();
         lock(&tried_guards).push((open, unordered, watched_for(c)));
     };
+    let guard_reordered = |c: &Arc<IndexMap<String, Value>>| guard_tried(c, true);
     let names = order_unknown
         .as_ref()
         .filter(|_| tries_orders)
@@ -5698,9 +5703,47 @@ fn build_once(
             &custom,
         ));
     }
-    let contents =
-        content::render_all(&pipeline, highlight.as_ref(), names.as_ref(), &jobs, &check);
+    // Where 11ty's order of the pages is known, a filter may reorder a list they share.
+    let mut turns = page_collections
+        .as_ref()
+        .filter(|_| order_unknown.is_none() && names.is_none() && js_calls.is_some())
+        .map(|c| {
+            let followed = reorders::Followed {
+                collections: c.clone(),
+                held: opts
+                    .config
+                    .collections
+                    .iter()
+                    .filter(|c| c.holds_list)
+                    .map(|c| c.name.clone())
+                    .collect(),
+                guard: &guard_reordered,
+            };
+            reorders::Turns::new(followed, jobs.len())
+        });
+    let contents = content::render_all(
+        content::With {
+            pipeline: &pipeline,
+            names: names.as_ref(),
+            check: &check,
+            bundles: bundles.as_deref(),
+        },
+        highlight.as_ref(),
+        &jobs,
+        turns.as_mut(),
+    );
+    let stale = turns.as_ref().map_or(Vec::new(), |t| t.stale.clone());
     let settled = contents.settled_source();
+    // The layouts render once every page's content has: they are given the lists that left.
+    let layout_data: Vec<Option<Data>> = prepared
+        .iter()
+        .map(|p| {
+            let turns = turns.as_mut().filter(|t| !t.last.is_empty())?;
+            (!p.layouts().is_empty()).then(|| turns.reorders.data(&p.data, &turns.last))
+        })
+        .collect();
+    let turns = turns.map(Mutex::new);
+    let layout_moves: Mutex<Vec<LayoutMove>> = Mutex::default();
 
     // Each result names the page whose problem explains it, if another; a
     // layout Brrrty can't render is reported once for all its pages.
@@ -5776,7 +5819,9 @@ fn build_once(
                 .layouts()
                 .iter()
                 .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
-            let render = |job: &Job<'_>| {
+            let through = std::cell::RefCell::new(traps::Reads::default());
+            let unseen_reads = std::cell::Cell::new(may_read);
+            let run = |job: &Job<'_>, follow: bool| {
                 let mut tries = 0;
                 // Each try is a render of its own to the replay check.
                 let _unit = names
@@ -5790,8 +5835,15 @@ fn build_once(
                 loop {
                     let before = traps::swap_reads(Default::default());
                     let handed = traps::swap_handed(false);
+                    let others = traps::swap_reorders(follow.then(Vec::new));
+                    traps::swap_item_data(turns.is_some());
+                    let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
                     let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    drop(adding);
+                    through.borrow_mut().add(traps::swap_item_data(false));
+                    let made = traps::swap_reorders(others).unwrap_or_default();
                     let unseen = traps::swap_handed(handed) || may_read;
+                    unseen_reads.set(unseen_reads.get() || unseen);
                     // What this render read, then back with what came before.
                     let mine = traps::swap_reads(Default::default());
                     let held = names.as_ref().is_some_and(|n| {
@@ -5805,25 +5857,73 @@ fn build_once(
                         tries += 1;
                         continue;
                     }
-                    break Attempt {
+                    let attempt = Attempt {
                         result: rendered,
                         reads,
                         held,
                         more: (),
                     };
+                    break (attempt, made);
                 }
+            };
+            // Layouts that reorder a list are checked as a page's content is (see
+            // [`crate::reorders`]).
+            let render = |job: &Job<'_>| {
+                let Some(turns) = &turns else {
+                    return run(job, false).0;
+                };
+                let added = || {
+                    let b = bundles.as_deref();
+                    b.map(|b| b.added(Render::Layouts(i)))
+                };
+                let (first, made) = run(job, true);
+                if made.is_empty() {
+                    return first;
+                }
+                let first_added = added();
+                let left = {
+                    let mut turns = lock(turns);
+                    let last = turns.last.clone();
+                    turns.reorders.layout_move(i, &last, &made).map(|m| {
+                        let data = turns.reorders.data(&p.data, &m.left);
+                        (m, data)
+                    })
+                };
+                if let Some((moved, data)) = left {
+                    let (again, more) = run(&Job { data: &data, ..*job }, true);
+                    if more.is_empty()
+                        && let (Ok(a), Ok(b)) = (&first.result, &again.result)
+                        && a.html == b.html
+                        && a.js == b.js
+                        && first_added == added()
+                    {
+                        lock(&layout_moves).push(moved);
+                        return first;
+                    }
+                }
+                run(job, false).0
             };
             let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
             let Attempt {
                 result: rendered,
                 reads,
                 ..
-            } = any_order::render(names.as_ref(), &jobs[i].job, places, render);
+            } = any_order::render(
+                names.as_ref(),
+                &Job {
+                    data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
+                    ..jobs[i].job
+                },
+                places,
+                render,
+            );
             let mut drawn = draws.finish();
             drawn.touched |= may_read;
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
+                unseen: unseen_reads.get(),
+                through: through.take(),
                 reads: reads
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
@@ -6008,27 +6108,142 @@ fn build_once(
     // A call that changed the data it was given was refused, but 11ty keeps the change for
     // the pages after it: one of those that reads the collections (which hold the data) may
     // show it, so it is refused too rather than written with the unchanged data.
+    //
+    // The layouts of all pages render side by side in 11ty, after every page's content. One that
+    // reorders a list (`layout_moves`) is fine where every other layout that reads it leaves it in
+    // the same order.
+    let layout_moves = layout_moves.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut turns = turns.map(|t| t.into_inner().unwrap_or_else(|e| e.into_inner()));
+    for r in ready.iter_mut() {
+        let Ok((i, _, _, shown, _)) = r else { continue };
+        let (i, shown) = (*i, *shown);
+        let Some(turns) = &mut turns else { break };
+        // What reaches a list another way than the pages' own data and collections shows it in
+        // another order than 11ty does (see `Turns::reached`).
+        let kept = layout_moves
+            .iter()
+            .find(|m| m.page == i && !turns.reorders.layout_move_holds(m));
+        let what = if let Some(m) = kept {
+            format!(
+                "{} sorts a list in place that a function was given before and may have kept, and 11ty shows that function the new order",
+                m.function.as_deref().unwrap_or("a function")
+            )
+        } else if let Some((_, f)) = stale.iter().find(|(j, _)| *j == i) {
+            format!(
+                "it reads a list through the `data` of a collection item, and {} sorts that list in place",
+                f.as_deref().unwrap_or("a function")
+            )
+        } else if let Some(l) = &layout_drawn[i]
+            && turns.reorders.layout_through(&turns.last, &l.through)
+        {
+            "its layout reads a list through the `data` of a collection item, and a function sorts that list in place on another page".to_string()
+        } else {
+            continue;
+        };
+        let problem = Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!("{what}: Brrrty can't follow that order there"),
+        )
+        .with_path(shown)
+        .with_help("Sort a copy in the filter (`[...list].sort()`).");
+        if let Some(log) = log {
+            log.problem(shown, &problem);
+        }
+        *r = Err(Refused::Page(problem, None));
+    }
+    // Which pages can show a list, whoever changed it.
+    let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
+    if !layout_moves.is_empty() {
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let Some(drawn) = layout_drawn[i]
+                .as_ref()
+                .filter(|_| !prepared[i].layouts().is_empty())
+            else {
+                continue;
+            };
+            let view = View {
+                data: &prepared[i].data,
+                reads: &|n| drawn.shows(n),
+                through: &drawn.through,
+            };
+            let own = layout_moves.iter().find(|m| m.page == i);
+            let Some((m, name)) = layout_moves
+                .iter()
+                .filter(|m| m.page != i)
+                .find_map(|m| Some((m, m.differs(own, &view, &mut reach)?)))
+            else {
+                continue;
+            };
+            let problem = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "{} the collection `{name}`, and a layout of {} sorts it in place with {}: 11ty renders the layouts of all pages side by side, so which order this page shows isn't known",
+                    if drawn.shows(name) {
+                        "a layout of this page reads"
+                    } else {
+                        "the data of this page holds"
+                    },
+                    prepared[m.page].source.shown.display(),
+                    m.function.as_deref().unwrap_or("a function")
+                ),
+            )
+            .with_path(shown)
+            .with_help("Sort a copy in the filter (`[...list].sort()`).");
+            if let Some(log) = log {
+                log.problem(shown, &problem);
+            }
+            *r = Err(Refused::Page(problem, None));
+        }
+    }
     let shared_calls = brrrty_js::traps::shared_writes();
     if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let reads = |name: &str| {
+            let content_reads = |name: &str| {
                 prepared[i].drawn.reads.reads(name)
+                    || contents.unseen(i)
                     || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
-                    || layout_drawn[i]
-                        .as_ref()
-                        .is_some_and(|l| l.drawn.reads.reads(name))
             };
-            let hit = shared_calls
-                .iter()
-                .find(|(first, _, names, _)| i > *first && names.iter().any(|n| reads(n)));
-            if let Some((first, why, names, function)) = hit {
-                let name = names.iter().find(|n| reads(n)).map_or("", |n| n.as_str());
+            let content = View {
+                data: &prepared[i].data,
+                reads: &content_reads,
+                through: contents.through(i),
+            };
+            // Its layouts render after the content of every page.
+            let drawn = layout_drawn[i]
+                .as_ref()
+                .filter(|_| !prepared[i].layouts().is_empty());
+            let layouts = drawn.map(|l| (l, |n: &str| l.shows(n)));
+            let layouts = layouts.as_ref().map(|(l, reads)| View {
+                data: &prepared[i].data,
+                reads,
+                through: &l.through,
+            });
+            let hit = shared_calls.iter().find_map(|call| {
+                let (first, _, names, _) = call;
+                let shows = |n: &&String| {
+                    i > *first && reach.shows_collection(&content, n)
+                        || layouts
+                            .as_ref()
+                            .is_some_and(|l| reach.shows_collection(l, n))
+                };
+                (i != *first)
+                    .then(|| names.iter().find(shows))?
+                    .map(|n| (call, n))
+            });
+            if let Some(((first, why, _, function), name)) = hit {
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "this page reads the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        "{} the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        if content_reads(name) || drawn.is_some_and(|l| l.shows(name)) {
+                            "this page reads"
+                        } else {
+                            "the data of this page holds"
+                        },
                         prepared[*first].source.shown.display(),
                         function.as_deref().unwrap_or("a function")
                     ),
@@ -6331,7 +6546,18 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
 #[derive(Debug, Default)]
 struct LayoutDrawn {
     drawn: Drawn,
+    /// They may have read the collections where Brrrty doesn't see it.
+    unseen: bool,
+    /// The lists and objects they read from collection items' data.
+    through: traps::Reads,
     reads: Vec<usize>,
+}
+
+impl LayoutDrawn {
+    /// Whether they read the collection `name`, or may have.
+    fn shows(&self, name: &str) -> bool {
+        self.unseen || self.drawn.reads.reads(name)
+    }
 }
 
 /// How a page shows another page's random output.

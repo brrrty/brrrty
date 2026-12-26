@@ -1,0 +1,521 @@
+//! Filters that sort a list the pages share in place (brrrty#1122). What Brrrty follows is in the
+//! fixture `js-sort-in-place`, built with real 11ty 3.1.8; these are the cases around it, where a
+//! page must be refused rather than written in the wrong order.
+
+use std::fs;
+use std::process::Command;
+
+fn has_node() -> bool {
+    let found = Command::new("node").arg("--version").output().is_ok();
+    assert!(found || std::env::var_os("CI").is_none(), "CI needs Node");
+    found
+}
+
+/// Builds three posts and `files` with `config` in the config function. Gives a page's text (or
+/// `None`), and what the build printed.
+fn built(
+    config: &str,
+    files: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let t = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = t.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("package.json", "{\"type\":\"commonjs\"}");
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write(
+        "eleventy.config.js",
+        &format!(
+            "module.exports = function (c) {{
+  const by = (list) => list.sort((a, b) => b.data.rank - a.data.rank);
+  c.addFilter(\"byRank\", by);
+  c.addFilter(\"titles\", (l) => l.map((p) => p.data.title).join());
+  {config}
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        ),
+    );
+    for (title, rank) in [("one", 2), ("two", 3), ("three", 1)] {
+        write(
+            &format!("src/p/{title}.md"),
+            &format!("---\ntitle: {title}\nrank: {rank}\ndate: 2024-01-01\ntags: post\n---\nx\n"),
+        );
+    }
+    for (path, text) in files {
+        write(&format!("src/{path}"), text);
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .arg("build")
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let read = move |page: &str| {
+        fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
+    };
+    (read, out)
+}
+
+const SORTS: &str = "{{ collections.post | byRank | titles }}";
+const READS: &str = "{{ collections.post | titles }}";
+
+#[test]
+fn a_list_sorted_after_a_wait_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "c.addFilter(\"later\", async (l) => { await 1; return by(l).length; });
+  c.addFilter(\"now\", async (l) => by(l).length);",
+        &[
+            ("a.njk", "{{ collections.post | later }}"),
+            ("b.njk", "{{ collections.post | now }}"),
+            ("c.njk", READS),
+        ],
+    );
+    for p in ["a", "b", "c"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+#[test]
+fn a_sort_with_another_change_or_a_result_that_holds_the_list_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "c.addFilter(\"wrap\", (l) => ({ l: by(l) }));
+  c.addFilter(\"mark\", (l) => { by(l)[0].seen = 1; return \"m\"; });",
+        &[
+            (
+                "a.njk",
+                "{% set w = collections.post | wrap %}{{ w.l | titles }}",
+            ),
+            ("b.njk", "{{ collections.post | mark }}"),
+            ("c.njk", READS),
+        ],
+    );
+    for p in ["a", "b", "c"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+}
+
+#[test]
+fn a_list_the_sites_code_made_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "c.addFilter(\"up\", (l) => l.sort().join());",
+        &[
+            ("_data/d.js", "module.exports = { list: [2, 1] };\n"),
+            ("_data/e.json", "{\"list\":[2,1]}"),
+            // No part of the build.
+            ("../scripts/edit.js", "data.e.list.push(1);\n"),
+            ("a.njk", "{{ d.list | up }}"),
+            ("b.njk", "{{ e.list | up }}"),
+            ("c.njk", "{{ e.list }}"),
+        ],
+    );
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("b").as_deref(), Some("1,2"), "{out}");
+    assert_eq!(page("c").as_deref(), Some("1,2"), "{out}");
+}
+
+/// The pages' own data has the list as the sort left it, but the collection items' data doesn't:
+/// real 11ty 3.1.8 writes `1,2,3` for `b` (corpus probe `1122-g1`).
+#[test]
+fn a_data_files_list_that_is_read_through_an_items_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let up = "c.addFilter(\"up\", (l) => l.sort().join());";
+    let first = "c.addFilter(\"first\", (l) => l[0].data?.[\"nums\"].list.join());";
+    for (config, reads) in [
+        ("", "{{ collections.post[0].data.nums.list }}"),
+        ("", "{{ collections.post[0]['data'].nums.list }}"),
+        (first, "{{ collections.post | first }}"),
+    ] {
+        let (page, out) = built(
+            &format!("{up}\n  {config}"),
+            &[
+                ("_data/nums.json", "{\"list\":[3,1,2]}"),
+                ("a.njk", "{{ nums.list | up }}"),
+                ("b.njk", reads),
+            ],
+        );
+        assert_eq!(page("a"), None, "{reads}: {out}");
+        assert!(out.contains("changes the data it is given"), "{out}");
+    }
+}
+
+/// Every layout that sorts the list shows the same; one that only reads it, when 11ty may render
+/// it before or after them, isn't known. The content of every page comes before any layout.
+#[test]
+fn a_layout_that_reads_a_list_other_layouts_sort_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let sorts = format!("<b>{SORTS}</b>{{{{ content | safe }}}}");
+    let reads = format!("<i>{READS}</i>{{{{ content | safe }}}}");
+    let a = format!("---\nlayout: s.njk\n---\n{READS}");
+    let (page, out) = built(
+        "",
+        &[
+            ("_includes/s.njk", &sorts),
+            ("_includes/r.njk", &reads),
+            ("a.njk", &a),
+            ("b.njk", "---\nlayout: s.njk\n---\nb"),
+            ("c.njk", "---\nlayout: r.njk\n---\nc"),
+        ],
+    );
+    assert_eq!(
+        page("a").as_deref(),
+        Some("<b>two,one,three</b>one,three,two"),
+        "{out}"
+    );
+    assert_eq!(page("b").as_deref(), Some("<b>two,one,three</b>b"), "{out}");
+    assert_eq!(page("c"), None, "{out}");
+    assert!(
+        out.contains("a layout of this page reads the collection `post`"),
+        "{out}"
+    );
+}
+
+/// Its place among the other pages is file-read timing.
+#[test]
+fn a_sort_is_refused_where_a_javascript_template_may_read_the_list() {
+    if !has_node() {
+        return;
+    }
+    let js = "module.exports = class { render(d) { return String(d.collections.all.length); } };";
+    let (page, out) = built("", &[("a.njk", SORTS), ("b.njk", READS), ("z.11ty.js", js)]);
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("b"), None, "{out}");
+}
+
+/// The content of every page is rendered before any layout, so a refused sort reaches the layouts
+/// of the pages before it too.
+#[test]
+fn a_layout_of_a_page_before_a_refused_sort_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let reads = format!("{READS}{{{{ content | safe }}}}");
+    let twice = format!("{SORTS} {READS}");
+    let (page, out) = built(
+        "",
+        &[
+            ("_includes/r.njk", &reads),
+            ("a.njk", "---\nlayout: r.njk\n---\na"),
+            ("b.njk", READS),
+            ("c.liquid", "c"),
+            ("d.njk", &twice),
+        ],
+    );
+    assert_eq!(page("d"), None, "{out}");
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
+}
+
+const SORTED: &str = "two,one,three";
+
+/// The page is as 11ty writes it, or refused.
+fn expect(page: Option<String>, eleventy: &str, out: &str) {
+    if let Some(text) = page {
+        assert_eq!(text, eleventy, "{out}");
+    }
+}
+
+/// Following a sort renders pages again. What the earlier render put in a bundle goes with it: real
+/// 11ty 3.1.8 has each page's code once (corpus probe `1164-bundle3`).
+#[test]
+fn a_page_rendered_again_adds_to_its_bundles_once() {
+    if !has_node() {
+        return;
+    }
+    let css =
+        format!("{{% css %}}/* {READS} */{{% endcss %}}b<style>{{% getBundle 'css' %}}</style>");
+    let layout = format!(
+        "{{% css %}}/* layout {READS} */{{% endcss %}}{{{{ content | safe }}}}<style>{{% getBundle 'css' %}}</style>"
+    );
+    let inner = format!("---\nlayout: l.njk\n---\n{{% css %}}/* {READS} */{{% endcss %}}c");
+    let (page, out) = built(
+        "c.addBundle(\"css\");",
+        &[
+            ("_includes/l.njk", &layout),
+            ("a.njk", SORTS),
+            ("b.njk", &css),
+            ("c.njk", &inner),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
+    assert_eq!(
+        page("b").as_deref(),
+        Some("b<style>/* two,one,three */</style>"),
+        "{out}"
+    );
+    assert_eq!(
+        page("c").as_deref(),
+        Some("c<style>/* two,one,three */\n/* layout two,one,three */</style>"),
+        "{out}"
+    );
+}
+
+/// A page that shows the list in a bundle before it sorts it is one that shows both orders (corpus
+/// probe `1164-bundle`).
+#[test]
+fn a_page_that_bundles_the_list_before_its_sort_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let a = format!(
+        "{{% css %}}/* {READS} */{{% endcss %}}{SORTS}<style>{{% getBundle 'css' %}}</style>"
+    );
+    let (page, out) = built("c.addBundle(\"css\");", &[("a.njk", &a), ("b.njk", READS)]);
+    expect(
+        page("a"),
+        "two,one,three<style>/* one,three,two */</style>",
+        &out,
+    );
+    expect(page("b"), SORTED, &out);
+}
+
+/// Corpus probe `1164-saved`, and the same where the list is kept another way.
+#[test]
+fn a_sort_of_a_list_a_function_kept_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for save in [
+        "(l) => { kept = l; return \"s\"; }",
+        "(l) => { const o = { l }; kept = o.l; return \"s\"; }",
+        "(l) => { l.map((p, i, all) => { kept = all; }); return \"s\"; }",
+        "function () { kept = arguments[0]; return \"s\"; }",
+        "function () { kept = this.ctx.collections.post; return \"s\"; }",
+        "((l) => { kept = l; return \"s\"; }).bind(null)",
+        "new Proxy((l) => { kept = l; return \"s\"; }, {})",
+    ] {
+        let (page, out) = built(
+            &format!(
+                "let kept; c.addFilter(\"save\", {save});
+  c.addFilter(\"saved\", () => kept.map((p) => p.data.title).join());"
+            ),
+            &[
+                ("a.njk", "{{ collections.post | save }}"),
+                ("b.njk", SORTS),
+                ("c.njk", "{{ '' | saved }}"),
+            ],
+        );
+        assert_eq!(page("b"), None, "{save}: {out}");
+        expect(page("c"), SORTED, &out);
+    }
+}
+
+/// `this.ctx.collections` is the page's own `collections`: a read of it counts, and gives the
+/// page's order (corpus probe `1164-ctx`).
+#[test]
+fn a_list_read_through_this_ctx_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "c.addFilter(\"ctx\", function () { return this.ctx.collections.post.map((p) => p.data.title).join(); });
+  c.addShortcode(\"sc\", function () { return this.ctx.collections.post.map((p) => p.data.title).join(); });",
+        &[
+            ("0.njk", "{{ '' | ctx }}"),
+            ("a.njk", SORTS),
+            ("b.njk", "{{ '' | ctx }} {% sc %}"),
+        ],
+    );
+    expect(page("0"), "one,three,two", &out);
+    expect(page("a"), SORTED, &out);
+    expect(page("b"), "two,one,three two,one,three", &out);
+}
+
+/// However the item's data is reached (corpus probes `1164-setdata` and `1164-destruct`).
+#[test]
+fn a_data_files_list_is_never_in_the_old_order_through_an_item() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addFilter(\"up\", (l) => l.sort().join());
+  c.addFilter(\"first\", (l) => { const { nums } = l[0].data; return nums.list.join(); });
+  c.addFilter(\"key\", (l, k) => l[0].data[k].list.join());";
+    for (file, reads) in [
+        (
+            "b.njk",
+            "{% set d = collections.post[0].data %}{{ d.nums.list }}",
+        ),
+        (
+            "b.njk",
+            "{% for p in collections.post %}{% if loop.first %}{% set k = 'nums' %}{{ p.data[k].list }}{% endif %}{% endfor %}",
+        ),
+        (
+            "b.liquid",
+            "{% assign d = collections.post[0].data %}{{ d.nums.list | join: ',' }}",
+        ),
+        ("b.njk", "{{ collections.post | first }}"),
+        ("b.njk", "{{ collections.post | key('nums') }}"),
+        ("b.njk", "---\nlayout: l.njk\n---\n"),
+    ] {
+        let (page, out) = built(
+            config,
+            &[
+                ("_data/nums.json", "{\"list\":[3,1,2]}"),
+                (
+                    "_includes/l.njk",
+                    "{% set d = collections.post[0].data %}{{ d.nums.list }}",
+                ),
+                ("a.njk", "{{ nums.list | up }}"),
+                (file, reads),
+                ("c.njk", "{{ nums.list }}"),
+            ],
+        );
+        expect(page("a"), "1,2,3", &out);
+        assert_eq!(page("b"), None, "{file} {reads}: {out}");
+        assert!(out.contains("Brrrty can't follow"), "{out}");
+    }
+}
+
+const SAME: &str = "c.addGlobalData(\"eleventyComputed\", { same: (d) => d.collections.post });";
+
+/// A page can have a collection's list from its computed data, whatever the page itself reads:
+/// real 11ty 3.1.8 gives it the order the sort left (corpus probes `1164r2-computedcoll`,
+/// `1164r3-compcontent`, `1164r3-compobj` and `1164r3-compsort`).
+#[test]
+fn a_computed_value_that_is_the_list_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let object =
+        "c.addGlobalData(\"eleventyComputed\", { o: (d) => ({ l: d.collections.post }) });";
+    let loops = "{% for p in same %}{{ p.data.title }},{% endfor %}";
+    for (config, file, sorts, reads, eleventy) in [
+        (SAME, "b.njk", SORTS, "{{ same | titles }}", SORTED),
+        (SAME, "b.njk", SORTS, loops, "two,one,three,"),
+        (SAME, "b.liquid", SORTS, loops, "two,one,three,"),
+        (object, "b.njk", SORTS, "{{ o.l | titles }}", SORTED),
+        (object, "b.liquid", SORTS, "{{ o.l | titles }}", SORTED),
+        (SAME, "b.njk", "{{ same | byRank | titles }}", READS, SORTED),
+        (
+            SAME,
+            "b.njk",
+            "{{ same | byRank | titles }}",
+            "{{ same | titles }}",
+            SORTED,
+        ),
+    ] {
+        // 11ty renders the Liquid pages before the Nunjucks ones.
+        let a = file.replace('b', "a");
+        let (page, out) = built(config, &[(a.as_str(), sorts), (file, reads)]);
+        expect(page("a"), SORTED, &out);
+        expect(page("b"), eleventy, &out);
+    }
+}
+
+/// Corpus probe `1164r3-complayout`: the layout shows the computed value, another layout sorts.
+#[test]
+fn a_layout_that_shows_a_computed_list_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        SAME,
+        &[
+            (
+                "_includes/s.njk",
+                &format!("{SORTS}{{{{ content | safe }}}}"),
+            ),
+            ("_includes/r.njk", "{{ same | titles }}{{ content | safe }}"),
+            ("a.njk", "---\nlayout: s.njk\n---\na"),
+            ("b.njk", "---\nlayout: r.njk\n---\nb"),
+        ],
+    );
+    expect(page("a"), "two,one,threea", &out);
+    expect(page("b"), "two,one,threeb", &out);
+}
+
+/// Corpus probe `1164r3-pagvalues`: the page's data holds the lists, and the page never reads
+/// `collections`.
+#[test]
+fn a_pagination_of_the_collections_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let front = "pagination:\n  data: collections\n  size: 1\n  resolve: values\n  alias: l\npermalink: '/b/{{ pagination.pageNumber }}/'";
+    for reads in ["{{ l | titles }}", "{{ pagination.items[0] | titles }}"] {
+        let b = format!("---\n{front}\n---\n{reads}");
+        let (page, out) = built("", &[("a.njk", SORTS), ("b.njk", &b)]);
+        expect(page("a"), SORTED, &out);
+        for n in ["b/0", "b/1"] {
+            if let Some(text) = page(n) {
+                assert_ne!(text, "one,three,two", "{n} {reads}: {out}");
+            }
+        }
+    }
+}
+
+/// The same where the sort is refused: a page that shows the list is refused too.
+#[test]
+fn a_page_with_a_computed_list_is_refused_after_a_refused_sort() {
+    if !has_node() {
+        return;
+    }
+    let twice = format!("{SORTS} {READS}{{{{ collections.post | byRank | titles }}}}");
+    let first = format!("{READS} {twice}");
+    let (page, out) = built(
+        SAME,
+        &[
+            ("_includes/r.njk", "{{ same | titles }}{{ content | safe }}"),
+            ("a.njk", &first),
+            ("b.njk", "{{ same | titles }}"),
+            ("c.njk", "---\nlayout: r.njk\n---\nc"),
+            ("0.njk", "{{ same | titles }}"),
+        ],
+    );
+    for p in ["a", "b", "c"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+    assert_eq!(page("0").as_deref(), Some("one,three,two"), "{out}");
+    assert!(
+        out.contains("the data of this page holds the collection `post`"),
+        "{out}"
+    );
+}
+
+/// A JavaScript template has the list from its computed data too; its place isn't known.
+#[test]
+fn a_sort_is_refused_where_a_javascript_template_has_the_list_computed() {
+    if !has_node() {
+        return;
+    }
+    let js =
+        "module.exports = class { render(d) { return d.same.map((p) => p.data.title).join(); } };";
+    let (page, out) = built(SAME, &[("a.njk", SORTS), ("z.11ty.js", js)]);
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("z"), None, "{out}");
+}
+
+/// A post's computed value is in the collection item's data as well.
+#[test]
+fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    for reads in [
+        "{{ collections.post[0].data.same | titles }}",
+        "{% set d = collections.post[0].data %}{{ d.same | titles }}",
+    ] {
+        let (page, out) = built(SAME, &[("a.njk", SORTS), ("b.njk", reads)]);
+        expect(page("a"), SORTED, &out);
+        expect(page("b"), SORTED, &out);
+    }
+}
