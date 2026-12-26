@@ -93,6 +93,7 @@ impl ExcludeRule {
     }
 }
 
+/// What `eleventyExcludeFromCollections` in `data` leaves the page out of.
 pub(crate) fn exclude_of(data: &Data, rule: ExcludeRule) -> Option<Exclude> {
     let value = data.get("eleventyExcludeFromCollections")?;
     if rule == ExcludeRule::Truthy {
@@ -113,7 +114,7 @@ pub(crate) fn exclude_of(data: &Data, rule: ExcludeRule) -> Option<Exclude> {
     }
 }
 
-/// The tag collections a page is in: `getIncludedTagNames`.
+/// The tag collections a page is in under `rule`: `getIncludedTagNames`.
 pub(crate) fn included_tags(data: &Data, rule: ExcludeRule) -> Vec<String> {
     let tags = tags_of(data);
     match exclude_of(data, rule) {
