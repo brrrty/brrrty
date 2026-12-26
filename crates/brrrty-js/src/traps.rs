@@ -336,30 +336,34 @@ pub fn note_reorder(r: Reorder) {
     });
 }
 
-/// What the site's plain data files (JSON) hold: values no code of the site's has.
-static PLAIN_DATA: RwLock<Vec<Value>> = RwLock::new(Vec::new());
+/// What the site's plain data files (JSON) hold, by the key of the pages' data each is in: values
+/// no code of the site's has.
+static PLAIN_DATA: RwLock<Vec<(String, Value)>> = RwLock::new(Vec::new());
 
-pub fn note_plain_data(v: &Value) {
+pub fn note_plain_data(key: &str, v: &Value) {
     if let Ok(mut d) = PLAIN_DATA.write() {
-        d.push(v.clone());
+        d.push((key.to_string(), v.clone()));
     }
 }
 
-/// Whether `list` is one a plain data file holds.
-pub fn in_plain_data(list: &Arc<Vec<Value>>) -> bool {
-    let Ok(data) = PLAIN_DATA.read() else {
-        return false;
-    };
-    let mut todo: Vec<&Value> = data.iter().collect();
-    while let Some(v) = todo.pop() {
-        match v {
-            Value::Array(l) if Arc::ptr_eq(l, list) => return true,
-            Value::Array(l) => todo.extend(l.iter()),
-            Value::Object(o) => todo.extend(o.values()),
-            _ => {}
+/// The key of the plain data file that holds `list`, if one does.
+pub fn plain_data_key(list: &Arc<Vec<Value>>) -> Option<String> {
+    let data = PLAIN_DATA.read().ok()?;
+    let holds = |v: &Value| {
+        let mut todo = vec![v];
+        while let Some(v) = todo.pop() {
+            if let Value::Array(l) = v {
+                if Arc::ptr_eq(l, list) {
+                    return true;
+                }
+                todo.extend(l.iter());
+            } else if let Value::Object(o) = v {
+                todo.extend(o.values());
+            }
         }
-    }
-    false
+        false
+    };
+    data.iter().find(|(_, v)| holds(v)).map(|(k, _)| k.clone())
 }
 
 /// The collections' lists: pointer, and the collection's name.

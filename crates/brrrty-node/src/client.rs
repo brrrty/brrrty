@@ -1703,9 +1703,12 @@ impl Worker {
                     text.push_str(",\"follows\":true");
                 }
                 text.push('}');
-                let list_of = |a: &Value| match a {
-                    Value::Array(l) => Some(l.clone()),
-                    _ => None,
+                let list_of = |a: &Value| {
+                    if let Value::Array(l) = a {
+                        Some(l.clone())
+                    } else {
+                        None
+                    }
                 };
                 let lists = match follows {
                     true => args.iter().map(list_of).collect(),

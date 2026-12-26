@@ -173,7 +173,7 @@ pub(crate) fn load_global(
         let root_key = path[0].clone();
         let loaded = match ext_of(&file).as_deref() {
             Some("json") => read_json(&file)
-                .inspect(brrrty_js::traps::note_plain_data)
+                .inspect(|v| brrrty_js::traps::note_plain_data(&root_key, v))
                 .map_err(|(message, at)| {
                     let p = Problem::error(
                         codes::DATA_FILE_INVALID,

@@ -14,6 +14,7 @@
 //! place among the pages isn't known.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -34,10 +35,14 @@ fn at(list: &List) -> usize {
 
 /// Whether two orders of one list are the same.
 fn same_order(a: &List, b: &List) -> bool {
-    let same = |a: &Value, b: &Value| match (a, b) {
-        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
-        (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
-        _ => a == b,
+    let same = |a: &Value, b: &Value| {
+        if let (Value::Object(a), Value::Object(b)) = (a, b) {
+            Arc::ptr_eq(a, b)
+        } else if let (Value::Array(a), Value::Array(b)) = (a, b) {
+            Arc::ptr_eq(a, b)
+        } else {
+            a == b
+        }
     };
     Arc::ptr_eq(a, b) || a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(a, b))
 }
@@ -81,6 +86,46 @@ pub(crate) struct Followed<'a> {
     pub held: HashSet<String>,
     /// Registers a copy of `collections`, so reads of it are seen.
     pub guard: &'a (dyn Fn(&Names) + Sync),
+    /// The site's folder, for [`read_through_items`], and its output folder.
+    pub root: &'a Path,
+    pub out: &'a Path,
+}
+
+/// Whether the site's own templates or code read the key `key` of something's `data`, as
+/// `item.data.key` does. The data of the collection items keeps a data file's list in the order it
+/// was made in, whatever the pages' own data has, so such a list isn't followed.
+fn read_through_items(root: &Path, out: &Path, key: &str) -> bool {
+    const TEXTS: [&str; 12] = [
+        "njk", "liquid", "html", "md", "webc", "vto", "js", "cjs", "mjs", "ts", "jsx", "tsx",
+    ];
+    let out = out.to_path_buf();
+    ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .filter_entry(move |e| {
+            e.file_name() != "node_modules" && e.file_name() != ".git" && e.path() != out
+        })
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let ext = e.path().extension().and_then(|x| x.to_str());
+            ext.is_some_and(|x| TEXTS.contains(&x))
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .any(|text| reads_key_of_data(&text, key))
+}
+
+/// Whether `text` has `data.key`, `data?.key`, `data["key"]` or the like, also after `["data"]`.
+fn reads_key_of_data(text: &str, key: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices("data").any(|(i, d)| {
+        if text[..i].ends_with(word) {
+            return false;
+        }
+        let rest = text[i + d.len()..].trim_start_matches(['"', '\'', '`', ']', ' ', '?', '\n']);
+        let rest = rest.trim_start_matches(['.', '[', '"', '\'', '`', ' ', '\n']);
+        rest.strip_prefix(key)
+            .is_some_and(|after| !after.starts_with(word))
+    })
 }
 
 /// What is known of a list that was reordered.
@@ -95,6 +140,8 @@ pub(crate) struct Reorders<'a> {
     /// Each list met, by every order it was in.
     known: HashMap<usize, Arc<Known>>,
     copies: Vec<(Orders, Names)>,
+    /// What [`read_through_items`] said, by key.
+    through_items: HashMap<String, bool>,
 }
 
 /// What a page is, to [`Reorders::plan`].
@@ -115,6 +162,7 @@ impl<'a> Reorders<'a> {
             followed,
             known: HashMap::new(),
             copies: Vec::new(),
+            through_items: HashMap::new(),
         }
     }
 
@@ -130,10 +178,19 @@ impl<'a> Reorders<'a> {
                     .filter(|(_, v)| matches!(v, Value::Array(l) if Arc::ptr_eq(l, &r.list)))
                     .map(|(n, _)| n.clone())
                     .collect();
-                if names.iter().any(|n| self.followed.held.contains(n))
-                    || names.is_empty() && !traps::in_plain_data(&r.list)
-                {
+                if names.iter().any(|n| self.followed.held.contains(n)) {
                     return None;
+                }
+                if names.is_empty() {
+                    let key = traps::plain_data_key(&r.list)?;
+                    let Followed { root, out, .. } = self.followed;
+                    let through = self
+                        .through_items
+                        .entry(key)
+                        .or_insert_with_key(|key| read_through_items(root, out, key));
+                    if *through {
+                        return None;
+                    }
                 }
                 let k = Arc::new(Known {
                     made: r.list.clone(),
@@ -322,6 +379,7 @@ fn replaced(v: &Value, orders: &Orders, depth: usize) -> Option<Value> {
             }
             out.map(|o| Value::Object(Arc::new(o)))
         }
+        // value-wildcard-ok: only lists and objects from a JSON file hold a list to follow.
         _ => None,
     }
 }
@@ -471,6 +529,27 @@ impl<'a> Turns<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_of_a_key_of_data_is_found() {
+        for text in [
+            "{{ p.data.nums.list }}",
+            "p.data?.nums",
+            "p.data[\"nums\"]",
+            "p['data']['nums']",
+            "p.data?.[`nums`]",
+        ] {
+            assert!(reads_key_of_data(text, "nums"), "{text}");
+        }
+        for text in [
+            "{{ nums.list }}",
+            "p.data.numbers",
+            "metadata.nums",
+            "data.x.nums",
+        ] {
+            assert!(!reads_key_of_data(text, "nums"), "{text}");
+        }
+    }
 
     #[test]
     fn a_list_is_reordered_wherever_the_data_holds_it() {

@@ -5699,6 +5699,8 @@ fn build_once(
                     .map(|c| c.name.clone())
                     .collect(),
                 guard: &guard_reordered,
+                root: &root,
+                out: &out,
             };
             reorders::Turns::new(followed, jobs.len())
         });
