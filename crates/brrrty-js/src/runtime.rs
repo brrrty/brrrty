@@ -330,6 +330,8 @@ pub enum Purity {
     /// The proof is about plain arguments: text, numbers, booleans, and lists and objects of
     /// those.
     Proven,
+    /// Proven for arguments with `Date`s in them too: it can't change one.
+    ProvenDates,
     /// The site says so (`{ brrrtyPure: true }`), for any argument.
     Declared,
 }

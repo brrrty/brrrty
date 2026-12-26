@@ -237,3 +237,143 @@ fn a_filter_registered_pure_that_reads_this_is_called_for_every_page() {
         assert_eq!(page.trim(), format!("at /p{i}/"));
     }
 }
+
+/// A filter that only builds dates from its argument and formats them needs no promise (#533).
+const PROVEN_DATE: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("niceDate", function (when) {
+    const day = new Date(new Date(when).toISOString());
+    return new Intl.DateTimeFormat("en-GB", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(day);
+  });
+  eleventyConfig.addFilter("bump", (d) => { d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); });
+  return { dir: { input: "src" } };
+}
+"#;
+
+#[test]
+fn a_filter_that_only_formats_dates_is_called_once_per_distinct_date() {
+    if !has_node() {
+        return;
+    }
+    let mut pages = many_pages(
+        120,
+        "---\ndate: 2024-01-02\n---\n{{ page.date | niceDate }}, {{ \"2024-01-02\" | niceDate }} p{i}",
+    );
+    pages.push((
+        "src/other.njk".into(),
+        "---\ndate: 2024-01-03\n---\n{{ page.date | niceDate }}".into(),
+    ));
+    let t = site(PROVEN_DATE, &pages);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("p7/index.html").trim(),
+        "2 January 2024, 2 January 2024 p7"
+    );
+    assert_eq!(read("other/index.html").trim(), "3 January 2024");
+    // 241 uses of 3 values; pages rendering at once may each ask before the first answer.
+    let calls = calls_of(&text(&o), 0);
+    assert!(calls < 60, "{calls} calls\n{}", text(&o));
+}
+
+/// The zone dates are shown in is no argument: a call that changes it while pages render would
+/// change what a remembered result should have been.
+#[test]
+fn a_filter_that_changes_the_time_zone_stops_a_build_that_remembers_dates() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("hour", (d) => new Date(d).getHours());
+  eleventyConfig.addFilter("zone", (z) => { process.env.TZ = z; return z; });
+  return { dir: { input: "src" } };
+}
+"#;
+    let page = "{{ \"2024-01-02T12:00:00Z\" | hour }}{{ \"Asia/Tokyo\" | zone }}{{ \"2024-01-02T12:00:00Z\" | hour }}";
+    let t = site(config, &[("src/a.njk".into(), page.into())]);
+    let o = build(t.path());
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("process.env.TZ"), "{}", text(&o));
+    // Set by the config, it's the same for every call.
+    let config = config.replace(
+        "export default",
+        "process.env.TZ = \"Asia/Tokyo\";\nexport default",
+    );
+    let page = "{{ \"2024-01-02T12:00:00Z\" | hour }}";
+    let t = site(&config, &[("src/a.njk".into(), page.into())]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got.trim(), "21");
+}
+
+/// A proven filter that never sees a date doesn't depend on the time zone (#533).
+#[test]
+fn a_filter_that_changes_the_time_zone_is_fine_where_no_date_is_remembered() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => s.toUpperCase());
+  eleventyConfig.addFilter("same", (a, b) => (a === b ? "same" : "other"));
+  eleventyConfig.addFilter("zone", (z) => { process.env.TZ = z; return z; });
+  return { dir: { input: "src" } };
+}
+"#;
+    // `same` is given two dates, so it isn't remembered either.
+    let page = "---\ndate: 2024-01-02\n---\n{{ \"a\" | up }} {{ page.date | same(page.date) }} {{ \"Asia/Tokyo\" | zone }} {{ \"b\" | up }}";
+    let t = site(config, &[("src/a.njk".into(), page.into())]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert!(
+        got.starts_with("A ") && got.trim().ends_with(" Asia/Tokyo B"),
+        "{got}"
+    );
+}
+
+/// A filter that names no `Date` shows the zone too once it is given one, alone or in an object,
+/// before the zone changes or after.
+#[test]
+fn a_filter_that_changes_the_time_zone_stops_a_build_that_remembers_a_given_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("hour", (d) => typeof d === "string" ? d : d.getHours());
+  eleventyConfig.addFilter("hourOf", (o) => o.at.getHours());
+  eleventyConfig.addFilter("zone", (z) => { process.env.TZ = z; return z; });
+  return { dir: { input: "src" } };
+}
+"#;
+    for uses in [
+        "{{ page.date | hour }}{{ \"Asia/Tokyo\" | zone }}",
+        "{{ \"a\" | hour }}{{ \"Asia/Tokyo\" | zone }}{{ page.date | hour }}",
+        "{{ { at: page.date } | hourOf }}{{ \"Asia/Tokyo\" | zone }}",
+    ] {
+        let page = format!("---\ndate: 2024-01-02\n---\n{uses}");
+        let t = site(config, &[("src/a.njk".into(), page)]);
+        let o = build(t.path());
+        assert!(!o.status.success(), "{uses}\n{}", text(&o));
+        assert!(text(&o).contains("process.env.TZ"), "{uses}\n{}", text(&o));
+    }
+}
+
+/// Two `Date`s of the same time can be one object or two, which `===` tells apart and a remembered
+/// call wouldn't.
+#[test]
+fn a_filter_given_two_dates_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("same", (a, b) => (a === b ? "same" : "other"));
+  return { dir: { input: "src" } };
+}
+"#;
+    let body = "---\ndate: 2024-01-02\n---\n{{ page.date | same(page.date) }}";
+    let t = site(config, &many_pages(12, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(calls_of(&text(&o), 0), 12, "{}", text(&o));
+}

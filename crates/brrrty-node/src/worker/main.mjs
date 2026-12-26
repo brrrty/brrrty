@@ -2424,6 +2424,7 @@ PatchedDate.now = function now() {
 };
 Object.defineProperty(OriginalDate.prototype, "constructor", { value: PatchedDate, writable: true, configurable: true, enumerable: false });
 globalThis.Date = PatchedDate;
+if (isNative(OriginalDate)) ownBuiltIns.add(PatchedDate);
 // `structuredClone` throws on a Proxy, and templates read data through views: clone the
 // value the view stands for. A view nested inside another value is unwrapped on a retry,
 // through every container structuredClone itself walks: lists (holes kept), Maps, Sets and
@@ -2488,10 +2489,12 @@ Math.random = function random() {
       return (date) => bound(date === undefined ? nowMs() : date);
     },
   });
+  if (isNative(formatGetter)) ownBuiltIns.add(ownDescriptor(proto, "format").get);
   const toParts = proto.formatToParts;
   proto.formatToParts = function formatToParts(date) {
     return toParts.call(this, date === undefined ? nowMs() : date);
   };
+  if (isNative(toParts)) ownBuiltIns.add(proto.formatToParts);
 }
 
 {
@@ -3057,7 +3060,7 @@ nodeModule.syncBuiltinESMExports();
 const BUILTIN_PROTOS = [
   Object.prototype, Array.prototype, String.prototype, Number.prototype, Boolean.prototype,
   Function.prototype, OriginalDate.prototype, RegExp.prototype, Map.prototype, Set.prototype,
-  Promise.prototype, Symbol.prototype, Error.prototype,
+  Promise.prototype, Symbol.prototype, Error.prototype, Intl.DateTimeFormat.prototype,
 ];
 for (const p of BUILTIN_PROTOS) watchedObjects.add(p);
 
@@ -3490,9 +3493,17 @@ let callsSince = 0;
 let unwalked = [];
 let unwalkedMore = false;
 
+// Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
+// remembers of those functions isn't what they would give now.
+function checkTimeZone(labelOf) {
+  if (!timeZoneCounts || exportChange !== null || process.env.TZ === startTimeZone) return;
+  exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
+}
+
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
 function checkAfterCall(labelOf) {
+  checkTimeZone(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -3794,10 +3805,9 @@ async function startWatcher() {
 // Let go of the inspector before Node exits, or Node says it is waiting
 // for a debugger.
 function stopWatcher() {
-  const live = watcher || launched;
-  if (!live || live.stopped) return;
-  live.stopped = true;
-  const { thread, flags } = live;
+  if (launched === null || launched.stopped) return;
+  launched.stopped = true;
+  const { thread, flags } = launched;
   watcher = null;
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the watcher stopped at ${Atomics.load(flags, 3)} exceptions (${process.env.BRRRTY_ROLE_NAME || "worker"})\n`);
   try {
@@ -6031,8 +6041,11 @@ async function handle(req) {
     }
     case "asWritten": {
       // The replay check of a build that walks: nothing is frozen, so there
-      // is nothing a file loaded as strict would help to see.
+      // is nothing a file loaded as strict would help to see, nor anything
+      // for the watcher, whose debugger slows the config's load.
       noStrictify = true;
+      await watching;
+      stopWatcher();
       return { okText: "null" };
     }
     case "configLoad": {
@@ -6045,6 +6058,7 @@ async function handle(req) {
         stopWatcher();
       }
       rebaselineProtos();
+      startTimeZone = process.env.TZ;
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
@@ -6062,6 +6076,7 @@ async function handle(req) {
       // It crossed before a page's own too large data marked it. The config's
       // own functions aren't data.
       if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
+      if (req.remembersDate === true) timeZoneCounts = true;
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
@@ -6242,6 +6257,7 @@ async function handle(req) {
         if (late) return { refused: late.refused, impure: true };
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
+      checkTimeZone(() => "the site's code");
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
       for (const [v, file] of loadedRoots) {
@@ -6263,6 +6279,7 @@ async function handle(req) {
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
+      if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
