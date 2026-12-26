@@ -46,6 +46,9 @@ pub(crate) struct Membership {
     pub exclude: Option<Exclude>,
     /// The collection `pagination.data` reads, if it reads one.
     pub pagination: Option<String>,
+    /// `pagination.data` is `collections` or `collections.all`, written just so
+    /// (`isPaginationOverAllCollections`; `collections['all']` isn't).
+    pub over_all: bool,
     /// `eleventyImport.collections`: more collections the template uses,
     /// as 11ty's graph names them, with whether the entry was a string
     /// (only a string can be `all` or a stage name to 11ty).
@@ -130,12 +133,11 @@ impl Membership {
             Some(Value::Object(p)) => Some(p),
             _ => None,
         };
-        let consumes = pagination
-            .and_then(|p| match p.get("data") {
-                Some(Value::String(s)) => tag_target(s),
-                _ => None,
-            })
-            .filter(|t| !t.is_empty());
+        let source = pagination.and_then(|p| match p.get("data") {
+            Some(Value::String(s)) => Some(&**s),
+            _ => None,
+        });
+        let consumes = source.and_then(tag_target).filter(|t| !t.is_empty());
         // `TemplateMap.#addEntryToGlobalDependencyGraph`: only an array
         // counts, and `addNewNodeRelationships` drops falsy entries.
         let mut imports = Vec::new();
@@ -155,6 +157,7 @@ impl Membership {
             tags: tags_of(data),
             exclude: exclude_of(data, rule),
             pagination: consumes,
+            over_all: matches!(source, Some("collections" | "collections.all")),
             imports,
             unknown_import,
             add_all: pagination
@@ -414,54 +417,114 @@ impl Graph {
     }
 }
 
-/// The order of 11ty 3.0.0 and before (`TemplateMap.getMappedDependencies`
-/// and `getDelayedMappedDependencies`): two plain graphs, where a tag lists
-/// the templates in it, and every template is in `all`. The first holds the
-/// templates that don't paginate a config collection; the second, the ones
-/// that do, after all the config's collections. A template that paginates
-/// `collections` or `collections.all` is in neither (the caller runs those
-/// last). Since `all` is a root that lists every template in turn, the
-/// templates come in their own order, not tag by tag as in 11ty 3.1.
-/// `entries` are gone through once for each graph.
+/// Which graphs give 11ty's template order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Graphs {
+    /// 11ty 3.0.1-alpha.3 on.
+    Current,
+    /// [`classic_order`], as 2.x runs it: an excluded template is in no collection.
+    Classic,
+    /// [`classic_order`], as 3.0.0 runs it: a template without tags is in `all`, even an
+    /// excluded one.
+    ClassicUntaggedInAll,
+}
+
+impl Graphs {
+    pub fn of(version: &brrrty_js::EleventyVersion) -> Graphs {
+        if version.orders_untagged_templates_in_all() {
+            Graphs::ClassicUntaggedInAll
+        } else if version.orders_with_classic_graphs() {
+            Graphs::Classic
+        } else {
+            Graphs::Current
+        }
+    }
+}
+
+/// The passes of 11ty 3.0.0 and before, in order: each is a graph of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// `getMappedDependencies`: the templates no other pass has.
+    First,
+    /// `getDelayedMappedDependencies`: those that paginate a config collection.
+    OverConfig,
+    /// `getPaginatedOverCollectionsMappedDependencies`: those that paginate `collections`.
+    OverNames,
+    /// `getPaginatedOverAllCollectionMappedDependencies`: those that paginate `collections.all`.
+    OverAll,
+}
+
+impl Pass {
+    const ALL: [Pass; 4] = [
+        Pass::First,
+        Pass::OverConfig,
+        Pass::OverNames,
+        Pass::OverAll,
+    ];
+
+    fn of(m: &Membership, is_config: impl Fn(&str) -> bool) -> Pass {
+        match m.pagination.as_deref() {
+            Some("[keys]") if m.over_all => Pass::OverNames,
+            Some(_) if m.over_all => Pass::OverAll,
+            Some(t) if is_config(t) => Pass::OverConfig,
+            _ => Pass::First,
+        }
+    }
+}
+
+/// The order of 11ty 3.0.0 and before (`TemplateMap.getFullTemplateMapOrder`):
+/// four plain graphs one after the other (see [`Pass`]), where a tag lists the
+/// templates in it, and every template is in `all`. Since `all` is a root that
+/// lists every template in turn, the templates come in their own order, not tag
+/// by tag as in 11ty 3.1; one that isn't in `all` comes after it. `entries` are
+/// gone through once for each graph.
 fn classic_order<'a>(
     entries: impl IntoIterator<Item = &'a Entry> + Clone,
     config: &[String],
+    untagged_in_all: bool,
 ) -> Vec<String> {
     let config: Vec<String> = js_key_order(config);
     let is_config = |name: &str| config.iter().any(|c| c == name);
     let tag = |name: &str| format!("{PREFIX}{name}");
     let mut out: Vec<String> = Vec::new();
-    for delayed in [false, true] {
+    for pass in Pass::ALL {
+        let late = matches!(pass, Pass::OverNames | Pass::OverAll);
+        let mut members = entries
+            .clone()
+            .into_iter()
+            .map(|e| (e, &e.membership))
+            .filter(|(_, m)| Pass::of(m, is_config) == pass)
+            .peekable();
+        // The late graphs get `all` with their first template.
+        if late && members.peek().is_none() {
+            continue;
+        }
         let mut g = Graph::bare();
         g.node(&tag("all"));
-        if delayed {
+        if pass == Pass::OverConfig {
             for name in &config {
                 g.node(&tag(name));
             }
         }
-        for e in entries.clone() {
-            let m = &e.membership;
-            if matches!(m.pagination.as_deref(), Some("[keys]" | "all")) {
-                continue;
+        for (e, m) in members {
+            g.node(&e.input_path);
+            // The late graphs don't say what their templates paginate.
+            if !late && let Some(t) = &m.pagination {
+                g.uses(&e.input_path, &tag(t));
             }
-            match m.pagination.as_deref() {
-                Some(t) if is_config(t) != delayed => continue,
-                Some(t) => {
-                    g.node(&e.input_path);
-                    g.node(&tag(t));
-                    g.uses(&e.input_path, &tag(t));
-                }
-                None if delayed => continue,
-                None => {
-                    g.node(&e.input_path);
-                }
+            let mut names = if untagged_in_all && m.tags.is_empty() {
+                vec!["all".to_string()]
+            } else {
+                m.publishes()
+            };
+            if late {
+                // Nor their tags.
+                names.retain(|n| n == "all");
             }
-            for name in m.publishes() {
-                g.node(&tag(&name));
+            for name in names {
                 g.uses(&tag(&name), &e.input_path);
             }
             for (name, _) in &m.imports {
-                g.node(&tag(name));
                 g.uses(&e.input_path, &tag(name));
             }
         }
@@ -707,7 +770,7 @@ pub(crate) struct AddOrders {
     /// The templates (without their pages), as [`build`] has them and as `site` does.
     entries: Vec<Entry>,
     config: Vec<String>,
-    classic: bool,
+    graphs: Graphs,
     /// Made when first asked for: most sites never do. The first is the one [`build`] goes by.
     found: OnceLock<Option<Found>>,
 }
@@ -733,7 +796,7 @@ impl AddOrders {
         site: load_orders::Site,
         entries: &[Entry],
         config: &[ConfigCollection],
-        classic: bool,
+        graphs: Graphs,
     ) -> AddOrders {
         let bare = |e: &Entry| Entry {
             input_path: e.input_path.clone(),
@@ -746,7 +809,7 @@ impl AddOrders {
             site,
             entries: entries.iter().map(bare).collect(),
             config: config.iter().map(|c| c.name.clone()).collect(),
-            classic,
+            graphs,
             found: OnceLock::new(),
         }
     }
@@ -797,7 +860,7 @@ impl AddOrders {
             let nodes = visits(
                 order.iter().map(|&i| &self.entries[i]),
                 &self.config,
-                self.classic,
+                self.graphs,
             );
             let mut entries = Vec::new();
             let mut collections = Vec::new();
@@ -1200,36 +1263,16 @@ fn set(
 fn visits<'a>(
     entries: impl IntoIterator<Item = &'a Entry> + Clone,
     config: &[String],
-    classic: bool,
+    graphs: Graphs,
 ) -> Vec<String> {
-    let late = |target: &str| -> Vec<String> {
-        entries
-            .clone()
-            .into_iter()
-            .filter(|e| classic && e.membership.pagination.as_deref() == Some(target))
-            .map(|e| e.input_path.clone())
-            .collect()
-    };
-    // 2.x passes 3 and 4: paginators of `collections`, then of
-    // `collections.all`. Their tags are ignored, so they stay out of the graph.
-    let passes = [late("[keys]"), late("all")];
-    let mut nodes = if classic {
-        classic_order(entries, config)
-    } else {
-        let mut graph = Graph::new(config);
-        for e in entries {
-            graph.template(&e.input_path, &e.membership);
-        }
-        graph.order()
-    };
-    // `collections.all` is set again after each late pass.
-    for pass in passes {
-        if !pass.is_empty() {
-            nodes.extend(pass);
-            nodes.push(format!("{PREFIX}all"));
-        }
+    if graphs != Graphs::Current {
+        return classic_order(entries, config, graphs == Graphs::ClassicUntaggedInAll);
     }
-    nodes
+    let mut graph = Graph::new(config);
+    for e in entries {
+        graph.template(&e.input_path, &e.membership);
+    }
+    graph.order()
 }
 
 /// For each template that paginates `collections`: whether the names it
@@ -1238,7 +1281,7 @@ fn visits<'a>(
 fn names_in_any_order(
     entries: &[Entry],
     config: &[String],
-    classic: bool,
+    graphs: Graphs,
 ) -> HashMap<usize, BTreeSet<String>> {
     /// What one order gives a template: each collection made before it, with
     /// the templates it is made from.
@@ -1259,7 +1302,7 @@ fn names_in_any_order(
     for (n, order) in crate::any_order::orders(&refs).into_iter().enumerate() {
         let mut seen = vec![false; entries.len()];
         let mut found = Found::new();
-        for node in visits(order.iter().copied(), config, classic) {
+        for node in visits(order.iter().copied(), config, graphs) {
             if let Some(name) = node.strip_prefix(PREFIX) {
                 let name = if name == "[keys]" { "all" } else { name };
                 // A function in the config sees every page so far.
@@ -1309,10 +1352,7 @@ pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
     unordered: Option<(&str, &Arc<AddOrders>)>,
-    // 11ty 3.0.0 and before order templates with `classic_order` and run the
-    // templates that paginate `collections` and `collections.all` in two
-    // passes after all the others (`TemplateMap.cache`).
-    classic: bool,
+    graphs: Graphs,
     mut generate: impl FnMut(
         usize,
         &Arc<IndexMap<String, Value>>,
@@ -1323,7 +1363,7 @@ pub(crate) fn build(
     let config_set: HashSet<String> = config_names.iter().cloned().collect();
     let lists_names = |e: &Entry| e.membership.pagination.as_deref() == Some("[keys]");
     let names = if unordered.is_some() && entries.iter().any(lists_names) {
-        names_in_any_order(&entries, &config_names, classic)
+        names_in_any_order(&entries, &config_names, graphs)
     } else {
         HashMap::new()
     };
@@ -1436,7 +1476,7 @@ pub(crate) fn build(
     }
 
     let keys = format!("{PREFIX}[keys]");
-    for node in visits(&entries, &config_names, classic) {
+    for node in visits(&entries, &config_names, graphs) {
         if node == keys {
             // `setCollectionByTagName("all")`: the config's `all` when it
             // has one, the same path as every named collection.
@@ -1587,6 +1627,7 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             exclude: None,
             pagination: consumes.map(str::to_string),
+            over_all: matches!(consumes, Some("[keys]" | "all")),
             imports: Vec::new(),
             unknown_import: false,
             add_all: false,
@@ -1658,7 +1699,7 @@ mod tests {
                 site,
                 entries,
                 config: vec!["listed".to_string()],
-                classic: false,
+                graphs: Graphs::Current,
                 found: OnceLock::new(),
             }),
             node: (format!("{PREFIX}listed"), 0),
@@ -1725,12 +1766,16 @@ mod tests {
                 })
                 .collect();
             let (real, tried) = real_and_tried(&site);
-            let classic = any(4) == 0;
+            let graphs = match any(8) {
+                0 => Graphs::Classic,
+                1 => Graphs::ClassicUntaggedInAll,
+                _ => Graphs::Current,
+            };
             let all = AddOrders {
                 site,
                 entries,
                 config: vec!["listed".to_string()],
-                classic,
+                graphs,
                 found: OnceLock::new(),
             };
             let found = |orders: Vec<Vec<usize>>, every: bool| {
@@ -1742,7 +1787,7 @@ mod tests {
                     site,
                     entries: Vec::new(),
                     config: Vec::new(),
-                    classic,
+                    graphs,
                     found: OnceLock::from(Some(Found { visits, every })),
                 })
             };
@@ -1818,7 +1863,7 @@ mod tests {
             .map(|(p, mem)| entry(p, mem.clone()))
             .collect();
         assert_eq!(
-            files_of(classic_order(&entries, &[])),
+            files_of(classic_order(&entries, &[], false)),
             ["./a.md", "./b.md", "./c.md"]
         );
     }
@@ -1835,7 +1880,7 @@ mod tests {
     fn the_names_a_paginator_finds_are_known_unless_the_order_decides_them() {
         let names = |templates: Vec<Entry>, config: &[&str]| {
             let config: Vec<String> = config.iter().map(|c| c.to_string()).collect();
-            names_in_any_order(&templates, &config, false)
+            names_in_any_order(&templates, &config, Graphs::Current)
         };
         let paginator = || entry("./tags.md", m(&[], Some("[keys]")));
         // Every tag is complete before it, in any order.
@@ -1870,10 +1915,53 @@ mod tests {
             entry("./a.md", m(&["t"], Some("mine"))),
             entry("./b.md", m(&["t"], None)),
         ];
-        let order = classic_order(&entries, &["mine".to_string()]);
+        let order = classic_order(&entries, &["mine".to_string()], false);
         let at = |n: &str| order.iter().position(|e| e == n).unwrap();
         assert!(at("./b.md") < at(&format!("{PREFIX}mine")));
         assert!(at(&format!("{PREFIX}mine")) < at("./a.md"));
+    }
+
+    /// Probed on 2.0.1 and 3.0.0: `one.njk` is excluded, has no tags and paginates `cats`. 3.0.0
+    /// still makes it with `all`, so before `posts`; 2.0.1 makes it after every config
+    /// collection.
+    #[test]
+    fn classic_order_of_3_0_0_puts_an_excluded_template_without_tags_in_all() {
+        let mut one = entry("./one.njk", m(&[], Some("cats")));
+        one.membership.exclude = Some(Exclude::All);
+        let config = ["posts".to_string(), "cats".to_string()];
+        let before_one = |untagged_in_all: bool| {
+            let order = classic_order(std::slice::from_ref(&one), &config, untagged_in_all);
+            let posts = order.iter().position(|e| *e == format!("{PREFIX}posts"));
+            posts < order.iter().position(|e| e == "./one.njk")
+        };
+        assert!(before_one(false));
+        assert!(!before_one(true));
+    }
+
+    /// Probed on 2.0.1 and 3.0.0: a late pass makes its templates that are in `all`, then `all`,
+    /// then the others. Only 3.0.0 has an excluded template without tags in `all`.
+    #[test]
+    fn classic_order_makes_all_before_the_late_templates_that_are_not_in_it() {
+        for target in ["[keys]", "all"] {
+            for (tags, untagged_in_all, late) in [
+                (&[][..], false, true),
+                (&["t"][..], false, true),
+                (&[][..], true, false),
+                (&["t"][..], true, true),
+            ] {
+                let mut out = entry("./a.md", m(tags, Some(target)));
+                out.membership.exclude = Some(Exclude::All);
+                let entries = [out, entry("./m.md", m(&["t"], Some(target)))];
+                let order = classic_order(&entries, &[], untagged_in_all);
+                let all = format!("{PREFIX}all");
+                let expected = if late {
+                    [&all, &all, "./m.md", &all, "./a.md"]
+                } else {
+                    [&all, &all, "./a.md", "./m.md", &all]
+                };
+                assert_eq!(order, expected, "{target} {tags:?} {untagged_in_all}");
+            }
+        }
     }
 
     /// Probed: tags come in the order templates publish them, and `all` is

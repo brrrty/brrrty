@@ -40,6 +40,9 @@ pub struct LiquidError {
     pub line: usize,
     pub column: usize,
     pub help: Option<String>,
+    /// What the render read that nothing defined before it failed, as
+    /// `Rendered::undefined` lists it.
+    pub undefined: Option<Box<Vec<String>>>,
 }
 
 impl fmt::Display for LiquidError {

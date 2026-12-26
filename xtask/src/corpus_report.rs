@@ -299,6 +299,21 @@ pub fn render(results: &[SiteResult]) -> String {
         out.push_str("None.\n");
     }
 
+    // Sites whose 11ty output isn't the same every time.
+    let varying: Vec<_> = results
+        .iter()
+        .filter_map(|r| Some((r, r.compare.as_ref()?)))
+        .filter(|(_, c)| !c.varies.is_empty())
+        .collect();
+    if !varying.is_empty() {
+        let _ = writeln!(out, "\n## 11ty's own builds vary\n");
+        out.push_str("Brrrty's output is equal, in every file, to one of 11ty's builds.\n\n");
+        for (r, c) in varying {
+            let files: Vec<_> = c.varies.iter().take(8).map(|p| format!("`{p}`")).collect();
+            let _ = writeln!(out, "- {}: {}", r.slug, files.join(", "));
+        }
+    }
+
     // Speed.
     let mut docker = Vec::new();
     let mut host = Vec::new();

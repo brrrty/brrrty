@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-compat",
  "brrrty-config",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-compat"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "globset",
  "regex",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-config"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-core",
  "brrrty-js",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-core"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-js",
  "brrrty-liquid",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-js"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "chrono",
  "icu_collator",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-jsregex"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-liquid"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-js",
  "chrono",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-markdown"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-jsregex",
  "markdown-it",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-node"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-js",
  "brrrty-webc",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-nunjucks"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-js",
  "brrrty-jsregex",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-prism"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-jsregex",
  "fancy-regex",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-serve"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "brrrty-webc"
-version = "0.2.193"
+version = "0.2.194"
 dependencies = [
  "brrrty-js",
  "html5ever",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "brrty"
-version = "0.2.193"
+version = "0.2.194"
 
 [[package]]
 name = "bstr"

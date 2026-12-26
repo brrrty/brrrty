@@ -518,7 +518,7 @@ fn a_failed_collection_pagination_is_reported_and_blocks_collections() {
     write(
         t.path(),
         "src/bad.liquid",
-        "---\npagination:\n  data: collections.x\n  size: 1\npermalink: \"{{ collections.all | size }}/\"\n---\nx",
+        "---\npagination:\n  data: collections.x\n  size: 1\npermalink: \"{{ 1 | nope }}/\"\n---\nx",
     );
     let r = run(t.path());
     let errs = errors(&r);

@@ -1,0 +1,11 @@
+---
+pagination:
+  data: collections
+  size: 1
+  alias: tag
+  filter: [all, posts, cats]
+eleventyExcludeFromCollections: true
+eleventyComputed:
+  permalink: "cperm-liquid/{{ tag | slugme }}-{{ collections[tag] | size }}.txt"
+---
+{{ page.url }}
