@@ -1932,3 +1932,32 @@ fn a_replaced_render_function_is_found_however_the_config_loads_11ty() {
         }
     }
 }
+
+/// The replay check defines an item whose data holds a class instance when a call first needs it.
+/// Its content was sent before that and lost, so the feed was refused there.
+#[test]
+fn a_feed_reads_the_content_of_items_whose_data_holds_a_class_instance() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("tt");
+  c.addExtension("tt", { compile: () => (d) => d.collections.post.map((p) => p.content.trim()).join() });
+  return { dir: { input: "src" } };
+};
+"#;
+    let data = r#"class Stamp { constructor(t) { this.t = t; } toString() { return "at " + this.t; } }
+module.exports = { eleventyComputed: { stamp: (d) => new Stamp(d.page.date.getTime()) } };
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/p/p.11tydata.js", data),
+        ("src/p/a.md", "---\ntags: post\ndate: 2024-01-01\n---\na"),
+        ("src/p/b.md", "---\ntags: post\ndate: 2024-01-02\n---\nb"),
+        ("src/feed.tt", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let feed = fs::read_to_string(t.path().join("_site/feed/index.html")).unwrap();
+    assert_eq!(feed, "<p>a</p>,<p>b</p>");
+}
