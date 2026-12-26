@@ -364,3 +364,29 @@ fn every_hook_a_grammar_adds_is_implemented() {
         );
     }
 }
+
+/// The docs say how many of Prism's languages Brrrty has, in three places.
+#[test]
+fn the_docs_count_the_languages() {
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("../grammars/prism.json")).unwrap();
+    let names = json["languages"].as_object().unwrap();
+    let components = json["components"].as_array().unwrap();
+    let have = components
+        .iter()
+        .filter(|c| names.contains_key(c[0].as_str().unwrap()))
+        .count();
+    let claim = format!("{have} of Prism's {} languages", components.len());
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    for file in [
+        "crates/brrrty-config/PORTING.md",
+        "site/docs/configuration.md",
+        "site/docs/differences.md",
+    ] {
+        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+        assert!(text.contains(&claim), "{file} doesn't say \"{claim}\"");
+    }
+    let differences = std::fs::read_to_string(format!("{root}/site/docs/differences.md")).unwrap();
+    let heading = format!("## Syntax highlighting has {have} languages");
+    assert!(differences.contains(&heading), "no \"{heading}\"");
+}
