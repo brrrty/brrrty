@@ -73,11 +73,34 @@ pub(crate) fn tags_of(data: &Data) -> Vec<String> {
     }
 }
 
-/// `getNormalizedExcludedCollections`.
-pub(crate) fn exclude_of(data: &Data) -> Option<Exclude> {
-    match data.get("eleventyExcludeFromCollections") {
-        Some(Value::Bool(true)) => Some(Exclude::All),
-        Some(Value::Array(list)) => Some(Exclude::Tags(
+/// How the site's 11ty reads `eleventyExcludeFromCollections`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExcludeRule {
+    /// Before 3.0: any truthy value keeps the page out of every collection.
+    Truthy,
+    /// `getNormalizedExcludedCollections`: `true` for every collection, a
+    /// list or a string for the tags it names.
+    Listed,
+}
+
+impl ExcludeRule {
+    pub fn of(version: &brrrty_js::EleventyVersion) -> ExcludeRule {
+        if version.major() < 3 {
+            ExcludeRule::Truthy
+        } else {
+            ExcludeRule::Listed
+        }
+    }
+}
+
+pub(crate) fn exclude_of(data: &Data, rule: ExcludeRule) -> Option<Exclude> {
+    let value = data.get("eleventyExcludeFromCollections")?;
+    if rule == ExcludeRule::Truthy {
+        return value.js_truthy().then_some(Exclude::All);
+    }
+    match value {
+        Value::Bool(true) => Some(Exclude::All),
+        Value::Array(list) => Some(Exclude::Tags(
             list.iter()
                 .filter_map(|v| match v {
                     Value::String(s) => Some(s.to_string()),
@@ -85,15 +108,15 @@ pub(crate) fn exclude_of(data: &Data) -> Option<Exclude> {
                 })
                 .collect(),
         )),
-        Some(Value::String(s)) => Some(Exclude::Tags(s.split(',').map(str::to_string).collect())),
+        Value::String(s) => Some(Exclude::Tags(s.split(',').map(str::to_string).collect())),
         _ => None,
     }
 }
 
 /// The tag collections a page is in: `getIncludedTagNames`.
-pub(crate) fn included_tags(data: &Data) -> Vec<String> {
+pub(crate) fn included_tags(data: &Data, rule: ExcludeRule) -> Vec<String> {
     let tags = tags_of(data);
-    match exclude_of(data) {
+    match exclude_of(data, rule) {
         Some(Exclude::All) => Vec::new(),
         Some(Exclude::Tags(out)) => tags.into_iter().filter(|t| !out.contains(t)).collect(),
         None => tags,
@@ -101,7 +124,7 @@ pub(crate) fn included_tags(data: &Data) -> Vec<String> {
 }
 
 impl Membership {
-    pub fn of(data: &Data) -> Membership {
+    pub fn of(data: &Data, rule: ExcludeRule) -> Membership {
         let pagination = match data.get("pagination") {
             Some(Value::Object(p)) => Some(p),
             _ => None,
@@ -129,7 +152,7 @@ impl Membership {
         }
         Membership {
             tags: tags_of(data),
-            exclude: exclude_of(data),
+            exclude: exclude_of(data, rule),
             pagination: consumes,
             imports,
             unknown_import,
@@ -480,6 +503,7 @@ impl Page {
         number: Option<usize>,
         unpreprocessed: Option<&str>,
         front: &Arc<Data>,
+        rule: ExcludeRule,
     ) -> Page {
         let page = match data.get("page") {
             Some(Value::Object(p)) => p.clone(),
@@ -542,7 +566,7 @@ impl Page {
             item: Value::Object(Arc::new(item)),
             date_ms,
             input_path,
-            tags: included_tags(data),
+            tags: included_tags(data, rule),
         }
     }
 }
@@ -2008,7 +2032,7 @@ mod tests {
         let s = |t: &str| Value::String(t.into());
         let tags = || ("tags", Value::Array(Arc::new(vec![s("t1"), s("t2")])));
         let key = "eleventyExcludeFromCollections";
-        let included = |v: Value| included_tags(&data(&[tags(), (key, v)]));
+        let included = |v: Value| included_tags(&data(&[tags(), (key, v)]), ExcludeRule::Listed);
         assert_eq!(included(Value::Bool(true)), Vec::<String>::new());
         assert_eq!(included(s("t1")), ["t2"]);
         assert_eq!(included(s("t1,t2")), Vec::<String>::new());
