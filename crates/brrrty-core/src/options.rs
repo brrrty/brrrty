@@ -772,6 +772,8 @@ pub struct JsConfigFilter {
     pub name: String,
     pub engine: FilterEngine,
     pub run: brrrty_liquid::ArgsFilterFn,
+    /// Added as asynchronous: Nunjucks waits for it with a callback.
+    pub is_async: bool,
 }
 
 impl std::fmt::Debug for JsConfigFilter {
@@ -791,6 +793,8 @@ pub struct JsConfigShortcode {
     pub paired: bool,
     pub engine: FilterEngine,
     pub run: brrrty_liquid::ArgsFilterFn,
+    /// Added as asynchronous: Nunjucks waits for it with a callback.
+    pub is_async: bool,
 }
 
 impl std::fmt::Debug for JsConfigShortcode {

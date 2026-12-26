@@ -3979,6 +3979,7 @@ fn build_once(
         "renderTransforms",
         crate::filters::shared("renderTransforms", transforms_filter(), false),
     );
+    nunjucks.mark_async_filter("renderTransforms");
     for (name, f) in crate::plugins::collection_item::filters() {
         nunjucks.register_filter(name, crate::filters::shared(name, f, false));
     }
