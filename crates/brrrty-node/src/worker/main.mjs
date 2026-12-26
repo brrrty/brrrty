@@ -2367,7 +2367,16 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
 // live, as 11ty's is. Only Brrrty's own harnesses (xtask, `doctor --verify`) set
 // it, instead of preloading a shim that would send the worker to the walk.
 const frozenNowMs = process.env.BRRRTY_JS_FREEZE_CLOCK === "1" && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH ?? "") ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : null;
-const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : S().stoppedNow !== null ? S().stoppedNow : originalNow.call(OriginalDate)));
+// A call whose clock is stopped (`req.now`) sees it move a millisecond at each read after this
+// many: it may be waiting for time to pass (`while (Date.now() < t + 5)`), and would never end.
+// It never sees the live clock, so the same reads give the same times in every order tried.
+const STOPPED_READS = 1000;
+const unstoppedNow = () => {
+  const st = S();
+  if (st.stoppedNow === null) return originalNow.call(OriginalDate);
+  return st.stoppedNow + Math.max(0, ++st.stoppedReads - STOPPED_READS);
+};
+const nowMs = () => ambient("now", () => (frozenNowMs !== null ? frozenNowMs : unstoppedNow()));
 
 // Replace a function property, whatever kind of property it is; one that
 // can't be replaced stays as it is.
@@ -6690,6 +6699,7 @@ async function handleRequest(req, after) {
       s.callClock = [];
       s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
       s.stoppedNow = typeof req.now === "number" ? req.now : null;
+      s.stoppedReads = 0;
     }
     // A load's own reads, recorded with its reply, and handed back to it
     // alone when the replay check sends them.
