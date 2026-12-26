@@ -411,7 +411,9 @@ fn a_computed_value_that_is_the_list_is_never_in_the_old_order() {
             SORTED,
         ),
     ] {
-        let (page, out) = built(config, &[("a.njk", sorts), (file, reads)]);
+        // 11ty renders the Liquid pages before the Nunjucks ones.
+        let a = file.replace('b', "a");
+        let (page, out) = built(config, &[(a.as_str(), sorts), (file, reads)]);
         expect(page("a"), SORTED, &out);
         expect(page("b"), eleventy, &out);
     }
@@ -474,13 +476,17 @@ fn a_page_with_a_computed_list_is_refused_after_a_refused_sort() {
             ("a.njk", &first),
             ("b.njk", "{{ same | titles }}"),
             ("c.njk", "---\nlayout: r.njk\n---\nc"),
-            ("d.njk", "d"),
+            ("0.njk", "{{ same | titles }}"),
         ],
     );
     for p in ["a", "b", "c"] {
         assert_eq!(page(p), None, "{p}: {out}");
     }
-    assert_eq!(page("d").as_deref(), Some("d"), "{out}");
+    assert_eq!(page("0").as_deref(), Some("one,three,two"), "{out}");
+    assert!(
+        out.contains("the data of this page holds the collection `post`"),
+        "{out}"
+    );
 }
 
 /// A JavaScript template has the list from its computed data too; its place isn't known.

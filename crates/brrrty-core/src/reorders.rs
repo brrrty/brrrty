@@ -90,6 +90,131 @@ pub(crate) struct Followed<'a> {
     pub guard: &'a (dyn Fn(&Names) + Sync),
 }
 
+/// What a page's render read, for [`Reach`].
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    /// The page's data, with the lists as they were made.
+    pub data: &'a Data,
+    /// The page may have read the collection, or its render doesn't say.
+    pub reads: &'a dyn Fn(&str) -> bool,
+    /// The lists and objects it read from collection items' data.
+    pub through: &'a Reads,
+}
+
+/// Which lists a page can show. The one answer to that: whether a page renders again, which layouts
+/// and JavaScript templates a reorder concerns and which pages a refused one does all ask here.
+///
+/// It is decided by the list, not by its name: a page's data can hold a collection's list anywhere
+/// (a computed value, an item of a pagination), and reads of that aren't seen.
+pub(crate) struct Reach {
+    /// The pages' `collections`.
+    collections: Names,
+    /// Whether the list (first) is in the list or object (second), both by address. The pages' data
+    /// and the collections hold all of them for as long as this is used.
+    inside: HashMap<(usize, usize), bool>,
+    /// Whether a collection item's data holds a list under a key, or (`None`) under any.
+    in_items: HashMap<(usize, Option<String>), bool>,
+}
+
+impl Reach {
+    pub fn new(collections: Names) -> Reach {
+        Reach {
+            collections,
+            inside: HashMap::new(),
+            in_items: HashMap::new(),
+        }
+    }
+
+    /// Whether the page can show the list made at `list`, which is the collections `names` (none: a
+    /// list of a data file, which every page's data holds).
+    fn shows(&mut self, page: &View<'_>, list: usize, names: &[String]) -> bool {
+        names.is_empty()
+            || names.iter().any(|n| (page.reads)(n))
+            || self.through_items(list, page.through)
+            || page
+                .data
+                .iter()
+                .any(|(k, v)| k != "collections" && self.holds(v, list))
+    }
+
+    /// Whether the page can show the collection `name`.
+    pub fn shows_collection(&mut self, page: &View<'_>, name: &str) -> bool {
+        let list = match self.collections.get(name) {
+            Some(Value::Array(l)) => at(l),
+            // value-wildcard-ok: no list to find in the data; the page may still have read it.
+            _ => return (page.reads)(name),
+        };
+        self.shows(page, list, &[name.to_string()])
+    }
+
+    /// Whether `v` holds the list, outside the data of a collection item: a render's reads of that
+    /// are seen (see [`Reach::through_items`]).
+    fn holds(&mut self, v: &Value, list: usize) -> bool {
+        let here = match v {
+            Value::Array(l) if at(l) == list => return true,
+            Value::Array(l) => at(l),
+            Value::Object(o) if traps::is_item_data(o) => return false,
+            Value::Object(o) => Arc::as_ptr(o) as usize,
+            // value-wildcard-ok: nothing else holds a list to follow.
+            _ => return false,
+        };
+        if let Some(known) = self.inside.get(&(list, here)) {
+            return *known;
+        }
+        let found = if let Value::Array(l) = v {
+            l.iter().any(|x| self.holds(x, list))
+        } else if let Value::Object(o) = v {
+            o.values().any(|x| self.holds(x, list))
+        } else {
+            false
+        };
+        self.inside.insert((list, here), found);
+        found
+    }
+
+    /// Whether a render that `read` this of the collection items' data had the list from there.
+    fn through_items(&mut self, list: usize, read: &Reads) -> bool {
+        if read.all {
+            return self.item_holds(list, None);
+        }
+        read.names.iter().any(|k| self.item_holds(list, Some(k)))
+    }
+
+    /// Whether the data of any collection item holds the list under `key` (`None`: under any).
+    fn item_holds(&mut self, list: usize, key: Option<&str>) -> bool {
+        let asked = (list, key.map(str::to_string));
+        if let Some(known) = self.in_items.get(&asked) {
+            return *known;
+        }
+        let collections = self.collections.clone();
+        let mut seen = HashSet::new();
+        let found = collections
+            .values()
+            .filter_map(|c| {
+                if let Value::Array(l) = c {
+                    Some(l)
+                } else {
+                    None
+                }
+            })
+            .flat_map(|items| items.iter())
+            .any(|item| {
+                let Value::Object(data) = item.get("data") else {
+                    return false;
+                };
+                if !seen.insert(Arc::as_ptr(&data) as usize) {
+                    return false;
+                }
+                let links = traps::links(&data);
+                // What it links to is `undefined` in the data itself.
+                let mut held = data.iter().chain(links.iter().flat_map(|l| l.iter()));
+                held.any(|(k, v)| key.is_none_or(|key| key == k) && self.holds(v, list))
+            });
+        self.in_items.insert(asked, found);
+        found
+    }
+}
+
 /// What is known of a list that was reordered.
 struct Known {
     made: List,
@@ -99,21 +224,17 @@ struct Known {
 
 pub(crate) struct Reorders<'a> {
     followed: Followed<'a>,
-    /// Each list met, by every order it was in.
-    known: HashMap<usize, Arc<Known>>,
+    /// Each list met, by every order it was in. Each of those is held here, so its address stays
+    /// its own.
+    known: HashMap<usize, (List, Arc<Known>)>,
     copies: Vec<(Orders, Names)>,
-    /// Whether a collection item's data holds a list (by where it was made) under a key.
-    in_items: HashMap<(usize, String), bool>,
+    pub reach: Reach,
 }
 
 /// What a page is, to [`Reorders::plan`].
 pub(crate) struct Seen<'a> {
-    pub data: &'a Data,
-    /// The page may show the collection, or its render doesn't say.
-    pub reads: &'a dyn Fn(&str) -> bool,
+    pub view: View<'a>,
     pub made: &'a [Reorder],
-    /// The lists and objects it read from collection items' data.
-    pub through: &'a Reads,
     /// A JavaScript template, whose place among the others isn't known.
     pub unplaced: bool,
     /// 11ty starts its render, gives up and starts again: what it reorders, it may twice.
@@ -131,17 +252,17 @@ pub(crate) struct Given {
 impl<'a> Reorders<'a> {
     pub fn new(followed: Followed<'a>) -> Reorders<'a> {
         Reorders {
+            reach: Reach::new(followed.collections.clone()),
             followed,
             known: HashMap::new(),
             copies: Vec::new(),
-            in_items: HashMap::new(),
         }
     }
 
     /// The list `r` reordered, when it is one all pages share and nothing else holds.
     fn known(&mut self, r: &Reorder) -> Option<Arc<Known>> {
         let known = match self.known.get(&at(&r.list)) {
-            Some(k) => k.clone(),
+            Some((_, k)) => k.clone(),
             None => {
                 let names: Vec<String> = self
                     .followed
@@ -160,11 +281,12 @@ impl<'a> Reorders<'a> {
                     made: r.list.clone(),
                     names,
                 });
-                self.known.insert(at(&r.list), k.clone());
+                self.known.insert(at(&r.list), (r.list.clone(), k.clone()));
                 k
             }
         };
-        self.known.insert(at(&r.after), known.clone());
+        self.known
+            .insert(at(&r.after), (r.after.clone(), known.clone()));
         Some(known)
     }
 
@@ -193,7 +315,7 @@ impl<'a> Reorders<'a> {
             if k.names.is_empty() {
                 return None;
             }
-            lists.extend(k.names.iter().map(|n| (at(&k.made), n.clone())));
+            lists.push((at(&k.made), k.names.clone()));
         }
         Some(LayoutMove {
             page,
@@ -221,47 +343,22 @@ impl<'a> Reorders<'a> {
     fn is_held(&self, k: &Arc<Known>) -> bool {
         self.known
             .iter()
-            .any(|(list, of)| Arc::ptr_eq(of, k) && traps::is_held_list(*list))
-    }
-
-    /// Whether a render that `read` this of the collection items' data had the list from there, in
-    /// the order it was made in.
-    fn through_items(&mut self, k: &Known, read: &Reads) -> bool {
-        // A collection's own list isn't in its items' data, which has no `collections`.
-        if !k.names.is_empty() || !read.all && read.names.is_empty() {
-            return false;
-        }
-        if read.all {
-            return true;
-        }
-        let list = at(&k.made);
-        let collections = &self.followed.collections;
-        read.names.iter().any(|key| {
-            *self
-                .in_items
-                .entry((list, key.clone()))
-                .or_insert_with(|| item_holds(collections, key, list))
-        })
+            .any(|(list, (_, of))| Arc::ptr_eq(of, k) && traps::is_held_list(*list))
     }
 
     /// Whether a layout that `read` this of the collection items' data had a list from there that
     /// the pages left in another order.
     pub fn layout_through(&mut self, last: &Orders, read: &Reads) -> bool {
-        let lists: Vec<Arc<Known>> = last
-            .0
+        last.0
             .iter()
-            .filter_map(|(list, _)| self.known.get(list).cloned())
-            .collect();
-        lists.iter().any(|k| self.through_items(k, read))
+            .any(|(list, _)| self.reach.through_items(*list, read))
     }
 
     /// Whether the lists a layout reordered are none the site's code may have kept.
     pub fn layout_move_holds(&self, m: &LayoutMove) -> bool {
-        m.lists.iter().all(|(list, _)| {
-            self.known
-                .get(list)
-                .is_some_and(|k| !self.is_held(&k.clone()))
-        })
+        m.lists
+            .iter()
+            .all(|(list, _)| self.known.get(list).is_some_and(|(_, k)| !self.is_held(k)))
     }
 
     /// Whether a page that isn't `i` and has no known place may read a list `i` reordered.
@@ -271,20 +368,20 @@ impl<'a> Reorders<'a> {
             || pages[i].twice
             || made.iter().any(|r| {
                 let Some(k) = self.known(r) else { return true };
-                pages.iter().any(|p| {
-                    p.unplaced && (k.names.is_empty() || k.names.iter().any(|n| (p.reads)(n)))
-                })
+                pages
+                    .iter()
+                    .any(|p| p.unplaced && self.reach.shows(&p.view, at(&k.made), &k.names))
             })
     }
 
-    /// Whether a page with `data` that `reads` can tell `a` from `b`.
-    fn shows(&self, reads: &dyn Fn(&str) -> bool, a: &Orders, b: &Orders) -> bool {
+    /// Whether a page can tell `a` from `b`.
+    fn tells(&mut self, page: &View<'_>, a: &Orders, b: &Orders) -> bool {
+        let (known, reach) = (&self.known, &mut self.reach);
         a.0.iter().chain(&b.0).any(|(list, _)| {
             !a.agree(b, *list)
-                && self
-                    .known
+                && known
                     .get(list)
-                    .is_none_or(|k| k.names.is_empty() || k.names.iter().any(|n| reads(n)))
+                    .is_none_or(|(_, k)| reach.shows(page, *list, &k.names))
         })
     }
 
@@ -296,7 +393,9 @@ impl<'a> Reorders<'a> {
                 if matches!(v, Value::Object(c) if Arc::ptr_eq(c, &self.followed.collections)) {
                     *v = Value::Object(self.names(orders));
                 }
-            } else if let Some(new) = replaced(v, orders, 0) {
+            } else if orders.0.iter().any(|(l, _)| self.reach.holds(v, *l))
+                && let Some(new) = replaced(v, orders)
+            {
                 *v = new;
             }
         }
@@ -315,10 +414,12 @@ impl<'a> Reorders<'a> {
                 .collections
                 .iter()
                 .map(|(n, v)| {
-                    (
-                        n.clone(),
-                        replaced(v, orders, MAX_DEPTH).unwrap_or(v.clone()),
-                    )
+                    let now = match v {
+                        Value::Array(l) => orders.get(at(l)).cloned().map(Value::Array),
+                        // value-wildcard-ok: only the list of a collection is followed.
+                        _ => None,
+                    };
+                    (n.clone(), now.unwrap_or_else(|| v.clone()))
                 })
                 .collect(),
         );
@@ -338,78 +439,50 @@ impl<'a> Reorders<'a> {
 pub(crate) struct LayoutMove {
     pub page: usize,
     pub left: Orders,
-    /// Each by where its list is, and its name.
-    lists: Vec<(usize, String)>,
+    /// Where each one's list is, and its names.
+    lists: Vec<(usize, Vec<String>)>,
     pub function: Option<String>,
 }
 
 impl LayoutMove {
-    /// The first of these collections that the layouts of another page `reads` and don't leave in
-    /// the same order; `own` is what they reorder.
-    pub fn differs(&self, own: Option<&LayoutMove>, reads: &dyn Fn(&str) -> bool) -> Option<&str> {
-        let same = |l: &(usize, String)| {
+    /// The first of these collections that the layouts of another `page` can show and don't leave
+    /// in the same order; `own` is what they reorder.
+    pub fn differs(
+        &self,
+        own: Option<&LayoutMove>,
+        page: &View<'_>,
+        reach: &mut Reach,
+    ) -> Option<&str> {
+        let same = |l: &(usize, Vec<String>)| {
             own.is_some_and(|o| o.lists.contains(l) && o.left.agree(&self.left, l.0))
         };
         self.lists
             .iter()
-            .find(|l| reads(&l.1) && !same(l))
-            .map(|(_, n)| n.as_str())
+            .find(|l| !same(l) && reach.shows(page, l.0, &l.1))
+            .and_then(|(_, n)| n.first())
+            .map(String::as_str)
     }
 }
 
-/// Whether the data of any collection item holds the list at `list` under `key`.
-fn item_holds(collections: &Names, key: &str, list: usize) -> bool {
-    let holds = |v: &Value| {
-        let mut todo = vec![(v, 0)];
-        while let Some((v, depth)) = todo.pop() {
-            match v {
-                Value::Array(l) if at(l) == list => return true,
-                Value::Array(l) if depth < MAX_DEPTH => {
-                    todo.extend(l.iter().map(|x| (x, depth + 1)))
-                }
-                Value::Object(o) if depth < MAX_DEPTH => {
-                    todo.extend(o.values().map(|x| (x, depth + 1)))
-                }
-                // Too deep to say.
-                Value::Array(_) | Value::Object(_) => return true,
-                // value-wildcard-ok: nothing else holds a list of a JSON file.
-                _ => {}
-            }
-        }
-        false
-    };
-    collections.values().any(|c| {
-        matches!(c, Value::Array(items) if items.iter().any(|item| {
-            matches!(item.get("data"), Value::Object(data) if data.get(key).is_some_and(holds))
-        }))
-    })
-}
-
-/// How deep in a page's data a list is looked for.
-const MAX_DEPTH: usize = 32;
-
-/// `v` with the lists in it in `orders`, if it holds any of them. At [`MAX_DEPTH`], only `v` itself.
-fn replaced(v: &Value, orders: &Orders, depth: usize) -> Option<Value> {
+/// `v` with the lists in it in `orders`, if it holds any of them where [`Reach::holds`] finds them.
+fn replaced(v: &Value, orders: &Orders) -> Option<Value> {
     match v {
         Value::Array(l) => {
             if let Some(now) = orders.get(at(l)) {
                 return Some(Value::Array(now.clone()));
             }
-            if depth >= MAX_DEPTH {
-                return None;
-            }
             let mut out: Option<Vec<Value>> = None;
             for (i, x) in l.iter().enumerate() {
-                if let Some(new) = replaced(x, orders, depth + 1) {
+                if let Some(new) = replaced(x, orders) {
                     out.get_or_insert_with(|| l.to_vec())[i] = new;
                 }
             }
             out.map(|l| Value::Array(Arc::new(l)))
         }
-        Value::Object(o) if depth < MAX_DEPTH => {
+        Value::Object(o) if !traps::is_item_data(o) => {
             let mut out: Option<IndexMap<String, Value>> = None;
             for (i, x) in o.values().enumerate() {
-                if let Some(new) = replaced(x, orders, depth + 1)
+                if let Some(new) = replaced(x, orders)
                     && let Some((_, slot)) =
                         out.get_or_insert_with(|| (**o).clone()).get_index_mut(i)
                 {
@@ -418,7 +491,8 @@ fn replaced(v: &Value, orders: &Orders, depth: usize) -> Option<Value> {
             }
             out.map(|o| Value::Object(Arc::new(o)))
         }
-        // value-wildcard-ok: only lists and objects from a JSON file hold a list to follow.
+        // value-wildcard-ok: nothing else holds a list to follow, and an item's data keeps the
+        // order a list was made in.
         _ => None,
     }
 }
@@ -474,7 +548,11 @@ impl<'a> Turns<'a> {
             };
             reached |= self.reorders.is_held(&k);
             for (j, p) in pages.iter().enumerate() {
-                if self.reorders.through_items(&k, p.through) {
+                if self
+                    .reorders
+                    .reach
+                    .through_items(at(&k.made), p.view.through)
+                {
                     reached = true;
                     self.stale.push((j, r.function.clone()));
                 }
@@ -522,10 +600,10 @@ impl<'a> Turns<'a> {
                 self.last = last;
                 let mut again = Vec::new();
                 for (i, start) in starts.into_iter().enumerate() {
-                    if self.reorders.shows(pages[i].reads, &self.starts[i], &start) {
+                    if self.reorders.tells(&pages[i].view, &self.starts[i], &start) {
                         again.push(i);
                     }
-                    self.start(i, start, pages[i].data);
+                    self.start(i, start, pages[i].view.data);
                 }
                 if !again.is_empty() {
                     self.stage = Stage::Settling;
@@ -551,7 +629,7 @@ impl<'a> Turns<'a> {
                 for i in changers {
                     before.push((i, given(i)));
                     if let Some(left) = self.reorders.after(&self.starts[i], pages[i].made) {
-                        self.start(i, left, pages[i].data);
+                        self.start(i, left, pages[i].view.data);
                     }
                 }
                 let again = before.iter().map(|(i, _)| *i).collect();
@@ -583,7 +661,7 @@ impl<'a> Turns<'a> {
             .filter(|&i| !self.starts[i].is_empty() || bad.contains(&i))
             .collect();
         for &i in &again {
-            self.start(i, Orders::default(), pages[i].data);
+            self.start(i, Orders::default(), pages[i].view.data);
         }
         again
     }
@@ -603,7 +681,7 @@ mod tests {
         o.insert("other".to_string(), Value::Bool(true));
         o.insert("l".to_string(), Value::Array(list.clone()));
         let v = Value::Array(Arc::new(vec![Value::Object(Arc::new(o))]));
-        let Some(Value::Array(out)) = replaced(&v, &orders, 0) else {
+        let Some(Value::Array(out)) = replaced(&v, &orders) else {
             panic!("not replaced");
         };
         let Value::Object(o) = &out[0] else {
@@ -614,6 +692,6 @@ mod tests {
         // Back in the order it was made in, it is no change.
         orders.set(&list, Arc::new(list.to_vec()));
         assert!(orders.is_empty());
-        assert!(replaced(&v, &orders, 0).is_none());
+        assert!(replaced(&v, &orders).is_none());
     }
 }

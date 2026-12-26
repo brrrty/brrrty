@@ -345,13 +345,17 @@ pub fn note_item_key(key: &str) {
     });
 }
 
-/// A read of `key` from `o`, or of all it holds, when `o` may be a collection item's `data`: that
-/// has a marker for its `collections`.
+/// Whether `o` may be a collection item's `data`: that has a marker for its `collections`.
+pub fn is_item_data(o: &IndexMap<String, Value>) -> bool {
+    matches!(o.get("collections"), Some(Value::Undefined))
+}
+
+/// A read of `key` from `o`, or of all it holds, when `o` may be a collection item's `data`.
 fn note_item_data(o: &IndexMap<String, Value>, key: Option<&str>) {
     ITEM_DATA.with(|d| {
         let mut d = d.borrow_mut();
         let Some(d) = d.as_mut() else { return };
-        if !matches!(o.get("collections"), Some(Value::Undefined)) {
+        if !is_item_data(o) {
             return;
         }
         match key {
@@ -1192,11 +1196,15 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
 /// and missing properties of an open object are recorded as traps.
 pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Option<Value> {
     touch(o, Some(key));
-    if matches!(found, Some(Value::Array(_) | Value::Object(_))) {
+    let link = linked(o, key, found.as_ref());
+    if matches!(
+        link.as_ref().or(found.as_ref()),
+        Some(Value::Array(_) | Value::Object(_))
+    ) {
         note_item_data(o, Some(key));
     }
-    if let Some(v) = linked(o, key, found.as_ref()) {
-        return Some(v);
+    if link.is_some() {
+        return link;
     }
     match &found {
         Some(Value::Undefined) if CONTENT_KEYS.contains(&key) => match item_content(o) {
@@ -1306,15 +1314,20 @@ fn template_object(item: &IndexMap<String, Value>) -> Option<Value> {
 /// (`where: "templateContent"` reads the item as its variables): the item's
 /// content when `key` holds it, what its `data` links to, else `found`.
 pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> {
-    if let (Value::Object(o), Some(Value::Array(_) | Value::Object(_))) = (data, &found) {
+    let Value::Object(o) = data else {
+        return found;
+    };
+    let link = linked(o, key, found.as_ref());
+    if matches!(
+        link.as_ref().or(found.as_ref()),
+        Some(Value::Array(_) | Value::Object(_))
+    ) {
         note_item_data(o, Some(key));
     }
-    match (data, &found) {
-        (Value::Object(o), Some(Value::Undefined)) => linked(o, key, found.as_ref())
-            .or_else(|| item_member(o, key))
-            .or(found),
-        _ => found,
+    if link.is_none() && matches!(found, Some(Value::Undefined)) {
+        return item_member(o, key).or(found);
     }
+    link.or(found)
 }
 
 /// A top-level lookup of `key` in `item`, the data of a sub-evaluation,

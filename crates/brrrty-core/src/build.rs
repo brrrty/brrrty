@@ -46,7 +46,7 @@ use crate::render::{
     DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
     names_js, override_engines,
 };
-use crate::reorders::{self, LayoutMove};
+use crate::reorders::{self, LayoutMove, Reach, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
@@ -5351,6 +5351,8 @@ fn build_once(
                 p.data
                     .insert("collections".to_string(), Value::Object(rebuilt.clone()));
             }
+            // A call handed one of these is known to work on a collection, as before.
+            traps::set_collection_lists(&rebuilt);
             _open = open_for(&rebuilt);
             _unordered = unordered_for(&rebuilt);
             _watched = Some(watched_for(&rebuilt));
@@ -6134,23 +6136,40 @@ fn build_once(
         }
         *r = Err(Refused::Page(problem, None));
     }
+    // Which pages can show a list, whoever changed it.
+    let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
     if !layout_moves.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let reads = |n: &str| layout_drawn[i].as_ref().is_some_and(|l| l.shows(n));
+            let Some(drawn) = layout_drawn[i]
+                .as_ref()
+                .filter(|_| !prepared[i].layouts().is_empty())
+            else {
+                continue;
+            };
+            let view = View {
+                data: &prepared[i].data,
+                reads: &|n| drawn.shows(n),
+                through: &drawn.through,
+            };
             let own = layout_moves.iter().find(|m| m.page == i);
             let Some((m, name)) = layout_moves
                 .iter()
                 .filter(|m| m.page != i)
-                .find_map(|m| Some((m, m.differs(own, &reads)?)))
+                .find_map(|m| Some((m, m.differs(own, &view, &mut reach)?)))
             else {
                 continue;
             };
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
-                    "a layout of this page reads the collection `{name}`, and a layout of {} sorts it in place with {}: 11ty renders the layouts of all pages side by side, so which order this page shows isn't known",
+                    "{} the collection `{name}`, and a layout of {} sorts it in place with {}: 11ty renders the layouts of all pages side by side, so which order this page shows isn't known",
+                    if drawn.shows(name) {
+                        "a layout of this page reads"
+                    } else {
+                        "the data of this page holds"
+                    },
                     prepared[m.page].source.shown.display(),
                     m.function.as_deref().unwrap_or("a function")
                 ),
@@ -6173,11 +6192,29 @@ fn build_once(
                     || contents.unseen(i)
                     || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
             };
+            let content = View {
+                data: &prepared[i].data,
+                reads: &content_reads,
+                through: contents.through(i),
+            };
             // Its layouts render after the content of every page.
-            let layouts_read = |name: &str| layout_drawn[i].as_ref().is_some_and(|l| l.shows(name));
+            let drawn = layout_drawn[i]
+                .as_ref()
+                .filter(|_| !prepared[i].layouts().is_empty());
+            let layouts = drawn.map(|l| (l, |n: &str| l.shows(n)));
+            let layouts = layouts.as_ref().map(|(l, reads)| View {
+                data: &prepared[i].data,
+                reads,
+                through: &l.through,
+            });
             let hit = shared_calls.iter().find_map(|call| {
                 let (first, _, names, _) = call;
-                let shows = |n: &&String| i > *first && content_reads(n) || layouts_read(n);
+                let shows = |n: &&String| {
+                    i > *first && reach.shows_collection(&content, n)
+                        || layouts
+                            .as_ref()
+                            .is_some_and(|l| reach.shows_collection(l, n))
+                };
                 (i != *first)
                     .then(|| names.iter().find(shows))?
                     .map(|n| (call, n))
@@ -6186,7 +6223,12 @@ fn build_once(
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "this page reads the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        "{} the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
+                        if content_reads(name) || drawn.is_some_and(|l| l.shows(name)) {
+                            "this page reads"
+                        } else {
+                            "the data of this page holds"
+                        },
                         prepared[*first].source.shown.display(),
                         function.as_deref().unwrap_or("a function")
                     ),

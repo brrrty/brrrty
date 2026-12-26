@@ -29,7 +29,7 @@ use crate::plugins::bundle::{Bundles, Render};
 use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
-use crate::reorders::{Given, Seen, Turns};
+use crate::reorders::{Given, Seen, Turns, View};
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -580,6 +580,11 @@ impl Contents {
         self.left[i].unseen
     }
 
+    /// The lists and objects page `i`'s render read from collection items' data.
+    pub fn through(&self, i: usize) -> &Reads {
+        &self.left[i].through
+    }
+
     /// The pages that render again when the pages `flipped` do: those, the
     /// pages with no content, and the pages that read the content of any of
     /// them, as far as that goes.
@@ -779,10 +784,12 @@ impl Contents {
             .iter()
             .enumerate()
             .map(|(i, p)| Seen {
-                data: p.job.data,
-                reads: &*reads[i],
+                view: View {
+                    data: p.job.data,
+                    reads: &*reads[i],
+                    through: &self.left[i].through,
+                },
                 made: &self.left[i].made,
-                through: &self.left[i].through,
                 unplaced: p.renderable
                     && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_)),
                 twice: self.twice[i],
