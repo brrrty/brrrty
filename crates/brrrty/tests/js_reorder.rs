@@ -802,3 +802,45 @@ fn a_reverse_by_a_render_that_waits_for_transforms_is_followed() {
     assert_eq!(page("b").as_deref(), Some(entries), "{out}");
     assert_eq!(page("c").as_deref(), Some("ONE,THREE,TWO"), "{out}");
 }
+
+/// A page rendered again in a list's new order has new content, which the pages that show it get
+/// (corpus probe `1167-content`).
+#[test]
+fn the_content_of_a_page_rendered_again_is_never_the_old_one() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "c.addFilter(\"content\", (l) => l.map((p) => p.content.trim()).join());",
+        &[
+            REVERSES,
+            SHOWS,
+            (
+                "x",
+                "(d) => d.collections.x.map((p) => p.content.trim()).join()",
+            ),
+        ],
+    );
+    let alone = |body: &str| format!("---\neleventyExcludeFromCollections: true\n---\n{body}");
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.tt", "rev"),
+            ("b.tt", "---\ntags: x\n---\nshows"),
+            ("c.tt", &alone("x")),
+        ],
+    );
+    assert_eq!(page("b").as_deref(), Some("two,three,one"), "{out}");
+    assert_eq!(page("c").as_deref(), Some("two,three,one"), "{out}");
+    // The same after a filter's sort.
+    let (page, out) = built(
+        &config,
+        &[
+            ("a.njk", SORTS),
+            ("b.njk", &format!("---\ntags: x\n---\n{READS}")),
+            ("c.njk", &alone("{{ collections.x | content }}")),
+        ],
+    );
+    assert_eq!(page("b").as_deref(), Some(SORTED), "{out}");
+    assert_eq!(page("c").as_deref(), Some(SORTED), "{out}");
+}
