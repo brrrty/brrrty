@@ -184,6 +184,9 @@ pub struct CallContext {
     pub link: Link,
     /// The positions of the arguments that are `SafeString`s.
     pub safe_args: Vec<usize>,
+    /// The result is remembered for arguments that hold a `Date`, so it must not follow from the
+    /// time zone changing.
+    pub remembers_date: bool,
 }
 
 static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -208,6 +211,11 @@ pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
     let out = f();
     CONTEXT.with(|c| c.borrow_mut().safe_args.clear());
     out
+}
+
+/// Say whether the call being made has its result remembered for a `Date` among its arguments.
+pub fn set_remembers_date(yes: bool) {
+    CONTEXT.with(|c| c.borrow_mut().remembers_date = yes);
 }
 
 /// The context of the call being made, left in place. An operation reads it once, before

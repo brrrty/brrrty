@@ -619,6 +619,30 @@ fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
     }
 }
 
+/// How many `Date`s plain arguments hold, in lists and objects too.
+fn dates_in(args: &[Value]) -> usize {
+    args.iter()
+        .map(|a| match a {
+            Value::Date(_) => 1,
+            Value::Array(items) => dates_in(items),
+            Value::Object(map) => map
+                .iter()
+                .map(|(_, v)| dates_in(std::slice::from_ref(v)))
+                .sum(),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => 0,
+        })
+        .sum()
+}
+
 fn plain_args(args: &[Value], dates: bool) -> Option<Vec<PlainArg>> {
     args.iter().map(|a| plain_arg(a, dates)).collect()
 }
@@ -1340,6 +1364,8 @@ impl Caller for JsCalls {
         let key = match purity {
             Purity::Unknown => None,
             Purity::Proven => plain_args(args, false),
+            // Two `Date`s of the same time may be one object or two, which the key doesn't say.
+            Purity::ProvenDates => plain_args(args, dates_in(args) < 2),
             Purity::Declared => plain_args(args, true),
         }
         .map(|a| (f, settle == Settle::Await, a));
@@ -1412,6 +1438,10 @@ impl Caller for JsCalls {
         }
         let before = traps::recorded();
         let reorders = traps::reorders_noted();
+        // (A site's own promise isn't a proof: it answers for the time zone itself.)
+        brrrty_js::functions::set_remembers_date(
+            pure && purity == Purity::ProvenDates && dates_in(args) > 0,
+        );
         let (mut results, _) = self.send(Op::Call {
             f,
             this,
