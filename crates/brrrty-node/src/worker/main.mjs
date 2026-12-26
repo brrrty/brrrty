@@ -413,6 +413,7 @@ function note(p) {
 }
 
 const readFileRaw = fs.readFileSync;
+const statRaw = fs.statSync;
 
 function wrap(obj, name) {
   const original = obj[name];
@@ -904,6 +905,29 @@ function pathHash(file) {
   return h | 0;
 }
 
+const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
+
+// Sloppy CommonJS source as strict, from its syntax tree: the text, what was
+// put in and the text's own tree, or null when it must stay as written.
+function strictText(source, ast) {
+  try {
+    const edits = strictEdits(ast);
+    if (edits === null) return null;
+    const strict = withUseStrict(source, edits);
+    // It must still be a program, to acorn and to V8, as Node wraps it.
+    const tree = acornParser().parse(strict, SCRIPT);
+    const at = strict.indexOf('"use strict";');
+    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    return { strict, edits, tree };
+  } catch {
+    return null;
+  }
+}
+
+// What `lookAhead` found of the files it parsed, by path, for `asStrict`:
+// each is parsed once.
+const lookedAt = new Map();
+
 // Sloppy CommonJS source as strict, when that changes nothing in silence
 // (see above); null when it must stay as written.
 function asStrict(source, file) {
@@ -911,14 +935,11 @@ function asStrict(source, file) {
   const acorn = acornParser();
   if (acorn === null) return null;
   try {
-    const options = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
-    const edits = strictEdits(acorn.parse(source, options));
-    if (edits === null) return null;
-    const strict = withUseStrict(source, edits);
-    // It must still be a program, to acorn and to V8, as Node wraps it.
-    const tree = acorn.parse(strict, options);
-    const at = strict.indexOf('"use strict";');
-    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    const known = lookedAt.get(file);
+    lookedAt.delete(file);
+    const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
+    if (made === null) return null;
+    const { strict, edits, tree } = made;
     if (typeof file === "string") {
       strictified.set(pathHash(file), strictPlaces(tree, strict));
       strictLines.set(file, insertions(source, edits));
@@ -931,6 +952,201 @@ function asStrict(source, file) {
   } catch {
     return null;
   }
+}
+
+// --- What the config is sure to load, looked at before it loads. ---
+//
+// One file that can't run as strict makes the build walk. Files that
+// loaded as strict before it gain nothing then, but an error only strict
+// mode throws, in one of them, still sends the build back: after pages
+// were rendered, if it comes in one of their calls. So the files the
+// config always loads are looked at first, following each `require` and
+// `import` that runs whenever its file does. Where one of them rules out
+// freezing, nothing loads as strict, and the watcher isn't needed.
+// Only time depends on this: what it misses (a `require` with a computed
+// name, a data file) is seen as it loads.
+const MOST_LOOKED_AT = 2000;
+
+// The files a syntax tree is sure to load, in order: each `import` and
+// `export ... from`, and each `require("...")` that runs whenever the file
+// does (not in a function, a branch or a loop).
+function sureLoads(tree) {
+  const found = [];
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (typeof node.type !== "string") return;
+    switch (node.type) {
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+        found.push(node.source.value);
+        return;
+      case "ExportNamedDeclaration":
+        if (node.source) found.push(node.source.value);
+        else visit(node.declaration);
+        return;
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+      case "ClassDeclaration":
+      case "ClassExpression":
+      case "ForStatement":
+      case "ForInStatement":
+      case "ForOfStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+      case "SwitchStatement":
+      case "LabeledStatement":
+      case "AssignmentPattern":
+      case "ChainExpression":
+        return;
+      case "IfStatement":
+      case "ConditionalExpression":
+        visit(node.test);
+        return;
+      case "LogicalExpression":
+        visit(node.left);
+        return;
+      case "TryStatement":
+        visit(node.block);
+        return;
+      case "CallExpression": {
+        const [arg] = node.arguments;
+        if (node.callee.type === "Identifier" && node.callee.name === "require" && arg && arg.type === "Literal" && typeof arg.value === "string") {
+          found.push(arg.value);
+          return;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    for (const k of Object.keys(node)) visit(node[k]);
+  };
+  visit(tree.body);
+  return found;
+}
+
+// The same read off the text, for the files that are strict as written and
+// so aren't parsed otherwise. It may take a comment for code: `isSure` asks
+// the parser before anything is decided by it.
+const IMPORTS = /(?:^|;)[ \t]*(?:import|export)\b(?:[^'"`;()]*?\bfrom)?\s*(['"])([^'"\n]+)\1/gm;
+const REQUIRES = /(?:^|;)(?:(?:const|let|var)\s[^=\n;]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+
+function isSure(step) {
+  for (let s = step; s.from !== null; s = s.from) {
+    const { source, module, parsed } = s.from;
+    if (parsed) continue;
+    try {
+      const tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT);
+      if (!sureLoads(tree).includes(s.name)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether a folder's `.js` files are ES modules, by the nearest package.json.
+const moduleFolders = new Map();
+function moduleFolder(dir) {
+  let is = moduleFolders.get(dir);
+  if (is !== undefined) return is;
+  const up = path.dirname(dir);
+  let text = null;
+  try {
+    const file = path.join(dir, "package.json");
+    if (statRaw(file, { throwIfNoEntry: false }) !== undefined) text = readFileRaw(file, "utf8");
+  } catch {
+    // Not a file that can be read.
+  }
+  if (text !== null) {
+    try {
+      is = JSON.parse(text).type === "module";
+    } catch {
+      is = false;
+    }
+  } else {
+    is = up !== dir && path.basename(dir) !== "node_modules" && moduleFolder(up);
+  }
+  moduleFolders.set(dir, is);
+  return is;
+}
+
+function lookAhead(config) {
+  if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
+  // What an `import` finds may be another file than what a `require` does:
+  // older Nodes can't be asked.
+  const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
+  const importing = { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+  const seen = new Set();
+  // Next to look at is the last one, so files come in the order they load.
+  let left;
+  try {
+    left = [{ file: fs.realpathSync(config), name: null, from: null }];
+  } catch {
+    return;
+  }
+  while (left.length > 0 && seen.size < MOST_LOOKED_AT) {
+    const step = left.pop();
+    const { file } = step;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let names;
+    try {
+      if (UNSEEN_BUILTINS.has(file)) {
+        if (!isSure(step)) continue;
+        sawBuiltin(file);
+        break;
+      }
+      const ext = path.extname(file);
+      if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") continue;
+      const source = readFileRaw(file, "utf8");
+      step.source = source;
+      step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
+      step.parsed = false;
+      if (step.module) {
+        names = Array.from(source.matchAll(IMPORTS), (m) => m[2]);
+      } else if (isStrictSource(source)) {
+        names = Array.from(source.matchAll(REQUIRES), (m) => m[2]);
+      } else {
+        // An ES module that doesn't say so doesn't parse here, and is left alone.
+        const ast = acornParser().parse(source, SCRIPT);
+        const made = strictText(source, ast);
+        if (made === null) {
+          if (!isSure(step)) continue;
+          cantVouch(`${relFile(file)} is not in strict mode, and has code that strict mode changes`);
+          break;
+        }
+        lookedAt.set(file, { source, made });
+        names = sureLoads(ast);
+        step.parsed = true;
+      }
+    } catch {
+      continue;
+    }
+    // Asked directly: `require.resolve` drops the conditions once hooks are registered.
+    const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
+    for (const name of names.reverse()) {
+      const builtin = name.startsWith("node:") ? name : `node:${name}`;
+      if (UNSEEN_BUILTINS.has(builtin)) {
+        left.push({ file: builtin, name, from: step });
+        continue;
+      }
+      if (nodeModule.isBuiltin(name) || (step.module && !asksConditions && !name.startsWith("."))) continue;
+      try {
+        left.push({ file: nodeModule._resolveFilename(name, parent, false, step.module ? importing : undefined), name, from: step });
+      } catch {
+        // Not there: the config's own load says so, if it gets to it.
+      }
+    }
+  }
+  if (unprovable === null) return;
+  lookedAt.clear();
+  if (watcher !== null) stopWatcher();
 }
 
 // The worker's stand-in for `Module.prototype._compile`, when it has one:
@@ -3317,6 +3533,11 @@ async function startWatcher() {
       thread.terminate();
       return false;
     }
+    // `lookAhead` found that the build walks: there is nothing to watch for.
+    if (unprovable !== null) {
+      stopWatcher();
+      return false;
+    }
     watcher = { thread, flags, seen: 0, strictSeen: 0 };
     const o = objectFreeze({ a: 1, list: objectFreeze([2, 1]) });
     const tries = [
@@ -5584,6 +5805,7 @@ async function handle(req) {
     }
     case "configLoad": {
       const reply = await loadConfig(req.path, req.cli);
+      lookedAt.clear();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
       // must not send the build back (see `hasBeforeWork`).
       if (beforeWork && strictified.size === 0) {
@@ -6128,6 +6350,8 @@ async function handleRequest(req, after) {
       frame("r", req.id, { after: true }, null);
       return;
     }
+    // While the watcher starts.
+    if (req.op === "configLoad") lookAhead(req.path);
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
