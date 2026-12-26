@@ -1713,3 +1713,128 @@ export default (c) => {
         "a{}\n"
     );
 }
+
+/// The stand-in for 11ty's Template says `in` for what it has, on it and on its `config`. As
+/// 11ty 2.0.1, whose config has no `directories`.
+#[test]
+fn the_template_of_a_replaced_render_function_has_the_keys_brrrty_knows() {
+    if !has_node() {
+        return;
+    }
+    let t = replaced_render_site(
+        r#"async function revved(link, inputPath, t) {
+      const c = t.config;
+      const all = ["inputContent" in t, "inputPath" in t, "config" in t, "javascriptFunctions" in c,
+        "dir" in c, "pathPrefix" in c, "ignores" in c, "uses" in c, "addDependency" in c.uses];
+      return `/${all.every((x) => x === true)}-${"directories" in c}-${c.directories}.css`;
+    }"#,
+        "a{}\n",
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        t.path().join("_site/true-false-undefined.css").exists(),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Whatever else is asked of the Template, its `config` or `config.uses` refuses the page, even
+/// when the plugin catches the error: 11ty has an answer Brrrty doesn't.
+#[test]
+fn anything_else_asked_of_the_template_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (ask, named) in [
+        ("\"outputFormat\" in t", "`outputFormat`"),
+        ("Object.keys(t).length", "keys of 11ty's Template"),
+        ("JSON.stringify({ ...t })", "keys of 11ty's Template"),
+        ("Object.hasOwn(t, \"extraKey\")", "`extraKey`"),
+        ("(t.rev = 1)", "`rev`"),
+        ("delete t.inputContent", "`inputContent`"),
+        ("Object.getPrototypeOf(t) === Object.prototype", "prototype"),
+        ("t.config.templateFormats", "`templateFormats`"),
+        ("\"templateFormats\" in t.config", "`templateFormats`"),
+        ("Object.keys(t.config).length", "keys of 11ty's `config`"),
+        ("(t.config.rev = 1)", "`rev`"),
+        ("t.config.uses.map", "`map`"),
+        ("\"map\" in t.config.uses", "`map`"),
+        (
+            "Object.keys(t.config.uses).length",
+            "keys of 11ty's `config.uses`",
+        ),
+    ] {
+        let t = replaced_render_site(
+            &format!(
+                r#"async function revved(link, inputPath, t) {{
+      let got = "caught";
+      try {{ got = String({ask}).length; }} catch {{}}
+      return `/${{got}}.css`;
+    }}"#
+            ),
+            "a{}\n",
+        );
+        let o = build(t.path());
+        assert!(!o.status.success(), "{ask}: {}", text(&o));
+        assert!(text(&o).contains(named), "{ask}: {}", text(&o));
+    }
+}
+
+/// `this.config` of an `addExtension` function is the same stand-in.
+#[test]
+fn this_config_answers_in_for_what_it_has_and_refuses_the_rest() {
+    if !has_node() {
+        return;
+    }
+    let build_with = |ask: &str| {
+        let config = txt2(
+            &format!("{{ compile() {{ const c = this.config; return () => String({ask}); }} }}"),
+            "",
+        );
+        let t = site(&[("eleventy.config.js", &config), ("src/a.txt2", "a")]);
+        let o = build(t.path());
+        (fs::read_to_string(t.path().join("_site/a/index.html")), o)
+    };
+    let (page, o) = build_with(
+        "[\"dir\", \"directories\", \"ignores\", \"pathPrefix\", \"javascriptFunctions\"].every((k) => k in c)",
+    );
+    assert_eq!(page.ok().as_deref(), Some("true"), "{}", text(&o));
+    for (ask, named) in [
+        ("\"templateFormats\" in c", "`templateFormats`"),
+        ("Object.keys(c).length", "keys of 11ty's `config`"),
+        ("(c.rev = 1)", "`rev`"),
+    ] {
+        let (page, o) = build_with(ask);
+        assert!(page.is_err(), "{ask}: {}", text(&o));
+        assert!(text(&o).contains(named), "{ask}: {}", text(&o));
+    }
+}
+
+/// A virtual template (`addTemplate`) has no file: its `inputContent` is the content it was given.
+#[test]
+fn a_replaced_render_function_reads_a_virtual_templates_content() {
+    if !has_node() {
+        return;
+    }
+    for path in ["v.foo", "sub/v.foo"] {
+        let t = replaced_render_site(
+            r#"async function revved(link, inputPath, template) {
+      const text = await template.inputContent;
+      return (data) => `${data.page.filePathStem}-${text.trim().length}.css`;
+    }"#,
+            "aa{}\n",
+        );
+        let config = t.path().join("eleventy.config.js");
+        let with = fs::read_to_string(&config).unwrap().replace(
+            "  c.addTemplateFormats",
+            &format!("  c.addTemplate(\"{path}\", \"b{{}}\");\n  c.addTemplateFormats"),
+        );
+        fs::write(&config, with).unwrap();
+        let o = build(t.path());
+        assert!(o.status.success(), "{path}: {}", text(&o));
+        let out = format!("_site/{}-3.css", path.trim_end_matches(".foo"));
+        assert_eq!(fs::read_to_string(t.path().join(out)).unwrap(), "b{}");
+        assert!(t.path().join("_site/a-4.css").exists());
+    }
+}
