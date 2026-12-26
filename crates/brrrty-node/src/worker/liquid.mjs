@@ -90,6 +90,17 @@ function topLevelChanges(env, before) {
   return { set, removed };
 }
 
+// Whether the top level of `env` differs from `before` now: `topLevelChanges` without the list.
+function topLevelChanged(env, before) {
+  const keys = Reflect.ownKeys(env);
+  if (keys.length !== before.size) return true;
+  return keys.some((key) => {
+    const was = before.get(key);
+    const now = Object.getOwnPropertyDescriptor(env, key);
+    return was === undefined || now.get !== was.get || !Object.is(now.value, was.value);
+  });
+}
+
 // `collections` as a template here gets it: the same object, but `reads` says which names were read
 // (`names`) or that all were listed (`all`), as Brrrty's own engines note.
 function notingReads(collections, reads) {
@@ -287,6 +298,10 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       });
     }
     const before = new Map(Object.entries(Object.getOwnPropertyDescriptors(env)));
+    // 11ty stops a render at content that isn't there yet and starts it again later, with the data
+    // as the first try left it: so Brrrty asks at each such read. Once changed stays changed.
+    let changed = false;
+    S().dataChanged = () => (changed ||= topLevelChanged(env, before));
     try {
       if (engine === null) {
         try {

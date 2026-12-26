@@ -105,6 +105,11 @@ function freshState() {
     refusedInCall: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // For a render that may change its page's data (`liquidRunner`): whether it has. Then the
+    // items whose content it first read after that, and whether it asked Brrrty something then.
+    dataChanged: null,
+    changedReadIds: new Set(),
+    changedAsk: false,
     closed: false,
   };
 }
@@ -4556,6 +4561,7 @@ function askFilter(name, args, caller = {}) {
   if (answersFd === null) {
     throw refuse(`calls \`this.${name}\`, one of the filters 11ty gives a JavaScript template, which Brrrty can't run here`);
   }
+  if (S().dataChanged?.()) S().changedAsk = true;
   let text;
   try {
     text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));
@@ -4920,7 +4926,11 @@ function fillContent(req) {
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
-      S().itemReadIds.add(id);
+      const s = S();
+      if (!s.itemReadIds.has(id)) {
+        s.itemReadIds.add(id);
+        if (s.dataChanged?.()) s.changedReadIds.add(id);
+      }
       return v;
     };
     trapGetters.add(get);
@@ -6423,9 +6433,14 @@ async function handleRequest(req, after) {
     if (s.itemReadIds.size || s.itemTrapIds.size) {
       if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
       if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
+      if (s.changedReadIds.size) reply.changedReads = [...s.changedReadIds];
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
+      s.changedReadIds.clear();
     }
+    if (s.changedAsk) reply.changedAsk = true;
+    s.changedAsk = false;
+    s.dataChanged = null;
     // Only a plain result: what the proof says is about the function's own text, not a throw, a
     // refusal, or a clock, random value or item the call turned out to read.
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;

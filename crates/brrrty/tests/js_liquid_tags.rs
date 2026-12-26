@@ -393,7 +393,7 @@ fn a_page_that_writes_and_renders_twice_is_refused_by_name() {
                 ),
             ),
             ("o.liquid", TITLES_OF_U),
-            ("t.liquid", "---\ntags: t\n---\nM"),
+            ("t.liquid", "---\ntags: t\nlayout: l.liquid\n---\nM"),
             ("_includes/l.liquid", "<{{ title }}|{{ content }}>"),
         ],
     );
@@ -413,7 +413,131 @@ fn a_page_that_writes_and_renders_twice_is_refused_by_name() {
         "o",
         "this page reads the collection `u`, which holds src/net.liquid",
     );
-    assert_eq!(s.page("t/index.html"), "M");
+    assert_eq!(s.page("t/index.html"), "<|M>");
+}
+
+/// Every page of a template renders again when one of them stops it, the ones before it included.
+/// (11ty 3.1.8: `o++`, `o++M` and `o+`.)
+#[test]
+fn a_paginated_page_before_the_one_that_stops_is_refused_too() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        ADD,
+        "",
+        &[
+            (
+                "a.liquid",
+                &format!(
+                    "---\npagination: {{data: n, size: 1, alias: x}}\nn: [1, 2, 3]\ntitle: o\ntags: b\npermalink: \"a/{{{{ x }}}}/\"\n---\n{{% add title %}}{{{{ title }}}}{{% if x == 2 %}}{CONTENT_OF_T}{{% endif %}}"
+                ),
+            ),
+            (
+                "z.liquid",
+                "---\npagination: {data: n, size: 1}\nn: [1]\ntags: t\npermalink: z/\n---\nM",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(text.matches("renders this page twice").count(), 2, "{text}");
+    assert_eq!(s.page("a/1/index.html"), "");
+    assert_eq!(s.page("a/2/index.html"), "");
+    assert_eq!(s.page("a/3/index.html"), "o+");
+    assert_eq!(s.page("z/index.html"), "M");
+}
+
+/// A page with no file is only a problem for the pages that show its content.
+#[test]
+fn a_page_without_a_file_that_shows_a_write_is_reported_when_a_page_shows_it() {
+    let Some(m) = packages() else { return };
+    let titles = format!("---\ntags: r\npermalink: false\n---\n{TITLES_OF_T}");
+    let mut files = vec![
+        (
+            "m.liquid",
+            "---\ntags: t\ntitle: orig\n---\n{% put title W %}{{ title }}",
+        ),
+        ("r.liquid", titles.as_str()),
+    ];
+    let (ok, text) = Site::new(PUT, "", &files).build(Some(&m));
+    assert!(ok, "{text}");
+    files.push((
+        "s.liquid",
+        "{% for p in collections.r %}{{ p.templateContent }}{% endfor %}",
+    ));
+    let s = Site::new(PUT, "", &files);
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_refused(
+        &s,
+        &text,
+        "s",
+        "this page reads `templateContent` of src/r.liquid",
+    );
+    assert!(
+        text.contains("src/r.liquid: this page reads the collection `t`"),
+        "{text}"
+    );
+}
+
+/// When 11ty renders a JavaScript template among the others depends on how fast it loads, so the page
+/// that reads its content may render twice, and the template may come after the write.
+#[test]
+fn a_write_next_to_a_javascript_template_has_no_known_order() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!("{PUT}{ADD}"),
+        "",
+        &[
+            (
+                "a.liquid",
+                &format!(
+                    "---\neleventyExcludeFromCollections: true\n---\n{{% add n %}}{CONTENT_OF_T}"
+                ),
+            ),
+            (
+                "b.liquid",
+                &format!(
+                    "---\neleventyExcludeFromCollections: true\n---\n{CONTENT_OF_T}{{% add n %}}{{{{ n }}}}"
+                ),
+            ),
+            (
+                "j.11ty.js",
+                "exports.data = { tags: 't' }; exports.render = () => 'J';",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_refused(
+        &s,
+        &text,
+        "a",
+        "a tag here writes to the page's data, and 11ty may render this page twice",
+    );
+    assert_eq!(s.page("b/index.html"), "J+");
+    assert_eq!(s.page("j/index.html"), "J");
+}
+
+/// 11ty shows `W` as the entry's title.
+#[test]
+fn a_feed_over_a_page_a_tag_wrote_to_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        r#"config.add_plugin("rss", #{ type: "atom", output_path: "/feed.xml", collection: #{ name: "t", limit: 0 }, metadata: #{ title: "T", subtitle: "S", language: "en", base: "https://example.com/", author: #{ name: "A" } } });"#,
+        &[(
+            "m.liquid",
+            "---\ntags: t\ntitle: orig\ndate: 2020-01-01\n---\n{% put title W %}{{ title }}",
+        )],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(s.page("feed.xml"), "", "{text}");
+    assert!(
+        text.contains("this page reads the collection `t`, which holds src/m.liquid"),
+        "{text}"
+    );
+    assert_eq!(s.page("m/index.html"), "W");
 }
 
 /// The first try stops at the content it reads, before the write: only the second one writes.

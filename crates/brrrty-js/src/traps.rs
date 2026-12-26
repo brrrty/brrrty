@@ -155,6 +155,7 @@ thread_local! {
     static HITS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static SOURCE: RefCell<Option<Arc<dyn ContentSource>>> = const { RefCell::new(None) };
     static ITEM_READS: RefCell<Vec<(usize, Outcome)>> = const { RefCell::new(Vec::new()) };
+    static CHANGED_READS: RefCell<BTreeSet<usize>> = const { RefCell::new(BTreeSet::new()) };
     static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -986,6 +987,7 @@ pub struct SourceGuard(Option<Arc<dyn ContentSource>>);
 /// Use `source` for item content read on this thread while the guard lives.
 pub fn install(source: Arc<dyn ContentSource>) -> SourceGuard {
     ITEM_READS.with(|r| r.borrow_mut().clear());
+    CHANGED_READS.with(|r| r.borrow_mut().clear());
     let previous = SOURCE.with(|s| s.borrow_mut().replace(source));
     SourceGuard(previous)
 }
@@ -1001,6 +1003,28 @@ impl Drop for SourceGuard {
 /// [`object_id`] and what the read gave, in read order.
 pub fn take_item_reads() -> Vec<(usize, Outcome)> {
     ITEM_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+/// The items whose content was read, since [`install`], by a render that had changed its page's data
+/// by then.
+pub fn take_changed_reads() -> BTreeSet<usize> {
+    CHANGED_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+/// The content of the item at `id` was read by a render that had changed its page's data.
+pub fn note_read_changed(id: usize) {
+    CHANGED_READS.with(|r| {
+        r.borrow_mut().insert(id);
+    });
+}
+
+/// The same for every item read so far.
+pub fn note_reads_changed() {
+    ITEM_READS.with(|r| {
+        for &(id, _) in &*r.borrow() {
+            note_read_changed(id);
+        }
+    });
 }
 
 /// Whether an item content read on this thread since [`install`] gave

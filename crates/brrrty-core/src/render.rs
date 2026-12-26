@@ -601,7 +601,8 @@ pub(crate) struct Output {
     /// The page's own render resolved to a Buffer. Only a content render sets it.
     pub buffer: bool,
     /// What the render left changed in the page's data: its layouts render with it, and the
-    /// collections, which hold that data, have it from then on.
+    /// collections, which hold that data, have it from then on. A content's aren't checked
+    /// ([`check_writes`]) yet.
     pub writes: Writes,
 }
 
@@ -610,7 +611,7 @@ pub(crate) struct Output {
 const KEYS_11TY_READS: &[&str] = &["layout", "page", "content", "collections"];
 
 /// Refuses writes 11ty acts on in ways Brrrty doesn't follow.
-fn check_writes(writes: &Writes, file: &Path) -> Result<(), Problem> {
+pub(crate) fn check_writes(writes: &Writes, file: &Path) -> Result<(), Problem> {
     let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
         return Ok(());
     };
@@ -700,7 +701,6 @@ impl Pipeline<'_> {
                 .map_err(|e| self.problem(&e, job))?;
             let data = Value::Object(Arc::new(job.data.clone()));
             let r = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
-            check_writes(&r.writes, job.shown)?;
             reversed.set(r.reversed);
             *writes.borrow_mut() = r.writes;
             Ok(r.output)
