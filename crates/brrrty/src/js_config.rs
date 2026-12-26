@@ -555,53 +555,58 @@ pub fn apply(
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };
-    if !config.template_formats_set {
-        let set = match val("templateFormats") {
+    // What `addTemplate` and `addTemplateFormats` add in Node joins whichever list is the base.
+    if let Some(Value::Array(a)) = val("virtualTemplates") {
+        for t in a.iter() {
+            let mut data = brrrty_core::frontmatter::Data::default();
+            if let Some(Value::Object(o)) = get(t, "data") {
+                data = (**o).clone();
+            }
+            config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                content: text(get(t, "content")).unwrap_or_default(),
+                data,
+            });
+        }
+    }
+    let mut added = Vec::new();
+    if let Some(Value::Array(a)) = val("templateFormatsAdded") {
+        for x in a.iter() {
+            added.extend(normalize("`addTemplateFormats`", x)?);
+        }
+    }
+    let base = if config.template_formats_set {
+        config.template_formats.take()
+    } else {
+        added.extend(config.added_template_formats.iter().cloned());
+        match val("templateFormats") {
             Some(f) => Some(normalize("`setTemplateFormats`", f)?),
             None => match js_returned.and_then(|r| get(r, "templateFormats")) {
                 Some(f) => Some(normalize("`templateFormats`", f)?),
                 None => None,
             },
-        };
-        let mut added = Vec::new();
-        if let Some(Value::Array(a)) = val("virtualTemplates") {
-            for t in a.iter() {
-                let mut data = brrrty_core::frontmatter::Data::default();
-                if let Some(Value::Object(o)) = get(t, "data") {
-                    data = (**o).clone();
-                }
-                config.virtual_templates.push(brrrty_core::VirtualTemplate {
-                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
-                    content: text(get(t, "content")).unwrap_or_default(),
-                    data,
-                });
-            }
         }
-        if let Some(Value::Array(a)) = val("templateFormatsAdded") {
-            for x in a.iter() {
-                added.extend(normalize("`addTemplateFormats`", x)?);
-            }
-        }
-        added.extend(config.added_template_formats.iter().cloned());
-        let formats = match set {
-            Some(f) => Some(f),
-            None if !added.is_empty() => Some(
-                ["liquid", "md", "njk", "html", "11ty.js"]
-                    .map(String::from)
-                    .to_vec(),
-            ),
-            None => None,
-        }
-        .map(|mut f| {
-            for a in added {
-                if !f.contains(&a) {
-                    f.push(a);
-                }
-            }
-            f
-        });
-        config.template_formats = formats.filter(|f| !f.is_empty());
+    };
+    let formats = match base {
+        Some(f) => Some(f),
+        None if !added.is_empty() => Some(
+            ["liquid", "md", "njk", "html", "11ty.js"]
+                .map(String::from)
+                .to_vec(),
+        ),
+        None => None,
     }
+    .map(|mut f| {
+        for a in added {
+            if !f.contains(&a) {
+                f.push(a);
+            }
+        }
+        f
+    });
+    // An empty list the Rhai config set stays what it set.
+    let set = config.template_formats_set;
+    config.template_formats = formats.filter(|f| set || !f.is_empty());
 
     // Template engines from the returned object, unless the Rhai config changed them.
     if config.template_engines == brrrty_core::TemplateEngines::default() {
