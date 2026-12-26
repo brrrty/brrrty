@@ -2,6 +2,7 @@
 # delete), and `increment` next to one: the page's layouts get the changed data, whatever renders
 # them (Liquid with and without a custom tag, Nunjucks, Markdown), other pages of the
 # same template don't, and what a layout writes stays in that layout. Built by 11ty 3.1.8.
+# Pages with such a tag are out of the collections: Brrrty refuses one that is in them.
 node = true
 input = "src"
 tz = "America/Chicago"
