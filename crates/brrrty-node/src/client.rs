@@ -263,11 +263,13 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// Whether the request drew from `Math.random` (see `ambient` in the worker).
+    /// Whether the request drew from `Math.random` or `crypto` (see `ambient` in the worker).
     fn drew_random(&self) -> bool {
-        self.clock
-            .as_deref()
-            .is_some_and(|c| c.contains("[\"random\","))
+        self.clock.as_deref().is_some_and(|c| {
+            ["random", "bytes", "uuid", "int"]
+                .iter()
+                .any(|kind| c.contains(&format!("[\"{kind}\",")))
+        })
     }
 }
 
@@ -3161,7 +3163,7 @@ impl JsRuntime for Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        // The corpus harness's seeded `Math.random` (see `seededRandom` in the worker) gives
+        // The corpus harness's seeded draws (see `seededStreams` in the worker) give
         // each call the next number, so which page gets which follows the order of the calls,
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.

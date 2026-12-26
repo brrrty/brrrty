@@ -265,6 +265,16 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_and_the_preload_seed_with_the_same_code() {
+        let block = |text: &'static str| {
+            let start = text.find("// seeded: start").unwrap();
+            &text[start..text.find("// seeded: end").unwrap()]
+        };
+        let worker = include_str!("../../crates/brrrty-node/src/worker/main.mjs");
+        assert_eq!(block(worker), block(SEED_SHIM));
+    }
+
+    #[test]
     fn both_builds_seed_crypto() {
         let dir = tempfile::tempdir().unwrap();
         // Every draw on its own line, the ESM import of `node:crypto` among them.

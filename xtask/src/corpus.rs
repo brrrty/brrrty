@@ -1249,9 +1249,11 @@ fn native_reference(
         r.install = Some(failed(e));
         return None;
     }
-    let mut c = ctx.native(&install_script(installer), &build, false);
     let log = d.logs.join("install.log");
-    let step = run(&mut c, left(deadline), None, &log);
+    let step = step_as_project(&build, |build| {
+        let mut c = ctx.native(&install_script(installer), build, false);
+        run(&mut c, left(deadline), None, &log)
+    });
     if !record_install(r, installer, &log, step) {
         return None;
     }
@@ -1279,22 +1281,46 @@ fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instan
         "{TIMED}; {env}; {ELEVENTY}; node -p \"require('./node_modules/@11ty/eleventy/package.json').version\" > \"$VERSION_OUT\"; \
          timed {node} --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
-    let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
-    c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
-        .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"));
-    // A traced run also lists the order 11ty adds pages to its collection.
-    // Only the first build's, whose files are the ones kept.
-    if name == "_ref" && std::env::var_os("BRRRTY_JS_TRACE").is_some() {
-        c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
-    }
     let mut step = build_into(&d.outs, name, |out| {
-        c.env("REF_OUT", out);
-        run(&mut c, left(deadline), None, log)
+        step_as_project(&d.build(), |build| {
+            let mut c = ctx.native(&script, &build.join(&d.sub), true);
+            c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
+                .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"))
+                .env("REF_OUT", out);
+            // A traced run also lists the order 11ty adds pages to its collection.
+            // Only the first build's, whose files are the ones kept.
+            if name == "_ref" && std::env::var_os("BRRRTY_JS_TRACE").is_some() {
+                c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
+            }
+            run(&mut c, left(deadline), None, log)
+        })
     });
     if let Some(ms) = build_ms(log).first() {
         step.secs = *ms as f64 / 1000.0;
     }
     step
+}
+
+/// The folder, in a site's work folder, that each build runs in: the two trees
+/// are moved here in turn, so what a site writes about where it is (a source
+/// map's paths) is the same in both.
+const PROJECT: &str = "project";
+
+/// Runs `f` with `tree` moved to `PROJECT`, the folder it is given, and moves
+/// the tree back.
+fn as_project<T>(tree: &Path, f: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
+    let project = tree.with_file_name(PROJECT);
+    let _ = fs::remove_dir_all(&project);
+    fs::rename(tree, &project)?;
+    let out = f(&project);
+    fs::rename(&project, tree)?;
+    Ok(out)
+}
+
+/// `as_project` for a build step: a tree that can't be moved fails the step.
+fn step_as_project(tree: &Path, step: impl FnOnce(&Path) -> Step) -> Step {
+    as_project(tree, step)
+        .unwrap_or_else(|e| failed(format!("cannot move {}: {e}", tree.display())))
 }
 
 /// The folder, under a site's outputs, that each build writes to in turn.
@@ -1617,19 +1643,23 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
-    let mut c = Command::new(&ctx.brrrty);
-    c.args(["init", "--yes", "--dir"]).arg(&host);
-    let step = run(&mut c, left(deadline), None, &d.logs.join("init.log"));
+    let step = step_as_project(&host_root, |root| {
+        let mut c = Command::new(&ctx.brrrty);
+        c.args(["init", "--yes", "--dir"]).arg(root.join(&d.sub));
+        run(&mut c, left(deadline), None, &d.logs.join("init.log"))
+    });
     keep_going(r, "init", &step);
     r.init = Some(step);
     if let Ok(cfg) = fs::read_to_string(host.join("brrrty.config.rhai")) {
         r.init_todos = parse_todos(&cfg);
     }
 
-    let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
-    c.args(["doctor", "--json"]).current_dir(&host);
     let log = d.logs.join("doctor.json");
-    let step = run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"));
+    let step = step_as_project(&host_root, |root| {
+        let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
+        c.args(["doctor", "--json"]).current_dir(root.join(&d.sub));
+        run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"))
+    });
     match parse_doctor(&fs::read_to_string(&log).unwrap_or_default()) {
         Ok(doc) => r.doctor = Some(doc),
         Err(e) => r.doctor_error = Some(format!("{e}; {}", step.error.unwrap_or_default())),
@@ -1651,11 +1681,13 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let step = build_into(&d.outs, "_brrrty", |out| {
         // A build that writes nothing still leaves a folder to compare.
         let _ = fs::create_dir_all(out);
-        let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
-        c.args(["build", "--quiet", "--output"])
-            .arg(out)
-            .current_dir(&host);
-        run(&mut c, left(deadline), None, &d.logs.join("build.log"))
+        step_as_project(&host_root, |root| {
+            let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
+            c.args(["build", "--quiet", "--output"])
+                .arg(out)
+                .current_dir(root.join(&d.sub));
+            run(&mut c, left(deadline), None, &d.logs.join("build.log"))
+        })
     });
     let built = step.ok;
     keep_going(r, "build", &step);
@@ -1679,10 +1711,12 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     if native {
         let shims = shims_dir(ctx.root);
         let script = timed_eleventy(runs, &flags, &shims);
-        let mut c = ctx.native(&script, &d.build().join(&d.sub), true);
-        c.env("T", d.outs.join("_time11ty"));
         let log = d.logs.join("time-eleventy.log");
-        let step = run(&mut c, left(deadline), None, &log);
+        let step = step_as_project(&d.build(), |build| {
+            let mut c = ctx.native(&script, &build.join(&d.sub), true);
+            c.env("T", d.outs.join("_time11ty"));
+            run(&mut c, left(deadline), None, &log)
+        });
         t.eleventy_native_ms = build_ms(&log);
         if step.timed_out {
             r.timed_out = Some("timing 11ty".into());
@@ -1732,34 +1766,40 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         }
     }
     let tmp = d.outs.join("_time");
-    for _ in 0..runs {
-        let _ = fs::remove_dir_all(&tmp);
-        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
-        let step = run(
-            &mut c,
-            left(deadline),
-            None,
-            &d.logs.join("time-brrrty-host.log"),
-        );
-        if !step.ok {
-            if step.timed_out {
-                r.timed_out = Some("timing brrrty (host)".into());
+    let timed = as_project(&host_root, |root| {
+        let host = root.join(&d.sub);
+        for _ in 0..runs {
+            let _ = fs::remove_dir_all(&tmp);
+            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
+            let step = run(
+                &mut c,
+                left(deadline),
+                None,
+                &d.logs.join("time-brrrty-host.log"),
+            );
+            if !step.ok {
+                if step.timed_out {
+                    r.timed_out = Some("timing brrrty (host)".into());
+                }
+                break;
             }
-            break;
+            t.brrrty_host_ms.push((step.secs * 1000.0).round() as u64);
         }
-        t.brrrty_host_ms.push((step.secs * 1000.0).round() as u64);
-    }
-    // One more build, not timed, with the phase trace on: the log says where the time went.
-    if !t.brrrty_host_ms.is_empty() {
-        let _ = fs::remove_dir_all(&tmp);
-        let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
-        c.env("BRRRTY_JS_TRACE", "1");
-        run(
-            &mut c,
-            left(deadline),
-            None,
-            &d.logs.join("time-brrrty-trace.log"),
-        );
+        // One more build, not timed, with the phase trace on: the log says where the time went.
+        if !t.brrrty_host_ms.is_empty() {
+            let _ = fs::remove_dir_all(&tmp);
+            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
+            c.env("BRRRTY_JS_TRACE", "1");
+            run(
+                &mut c,
+                left(deadline),
+                None,
+                &d.logs.join("time-brrrty-trace.log"),
+            );
+        }
+    });
+    if let Err(e) = timed {
+        println!("  warning: cannot time brrrty: {e}");
     }
     let _ = fs::remove_dir_all(&tmp);
     r.timing = Some(t);
