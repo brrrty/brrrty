@@ -450,10 +450,10 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
             Some(_) => String::new(),
             None => page_url()?,
         };
-        if let Value::Bool(false) = input {
-            if let Some(found) = map.locale_url_of_false(over.as_deref(), &here) {
-                return found;
-            }
+        if let Value::Bool(false) = input
+            && let Some(found) = map.locale_url_of_false(over.as_deref(), &here)
+        {
+            return found;
         }
         let url = url_input(input)?;
         map.locale_url(&url, over.as_deref(), &here)
