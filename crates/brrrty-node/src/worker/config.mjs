@@ -1439,6 +1439,15 @@ function configRecorder() {
     }
     return true;
   };
+  returnedAs = (elements) => {
+    const found = new Set();
+    for (const { lists, last } of returned.values()) {
+      for (const [list, order] of lists) {
+        if (sameOrder((last.get(list) ?? order).map((x) => unwrapProxy(x)), elements)) found.add(list);
+      }
+    }
+    return found.size === 1 ? [...found][0] : null;
+  };
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
@@ -1464,14 +1473,34 @@ function configRecorder() {
     }
     return lists;
   };
+  // Whether a collection's result holds one of `objects`, other than in the data of an item, which
+  // Brrrty brings up to date itself.
+  const holdsAny = (value, objects) => {
+    const seen = new Set();
+    const todo = [value];
+    while (todo.length) {
+      const v = unwrapProxy(todo.pop());
+      if (!isObject(v) || utilTypes.isProxy(v) || seen.has(v) || (!Array.isArray(v) && isItem(v))) continue;
+      if (objects.has(v)) return true;
+      seen.add(v);
+      if (utilTypes.isMap(v)) todo.push(...[...v].flat());
+      else for (const k of Object.keys(v)) {
+        const d = ownDescriptor(v, k);
+        if (d && "value" in d) todo.push(d.value);
+      }
+    }
+    return false;
+  };
   // The earlier collections whose lists were sorted since they were returned, as `[name, value]`.
   // Once sorted, a collection is sent with every later result: Brrrty may not have been able to
   // use the one that would have carried it. A `trial` call is one 11ty doesn't make, so it may
   // sort none (`last` is each list's order when a callback last returned).
-  const followed = (name, trial) => {
+  // One that holds an object of `inside`, which this call wrote to, is sent again the same way.
+  const followed = (name, trial, inside) => {
     const out = [];
     for (const [other, was] of returned) {
       if (other === name) continue;
+      if (inside.size > 0 && !was.sorted && holdsAny(was.value, inside)) was.sorted = true;
       for (const [list, order] of was.lists) {
         if (trial) {
           if (sameOrder(list, was.last.get(list) ?? order)) continue;
@@ -1524,6 +1553,103 @@ function configRecorder() {
       });
       return places;
     };
+    // Whether `copy` is what Brrrty has of the site's `own`: a hidden property (`gray-matter` puts
+    // some on each file it reads) doesn't cross, so it is no difference.
+    const showsAs = (copy, own, met = new Map()) => {
+      [copy, own] = [unwrapProxy(copy), unwrapProxy(own)];
+      if (!isObject(copy) || !isObject(own)) return Object.is(copy, own);
+      if (copy === own || met.get(copy) === own) return true;
+      if (utilTypes.isProxy(copy) || utilTypes.isProxy(own)) return false;
+      if (isDateValue(copy) || isDateValue(own)) return isDateValue(copy) && isDateValue(own) && Object.is(copy.getTime(), own.getTime());
+      if (Array.isArray(copy) !== Array.isArray(own) || (!Array.isArray(copy) && !(isPlainObject11ty(copy) && isPlainObject11ty(own)))) return false;
+      met.set(copy, own);
+      const keys = Object.keys(own);
+      return Object.keys(copy).length === keys.length && (!Array.isArray(own) || copy.length === own.length) && keys.every((k) => {
+        const [a, b] = [ownDescriptor(copy, k), ownDescriptor(own, k)];
+        return a !== undefined && "value" in a && "value" in b && showsAs(a.value, b.value, met);
+      });
+    };
+    // The objects inside the values the pages' computed functions gave: `copies` has the one each
+    // of the items' is a copy of (null: of more than one), `holders` where each of the site's is,
+    // as `[place, key, the copies from the item's value down to it]`, and `elsewhere` those that a
+    // page has which isn't among the items.
+    let shared = null;
+    const sharedObjects = () => {
+      if (shared !== null) return shared;
+      shared = { copies: new Map(), holders: new Map(), elsewhere: new Set(), tooMany: false };
+      let steps = 0;
+      const { copies: copyOfWhich, holders, elsewhere } = shared;
+      const walk = (own, copy, at, key, above) => {
+        own = unwrapProxy(own);
+        if (!isObject(own) || utilTypes.isProxy(own) || (!Array.isArray(own) && !isPlainObject11ty(own)) || above.some((x) => x.own === own)) return;
+        // Values that hold each other many times over: which copies are whose isn't worth finding out.
+        if (++steps > 2_000_000) {
+          shared.tooMany = true;
+          return;
+        }
+        const chain = [...above, { own, copy }];
+        if (at === null) {
+          if (elsewhere.has(own)) return;
+          elsewhere.add(own);
+        } else {
+          const other = copyOfWhich.get(copy);
+          copyOfWhich.set(copy, other === undefined || other === own ? own : null);
+          if (!holders.has(own)) holders.set(own, []);
+          holders.get(own).push([at, key, chain.map((x) => x.copy)]);
+        }
+        for (const k of Reflect.ownKeys(own)) {
+          const d = ownDescriptor(own, k);
+          if (!d || !("value" in d) || !isObject(d.value)) continue;
+          const c = at === null ? undefined : ownDescriptor(copy, k);
+          const inCopy = c && "value" in c && isObject(c.value) ? unwrapProxy(c.value) : null;
+          // What didn't cross (a hidden property) can't be written to on the page.
+          walk(d.value, inCopy, inCopy === null ? null : at, key, inCopy === null ? [] : chain);
+        }
+      };
+      const pagesSeen = new Set();
+      items.forEach((item, i) => {
+        const d = ownDescriptor(unwrapProxy(item), "data");
+        const data = d && isObject(d.value) ? unwrapProxy(d.value) : null;
+        const page = data === null ? null : computedPageOf(data);
+        if (page === null) return;
+        pagesSeen.add(page);
+        for (const [key, own] of computedValues.get(page) ?? []) {
+          const v = ownDescriptor(data, key);
+          const copy = v && "value" in v && isObject(v.value) ? unwrapProxy(v.value) : null;
+          // A copy that isn't what the function gave any more is of nothing.
+          if (copy !== null && showsAs(copy, own)) walk(own, copy, { i, data: true }, key, []);
+          else walk(own, null, null, key, []);
+        }
+      });
+      for (const [page, values] of computedValues) {
+        if (!pagesSeen.has(page)) for (const own of values.values()) walk(own, null, null, "", []);
+      }
+      return shared;
+    };
+    // Follows a write inside a value a computed function gave (`p.data.origin.info.n = 1`): the
+    // object is the site's own, and every page the site gave it to shows the change, as does the
+    // site's code. Only text, numbers and the like, and only where all that hold it are known.
+    const inside = new Set();
+    const followsInside = (target, key, value) => {
+      if (isObject(value) || !followable(value, checked) || Array.isArray(target)) return false;
+      const { copies: copyOfWhich, holders, elsewhere, tooMany } = sharedObjects();
+      if (tooMany) return false;
+      const own = copyOfWhich.get(target);
+      if (!own || idOf.has(own) || elsewhere.has(own) || !isPlainObject11ty(own)) return false;
+      const now = ownDescriptor(own, key);
+      if (now ? !("value" in now) || !now.writable || !now.enumerable : key in own || !Object.isExtensible(own)) return false;
+      S().wroteInside = true;
+      own[key] = value;
+      inside.add(own);
+      for (const [at, top, chain] of holders.get(own)) {
+        chain[chain.length - 1][key] = value;
+        inside.add(chain[chain.length - 1]);
+        // Brrrty has these as they were: they cross by what is in them now, not by their id.
+        for (const o of chain) idOf.delete(o);
+        add(`${at.i} true ${top}`, at, top, chain[0]);
+      }
+      return true;
+    };
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
     // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
     // to be so already, as one list may be written onto every page.
@@ -1564,6 +1690,7 @@ function configRecorder() {
     };
     return {
       any: () => written.size > 0,
+      inside,
       // What a write of `key` on `target` sets, when it is one onto an item.
       names(target, key) {
         const at = placesOf().get(target);
@@ -1571,7 +1698,8 @@ function configRecorder() {
       },
       follows(target, key, value) {
         const at = placesOf().get(target);
-        if (at === undefined || typeof key !== "string") return false;
+        if (typeof key !== "string") return false;
+        if (at === undefined) return followsInside(target, key, value);
         if (at.data ? REREAD.has(key) || !followable(value, checked) : key !== "outputPath" || typeof value !== "string") return false;
         const id = `${at.i} ${at.data} ${key}`;
         const now = ownDescriptor(target, key);
@@ -1744,7 +1872,7 @@ function configRecorder() {
           failed(e);
         }
         if (trial && writes.length) throw new Error("this callback changes a value an earlier one wrote onto a page, and its result may follow the order 11ty added the pages in");
-        const sorted = followed(String(name), trial);
+        const sorted = followed(String(name), trial, follower.inside);
         // Only the last order's result of a trial is kept, so `inEveryOrder` records that one.
         if (!trial) record(value);
         return sorted.length || writes.length ? { "brrrty:result": value, "brrrty:sorted": sorted, "brrrty:writes": writes } : value;
