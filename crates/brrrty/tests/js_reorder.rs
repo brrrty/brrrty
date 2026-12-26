@@ -224,3 +224,161 @@ fn a_layout_of_a_page_before_a_refused_sort_is_refused() {
     assert_eq!(page("a"), None, "{out}");
     assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
 }
+
+const SORTED: &str = "two,one,three";
+
+/// The page is as 11ty writes it, or refused.
+fn expect(page: Option<String>, eleventy: &str, out: &str) {
+    if let Some(text) = page {
+        assert_eq!(text, eleventy, "{out}");
+    }
+}
+
+/// Following a sort renders pages again. What the earlier render put in a bundle goes with it: real
+/// 11ty 3.1.8 has each page's code once (corpus probe `1164-bundle3`).
+#[test]
+fn a_page_rendered_again_adds_to_its_bundles_once() {
+    if !has_node() {
+        return;
+    }
+    let css =
+        format!("{{% css %}}/* {READS} */{{% endcss %}}b<style>{{% getBundle 'css' %}}</style>");
+    let layout = format!(
+        "{{% css %}}/* layout {READS} */{{% endcss %}}{{{{ content | safe }}}}<style>{{% getBundle 'css' %}}</style>"
+    );
+    let inner = format!("---\nlayout: l.njk\n---\n{{% css %}}/* {READS} */{{% endcss %}}c");
+    let (page, out) = built(
+        "c.addBundle(\"css\");",
+        &[
+            ("_includes/l.njk", &layout),
+            ("a.njk", SORTS),
+            ("b.njk", &css),
+            ("c.njk", &inner),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
+    assert_eq!(
+        page("b").as_deref(),
+        Some("b<style>/* two,one,three */</style>"),
+        "{out}"
+    );
+    assert_eq!(
+        page("c").as_deref(),
+        Some("c<style>/* two,one,three */\n/* layout two,one,three */</style>"),
+        "{out}"
+    );
+}
+
+/// A page that shows the list in a bundle before it sorts it is one that shows both orders (corpus
+/// probe `1164-bundle`).
+#[test]
+fn a_page_that_bundles_the_list_before_its_sort_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let a = format!(
+        "{{% css %}}/* {READS} */{{% endcss %}}{SORTS}<style>{{% getBundle 'css' %}}</style>"
+    );
+    let (page, out) = built("c.addBundle(\"css\");", &[("a.njk", &a), ("b.njk", READS)]);
+    expect(
+        page("a"),
+        "two,one,three<style>/* one,three,two */</style>",
+        &out,
+    );
+    expect(page("b"), SORTED, &out);
+}
+
+/// Corpus probe `1164-saved`, and the same where the list is kept another way.
+#[test]
+fn a_sort_of_a_list_a_function_kept_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for save in [
+        "(l) => { kept = l; return \"s\"; }",
+        "(l) => { const o = { l }; kept = o.l; return \"s\"; }",
+        "(l) => { l.map((p, i, all) => { kept = all; }); return \"s\"; }",
+        "function () { kept = arguments[0]; return \"s\"; }",
+        "function () { kept = this.ctx.collections.post; return \"s\"; }",
+    ] {
+        let (page, out) = built(
+            &format!(
+                "let kept; c.addFilter(\"save\", {save});
+  c.addFilter(\"saved\", () => kept.map((p) => p.data.title).join());"
+            ),
+            &[
+                ("a.njk", "{{ collections.post | save }}"),
+                ("b.njk", SORTS),
+                ("c.njk", "{{ '' | saved }}"),
+            ],
+        );
+        assert_eq!(page("b"), None, "{save}: {out}");
+        expect(page("c"), SORTED, &out);
+    }
+}
+
+/// `this.ctx.collections` is the page's own `collections`: a read of it counts, and gives the
+/// page's order (corpus probe `1164-ctx`).
+#[test]
+fn a_list_read_through_this_ctx_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "c.addFilter(\"ctx\", function () { return this.ctx.collections.post.map((p) => p.data.title).join(); });
+  c.addShortcode(\"sc\", function () { return this.ctx.collections.post.map((p) => p.data.title).join(); });",
+        &[
+            ("0.njk", "{{ '' | ctx }}"),
+            ("a.njk", SORTS),
+            ("b.njk", "{{ '' | ctx }} {% sc %}"),
+        ],
+    );
+    expect(page("0"), "one,three,two", &out);
+    expect(page("a"), SORTED, &out);
+    expect(page("b"), "two,one,three two,one,three", &out);
+}
+
+/// However the item's data is reached (corpus probes `1164-setdata` and `1164-destruct`).
+#[test]
+fn a_data_files_list_is_never_in_the_old_order_through_an_item() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addFilter(\"up\", (l) => l.sort().join());
+  c.addFilter(\"first\", (l) => { const { nums } = l[0].data; return nums.list.join(); });
+  c.addFilter(\"key\", (l, k) => l[0].data[k].list.join());";
+    for (file, reads) in [
+        (
+            "b.njk",
+            "{% set d = collections.post[0].data %}{{ d.nums.list }}",
+        ),
+        (
+            "b.njk",
+            "{% for p in collections.post %}{% if loop.first %}{% set k = 'nums' %}{{ p.data[k].list }}{% endif %}{% endfor %}",
+        ),
+        (
+            "b.liquid",
+            "{% assign d = collections.post[0].data %}{{ d.nums.list | join: ',' }}",
+        ),
+        ("b.njk", "{{ collections.post | first }}"),
+        ("b.njk", "{{ collections.post | key('nums') }}"),
+        ("b.njk", "---\nlayout: l.njk\n---\n"),
+    ] {
+        let (page, out) = built(
+            config,
+            &[
+                ("_data/nums.json", "{\"list\":[3,1,2]}"),
+                (
+                    "_includes/l.njk",
+                    "{% set d = collections.post[0].data %}{{ d.nums.list }}",
+                ),
+                ("a.njk", "{{ nums.list | up }}"),
+                (file, reads),
+                ("c.njk", "{{ nums.list }}"),
+            ],
+        );
+        expect(page("a"), "1,2,3", &out);
+        assert_eq!(page("b"), None, "{file} {reads}: {out}");
+        assert!(out.contains("Brrrty can't follow"), "{out}");
+    }
+}
