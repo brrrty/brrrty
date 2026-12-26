@@ -27,7 +27,7 @@ use brrrty_js::traps::{self, Content, ContentSource, Outcome};
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
-use crate::render::{Engines, Job, Output, Pipeline, check_writes};
+use crate::render::{Engines, Job, Output, Pipeline};
 use crate::templates::Writes;
 
 /// One page, as the content renderer sees it.
@@ -69,16 +69,14 @@ enum State {
         buffer: bool,
         /// The pages whose content it read, in the order it read them.
         reads: Vec<usize>,
-        /// Those it read when it had already changed the page's data.
-        changed_reads: BTreeSet<usize>,
         /// What its syntax highlighting needs from the pages 11ty renders
         /// before it, and loads for the ones after.
         highlight: Record,
         /// What its render did that makes its content random.
         drawn: crate::random::Drawn,
     },
-    /// The page's own problem, and what its render changed in its data all the same.
-    Failed(Problem, Writes),
+    /// The page's own problem.
+    Failed(Problem),
     /// It read the content of a page that failed or that 11ty doesn't
     /// render.
     Needs(usize),
@@ -161,40 +159,6 @@ pub(crate) struct Contents {
     /// The page has its content once 11ty's two passes are done.
     settled: Vec<bool>,
     late: Vec<Option<Late>>,
-    renders: Vec<Renders>,
-}
-
-/// When 11ty renders one page's content, as [`Contents::replay`] has it. A moment is the page's
-/// place in the first pass, or that plus the number of pages in the second. Where Brrrty can't tell
-/// (a JavaScript template's place, a page that failed here), it has the moments that can be.
-#[derive(Default)]
-struct Renders {
-    /// The last moment it renders.
-    last: usize,
-    /// The first moment a render of it leaves its data changed.
-    changed_from: Option<usize>,
-    /// It renders twice, and the second time starts from data the first one changed.
-    twice: Option<Twice>,
-}
-
-/// Why 11ty renders a page a second time.
-#[derive(Clone, Copy)]
-pub(crate) struct Twice {
-    /// The page that stopped its template in the first pass.
-    pub stopped: usize,
-    /// The page whose content wasn't there yet.
-    pub read: Option<usize>,
-    /// Whether it surely stopped.
-    pub sure: bool,
-}
-
-/// A page the first pass stops a template at, or may.
-struct Stop {
-    /// Its place among the template's pages.
-    at: usize,
-    why: Twice,
-    /// Set when it had changed its data by then.
-    changed: Option<Twice>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -226,7 +190,7 @@ impl Run<'_, '_> {
         let Attempt {
             result,
             reads,
-            more: (highlight, mut drawn, changed_reads),
+            more: (highlight, mut drawn),
             ..
         } = any_order::render(self.names, &page.job, page.places, |job| {
             // Each try is a render of its own to the replay check.
@@ -251,7 +215,7 @@ impl Run<'_, '_> {
                 held: self
                     .names
                     .is_some_and(|n| n.shows(&drawn.reads) || unseen && !n.held.is_empty()),
-                more: (highlight, drawn, traps::take_changed_reads()),
+                more: (highlight, drawn),
             }
         });
         // A feed reads the collections; so may a JavaScript template, in Node.
@@ -341,13 +305,12 @@ impl Run<'_, '_> {
                     )
                     .with_path(self.pages[i].job.shown)
                     .with_help("Brrrty stopped rendering this page again and again. This is a gap in how Brrrty gives a function a collection item's content, not a problem in your site."),
-                    Writes::default(),
                 )
             }
             (Some(j), _) => State::Needs(j),
             (None, Err((p, undefined))) => match (self.check)(i, &undefined) {
-                Some(named) => State::Failed(named, Writes::default()),
-                None => State::Failed(p, Writes::default()),
+                Some(named) => State::Failed(named),
+                None => State::Failed(p),
             },
             (
                 None,
@@ -359,10 +322,8 @@ impl Run<'_, '_> {
                     buffer,
                     writes,
                 }),
-            ) => match (self.check)(i, &undefined)
-                .or_else(|| check_writes(&writes, page.job.shown).err())
-            {
-                Some(p) => State::Failed(p, writes),
+            ) => match (self.check)(i, &undefined) {
+                Some(p) => State::Failed(p),
                 None => State::Done {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
@@ -370,10 +331,6 @@ impl Run<'_, '_> {
                     writes,
                     buffer,
                     reads: ready,
-                    changed_reads: changed_reads
-                        .iter()
-                        .filter_map(|id| self.live.ids.get(id).copied())
-                        .collect(),
                     highlight,
                     drawn,
                 },
@@ -548,7 +505,6 @@ fn render_pass(
         states,
         settled: vec![false; n],
         late: (0..n).map(|_| None).collect(),
-        renders: (0..n).map(|_| Renders::default()).collect(),
     }
 }
 
@@ -613,7 +569,12 @@ impl Contents {
         if elsewhere == Some(&YamlBefore::Yes) {
             return Vec::new();
         }
-        let js = |i: usize| is_js(&pages[i]);
+        let js = |i: usize| {
+            matches!(
+                pages[i].job.engines,
+                Engines::Js(_) | Engines::JsMarkdown(_)
+            )
+        };
         let loads = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.loaded_yaml);
         let loaders: Vec<(usize, usize)> = order
             .iter()
@@ -677,13 +638,7 @@ impl Contents {
         // First pass: a template stops at its first page that can't render.
         let mut rendered = Vec::new();
         let mut again = Vec::new();
-        let mut place = 0;
-        // The pages the first pass may or may not get to.
-        let mut unsure = vec![false; pages.len()];
         for (t, template) in templates.iter().enumerate() {
-            let stops = self.stops(template, pages, &unsure);
-            self.time(template, &stops, place, pages, &mut unsure);
-            place += template.len();
             for &i in template {
                 if done(i, &self.states) && missing(&self.settled, i, &self.states).is_none() {
                     self.settled[i] = true;
@@ -717,128 +672,6 @@ impl Contents {
             }
         }
         rendered
-    }
-
-    /// Where the first pass stops `template`, now that it gets to it: each page it may stop at, up
-    /// to the first where it surely does.
-    fn stops(&self, template: &[usize], pages: &[ContentPage<'_>], unsure: &[bool]) -> Vec<Stop> {
-        let mut stops: Vec<Stop> = Vec::new();
-        for (at, &i) in template.iter().enumerate() {
-            let why = |read, sure| Twice {
-                stopped: i,
-                read,
-                sure,
-            };
-            let State::Done {
-                reads,
-                changed_reads,
-                ..
-            } = &self.states[i]
-            else {
-                stops.push(Stop {
-                    at,
-                    why: why(None, false),
-                    changed: None,
-                });
-                continue;
-            };
-            let mut stop: Option<Stop> = None;
-            for &r in reads {
-                let own = pages[r].template == pages[i].template;
-                let sure = own || !(is_js(&pages[i]) || is_js(&pages[r]) || unsure[r]);
-                let there = if own { r < i } else { self.settled[r] };
-                if sure && there {
-                    continue;
-                }
-                let why = why(Some(r), sure);
-                let stop = stop.get_or_insert(Stop {
-                    at,
-                    why,
-                    changed: None,
-                });
-                if sure {
-                    stop.why = why;
-                }
-                if changed_reads.contains(&r) {
-                    stop.changed.get_or_insert(why);
-                }
-                if sure {
-                    break;
-                }
-            }
-            if let Some(stop) = stop {
-                let sure = stop.why.sure;
-                stops.push(stop);
-                if sure {
-                    break;
-                }
-            }
-        }
-        stops
-    }
-
-    /// Notes when the pages of `template` render, from where the first pass stops it. `place` is its
-    /// first page's place in the pass.
-    fn time(
-        &mut self,
-        template: &[usize],
-        stops: &[Stop],
-        place: usize,
-        pages: &[ContentPage<'_>],
-        unsure: &mut [bool],
-    ) {
-        let n = pages.len();
-        let end = stops
-            .last()
-            .filter(|s| s.why.sure)
-            .map_or(template.len(), |s| s.at);
-        let mut stops_left = stops.iter().peekable();
-        for (at, &i) in template.iter().enumerate() {
-            let first = place + at;
-            let changes = self.writes(i).is_some_and(|w| !w.is_empty());
-            // Its own stop, then the first one after it.
-            let own = stops_left.next_if(|s| s.at == at);
-            let later = stops_left.peek();
-            let changed_then_stops = own.and_then(|s| s.changed);
-            unsure[i] = at < end && stops.first().is_some_and(|s| s.at <= at);
-            self.renders[i] = Renders {
-                last: match (is_js(&pages[i]), stops.is_empty()) {
-                    (false, true) => first,
-                    (false, false) => n + first,
-                    (true, true) => n - 1,
-                    (true, false) => 2 * n - 1,
-                },
-                changed_from: if changed_then_stops.is_some() || changes && at < end {
-                    Some(first)
-                } else {
-                    changes.then_some(n + first)
-                },
-                twice: changed_then_stops.or(later.filter(|_| changes).map(|s| s.why)),
-            };
-        }
-    }
-
-    /// Whether 11ty leaves page `i`'s data changed by a render of its content, at any time.
-    pub fn changes_data(&self, i: usize) -> bool {
-        self.renders[i].changed_from.is_some()
-    }
-
-    /// Whether a render of page `i`'s content comes when page `of`'s has changed its data.
-    pub fn renders_after_change(&self, i: usize, of: usize) -> bool {
-        self.renders[of]
-            .changed_from
-            .is_some_and(|from| self.renders[i].last >= from)
-    }
-
-    /// Why 11ty's second render of page `i`'s content starts from data its first one changed, if it
-    /// does. Brrrty renders it once, from the data as it was.
-    pub fn renders_changed_data(&self, i: usize) -> Option<Twice> {
-        self.renders[i].twice
-    }
-
-    /// The page as problems name it.
-    pub fn label(&self, i: usize) -> &str {
-        &self.labels[i]
     }
 
     /// The content layouts read: every page that has its content.
@@ -875,7 +708,7 @@ impl Contents {
     /// What page `i`'s render changed in its data, if it rendered.
     pub fn writes(&self, i: usize) -> Option<&Writes> {
         match &self.states[i] {
-            State::Done { writes, .. } | State::Failed(_, writes) => Some(writes),
+            State::Done { writes, .. } => Some(writes),
             _ => None,
         }
     }
@@ -892,7 +725,7 @@ impl Contents {
         match &self.states[i] {
             State::Done { content, .. } if self.settled[i] => Ok(content),
             State::Done { .. } => Err(self.late_problem(i)),
-            State::Failed(p, _) => Err((p.clone(), None)),
+            State::Failed(p) => Err((p.clone(), None)),
             State::Needs(j) => Err((self.needs_problem(i, *j), Some(*j))),
             State::Blocked(waits) => Err(self.blocked_problem(i, waits)),
             State::Unrendered => {
@@ -1056,12 +889,6 @@ impl Contents {
         }
         None
     }
-}
-
-/// 11ty adds a JavaScript template to its template map when its `import()` finishes, so its place
-/// among the other templates isn't known.
-fn is_js(page: &ContentPage<'_>) -> bool {
-    matches!(page.job.engines, Engines::Js(_) | Engines::JsMarkdown(_))
 }
 
 /// A long circle of names as its first five, how many are left out, and

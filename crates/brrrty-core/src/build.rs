@@ -46,7 +46,7 @@ use crate::render::{
     names_js, override_engines,
 };
 use crate::survey::{Log, Mode};
-use crate::templates::{Compiled, Lang, Langs};
+use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
 use brrrty_js::traps::{self, Outcome};
 
@@ -5927,7 +5927,6 @@ fn build_once(
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
-                wrote: rendered.as_ref().is_ok_and(|o| !o.writes.is_empty()),
                 reads: reads
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
@@ -6146,24 +6145,6 @@ fn build_once(
             }
         }
     }
-    let mut changed_data = changed_data_problems(&ChangedData {
-        prepared: &prepared,
-        contents: &contents,
-        layouts: &layout_drawn,
-        items: &page_item,
-        collections: page_collections.as_ref(),
-        njk_in_node: opts.config.js_njk.is_some(),
-    });
-    for r in ready.iter_mut() {
-        if let Ok((i, ..)) = r
-            && let Some((problem, other)) = changed_data.remove(i)
-        {
-            if let Some(log) = log {
-                log.problem(&prepared[*i].source.shown, &problem);
-            }
-            *r = Err(Refused::Page(problem, other));
-        }
-    }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.
     let results: Vec<Written> = crate::io_threads::install(|| {
@@ -6265,11 +6246,7 @@ fn build_once(
         if writes(&prepared[j]) || !contents.renders(j) || !explained.insert(j) {
             continue;
         }
-        let problem = contents
-            .content(j)
-            .err()
-            .or_else(|| changed_data.remove(&j));
-        if let Some((p, other)) = problem {
+        if let Err((p, other)) = contents.content(j) {
             report_problem(&mut report, p);
             pointed.extend(other);
         }
@@ -6458,190 +6435,6 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
 struct LayoutDrawn {
     drawn: Drawn,
     reads: Vec<usize>,
-    /// A layout left the page's data changed.
-    wrote: bool,
-}
-
-/// What [`changed_data_problems`] goes by.
-struct ChangedData<'a> {
-    prepared: &'a [Prepared],
-    contents: &'a crate::content::Contents,
-    layouts: &'a [Option<LayoutDrawn>],
-    /// Each page's collection item, if it has one.
-    items: &'a [Option<usize>],
-    collections: Option<&'a Arc<IndexMap<String, Value>>>,
-    /// The site's own Nunjucks renders its templates, in Node.
-    njk_in_node: bool,
-}
-
-/// The pages that show data a template changed (`Writes`) in a way Brrrty doesn't follow, and why,
-/// with the page whose problem explains it, if another.
-///
-/// In 11ty every render of a page, its layouts and the collections share that page's data. Brrrty
-/// gives a content's changes to its layouts; everything else here has the data as it was:
-/// - a page that 11ty renders twice, the second time from what the first changed;
-/// - a page that reads a collection with a changed page in it. Every layout does see the change, as
-///   they render after all the content, and so does content that renders after it;
-/// - a page that shows the content of one of those.
-///
-/// When each content renders is the replay's to say ([`crate::content::Contents`]).
-fn changed_data_problems(on: &ChangedData<'_>) -> HashMap<usize, (Problem, Option<usize>)> {
-    let ChangedData {
-        prepared, contents, ..
-    } = *on;
-    let n = prepared.len();
-    let wrote = |i: usize| on.layouts[i].as_ref().is_some_and(|l| l.wrote);
-    let changed: Vec<usize> = (0..n)
-        .filter(|&i| contents.changes_data(i) || wrote(i))
-        .collect();
-    if changed.is_empty() {
-        return HashMap::new();
-    }
-    // The changed pages each collection may hold. One that isn't a plain list of pages may hold any.
-    let held: Vec<(&String, Vec<usize>)> = on
-        .collections
-        .iter()
-        .flat_map(|c| c.iter())
-        .map(|(name, c)| {
-            let pages: Option<HashSet<usize>> = match c {
-                Value::Array(items) => items
-                    .iter()
-                    .map(|v| match v {
-                        Value::Object(o) => contents.page_of(traps::object_id(o)),
-                        // value-wildcard-ok: not a page, so nothing is known of the list
-                        _ => None,
-                    })
-                    .collect(),
-                // value-wildcard-ok: not a list, so nothing is known of it
-                _ => None,
-            };
-            let of = |w: &&usize| {
-                on.items[**w].is_some() && pages.as_ref().is_none_or(|p| p.contains(w))
-            };
-            (name, changed.iter().filter(of).copied().collect::<Vec<_>>())
-        })
-        .filter(|(_, changed)| !changed.is_empty())
-        .collect();
-    // Engines that read the collections in Node without saying which.
-    let unseen = |lang: Lang| match lang {
-        Lang::Webc => true,
-        Lang::Nunjucks => on.njk_in_node,
-        Lang::Liquid => false,
-    };
-    let reads_changed = |name: &str, page: usize| {
-        Problem::error(
-            codes::DATA_UNSUPPORTED,
-            format!(
-                "this page reads the collection `{name}`, which holds {}: a tag there writes to that page's data, and 11ty shows the change here; Brrrty has the data as it was",
-                prepared[page].source.shown.display(),
-            ),
-        )
-        .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or leave the page that uses it out of this collection.")
-    };
-    type Why = (Problem, Option<usize>);
-    let content_problem = |i: usize| -> Option<Why> {
-        let (drawn, _) = contents.random(i)?;
-        if let Some(twice) = contents.renders_changed_data(i) {
-            return Some((renders_twice_problem(contents, i, twice), None));
-        }
-        let content_unseen = match prepared[i].source.engines {
-            Engines::Template(lang) | Engines::Markdown { pre: Some(lang) } => unseen(lang),
-            _ => false,
-        };
-        held.iter().find_map(|(name, changed)| {
-            let reads =
-                content_unseen || prepared[i].drawn.reads.reads(name) || drawn.reads.reads(name);
-            let page = changed
-                .iter()
-                .find(|&&w| reads && contents.renders_after_change(i, w))?;
-            Some((reads_changed(name, *page), None))
-        })
-    };
-    // By page: what is wrong with its content.
-    let mut wrong: Vec<Option<Why>> = (0..n).map(content_problem).collect();
-    let shows = |wrong: &[Option<Why>], reads: &[usize]| -> Option<Why> {
-        let page = *reads.iter().find(|&&r| wrong[r].is_some())?;
-        Some((
-            Problem::error(
-                codes::DATA_UNSUPPORTED,
-                format!(
-                    "this page reads `templateContent` of {}, which Brrrty can't render as 11ty does: a tag writes to a page's data it renders with",
-                    contents.label(page)
-                ),
-            )
-            .following("Fix the problem reported for that page."),
-            Some(page),
-        ))
-    };
-    loop {
-        let more: Vec<(usize, Why)> = (0..n)
-            .filter(|&i| wrong[i].is_none())
-            .filter_map(|i| Some((i, shows(&wrong, contents.random(i)?.1)?)))
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        for (i, why) in more {
-            wrong[i] = Some(why);
-        }
-    }
-    let in_layouts = |i: usize| -> Option<Why> {
-        let layouts = prepared[i].layouts();
-        let layout_unseen = layouts.iter().any(|l| match &l.kind {
-            crate::layout::Kind::Template(t) | crate::layout::Kind::Markdown(Some(t)) => match t {
-                Compiled::JsNunjucks(_) | Compiled::Webc(_) => true,
-                Compiled::Liquid(_) | Compiled::Nunjucks(_) | Compiled::JsLiquid(_) => false,
-            },
-            _ => false,
-        });
-        let drawn = on.layouts[i].as_ref();
-        held.iter()
-            .find(|(name, _)| {
-                layout_unseen
-                    || !layouts.is_empty() && prepared[i].drawn.reads.reads(name)
-                    || drawn.is_some_and(|l| l.drawn.reads.reads(name))
-            })
-            .map(|(name, changed)| (reads_changed(name, changed[0]), None))
-            .or_else(|| shows(&wrong, &drawn?.reads))
-    };
-    (0..n)
-        .filter_map(|i| {
-            let (problem, other) = wrong[i].clone().or_else(|| in_layouts(i))?;
-            Some((i, (problem.with_path(&prepared[i].source.shown), other)))
-        })
-        .collect()
-}
-
-/// 11ty renders page `i` a second time, with the data its first render changed.
-fn renders_twice_problem(
-    contents: &crate::content::Contents,
-    i: usize,
-    twice: crate::content::Twice,
-) -> Problem {
-    let renders = if twice.sure { "renders" } else { "may render" };
-    let who = if twice.stopped == i {
-        "it".to_string()
-    } else {
-        format!("{}, of the same template,", contents.label(twice.stopped))
-    };
-    let why = match twice.read {
-        Some(r) if twice.sure => format!(
-            "{who} reads `templateContent` of {}, which isn't rendered the first time",
-            contents.label(r)
-        ),
-        Some(r) => format!(
-            "{who} reads `templateContent` of {}, which may not be rendered the first time",
-            contents.label(r)
-        ),
-        None => format!("{who} could not be rendered here"),
-    };
-    Problem::error(
-        codes::DATA_UNSUPPORTED,
-        format!(
-            "a tag here writes to the page's data, and 11ty {renders} this page twice, the second time with what the first one wrote: {why}"
-        ),
-    )
-    .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or read that content in a layout: layouts render once, after every page's content.")
 }
 
 /// How a page shows another page's random output.

@@ -2027,15 +2027,6 @@ impl Worker {
                 })
                 .unwrap_or_default()
         };
-        // Before this reply's own reads are noted: what the render's questions read, here.
-        if reply.get("changedAsk").is_some() {
-            brrrty_js::traps::note_reads_changed();
-        }
-        for id in ids("changedReads") {
-            if let Some(brrrty_js::Value::Object(o)) = self.table.object_at(id) {
-                brrrty_js::traps::note_read_changed(brrrty_js::traps::object_id(&o));
-            }
-        }
         let (reads, traps) = (ids("itemReads"), ids("itemTraps"));
         for (list, filled) in [(reads, true), (traps, false)] {
             for id in list {
