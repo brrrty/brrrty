@@ -2513,13 +2513,18 @@ function configRecorder() {
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
-      if (liquidTags.length > 0) {
+      // A shortcode that reads `this.ctx` is given LiquidJS's `Context` by 11ty, so a template
+      // that uses one renders where there is one, as with a custom tag.
+      const ctxShortcodes = functions
+        .filter((f) => (f.kind === "shortcode" || f.kind === "pairedShortcode") && (f.engine === "all" || f.engine === "liquid") && readsLiquidCtx(f.fn))
+        .map((f) => f.name);
+      if (liquidTags.length > 0 || ctxShortcodes.length > 0) {
         // As `installedEleventy` reads it; with no 11ty installed, the latest's way.
         const major = parseInt(installedEleventy(root) ?? "3", 10);
         const lib = await loadLiquidjs(major);
         if (lib === null) for (const { at } of liquidTags) unsupported.push({ method: "addLiquidTag (without the site's `liquidjs` installed, which runs the tag)", at });
         else {
-          values.liquidTags = liquidTags.map((t) => t.name);
+          values.liquidTags = [...liquidTags.map((t) => t.name), ...ctxShortcodes];
           // 11ty 4's `setDateTimeZone` is LiquidJS's zone too, unless `timezoneOffset` is set.
           const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
           functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
