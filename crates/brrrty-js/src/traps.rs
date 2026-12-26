@@ -156,6 +156,7 @@ thread_local! {
     static SOURCE: RefCell<Option<Arc<dyn ContentSource>>> = const { RefCell::new(None) };
     static ITEM_READS: RefCell<Vec<(usize, Outcome)>> = const { RefCell::new(Vec::new()) };
     static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_NAMES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
@@ -214,13 +215,35 @@ pub fn swap_touched(to: bool) -> bool {
     TOUCHED.with(|t| t.replace(to))
 }
 
+/// Whether `o` is a watched object (see [`watch`]).
+pub fn is_watched(o: &IndexMap<String, Value>) -> bool {
+    WATCHED_COUNT.load(Ordering::Relaxed) != 0
+        && WATCHED.read().is_ok_and(|w| w.contains(&object_id(o)))
+}
+
+/// Note that a request to the site's code holds a watched object, wherever in it: what the code
+/// reads of that can't be seen (see [`swap_handed`]). For what writes the request, which meets
+/// every value in it.
+pub fn note_handed() {
+    HANDED.with(|h| h.set(true));
+}
+
+/// A copy of `o` to change. Reads of the copy aren't seen, so making it counts as reading all of
+/// a watched object.
+pub fn copy(o: &IndexMap<String, Value>) -> IndexMap<String, Value> {
+    touch(o, None);
+    o.clone()
+}
+
+/// Whether this thread handed a watched object to a function since the flag was last set, and set
+/// it to `to`.
+pub fn swap_handed(to: bool) -> bool {
+    HANDED.with(|h| h.replace(to))
+}
+
 /// A read of `o`: of the property `key`, or (`None`) of all of them.
 fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
-    if WATCHED_COUNT.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    let id = object_id(o);
-    if WATCHED.read().is_ok_and(|v| v.contains(&id)) {
+    if is_watched(o) {
         TOUCHED.with(|t| t.set(true));
         match key {
             Some(k) => READ_NAMES.with(|n| {
@@ -1309,6 +1332,9 @@ mod tests {
         assert!(swap_touched(false));
         entries(&o);
         assert!(swap_touched(false));
+        swap_reads(Reads::default());
+        assert_eq!(copy(&o), o);
+        assert!(swap_reads(Reads::default()).all && swap_touched(false));
         unwatch(object_id(&o));
         read(&o, "post", o.get("post").cloned());
         assert!(!swap_touched(false));

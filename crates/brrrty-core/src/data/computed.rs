@@ -115,6 +115,11 @@ impl AfterCollections {
     pub(crate) fn root(&self) -> &str {
         &self.path[0]
     }
+
+    /// Whether it is a JavaScript function, which gets the page's data itself.
+    pub(crate) fn is_function(&self) -> bool {
+        matches!(self.what, Late::Function(_))
+    }
 }
 
 /// Run the entries a page's computed data deferred, in order, on its data

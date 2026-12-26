@@ -14,10 +14,27 @@ fn has_node() -> bool {
     ok
 }
 
-const CONFIG: &str = r#"module.exports = function (config) {
+const CONFIG: &str = r#"function eleventyRenderPlugin(c) {
+  let opts = { tagName: "renderTemplate", tagNameFile: "renderFile" };
+  async function _renderStringShortcodeFn() {}
+  c.addNunjucksTag(opts.tagName, () => ({}));
+}
+eleventyRenderPlugin.eleventyPackage = "@11ty/eleventy/render-plugin";
+module.exports = function (config) {
+  config.addPlugin(eleventyRenderPlugin);
   config.addFilter("getKeys", (o) => Object.keys(o));
+  config.addFilter("urls", (list) => list.map((p) => p.url).join(" "));
+  config.addFilter("sortedUrls", (list) => list.map((p) => p.url).sort().join(" "));
+  config.addFilter("allUrls", (c) => c.all.map((p) => p.url).join(" "));
+  config.addFilter("numberAt", (list, url) => list.find((p) => p.url === url).data.pagination.pageNumber);
   config.addFilter("sorted", (list) => [...list].sort());
   config.addFilter("middle", (list) => list[Math.floor(list.length / 2)]);
+  config.addFilter("allUrlsIn", (o) => (o.x || o[0]).all.map((p) => p.url).join(" "));
+  config.addFilter("urlsIn", (o) => o.x.map((p) => p.url).join(" "));
+  config.addShortcode("kw", (o) => o.x.all.map((p) => p.url).join(" "));
+  config.addShortcode("fromCtx", function () {
+    return this.ctx.collections.all.map((p) => p.url).join(" ");
+  });
   config.addShortcode("builtAt", () => new Date().toISOString());
   const seen = new Set();
   config.addFilter("once", (list, key) => (seen.has(key) ? "again" : (seen.add(key), "first")));
@@ -271,22 +288,6 @@ fn one_page_per_name_is_refused_when_a_page_shows_its_place() {
 }
 
 #[test]
-fn one_page_per_name_in_the_collections_is_refused() {
-    if !has_node() {
-        return;
-    }
-    // Only its first page is in `collections.all`, and which that is follows the order.
-    let t = site(&[("src/tag-pages.njk", &tag_pages("", "{{ tag }}"))]);
-    let (o, out) = build(&t);
-    assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("eleventyExcludeFromCollections: true"),
-        "{out}"
-    );
-    assert_eq!(written(&t, "tags/post/index.html"), None);
-}
-
-#[test]
 fn a_link_to_the_template_of_the_name_pages_is_refused() {
     if !has_node() {
         return;
@@ -434,4 +435,181 @@ fn names_that_before_maps_build_when_no_page_shows_the_order() {
             Some(format!("{name} {n}"))
         );
     }
+}
+
+/// The two ways a template with one page per name stays in the collections.
+const KEPT: [&str; 2] = ["", "addAllPagesToCollections: true, "];
+
+fn kept(add_all: &str, more: &str, body: &str) -> String {
+    format!(
+        "---\npagination: {{ data: collections, size: 1, alias: tag, filter: [all], {add_all}}}\npermalink: /tags/{{{{ tag }}}}/\n{more}---\n{body}"
+    )
+}
+
+#[test]
+fn name_pages_in_the_collections_build_where_the_order_does_not_show() {
+    if !has_node() {
+        return;
+    }
+    for add_all in KEPT {
+        // With only the first page in the list, which one that is shows in a sorted one too.
+        let sorted = if add_all.is_empty() {
+            "{{ collections.all | length }}"
+        } else {
+            "{{ collections.all | sortedUrls }}"
+        };
+        let t = site(&[
+            (
+                "src/tag-pages.njk",
+                &kept(add_all, "layout: nav.njk\n", "{{ tag }}"),
+            ),
+            (
+                "src/_includes/nav.njk",
+                "{{ collections.all | length }}|{{ content | safe }}",
+            ),
+            ("src/posts-only.njk", "{{ collections.post | urls }}"),
+            ("src/inside.njk", "{{ {x: collections.post} | urlsIn }}"),
+            (
+                "src/nested.njk",
+                "{% renderTemplate 'njk', collections %}{% for p in post %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+            ),
+            ("src/sorted.njk", sorted),
+        ]);
+        let (o, out) = build(&t);
+        assert!(o.status.success(), "{add_all}{out}");
+        assert_eq!(
+            written(&t, "posts-only/index.html").as_deref(),
+            Some("/posts/a/ /posts/b/")
+        );
+        assert_eq!(
+            written(&t, "inside/index.html").as_deref(),
+            Some("/posts/a/ /posts/b/")
+        );
+        assert_eq!(
+            written(&t, "nested/index.html").as_deref(),
+            Some("/posts/a/ /posts/b/ ")
+        );
+        let tags = written(&t, "tags/post/index.html").unwrap();
+        assert!(tags.ends_with("|post"), "{tags}");
+        let sorted = written(&t, "sorted/index.html").unwrap();
+        if !add_all.is_empty() {
+            let listed = sorted.split(' ').filter(|u| u.starts_with("/tags/"));
+            assert_eq!(listed.count(), 5, "{sorted}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_shows_the_order_of_the_name_pages_in_a_collection_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let bodies = [
+        "{{ collections.all | urls }}",
+        "{% for p in collections.all %}{{ p.url }} {% endfor %}",
+        "{{ collections | allUrls }}",
+        "{% fromCtx %}",
+        // Handed to a function inside another value.
+        "{% kw x=collections %}",
+        "{{ {x: collections} | allUrlsIn }}",
+        "{{ [collections] | allUrlsIn }}",
+        "{% set c = collections %}{{ {x: c} | allUrlsIn }}",
+        // The first call sends the object, the second refers to it.
+        "{{ {x: collections} | allUrlsIn | length }}{{ {x: collections} | allUrlsIn }}",
+        // The data of a nested template, which gets a copy.
+        "{% renderTemplate 'njk', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderTemplate 'liquid', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderTemplate 'njk', {c: collections} %}{% for p in c.all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderFile './src/_includes/all.njk', collections %}",
+        "{{ '{% for p in all %}{{ p.url }} {% endfor %}' | renderContent('njk', collections) }}",
+    ];
+    let shows: Vec<(String, &str)> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, body)| (format!("src/shows{n}.njk"), *body))
+        .collect();
+    for add_all in KEPT {
+        let pages = kept(add_all, "", "{{ tag }}");
+        let mut files = vec![
+            (
+                "src/_includes/all.njk",
+                "{% for p in all %}{{ p.url }} {% endfor %}",
+            ),
+            ("src/tag-pages.njk", pages.as_str()),
+            ("src/fine.njk", "{{ collections.post.length }}"),
+        ];
+        files.extend(shows.iter().map(|(path, body)| (path.as_str(), *body)));
+        let t = site(&files);
+        let (o, out) = build(&t);
+        assert_eq!(o.status.code(), Some(1), "{add_all}{out}");
+        for (n, (path, body)) in shows.iter().enumerate() {
+            let page = written(&t, &format!("shows{n}/index.html"));
+            assert_eq!(page, None, "{add_all}{body}");
+            assert!(out.contains(path.as_str()), "{add_all}{body}: {out}");
+        }
+        assert_eq!(
+            written(&t, "fine/index.html").as_deref(),
+            Some("2"),
+            "{out}"
+        );
+        assert_eq!(
+            written(&t, "tags/post/index.html").as_deref(),
+            Some("post"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn what_takes_the_order_of_the_name_pages_before_the_pages_render_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let add_all = KEPT[1];
+    for (name, body) in [
+        // The page's number in the list an item of it kept.
+        ("number", "{{ collections.all | numberAt('/tags/post/') }}"),
+        (
+            "paged",
+            "---\npagination: { data: collections.all, size: 1, alias: p }\npermalink: /paged/{{ pagination.pageNumber }}/\neleventyExcludeFromCollections: true\n---\n{{ p.url }}",
+        ),
+        (
+            "computed",
+            "---\neleventyComputed:\n  first: \"{{ collections.all | urls }}\"\n---\n{{ first }}",
+        ),
+        (
+            "function",
+            "---js\n{ eleventyComputed: { first: (data) => (data.collections.all || []).map((p) => p.url).join(' ') } }\n---\n{{ first }}",
+        ),
+    ] {
+        let t = site(&[
+            ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
+            (&format!("src/{name}.njk"), body),
+        ]);
+        let (o, out) = build(&t);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains(&format!("src/{name}.njk")), "{name}: {out}");
+        assert_eq!(written(&t, &format!("{name}/index.html")), None, "{name}");
+        assert_eq!(written(&t, "paged/0/index.html"), None, "{name}");
+    }
+}
+
+#[test]
+fn name_pages_in_the_collections_are_refused_with_a_config_collection() {
+    if !has_node() {
+        return;
+    }
+    // Its function is given the pages in one order, and may keep anything it sees there.
+    let config = CONFIG.replace(
+        "return { dir",
+        "config.addCollection('mine', () => [1]);\n  return { dir",
+    );
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        ("src/tag-pages.njk", &kept(KEPT[1], "", "{{ tag }}")),
+    ]);
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("config's collections"), "{out}");
+    assert_eq!(written(&t, "tags/post/index.html"), None);
 }

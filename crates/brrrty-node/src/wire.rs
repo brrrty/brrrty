@@ -74,6 +74,8 @@ const GUARDED: u8 = 1;
 const DYNAMIC: u8 = 2;
 /// The value, or a value inside it, changes an object the worker had (`$as`).
 const CHANGES: u8 = 4;
+/// The value, or a value inside it, is a watched object ([`brrrty_js::traps::watch`]).
+const WATCHED: u8 = 8;
 
 /// Why a JavaScript template can't read a name an open `collections`
 /// object doesn't have (`{key}` is the name).
@@ -187,7 +189,7 @@ pub(crate) struct Table {
     ids: PtrMap<u32>,
     /// The root of each definition, held.
     holds: Vec<Value>,
-    /// Per id: [`GUARDED`], [`DYNAMIC`] and [`CHANGES`], of the value and what is in it.
+    /// Per id: [`GUARDED`], [`DYNAMIC`], [`CHANGES`] and [`WATCHED`], of the value and what is in it.
     flags: Vec<u8>,
     /// Per id: the root of its definition.
     roots: Vec<u32>,
@@ -274,9 +276,10 @@ impl Table {
             numbered: Vec::new(),
         };
         let r = match data {
-            Value::Object(o) => w.object(o, Place::Request, out, guard).map(|_| ()),
-            other => w.value(other, Place::Request, out).map(|_| ()),
-        };
+            Value::Object(o) => w.object(o, Place::Request, out, guard),
+            other => w.value(other, Place::Request, out),
+        }
+        .map(note_watched);
         self.send_links(r.is_ok(), added);
         self.send_content(added);
         r
@@ -298,7 +301,7 @@ impl Table {
             needs: Vec::new(),
             numbered: Vec::new(),
         };
-        let r = w.value(v, Place::Request, out).map(|_| ());
+        let r = w.value(v, Place::Request, out).map(note_watched);
         self.send_links(r.is_ok(), added);
         self.send_content(added);
         r
@@ -424,6 +427,13 @@ fn refs(r: &Refs) -> std::sync::RwLockWriteGuard<'_, Vec<Value>> {
     r.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Say that a request was given a value with these flags, when a watched object is in it.
+fn note_watched(flags: u8) {
+    if flags & WATCHED != 0 {
+        brrrty_js::traps::note_handed();
+    }
+}
+
 fn is_trap(k: &str, x: &Value) -> bool {
     matches!(x, Value::Undefined) && brrrty_js::traps::TRAP_KEYS.contains(&k)
 }
@@ -493,7 +503,8 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 }
 
 impl Writer<'_> {
-    /// Write `v`; what it holds, as [`GUARDED`], [`DYNAMIC`] and [`CHANGES`].
+    /// Write `v`; what it holds, as [`GUARDED`], [`DYNAMIC`], [`CHANGES`] and
+    /// [`WATCHED`].
     fn value(&mut self, v: &Value, place: Place, out: &mut String) -> Result<u8, String> {
         if let Value::Url(_) = v {
             // Only its `href` is known here: a function handed it would read a different object.
@@ -721,6 +732,9 @@ impl Writer<'_> {
             return Err(WHOLE_COLLECTIONS.to_string());
         }
         let mut flags = if guard.is_some() { GUARDED } else { 0 };
+        if brrrty_js::traps::is_watched(o) {
+            flags |= WATCHED;
+        }
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));
         out.push_str(if escaped { "{\"$o\":[" } else { "{" });
         let mut first = true;
