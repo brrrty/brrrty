@@ -1544,6 +1544,22 @@ function configRecorder() {
       });
       return places;
     };
+    // Whether `copy` is what Brrrty has of the site's `own`: a hidden property (`gray-matter` puts
+    // some on each file it reads) doesn't cross, so it is no difference.
+    const showsAs = (copy, own, met = new Map()) => {
+      [copy, own] = [unwrapProxy(copy), unwrapProxy(own)];
+      if (!isObject(copy) || !isObject(own)) return Object.is(copy, own);
+      if (copy === own || met.get(copy) === own) return true;
+      if (utilTypes.isProxy(copy) || utilTypes.isProxy(own)) return false;
+      if (isDateValue(copy) || isDateValue(own)) return isDateValue(copy) && isDateValue(own) && Object.is(copy.getTime(), own.getTime());
+      if (Array.isArray(copy) !== Array.isArray(own) || (!Array.isArray(copy) && !(isPlainObject11ty(copy) && isPlainObject11ty(own)))) return false;
+      met.set(copy, own);
+      const keys = Object.keys(own);
+      return Object.keys(copy).length === keys.length && (!Array.isArray(own) || copy.length === own.length) && keys.every((k) => {
+        const [a, b] = [ownDescriptor(copy, k), ownDescriptor(own, k)];
+        return a !== undefined && "value" in a && "value" in b && showsAs(a.value, b.value, met);
+      });
+    };
     // The objects inside the values the pages' computed functions gave: `copies` has the one each
     // of the items' is a copy of (null: of more than one), `holders` where each of the site's is,
     // as `[place, key, the copies from the item's value down to it]`, and `elsewhere` those that a
@@ -1556,7 +1572,7 @@ function configRecorder() {
       const { copies: copyOfWhich, holders, elsewhere } = shared;
       const walk = (own, copy, at, key, above) => {
         own = unwrapProxy(own);
-        if (!isObject(own) || utilTypes.isProxy(own) || above.some((x) => x.own === own)) return;
+        if (!isObject(own) || utilTypes.isProxy(own) || (!Array.isArray(own) && !isPlainObject11ty(own)) || above.some((x) => x.own === own)) return;
         // Values that hold each other many times over: which copies are whose isn't worth finding out.
         if (++steps > 2_000_000) {
           shared.tooMany = true;
@@ -1592,7 +1608,7 @@ function configRecorder() {
           const v = ownDescriptor(data, key);
           const copy = v && "value" in v && isObject(v.value) ? unwrapProxy(v.value) : null;
           // A copy that isn't what the function gave any more is of nothing.
-          if (copy !== null && copies(copy, own, new Map())) walk(own, copy, { i, data: true }, key, []);
+          if (copy !== null && showsAs(copy, own)) walk(own, copy, { i, data: true }, key, []);
           else walk(own, null, null, key, []);
         }
       });
