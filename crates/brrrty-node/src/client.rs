@@ -2736,6 +2736,8 @@ impl JsRuntime for Worker {
             Purity::Proven
         } else if matches!(&d.value, Value::String(s) if &**s == "declared") {
             Purity::Declared
+        } else if matches!(&d.value, Value::String(s) if &**s == "dates") {
+            Purity::ProvenDates
         } else {
             Purity::Unknown
         }
