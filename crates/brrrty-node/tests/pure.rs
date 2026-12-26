@@ -199,7 +199,128 @@ const CASES: &[(&str, bool)] = &[
         "(v) => { const f = (x) => x\n .trim()\n .toUpperCase()\n return f(v) }",
         true,
     ),
+    // dates: built from a value, never from the clock (#533)
+    (NICE_DATE, true),
+    ("(v) => new Date(v).getTime()", true),
+    (
+        "(v) => (v instanceof Date ? v : new Date(v)).toISOString()",
+        true,
+    ),
+    ("(v) => Date.UTC(v, 0) + Date.parse(\"2024-01-02\")", true),
+    (
+        "(v) => new Intl.DateTimeFormat(\"en\", { month: \"long\" }).format(new Date(v))",
+        true,
+    ),
+    ("(v) => new Date() - v", false),
+    ("(v) => new Date - v", false),
+    ("(v) => new Date(...v).getTime()", false),
+    ("(v) => Date(v)", false),
+    ("(v) => [v].map(Date)[0]", false),
+    ("(v) => { const D = Date; return new D() - v; }", false),
+    ("(v) => { Date.n = v; return v; }", false),
+    ("(v) => v instanceof Date.n", false),
+    ("(v) => new Intl.DateTimeFormat(\"en\").format()", false),
+    // `v` may be `undefined`, for which `format` reads the clock
+    ("(v) => new Intl.DateTimeFormat(\"en\").format(v)", false),
+    (
+        "(v) => [v].map(new Intl.DateTimeFormat(\"en\").format)[0]",
+        false,
+    ),
+    (
+        "(v) => { const f = new Intl.DateTimeFormat(\"en\")[v]; return f(); }",
+        false,
+    ),
+    (
+        "(v) => { let d = new Date(v); d = undefined; return new Intl.DateTimeFormat(\"en\").format(d); }",
+        false,
+    ),
+    (
+        "(v) => { const s = g(); var d = new Date(v); function g() { return new Intl.DateTimeFormat(\"en\").format(d); } return s; }",
+        false,
+    ),
+    (
+        "(v) => { const Date = Object; const d = new Date(v); return new Intl.DateTimeFormat(\"en\").formatToParts(d); }",
+        false,
+    ),
+    ("(v) => { Intl.n = v; return v; }", false),
+    // a key of an object reads nothing, but `case` takes a list of values
+    ("(v) => { const o = { a: v, b: 1 }; return o.a; }", true),
+    (
+        "(v) => { switch (v) { case 0, seen: return 1; default: return 2; } }",
+        false,
+    ),
+    ("(v) => ({ map: (f) => f.n }).map(String) + v", false),
 ];
+
+/// The date filter of brrrty#533's shape: dates built from its argument, and formatted.
+const NICE_DATE: &str = r#"function (when) {
+    let text;
+    text = new Date(when).toLocaleString("en-US", { timeZone: "Asia/Tokyo" });
+    const iso = new Date(when).toISOString();
+    const style = {
+        year: "numeric",
+        month: "short"
+    };
+    const day = new Date(iso);
+    text = new Intl.DateTimeFormat("en-GB", style).format(day);
+    return text;
+}"#;
+
+/// What `worker/pure.mjs`, then `script`, prints as JSON.
+fn run(script: &str) -> Option<serde_json::Value> {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("run.mjs");
+    let source = include_str!("../src/worker/pure.mjs");
+    std::fs::write(&file, format!("{source}\n{script}\n")).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    Some(serde_json::from_slice(&o.stdout).unwrap())
+}
+
+/// A function given a `Date` can change it, or run what the site put on `Date.prototype`.
+#[test]
+fn only_a_function_that_leaves_a_date_alone_may_be_given_one() {
+    let Some(got) = run(r#"
+const ask = (f) => isPureFunction(f) && takesDates(f);
+console.log(JSON.stringify([
+  ask((d) => d.toISOString().slice(0, 10)),
+  ask((d) => new Date(d).getFullYear()),
+  ask((d) => d.setDate(1)),
+  ask((d) => { const f = d.setDate; return f.call(d, 1); }),
+  ask((d, k) => { const f = d[k]; return f.call(d, 1); }),
+  ask((d, k) => { const f = d[k]; return f(1); }),
+]));"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!([true, true, false, false, false, false])
+    );
+}
+
+#[test]
+fn a_function_of_dates_is_not_pure_once_the_site_changes_dates() {
+    for change in [
+        "Date.prototype.getTime = function () { return ++n; };",
+        "Object.defineProperty(Date.prototype, Symbol.toPrimitive, { value: () => ++n });",
+        "globalThis.Date = class extends Date {};",
+        "Intl.DateTimeFormat = function () { n++; };",
+        "Object.defineProperty(Intl.DateTimeFormat.prototype, \"format\", { value: () => ++n });",
+        "process.env.TZ = \"Asia/Tokyo\";",
+    ] {
+        let Some(got) = run(&format!(
+            "let n = 0;\n{change}\nconsole.log(JSON.stringify(isPureFunction((v) => new Date(v).getTime() + new Intl.DateTimeFormat(\"en\").format(new Date(v)))));"
+        )) else {
+            return;
+        };
+        assert_eq!(got, serde_json::json!(false), "{change}");
+    }
+}
 
 /// A method the site added to a built-in prototype, or a built-in it replaced, is the site's own
 /// code: the text of the function calling it proves nothing about it.
