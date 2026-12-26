@@ -1142,6 +1142,9 @@ impl std::fmt::Debug for StartedJs {
 pub struct ConfigCollection {
     pub name: String,
     pub run: CollectionFn,
+    /// The config may hold the list it gives, and read or change it later: its code doesn't show
+    /// that it only makes one and returns it.
+    pub holds_list: bool,
 }
 
 impl std::fmt::Debug for ConfigCollection {

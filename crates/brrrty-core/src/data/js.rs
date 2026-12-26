@@ -1411,6 +1411,7 @@ impl Caller for JsCalls {
             traps::count_made();
         }
         let before = traps::recorded();
+        let reorders = traps::reorders_noted();
         let (mut results, _) = self.send(Op::Call {
             f,
             this,
@@ -1429,7 +1430,9 @@ impl Caller for JsCalls {
                 return Err(why);
             }
         };
-        let exact = d.is_exact() && !d.buffer && before == traps::recorded();
+        // A call that reordered a list does so again each time: its result isn't all it gives.
+        let reordered = reorders != traps::reorders_noted();
+        let exact = d.is_exact() && !d.buffer && !reordered && before == traps::recorded();
         if keeps {
             traps::note_asked(noted.filter(|_| exact).map(|asked| Noted {
                 asked,
@@ -1440,7 +1443,8 @@ impl Caller for JsCalls {
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
-        if plain_result(&d)
+        if !reordered
+            && plain_result(&d)
             && let Some(key) = key
         {
             lock(&self.pure).results.insert(key, d.clone());

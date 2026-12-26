@@ -745,6 +745,29 @@ function repeatable(fn) {
   }
 }
 
+// Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:
+//   (api) => api.getFilteredByGlob("posts/*.md")
+// or the same in a block, by way of one name. Then nothing of the site's holds the list.
+function givesNewList(fn) {
+  if (typeof fn !== "function") return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null) return false;
+  // Names as they come: the parameter is `$0`, the name of the list `$1`.
+  const names = new Map();
+  const words = new Set(["function", "return", "const", "let", "var"]);
+  const text = tokens.map(({ t, v }, k) => {
+    if (t === "x") return v === "s" ? "L" : "X";
+    if (t !== "id" || words.has(v)) return v;
+    const before = tokens[k - 1]?.v;
+    if (before === "." || before === "function") return v;
+    if (!names.has(v)) names.set(v, `$${names.size}`);
+    return names.get(v);
+  }).join(" ");
+  const call = String.raw`\$0 \. (?:getAll|getAllSorted|getFilteredByGlob|getFilteredByTag|getFilteredByTags|getSortedByDate) \( (?:\[ )?(?:L(?: , L)*(?: ,)? )?(?:\] )?\)`;
+  const body = String.raw`\{ (?:return ${call}(?: ;)?|(?:const|let|var) \$1 = ${call}(?: ;)? return \$1(?: ;)?) \}`;
+  return new RegExp(String.raw`^(?:(?:\( \$0 \)|\$0) => (?:${call}|${body})|function (?:\w+ )?\( \$0 \) ${body})$`).test(text);
+}
+
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
 // Those that are a text (or `false`, or nothing) are told from `date`, an object.
 const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);

@@ -172,18 +172,22 @@ pub(crate) fn load_global(
         let path = key_path(&file);
         let root_key = path[0].clone();
         let loaded = match ext_of(&file).as_deref() {
-            Some("json") => read_json(&file).map_err(|(message, at)| {
-                let p = Problem::error(
-                    codes::DATA_FILE_INVALID,
-                    format!("invalid JSON in {}: {message}", shown.display()),
-                )
-                .with_path(&shown)
-                .with_help("11ty stops the whole build on this file. Fix the file or remove it.");
-                match at {
-                    Some((line, col)) => p.at(line, col),
-                    None => p,
-                }
-            }),
+            Some("json") => read_json(&file)
+                .inspect(brrrty_js::traps::note_plain_data)
+                .map_err(|(message, at)| {
+                    let p = Problem::error(
+                        codes::DATA_FILE_INVALID,
+                        format!("invalid JSON in {}: {message}", shown.display()),
+                    )
+                    .with_path(&shown)
+                    .with_help(
+                        "11ty stops the whole build on this file. Fix the file or remove it.",
+                    );
+                    match at {
+                        Some((line, col)) => p.at(line, col),
+                        None => p,
+                    }
+                }),
             Some("rhai") => rhai::run(runner, &file, &shown, initial),
             Some(_) if is_js_ext(&file) || is_custom(&file) => {
                 if ported.contains(&path) {

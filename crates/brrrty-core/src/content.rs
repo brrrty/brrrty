@@ -22,12 +22,13 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
-use brrrty_js::traps::{self, Content, ContentSource, Outcome};
+use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reorder};
 
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
+use crate::reorders::{Seen, Turns};
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -156,6 +157,10 @@ pub(crate) struct Contents {
     /// The page has its content once 11ty's two passes are done.
     settled: Vec<bool>,
     late: Vec<Option<Late>>,
+    /// The lists each page's render reordered in place.
+    made: Vec<Vec<Reorder>>,
+    /// Its template is rendered in 11ty's second pass (too).
+    twice: Vec<bool>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -171,6 +176,8 @@ struct Run<'a, 'p> {
     /// The orders to try a page in that depends on the names' order.
     names: Option<&'a Names<'a>>,
     pages: &'a [ContentPage<'p>],
+    turns: Option<&'a Turns<'a>>,
+    made: Vec<Mutex<Vec<Reorder>>>,
     check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     live: Arc<Live>,
     waits: Mutex<Waits>,
@@ -184,12 +191,17 @@ struct Run<'a, 'p> {
 impl Run<'_, '_> {
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         let page = &self.pages[i];
+        let job = Job {
+            data: self.turns.and_then(|t| t.data(i)).unwrap_or(page.job.data),
+            ..page.job
+        };
+        let follows = self.turns.is_some_and(|t| t.follows(i));
         let Attempt {
             result,
             reads,
             more: (highlight, mut drawn),
             ..
-        } = any_order::render(self.names, &page.job, page.places, |job| {
+        } = any_order::render(self.names, &job, page.places, |job| {
             // Each try is a render of its own to the replay check.
             let _unit = brrrty_js::functions::UnitGuard::enter_page(
                 format!("5 content {}", page.label()),
@@ -201,7 +213,10 @@ impl Run<'_, '_> {
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
+            let others = traps::swap_reorders(follows.then(Vec::new));
             let result = self.pipeline.content(job);
+            let made = traps::swap_reorders(others).unwrap_or_default();
+            *lock(&self.made[i]) = made;
             let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
             drop(own);
             let highlight = recording.finish();
@@ -370,6 +385,7 @@ pub(crate) fn render_all(
     names: Option<&Names<'_>>,
     pages: &[ContentPage<'_>],
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
+    mut turns: Option<&mut Turns<'_>>,
 ) -> Contents {
     let yaml_loads = highlight.map(SyntaxHighlight::yaml_loads);
     let enter = |stage| {
@@ -388,11 +404,19 @@ pub(crate) fn render_all(
     // differently. The rest keep their first render.
     let mut before: Option<(Contents, Vec<usize>)> = None;
     loop {
-        let mut contents = render_pass(pipeline, names, pages, check, &yaml, before.take());
+        let mut contents = render_pass(
+            pipeline,
+            names,
+            pages,
+            check,
+            &yaml,
+            before.take(),
+            turns.as_deref(),
+        );
         let order = contents.replay(pages);
         let elsewhere = yaml_loads.and_then(|l| l.before_content());
         let unmet = contents.yaml_unmet(&order, pages, elsewhere.as_ref());
-        let flipped: Vec<usize> = unmet
+        let mut flipped: Vec<usize> = unmet
             .into_iter()
             .filter_map(|(i, unmet)| {
                 // Each page flips once, so this ends.
@@ -402,6 +426,11 @@ pub(crate) fn render_all(
                 })
             })
             .collect();
+        if flipped.is_empty()
+            && let Some(turns) = turns.as_deref_mut()
+        {
+            flipped = contents.next_turns(&order, pages, turns);
+        }
         if flipped.is_empty() {
             enter(Stage::Layouts);
             return contents;
@@ -417,15 +446,20 @@ fn render_pass(
     check: &(dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     yaml: &[YamlBefore],
     before: Option<(Contents, Vec<usize>)>,
+    turns: Option<&Turns<'_>>,
 ) -> Contents {
     let n = pages.len();
     // The pages to render, and the states of the others from the pass before.
-    let (redo, mut kept) = match before {
+    let (redo, mut kept, made) = match before {
         Some((b, flipped)) => {
             let redo = b.affected(&flipped);
-            (redo, b.states.into_iter().map(Some).collect())
+            (redo, b.states.into_iter().map(Some).collect(), b.made)
         }
-        None => (vec![true; n], (0..n).map(|_| None).collect::<Vec<_>>()),
+        None => (
+            vec![true; n],
+            (0..n).map(|_| None).collect::<Vec<_>>(),
+            vec![Vec::new(); n],
+        ),
     };
     let ids: HashMap<usize, usize> = pages
         .iter()
@@ -455,6 +489,8 @@ fn render_pass(
         pipeline,
         names,
         pages,
+        turns,
+        made: made.into_iter().map(Mutex::new).collect(),
         check,
         live,
         waits: Mutex::new(Waits {
@@ -475,7 +511,10 @@ fn render_pass(
     });
 
     let Run {
-        states, pending, ..
+        states,
+        pending,
+        made,
+        ..
     } = run;
     let states: Vec<State> = states
         .into_iter()
@@ -500,6 +539,11 @@ fn render_pass(
         states,
         settled: vec![false; n],
         late: (0..n).map(|_| None).collect(),
+        made: made
+            .into_iter()
+            .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+            .collect(),
+        twice: vec![false; n],
     }
 }
 
@@ -648,6 +692,7 @@ impl Contents {
         // and the rest goes on.
         for t in again {
             for &i in &templates[t] {
+                self.twice[i] = true;
                 if !done(i, &self.states) {
                     continue;
                 }
@@ -667,6 +712,58 @@ impl Contents {
             }
         }
         rendered
+    }
+
+    /// The pages to render again, with lists reordered as the pages before them leave them:
+    /// see [`Turns::next`]. `order` is the pages with content, in 11ty's order.
+    fn next_turns(
+        &self,
+        order: &[usize],
+        pages: &[ContentPage<'_>],
+        turns: &mut Turns<'_>,
+    ) -> Vec<usize> {
+        // A page without content has its place too, among the ones of the pass it is in.
+        let mut place = vec![usize::MAX; pages.len()];
+        for (at, &i) in order.iter().enumerate() {
+            place[i] = at;
+        }
+        let mut first: Vec<usize> = (0..pages.len())
+            .filter(|&i| pages[i].renderable && !self.twice[i])
+            .collect();
+        first.sort_by_key(|&i| pages[i].template);
+        let mut second: Vec<usize> = (0..pages.len())
+            .filter(|&i| pages[i].renderable && self.twice[i])
+            .collect();
+        second.sort_by_key(|&i| (place[i], pages[i].template));
+        first.extend(second);
+        type Shows<'a> = Box<dyn Fn(&str) -> bool + 'a>;
+        let reads: Vec<Shows<'_>> = self
+            .states
+            .iter()
+            .map(|s| -> Shows<'_> {
+                match s {
+                    State::Done { drawn, .. } => Box::new(|name| drawn.reads.reads(name)),
+                    State::Unrendered => Box::new(|_| false),
+                    _ => Box::new(|_| true),
+                }
+            })
+            .collect();
+        let seen: Vec<Seen<'_>> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Seen {
+                data: p.job.data,
+                reads: &*reads[i],
+                made: &self.made[i],
+                unplaced: p.renderable
+                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_)),
+                twice: self.twice[i],
+            })
+            .collect();
+        turns.next(&first, &seen, &|i| match &self.states[i] {
+            State::Done { content, .. } => Some(content.clone()),
+            _ => None,
+        })
     }
 
     /// The content layouts read: every page that has its content.

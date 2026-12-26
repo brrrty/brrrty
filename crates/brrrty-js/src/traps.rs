@@ -293,6 +293,73 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = COLLECTION_LISTS.write() {
         v.clear();
     }
+    if let Ok(mut v) = PLAIN_DATA.write() {
+        v.clear();
+    }
+}
+
+/// A list a call sorted or reversed in place, when that is all the call did to its arguments.
+#[derive(Debug, Clone)]
+pub struct Reorder {
+    /// The list, in the order the call was given it.
+    pub list: Arc<Vec<Value>>,
+    pub after: Arc<Vec<Value>>,
+    /// What the function is called (`the filter \`by_date\``), when known.
+    pub function: Option<String>,
+}
+
+thread_local! {
+    static REORDERS: RefCell<Option<Vec<Reorder>>> = const { RefCell::new(None) };
+}
+
+/// Note the reorders that calls on this thread make in `to` from now on, or with `None` have
+/// those calls refused. Gives what was noted before.
+pub fn swap_reorders(to: Option<Vec<Reorder>>) -> Option<Vec<Reorder>> {
+    REORDERS.with(|r| std::mem::replace(&mut *r.borrow_mut(), to))
+}
+
+/// Whether a call made now may reorder a list (see [`swap_reorders`]).
+pub fn follows_reorders() -> bool {
+    REORDERS.with(|r| r.borrow().is_some())
+}
+
+/// How many reorders are noted since [`swap_reorders`].
+pub fn reorders_noted() -> usize {
+    REORDERS.with(|r| r.borrow().as_ref().map_or(0, Vec::len))
+}
+
+pub fn note_reorder(r: Reorder) {
+    REORDERS.with(|v| {
+        if let Some(v) = v.borrow_mut().as_mut() {
+            v.push(r);
+        }
+    });
+}
+
+/// What the site's plain data files (JSON) hold: values no code of the site's has.
+static PLAIN_DATA: RwLock<Vec<Value>> = RwLock::new(Vec::new());
+
+pub fn note_plain_data(v: &Value) {
+    if let Ok(mut d) = PLAIN_DATA.write() {
+        d.push(v.clone());
+    }
+}
+
+/// Whether `list` is one a plain data file holds.
+pub fn in_plain_data(list: &Arc<Vec<Value>>) -> bool {
+    let Ok(data) = PLAIN_DATA.read() else {
+        return false;
+    };
+    let mut todo: Vec<&Value> = data.iter().collect();
+    while let Some(v) = todo.pop() {
+        match v {
+            Value::Array(l) if Arc::ptr_eq(l, list) => return true,
+            Value::Array(l) => todo.extend(l.iter()),
+            Value::Object(o) => todo.extend(o.values()),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The collections' lists: pointer, and the collection's name.
