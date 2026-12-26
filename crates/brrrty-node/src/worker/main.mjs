@@ -1804,24 +1804,56 @@ const membrane = {
 // The lists of the renders, by the copy the render has: `{ of, scope }`.
 const ownLists = new WeakMap();
 let reordersSeen = false;
-// What `RenderScope.hold` went through.
-const heldThrough = new WeakSet();
-// The renders that were given a list and are over, by a reference that doesn't keep their wrappers.
+// Whether a list can be reached through an object of a render's data (`holdThrough`).
+const reachesList = new WeakMap();
+// The renders that are over: whether each was given a list, and its wrappers, by references that
+// don't keep them.
 let overScopes = [];
+
+// The site's code may have kept a wrapper of `value`, and with it any list in it. What is in a
+// collection item isn't the render's own (see `RenderScope.watch`). Says whether there is a list.
+function holdThrough(value) {
+  const start = guardTarget.get(value) ?? value;
+  if (!isObject(start)) return false;
+  const known = reachesList.get(start);
+  if (known !== undefined) return known;
+  let any = false;
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length > 0) {
+    const v = todo.pop();
+    const o = guardTarget.get(v) ?? v;
+    if (!isObject(o) || seen.has(o) || (o === v && utilTypes.isProxy(o))) continue;
+    seen.add(o);
+    if (Array.isArray(o)) {
+      any = true;
+      noteHeldList(o);
+    } else if (!isPlainObject11ty(o) || isItem(o)) continue;
+    for (const k of Object.keys(o)) {
+      const d = reflectOwnDescriptor(o, k);
+      if (d && isObject(d.value)) todo.push(d.value);
+    }
+  }
+  reachesList.set(start, any);
+  return any;
+}
 
 // The list Brrrty defined where a render left its copy in that order, else the copy.
 function listOf(copy) {
   const { of, scope } = ownLists.get(copy);
-  if (scope.over) scope.late();
+  if (scope.over) scope.late(of);
   return copy.length === of.length && copy.every((x, i) => Object.is(x, of[i])) ? of : copy;
 }
 
 class RenderScope {
   constructor(data) {
     this.over = false;
-    this.data = data;
-    // Its wrappers, and its copies of the lists, by the value Brrrty defined.
+    // Its wrappers, and its copies of the lists, by the value Brrrty defined. Once it is over, the
+    // wrappers by references that don't keep them: what the site's code kept of it is then only
+    // what it still has.
     this.wrappers = new Map();
+    // Every wrapper by such a reference, with the value it is of.
+    this.given = [];
     this.copies = new Map();
     // The collections it read.
     this.names = new Set();
@@ -1832,11 +1864,11 @@ class RenderScope {
     this.handler = {
       ...membrane,
       get(t, k, r) {
-        if (scope.over) scope.late();
+        if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
         return readThrough(t, k, r, scope.see);
       },
       getOwnPropertyDescriptor(t, k) {
-        if (scope.over) scope.late();
+        if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
         const d = reflectOwnDescriptor(t, k);
         if (d && "value" in d && d.configurable) d.value = scope.see(d.value);
         return d;
@@ -1855,37 +1887,33 @@ class RenderScope {
     };
   }
 
-  // The site's code may have kept a wrapper of this render, and with it any list of its data. What is
-  // in a collection item isn't the render's own (see `watch`).
-  hold() {
-    const todo = [this.data];
-    while (todo.length > 0) {
-      const v = todo.pop();
-      const o = guardTarget.get(v) ?? v;
-      if (!isObject(o) || heldThrough.has(o) || (o === v && utilTypes.isProxy(o))) continue;
-      heldThrough.add(o);
-      if (Array.isArray(o)) noteHeldList(o);
-      else if (!isPlainObject11ty(o) || isItem(o)) continue;
-      for (const k of Object.keys(o)) {
-        const d = reflectOwnDescriptor(o, k);
-        if (d && isObject(d.value)) todo.push(d.value);
-      }
-    }
-  }
-
-  // A read after the render ended: the code that kept the wrapper sees the list in the order the
+  // A read of `of` after the render ended: the code that kept the wrapper sees the list in the order the
   // render left it, which is 11ty's only while no page reorders one.
-  late() {
-    this.hold();
-    if (!reordersSeen) return;
+  late(of) {
+    if (!holdThrough(of) || !reordersSeen) return;
     if (requestContext.getStore() === undefined || S().closed) noteWrite();
     throw refuse("reads a list or the data that an earlier render was given, which pages have since sorted or reversed in place");
   }
 
+  gave(p, of) {
+    if (!REPLAY_ROLE) this.given.push({ ref: new WeakRef(p), of });
+    return p;
+  }
+
+  known(v) {
+    const p = this.wrappers.get(v);
+    return this.over ? p?.deref() : p;
+  }
+
+  keep(v, p) {
+    this.wrappers.set(v, this.over ? new WeakRef(p) : p);
+    return this.gave(p, v);
+  }
+
   watch(v) {
-    if (this.over) this.late();
+    if (this.over) this.late(v);
     if (v === null || typeof v !== "object") return v;
-    const known = this.wrappers.get(v);
+    const known = this.known(v);
     if (known !== undefined) return known;
     if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
     let p;
@@ -1903,14 +1931,13 @@ class RenderScope {
       p = new Proxy(v, this.handler);
       targetOf.set(p, v);
     }
-    this.wrappers.set(v, p);
-    return p;
+    return this.keep(v, p);
   }
 
   // The page's `collections`; `fresh`: a new wrapper each time, as a paginated page has.
   collections(v, fresh) {
-    if (this.over) this.late();
-    const known = fresh ? undefined : this.wrappers.get(v);
+    if (this.over) this.late(v);
+    const known = fresh ? undefined : this.known(v);
     if (known !== undefined) return known;
     const as = guardedAs.get(v);
     if (as === undefined && (targetOf.has(v) || utilTypes.isProxy(v) || !isPlainObject11ty(v))) return null;
@@ -1926,8 +1953,7 @@ class RenderScope {
     } else {
       p = guarded(o, as.c, as.decoyed, this.see, (k) => this.names.add(k));
     }
-    this.wrappers.set(v, p);
-    return p;
+    return this.keep(v, p);
   }
 
   // The render is over: what it did to the order of each list, by the list's id. `null` when that
@@ -1958,7 +1984,10 @@ class RenderScope {
 
   close() {
     this.over = true;
-    if (!REPLAY_ROLE) overScopes.push({ ref: new WeakRef(this), lists: this.copies.size > 0 });
+    if (!REPLAY_ROLE) overScopes.push({ given: this.given, lists: this.copies.size > 0 });
+    for (const [v, p] of this.wrappers) this.wrappers.set(v, new WeakRef(p));
+    this.copies.clear();
+    this.given = [];
   }
 }
 
@@ -1980,7 +2009,12 @@ function findKept() {
           collectGarbage = vm.runInNewContext("gc");
         }
         collectGarbage();
-        for (const { ref } of overScopes) ref.deref()?.hold();
+        for (const { given } of overScopes) {
+          for (const { ref, of } of given) {
+            if (ref.deref() === undefined || !holdThrough(of) || !process.env.BRRRTY_JS_TRACE) continue;
+            process.stderr.write(`note: kept after its render: ${Array.isArray(of) ? "a list" : `an object with ${Object.keys(of).slice(0, 8).join(", ")}`}\n`);
+          }
+        }
         overScopes = [];
         resolve();
       } catch (e) {
@@ -2392,6 +2426,7 @@ const ownHandler = {
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
     const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top, scope });
+    scope?.gave(p, v);
     kids.set(k, { t: v, p });
     return p;
   },
@@ -2419,7 +2454,7 @@ function view(v, handler) {
 // A wrapper nothing else has: with `deep`, what is read through it is
 // new each time as well; without, it is the values themselves.
 function freshView(v, deep, scope = null) {
-  if (scope !== null) return view(v, deep ? { __proto__: FRESH, scope } : scope.handler);
+  if (scope !== null) return scope.gave(view(v, deep ? { __proto__: FRESH, scope } : scope.handler), v);
   return view(v, deep ? FRESH : membrane);
 }
 // Nothing is kept for a view like that, so they share one handler.
@@ -2450,7 +2485,8 @@ function rootView(data, same, plain = false, item = false, scope = null) {
   }
   const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item, scope };
   handler.top = handler;
-  return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
+  const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
+  return scope === null ? p : scope.gave(p, data);
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
