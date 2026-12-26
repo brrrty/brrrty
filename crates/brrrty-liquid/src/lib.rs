@@ -57,6 +57,7 @@ pub(crate) fn parse_checked(
                 line,
                 column,
                 help: e.help,
+                undefined: None,
             })
         }
     }

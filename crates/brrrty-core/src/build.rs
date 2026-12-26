@@ -447,6 +447,10 @@ struct Shared<'a> {
     /// The permalinks without an extension, when the config's collections may move their pages.
     extensions: ExtensionCheck,
     late_extensions: Option<LateExtensions>,
+    /// The site has an 11ty config file that didn't run, which may add collections.
+    open_config: bool,
+    /// See [`CollectionsState::rhai_config`].
+    rhai_config: bool,
 }
 
 /// JavaScript templates loaded in Node, by path in the input folder, or why
@@ -2132,6 +2136,7 @@ fn load_page_inner(
             .flatten(),
         subdir: None,
         traps: &traps,
+        collections: None,
         output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
         custom: custom_ext_name(shared, rel),
         hook: permalink_hook(shared, rel),
@@ -2468,6 +2473,8 @@ impl Place<'_, '_> {
             &self.shared.data_dir,
             CollectionsState {
                 items_withheld: Some(&items.reasons),
+                has_config: self.shared.open_config,
+                rhai_config: self.shared.rhai_config,
                 ..CollectionsState::default()
             },
         ) {
@@ -2731,6 +2738,11 @@ impl Deferred {
         shared: &Shared<'_>,
         so_far: &Arc<IndexMap<String, Value>>,
     ) -> Result<Vec<Prepared>, Problem> {
+        let collections = Value::Object(so_far.clone());
+        // As in the pages: a name that isn't there may be one the 11ty config adds.
+        let _open = shared
+            .open_config
+            .then(|| OpenGuard::new(brrrty_js::traps::object_id(so_far)));
         let locator = Locator {
             langs: shared.langs,
             data_engine: self.data_engine,
@@ -2743,6 +2755,7 @@ impl Deferred {
             line: self.permalink_line,
             subdir: None,
             traps: &self.source.traps,
+            collections: Some(&collections),
             output_ext: self.output_ext.as_deref(),
             custom: self.custom.as_deref(),
             hook: permalink_hook(shared, &self.rel),
@@ -2757,7 +2770,7 @@ impl Deferred {
             source: &self.source,
         };
         let mut target = self.values.clone();
-        target.insert("collections".into(), Value::Object(so_far.clone()));
+        target.insert("collections".into(), collections.clone());
         place
             .paginate(&self.spec, &self.values, Some(&target))
             .map_err(|p| {
@@ -3062,7 +3075,7 @@ fn collections_problem(
                 codes::DATA_UNSUPPORTED,
                 "a permalink, `pagination` or computed value reads `collections`, which Brrrty doesn't support there yet",
             )
-            .with_help("Read `collections` in the page itself, or set the value in front matter."),
+            .with_help("Read `collections` in the page itself, or set the value in front matter. 11ty makes a computed value that names a collection (`collections.post`) once they are all there; it runs any other read (`collections[tag]`) before that, on the ones it has so far."),
         });
     }
     None
@@ -4593,6 +4606,8 @@ fn build_once(
         extensions: ExtensionCheck::of(&brrrty_js::eleventy_version(&root)),
         late_extensions: (opts.config.js_started.is_some() && !opts.config.collections.is_empty())
             .then(LateExtensions::default),
+        open_config: has_config && opts.config.js_started.is_none(),
+        rhai_config: opts.config.file.is_some(),
         date_time_zone: opts
             .config
             .date_time_zone
@@ -4813,16 +4828,16 @@ fn build_once(
     // The pages a config collection's function moved where 11ty can't write.
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
-        let classic = brrrty_js::eleventy_version(&root).orders_with_classic_graphs();
+        let graphs = collections::Graphs::of(&brrrty_js::eleventy_version(&root));
         let add_orders = load_site.map(|site| {
             let config = &opts.config.collections;
-            Arc::new(collections::AddOrders::new(site, &entries, config, classic))
+            Arc::new(collections::AddOrders::new(site, &entries, config, graphs))
         });
         let built = collections::build(
             entries,
             &opts.config.collections,
             order_unknown.as_deref().zip(add_orders.as_ref()),
-            classic,
+            graphs,
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());

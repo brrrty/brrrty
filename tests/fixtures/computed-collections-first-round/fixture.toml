@@ -1,0 +1,6 @@
+# Built by 11ty 3.1.8 (https://github.com/brrrty/corpus/actions/runs/51914736879). 11ty holds back
+# only the computed values that name a `collections.x`. `collections[tag]`, a bare `collections` and
+# a permalink run while the template is expanded, on the collections made so far (#1126): all of
+# them for `data: collections`, some of them for `data: collections.cats`.
+node = true
+input = "src"
