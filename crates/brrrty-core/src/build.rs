@@ -3996,7 +3996,11 @@ fn build_once(
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
-        i18n_own.into_iter().chain(native_this).collect(),
+        i18n_own
+            .into_iter()
+            .chain(native_this)
+            .chain([("renderTransforms".to_string(), transforms_filter())])
+            .collect(),
         bundles.clone(),
     );
     let mut js = JsSession::new(&opts.js, opts.run_mode, &root, js_argument(&initial, &root));

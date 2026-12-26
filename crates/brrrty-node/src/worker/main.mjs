@@ -4328,10 +4328,44 @@ function askFilter(name, args, caller = {}) {
     if (e && e.brrrtyRefusal) throw refuse(`passes \`this.${name}\` something that ${e.brrrtyRefusal}`);
     throw e;
   }
-  frame("q", ctx.id, { filter: name, okText: text });
-  const answer = JSON.parse(readAnswer());
-  if (answer.refused !== undefined) throw refuse(String(answer.refused));
-  return fromWire(answer.ok);
+  const take = (answer) => {
+    if (answer.refused !== undefined) throw refuse(String(answer.refused));
+    return fromWire(answer.ok);
+  };
+  if (name !== "renderTransforms") {
+    frame("q", ctx.id, { filter: name, okText: text });
+    return take(JSON.parse(readAnswer()));
+  }
+  // The site's transforms run in this worker, so it can't block for the answer: Brrrty sends
+  // them as requests of their own, which run while this call waits, and then the answer, on
+  // stdin. 11ty's filter returns a promise too. Only a request that lets others run beside it
+  // may wait like this (`handleLine`); the replay check is handed the first run's answer.
+  if (!REPLAY_ROLE && !(clockPhase === "calls" && OVERLAPS.has(ctx.op))) {
+    throw refuse(`calls \`this.${name}\` while the site loads, where Brrrty can't run it yet`);
+  }
+  ctx.asks = (ctx.asks ?? 0) + 1;
+  const seq = ctx.asks;
+  return new Promise((resolve) => {
+    laterAnswers.set(`${ctx.id}:${seq}`, resolve);
+    frame("q", ctx.id, { seq, filter: name, okText: text });
+  }).then(take);
+}
+
+// The questions whose answers come on stdin, by request and place in it.
+const laterAnswers = new Map();
+
+function takeLaterAnswer(line) {
+  const answer = JSON.parse(line);
+  const key = `${answer.id}:${answer.seq}`;
+  laterAnswers.get(key)?.(answer);
+  laterAnswers.delete(key);
+}
+
+// 11ty's `renderTransforms(content, page, base)` asks for `page || this.page`: the whole object,
+// which the site's transforms read, so it goes with the question.
+function askRenderTransforms(self, [content, page, base], who) {
+  const own = page || self?.page || who.inst?.page;
+  return askFilter("renderTransforms", [content, own, base], callerPage(self, who));
 }
 
 // The functions 11ty puts on `this` for a render (`getJavaScriptFunctions`):
@@ -4369,9 +4403,14 @@ function filterFunctions(who) {
       out[name] = collectionItemFilter(modifier, who);
       continue;
     }
-    out[name] = function (...args) {
-      return askFilter(name, args, callerPage(this, who));
-    };
+    out[name] =
+      name === "renderTransforms"
+        ? function (...args) {
+            return askRenderTransforms(this, args, who);
+          }
+        : function (...args) {
+            return askFilter(name, args, callerPage(this, who));
+          };
   }
   if (open) {
     for (const [name, fn] of Object.entries(out)) {
@@ -4853,6 +4892,7 @@ function builtInFilter(name) {
   const modifier = COLLECTION_ITEM_FILTERS[name];
   if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
   return function (...args) {
+    if (name === "renderTransforms") return askRenderTransforms(this, args, AS_CALLED);
     return askFilter(name, args, callerPage(this, AS_CALLED));
   };
 }
@@ -6188,7 +6228,9 @@ recordImageBuiltIns();
       const line = pieces.length ? Buffer.concat([...pieces, tail]).toString("utf8") : tail.toString("utf8");
       pieces = [];
       from = nl + 1;
-      if (line.length) handleLine(line);
+      // An answer is for a request that is running: it doesn't queue.
+      if (line.startsWith('{"op":"answer",')) takeLaterAnswer(line);
+      else if (line.length) handleLine(line);
     }
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));
   });

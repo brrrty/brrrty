@@ -740,6 +740,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
             }
             // Dropping stdin here tells Node it is done.
         });
+        w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
         let mut sent = 0;
         // What each kind of call cost this Node, which runs them one after another: the time
@@ -815,6 +816,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
             Ok(())
         };
         w.answers_feed = None;
+        w.answer_on(None);
         drop(tx);
         if crate::client::trace() {
             let mut costs: Vec<_> = costs.into_iter().collect();
