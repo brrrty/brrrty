@@ -659,6 +659,7 @@ const RawFunction = Function;
 let acornModule;
 
 // Node's own copy of the acorn parser.
+let parsedCount = 0;
 function acornParser() {
   if (acornModule !== undefined) return acornModule;
   acornModule = null;
@@ -667,13 +668,25 @@ function acornParser() {
     if (typeof source === "string") {
       const m = { exports: {} };
       new RawFunction("exports", "module", source)(m.exports, m);
-      if (typeof m.exports.parse === "function") acornModule = m.exports;
+      if (typeof m.exports.parse === "function") {
+        const parse = m.exports.parse;
+        // Counted for `BRRRTY_JS_TRACE`: parsing is most of what looking ahead costs.
+        acornModule = {
+          parse(text, options) {
+            parsedCount++;
+            return parse(text, options);
+          },
+        };
+      }
     }
   } catch {
     acornModule = null;
   }
   return acornModule;
 }
+
+// The clock, for `BRRRTY_JS_TRACE`: not the one the site's code reads, whose reads are recorded.
+const rawNow = globalThis.performance.now.bind(globalThis.performance);
 
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 
@@ -936,7 +949,7 @@ const lookedAt = new Map();
 // Sloppy CommonJS source as strict, when that changes nothing in silence
 // (see above); null when it must stay as written.
 function asStrict(source, file) {
-  if (!canStrictify || noStrictify) return null;
+  if (!canStrictify || noStrictify || tooLarge(source, file)) return null;
   const acorn = acornParser();
   if (acorn === null) return null;
   try {
@@ -1081,8 +1094,68 @@ function moduleFolder(dir) {
   return is;
 }
 
+// What strict mode may change in silence and the text can show. Looser than `strictEdits`, which
+// has the last word: a comment may have one of them. A function in a block isn't seen here.
+const MAY_DIFFER = /\b(?:arguments|eval)\b|\bwith\s*\(/;
+// A package's file this large isn't parsed where the text says it may differ: that takes longer
+// than most builds, and nearly always finds that it does. (Not the site's own files: one may be
+// data, which is worth freezing.) To walk is always right.
+const LARGE = 1 << 20;
+const PACKAGE_FILE = /[\\/]node_modules[\\/]/;
+function tooLarge(source, file) {
+  return source.length > LARGE && typeof file === "string" && PACKAGE_FILE.test(file) && MAY_DIFFER.test(source);
+}
+// `REQUIRES` for a file that isn't strict: these often load several files in one `var`.
+const SLOPPY_REQUIRES = /(?:^|[;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
+  const texts = new Map();
+  const trees = new Map();
+  const textOf = (file) => {
+    let text = texts.get(file);
+    if (text === undefined) texts.set(file, (text = readFileRaw(file, "utf8")));
+    return text;
+  };
+  const treeOf = (file, source) => {
+    let tree = trees.get(file);
+    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, SCRIPT)));
+    return tree;
+  };
+  const rulesOut = (step, why = "has code that strict mode changes") => {
+    if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
+    return [];
+  };
+  // First by the text, which takes a small part of the time parsing does. Most sites that walk have
+  // a file whose text shows why, and then nothing the other files hold matters.
+  followLoads(config, textOf, (step, source) => {
+    const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
+    if (!MAY_DIFFER.test(source)) return names;
+    if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
+    const ast = treeOf(step.file, source);
+    if (strictEdits(ast) === null) return rulesOut(step);
+    step.parsed = true;
+    return sureLoads(ast);
+  });
+  if (unprovable === null) {
+    followLoads(config, textOf, (step, source) => {
+      if (tooLarge(source, step.file)) return [];
+      const ast = treeOf(step.file, source);
+      const made = strictText(source, ast);
+      if (made === null) return rulesOut(step);
+      lookedAt.set(step.file, { source, made });
+      step.parsed = true;
+      return sureLoads(ast);
+    });
+  }
+  if (unprovable === null) return;
+  lookedAt.clear();
+  if (watcher !== null) stopWatcher();
+}
+
+// Go through the files the config is sure to load, in the order they load, until one rules out
+// freezing. `sloppy` is asked about each that isn't strict as written: what it loads.
+function followLoads(config, textOf, sloppy) {
   // What an `import` finds may be another file than what a `require` does:
   // older Nodes can't be asked.
   const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
@@ -1095,7 +1168,7 @@ function lookAhead(config) {
   } catch {
     return;
   }
-  while (left.length > 0 && seen.size < MOST_LOOKED_AT) {
+  while (left.length > 0 && seen.size < MOST_LOOKED_AT && unprovable === null) {
     const step = left.pop();
     const { file } = step;
     if (seen.has(file)) continue;
@@ -1103,13 +1176,12 @@ function lookAhead(config) {
     let names;
     try {
       if (UNSEEN_BUILTINS.has(file)) {
-        if (!isSure(step)) continue;
-        sawBuiltin(file);
-        break;
+        if (isSure(step)) sawBuiltin(file);
+        continue;
       }
       const ext = path.extname(file);
       if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") continue;
-      const source = readFileRaw(file, "utf8");
+      const source = textOf(file);
       step.source = source;
       step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
       step.parsed = false;
@@ -1119,16 +1191,7 @@ function lookAhead(config) {
         names = Array.from(source.matchAll(REQUIRES), (m) => m[2]);
       } else {
         // An ES module that doesn't say so doesn't parse here, and is left alone.
-        const ast = acornParser().parse(source, SCRIPT);
-        const made = strictText(source, ast);
-        if (made === null) {
-          if (!isSure(step)) continue;
-          cantVouch(`${relFile(file)} is not in strict mode, and has code that strict mode changes`);
-          break;
-        }
-        lookedAt.set(file, { source, made });
-        names = sureLoads(ast);
-        step.parsed = true;
+        names = sloppy(step, source);
       }
     } catch {
       continue;
@@ -1149,9 +1212,6 @@ function lookAhead(config) {
       }
     }
   }
-  if (unprovable === null) return;
-  lookedAt.clear();
-  if (watcher !== null) stopWatcher();
 }
 
 // The worker's stand-in for `Module.prototype._compile`, when it has one:
@@ -6495,7 +6555,11 @@ async function handleRequest(req, after) {
       return;
     }
     // While the watcher starts.
-    if (req.op === "configLoad") lookAhead(req.path);
+    if (req.op === "configLoad") {
+      const started = rawNow();
+      lookAhead(req.path);
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
+    }
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
