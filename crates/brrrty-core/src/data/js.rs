@@ -561,17 +561,15 @@ fn same_value(v: &Value) -> Option<SameValue> {
     match v {
         Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
         Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
-        Value::Undefined
-        | Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Date(_)
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            plain_arg(v).map(SameValue::Plain)
+        }
+        Value::Date(_)
         | Value::Map(_)
         | Value::Function(_)
         | Value::Url(_)
         | Value::Printable(_)
-        | Value::Refused(_) => plain_arg(v, false).map(SameValue::Plain),
+        | Value::Refused(_) => None,
     }
 }
 
@@ -591,8 +589,66 @@ enum PlainArg {
     Object(Vec<(Arc<str>, PlainArg)>),
 }
 
-/// `None` for an argument that isn't plain. A `Date` is only with `dates`.
-fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
+/// Arguments and results with more values than this aren't remembered. A list of pages leads from
+/// each page to all of the global data: that is there once, but following it from every page never
+/// ends in practice.
+const MOST_VALUES: usize = 4096;
+
+/// Plain values, few enough to remember: [`Plain::of`] is the only way to one, so nothing walks or
+/// copies values that weren't counted first.
+struct Plain<'a> {
+    values: &'a [Value],
+    /// How many `Date`s they hold, in lists and objects too.
+    dates: usize,
+}
+
+impl<'a> Plain<'a> {
+    /// `None` when one of `values` isn't plain, or there are more than [`MOST_VALUES`].
+    fn of(values: &'a [Value]) -> Option<Plain<'a>> {
+        /// Adds to `dates`, and takes from `left`.
+        fn count(v: &Value, left: &mut usize, dates: &mut usize) -> Option<()> {
+            *left = left.checked_sub(1)?;
+            match v {
+                Value::Undefined
+                | Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_) => Some(()),
+                Value::Date(_) => {
+                    *dates += 1;
+                    Some(())
+                }
+                Value::Array(items) => items.iter().try_for_each(|v| count(v, left, dates)),
+                Value::Object(map) => map.values().try_for_each(|v| count(v, left, dates)),
+                Value::Map(_)
+                | Value::Function(_)
+                | Value::Url(_)
+                | Value::Printable(_)
+                | Value::Refused(_) => None,
+            }
+        }
+        let (mut left, mut dates) = (MOST_VALUES, 0);
+        values
+            .iter()
+            .try_for_each(|v| count(v, &mut left, &mut dates))?;
+        Some(Plain { values, dates })
+    }
+
+    /// The values as a key.
+    fn key(&self) -> Option<Vec<PlainArg>> {
+        self.values.iter().map(plain_arg).collect()
+    }
+}
+
+/// Arguments whose result is remembered.
+struct Remembered {
+    key: Vec<PlainArg>,
+    /// It was proven for a `Date` among them, as long as the time zone stays the same.
+    formats_dates: bool,
+}
+
+/// `None` for a value that isn't plain. Walks all of it: see [`Plain`].
+fn plain_arg(a: &Value) -> Option<PlainArg> {
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -601,50 +657,21 @@ fn plain_arg(a: &Value, dates: bool) -> Option<PlainArg> {
         Value::String(s) => Some(PlainArg::String(s.clone())),
         Value::Array(items) => items
             .iter()
-            .map(|v| plain_arg(v, dates))
+            .map(plain_arg)
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Array),
         Value::Object(map) => map
             .iter()
-            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v, dates)?)))
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_arg(v)?)))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Object),
-        Value::Date(d) if dates => Some(PlainArg::Date(d.millis().to_bits())),
-        Value::Date(_)
-        | Value::Map(_)
+        Value::Date(d) => Some(PlainArg::Date(d.millis().to_bits())),
+        Value::Map(_)
         | Value::Function(_)
         | Value::Url(_)
         | Value::Printable(_)
         | Value::Refused(_) => None,
     }
-}
-
-/// How many `Date`s plain arguments hold, in lists and objects too.
-fn dates_in(args: &[Value]) -> usize {
-    args.iter()
-        .map(|a| match a {
-            Value::Date(_) => 1,
-            Value::Array(items) => dates_in(items),
-            Value::Object(map) => map
-                .iter()
-                .map(|(_, v)| dates_in(std::slice::from_ref(v)))
-                .sum(),
-            Value::Undefined
-            | Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Map(_)
-            | Value::Function(_)
-            | Value::Url(_)
-            | Value::Printable(_)
-            | Value::Refused(_) => 0,
-        })
-        .sum()
-}
-
-fn plain_args(args: &[Value], dates: bool) -> Option<Vec<PlainArg>> {
-    args.iter().map(|a| plain_arg(a, dates)).collect()
 }
 
 /// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
@@ -653,7 +680,7 @@ fn plain_result(d: &Decoded) -> bool {
         && !d.safe
         && !d.buffer
         && !matches!(d.value, Value::Undefined)
-        && plain_arg(&d.value, false).is_some()
+        && Plain::of(std::slice::from_ref(&d.value)).is_some_and(|p| p.dates == 0)
 }
 
 /// A runtime winding down (see [`JsCalls::close`]); dropping it waits.
@@ -1356,19 +1383,9 @@ impl Caller for JsCalls {
         // the request carries that, and a call skipped would leave the link broken.
         let context = brrrty_js::functions::peek_context();
         let plain = context.link == Default::default() && context.safe_args.is_empty();
-        let purity = if plain {
-            self.purity(f, args)
-        } else {
-            Purity::Unknown
-        };
-        let key = match purity {
-            Purity::Unknown => None,
-            Purity::Proven => plain_args(args, false),
-            // Two `Date`s of the same time may be one object or two, which the key doesn't say.
-            Purity::ProvenDates => plain_args(args, dates_in(args) < 2),
-            Purity::Declared => plain_args(args, true),
-        }
-        .map(|a| (f, settle == Settle::Await, a));
+        let remembered = plain.then(|| self.remembered(f, args)).flatten();
+        let formats_dates = remembered.as_ref().is_some_and(|r| r.formats_dates);
+        let key = remembered.map(|r| (f, settle == Settle::Await, r.key));
         // The answer follows these arguments alone.
         let pure = key.is_some();
         if let Some(key) = &key
@@ -1439,9 +1456,7 @@ impl Caller for JsCalls {
         let before = traps::recorded();
         let reorders = traps::reorders_noted();
         // (A site's own promise isn't a proof: it answers for the time zone itself.)
-        brrrty_js::functions::set_remembers_date(
-            pure && purity == Purity::ProvenDates && dates_in(args) > 0,
-        );
+        brrrty_js::functions::set_remembers_date(formats_dates);
         let (mut results, _) = self.send(Op::Call {
             f,
             this,
@@ -1653,15 +1668,31 @@ impl JsCalls {
         reads
     }
 
+    /// `args` as a key, when `f` is known to give the same result for them every time.
+    fn remembered(&self, f: FnHandle, args: &[Value]) -> Option<Remembered> {
+        let known = lock(&self.pure).known.get(&f).copied();
+        if known == Some(Purity::Unknown) {
+            return None;
+        }
+        let args = Plain::of(args)?;
+        let purity = known.unwrap_or_else(|| self.purity(f));
+        let holds = match purity {
+            Purity::Unknown => false,
+            Purity::Proven => args.dates == 0,
+            // Two `Date`s of the same time may be one object or two, which the key doesn't say.
+            Purity::ProvenDates => args.dates < 2,
+            Purity::Declared => true,
+        };
+        let key = holds.then(|| args.key()).flatten()?;
+        Some(Remembered {
+            key,
+            formats_dates: purity == Purity::ProvenDates && args.dates > 0,
+        })
+    }
+
     /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
     /// could be remembered.
-    fn purity(&self, f: FnHandle, args: &[Value]) -> Purity {
-        if let Some(known) = lock(&self.pure).known.get(&f) {
-            return *known;
-        }
-        if plain_args(args, true).is_none() {
-            return Purity::Unknown;
-        }
+    fn purity(&self, f: FnHandle) -> Purity {
         let purity = lock(&self.runtime)
             .as_mut()
             .map_or(Purity::Unknown, |r| r.purity(f));
