@@ -4665,3 +4665,42 @@ fn the_trace_gives_a_replays_time_to_the_function_that_took_it() {
     assert!(slow.iter().all(|s| *s >= 0.5), "{took:?}\n{out}");
     assert!(quick.iter().all(|s| *s < 0.1), "{took:?}\n{out}");
 }
+
+/// The harness seeds `Math.random` in both builds, so each draw follows the
+/// calls made before it: a seeded build makes the pages' calls in 11ty's order.
+#[test]
+fn a_seeded_math_random_is_drawn_in_11tys_page_order() {
+    if !has_node() {
+        return;
+    }
+    let draws = "module.exports = { draw: () => Math.floor(Math.random() * 1e9) };";
+    let names: Vec<String> = (0..40).map(|i| format!("src/p{i:02}.njk")).collect();
+    let mut files = vec![("brrrty.config.rhai", ON), ("src/_data/h.js", draws)];
+    files.extend(names.iter().map(|n| (n.as_str(), "{{ h.draw() }}")));
+    let t = site(&files);
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    // 11ty draws one number per page, in input path order.
+    let eleventy = Command::new("node")
+        .args([
+            "--require",
+            shim,
+            "-p",
+            "const h = require('./src/_data/h.js'); Array.from({ length: 40 }, h.draw).join()",
+        ])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RANDOM_SEED", "1")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let drawn: Vec<String> = (0..40)
+        .map(|i| written(&t, &format!("p{i:02}/index.html")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        drawn.join(","),
+        String::from_utf8_lossy(&eleventy.stdout).trim()
+    );
+}
