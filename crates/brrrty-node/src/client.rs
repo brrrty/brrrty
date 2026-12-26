@@ -258,6 +258,9 @@ pub(crate) struct Record {
     pub at: u64,
     /// Which changes of the collection items it came after ([`brrrty_js::traps::stood`]).
     pub stood: usize,
+    /// A config collection callback that wrote inside a value a computed function gave: 11ty
+    /// computes the pages' data before it and renders them after, so a replay does too.
+    pub fence: bool,
 }
 
 impl Record {
@@ -1445,6 +1448,9 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    fence: frame
+                        .as_ref()
+                        .is_some_and(|f| f.head.get("wroteInside").is_some()),
                 });
                 unchecked |= dropped;
             }

@@ -93,6 +93,8 @@ function freshState() {
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
     wrote: false,
+    // It wrote inside a value a computed function gave (see `writeFollower`).
+    wroteInside: false,
     // The lists the call that is running reordered, each with its elements in the order before,
     // or null when a reorder is a write like any other (see `listReorder`).
     reordered: null,
@@ -1605,6 +1607,30 @@ function noteWrite() {
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
 
+// The object each computed function gave, by its page (`computedPageOf`) and key. 11ty puts that
+// object itself on the page, so pages whose functions gave one object share it. Brrrty's pages
+// have a copy each, and this is what tells which copies are of one object (see `writeFollower`).
+const computedValues = new Map();
+
+// What names the page whose data is `data`, before its URL is known and after, or null.
+function computedPageOf(data) {
+  const own = (o, k) => {
+    const d = isObject(o) ? ownDescriptor(unwrapProxy(o), k) : undefined;
+    return d && "value" in d ? d.value : undefined;
+  };
+  const input = own(own(data, "page"), "inputPath");
+  if (typeof input !== "string") return null;
+  const at = own(own(data, "pagination"), "pageNumber");
+  return `${input}\0${typeof at === "number" ? at : ""}`;
+}
+
+function noteComputed(data, key, value) {
+  const page = computedPageOf(data);
+  if (page === null) return;
+  if (!computedValues.has(page)) computedValues.set(page, new Map());
+  computedValues.get(page).set(key, value);
+}
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1870,6 +1896,8 @@ function plainGetter(k) {
 // A write to a key with a getter alone throws an error the watcher doesn't count, so the setter
 // says it.
 function plainSetter() {
+  // A config collection callback's write, which Brrrty may follow where writes are trapped.
+  if (itemWrites !== null) redo("a config collection writes over an object in the data of a page");
   noteWrite();
 }
 // The functions a look at a stand-in's properties would find, where the value has none.
@@ -6300,6 +6328,7 @@ async function handle(req) {
         if (throughList(p.data, req.set)) return { refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` };
         ownPath(p.data, req.set);
         lodashSet(p.data, req.set, r.value);
+        noteComputed(p.data, req.set, r.value);
       }
       return { okText: r.okText };
     }
@@ -6614,6 +6643,10 @@ async function handleRequest(req, after) {
       if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
       s.itemReadIds.clear();
       s.itemTrapIds.clear();
+    }
+    if (s.wroteInside) {
+      reply.wroteInside = true;
+      s.wroteInside = false;
     }
     if (s.itemKeys.size) {
       reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");

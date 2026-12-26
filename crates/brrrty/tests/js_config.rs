@@ -12386,7 +12386,7 @@ fn js_collection_writing_inside_a_computed_value_reaches_every_page_that_has_it(
         return;
     }
     let config = r#"let list, stats;
-const photos = (c) => (list ??= c.getFilteredByGlob("src/p/*.md"));
+const photos = (c) => (list ??= c.getFilteredByGlob("src/photos/*.md"));
 const count = (c) => {
   if (stats) return stats;
   const found = {}, n = {};
@@ -12422,12 +12422,12 @@ module.exports = (slug) => (memo[slug] ??= { slug, data: { set: { lens: { name: 
             (
                 "src/_data/eleventyComputed.js",
                 r#"const info = require("../../lib/info.js");
-module.exports = { origin: (data) => (data.page.filePathStem.startsWith("/p/") ? info(data.page.fileSlug === "p3" ? "p1" : data.page.fileSlug) : null) };
+module.exports = { origin: (data) => (data.page.filePathStem.startsWith("/photos/") ? info(data.page.fileSlug === "p3" ? "p1" : data.page.fileSlug) : null) };
 "#,
             ),
-            ("src/p/p1.md", &a),
-            ("src/p/p2.md", &b),
-            ("src/p/p3.md", &c),
+            ("src/photos/p1.md", &a),
+            ("src/photos/p2.md", &b),
+            ("src/photos/p3.md", &c),
             (
                 "src/index.njk",
                 r#"{% for l in collections.lenses %}{{ l.name }}={{ l.number }},{% endfor %}
@@ -12444,12 +12444,139 @@ module.exports = { origin: (data) => (data.page.filePathStem.startsWith("/p/") ?
             "index.html",
             "tele=2,wide=11,\nAlpha=2,Beta=11,Gamma=2,\nBeta=11,\n",
         ),
-        ("p/p1/index.html", "<p>tele/2</p>\n"),
-        ("p/p2/index.html", "<p>wide/11</p>\n"),
-        ("p/p3/index.html", "<p>tele/2</p>\n"),
+        ("photos/p1/index.html", "<p>tele/2</p>\n"),
+        ("photos/p2/index.html", "<p>wide/11</p>\n"),
+        ("photos/p3/index.html", "<p>tele/2</p>\n"),
     ] {
         let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
         assert_eq!(got, want, "{page}");
+    }
+}
+
+/// The same object under two computed keys, and in the site's own code: a filter that asks the site
+/// for it again sees the change, and a key computed before it doesn't. Corpus probe
+/// `nested-computed-alias` (11ty 3.1.8).
+#[test]
+fn js_collection_writing_inside_a_computed_value_reaches_its_other_holders() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const info = require("./lib/info.js");
+module.exports = (c) => {
+  c.addFilter("live", (slug) => info(slug).data.set.lens.number);
+  c.addCollection("photos", (col) => {
+    const list = col.getFilteredByGlob("src/photos/*.md");
+    list[0].data.origin.data.set.lens.number = 2;
+    list[1].data.lens.number = 11;
+    return list;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = |title: &str, day: u8| {
+        format!(
+            "---\ntitle: {title}\ndate: 2024-01-0{day}\n---\n{{{{ origin.data.set.lens.name }}}}/{{{{ origin.data.set.lens.number }}}}\n"
+        )
+    };
+    let (a, b, c) = (page("Alpha", 1), page("Beta", 2), page("Gamma", 3));
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "lib/info.js",
+                r#"const memo = {};
+module.exports = (slug) => (memo[slug] ??= { slug, data: { set: { lens: { name: slug === "p2" ? "wide" : "tele" } } } });
+"#,
+            ),
+            (
+                "src/_data/eleventyComputed.js",
+                r#"const info = require("../../lib/info.js");
+const of = (data) => (data.page.filePathStem.startsWith("/photos/") ? info(data.page.fileSlug === "p3" ? "p1" : data.page.fileSlug) : null);
+module.exports = { origin: of, lens: (data) => data.origin && data.origin.data.set.lens, size: (data) => data.origin && Object.keys(data.origin.data.set.lens).length };
+"#,
+            ),
+            ("src/photos/p1.md", &a),
+            ("src/photos/p2.md", &b),
+            ("src/photos/p3.md", &c),
+            (
+                "src/index.njk",
+                r#"{% for p in collections.photos %}{{ p.data.title }}={{ p.data.lens.number }}/{{ p.data.size }},{% endfor %}
+{{ "p1" | live }} {{ "p2" | live }}
+"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        ("index.html", "Alpha=2/1,Beta=11/1,Gamma=2/1,\n2 11\n"),
+        ("photos/p1/index.html", "<p>tele/2</p>\n"),
+        ("photos/p2/index.html", "<p>wide/11</p>\n"),
+        ("photos/p3/index.html", "<p>tele/2</p>\n"),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// Where Brrrty can't tell everything that holds the object, the write is refused: one from the
+/// page's own front matter, a list or object put inside a computed value, one in a list, and an
+/// object that a page outside the collections has too.
+#[test]
+fn js_collection_writing_inside_a_value_brrrty_cannot_trace_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let build = |write: &str, other: &str| {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addCollection("posts", (col) => col.getFilteredByGlob("src/posts/*.md").map((p) => {{ {write} return p; }}));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (_t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                (
+                    "src/_data/eleventyComputed.js",
+                    r#"const one = { at: { n: 0 }, list: [1] };
+module.exports = { shared: () => one };
+"#,
+                ),
+                (
+                    "src/posts/a.md",
+                    "---\ndate: 2024-01-01\ninfo:\n  n: 0\n---\n{{ shared.at.n }}\n",
+                ),
+                ("src/other.njk", other),
+                (
+                    "src/index.njk",
+                    "{% for p in collections.posts %}{{ p.data.shared.at.n }}{{ p.data.info.n }}{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        (o.status.success(), text(&o))
+    };
+    let (seen, hidden) = (
+        "{{ shared.at.n }}",
+        "---\neleventyExcludeFromCollections: true\n---\n{{ shared.at.n }}",
+    );
+    let (ok, out) = build("p.data.shared.at.n = 1;", seen);
+    assert!(ok, "{out}");
+    for (write, other) in [
+        ("p.data.info.n = 1;", seen),
+        ("p.data.shared.at.n = [1];", seen),
+        ("p.data.shared.list[0] = 2;", seen),
+        ("delete p.data.shared.at.n;", seen),
+        ("p.data.shared.at.n = 1;", hidden),
+    ] {
+        let (ok, out) = build(write, other);
+        assert!(!ok, "{write}: {out}");
+        assert!(
+            out.contains("changes the data it is given"),
+            "{write}: {out}"
+        );
     }
 }
 

@@ -554,7 +554,8 @@ impl Calls {
     }
 
     /// The calls between two changes of the collection items, in order: each with the lines
-    /// that make the change before them.
+    /// that make the change before them. A call that changed what computed functions gave
+    /// ([`Record::fence`]) is a phase of its own.
     fn phases(&self) -> Vec<Phase> {
         let mut phases = vec![Phase::default()];
         let mut starts = vec![0];
@@ -575,7 +576,25 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
-        phases
+        let mut out = Vec::with_capacity(phases.len());
+        for Phase { lines, records } in phases {
+            out.push(Phase {
+                lines,
+                records: Vec::new(),
+            });
+            let mut split = false;
+            for i in records {
+                let fence = self.records[i].fence;
+                if fence || split {
+                    out.push(Phase::default());
+                }
+                split = fence;
+                if let Some(phase) = out.last_mut() {
+                    phase.records.push(i);
+                }
+            }
+        }
+        out
     }
 
     fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
@@ -1180,6 +1199,7 @@ mod difference_tests {
             images: false,
             at: 0,
             stood: 0,
+            fence: false,
         }
     }
 
