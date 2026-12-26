@@ -24,7 +24,8 @@ const NUNJUCKS_BUG_HELP: &str = "this is a bug in Brrrty's Nunjucks engine, not 
 /// The help on a failure of the site's own Nunjucks environment that is Brrrty's, not the site's.
 const JS_NJK_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the Nunjucks environment from `setLibrary(\"njk\", ...)`, not a problem in your site";
 
-/// The help on a failure of a template with custom Liquid tags that is Brrrty's, not the site's.
+/// The help on a failure of a template rendered by the site's own LiquidJS that is Brrrty's gap, not the
+/// site's.
 const JS_LIQUID_GAP_HELP: &str = "11ty builds this: it is a gap in how Brrrty runs the tags from `addLiquidTag` and the shortcodes that read `this.ctx`, not a problem in your site";
 
 /// The file names LiquidJS looks for when a template names the partial `name`: with `.liquid`
