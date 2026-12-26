@@ -126,6 +126,8 @@ pub(crate) struct OldItem {
     pub data: Option<IndexMap<String, Value>>,
     /// Its `outputPath`, when that changed.
     pub output_path: Option<String>,
+    /// Properties set on the item itself.
+    pub own: IndexMap<String, Value>,
     /// The keys its data lacks from now on ([`traps::withhold`]), when they are others.
     pub lacks: Option<Vec<String>>,
 }
@@ -199,7 +201,8 @@ impl Remade {
                 links.insert(k.clone(), v.clone());
             }
         }
-        if old.data.is_none() && old.output_path.is_none() && links.is_empty() {
+        if old.data.is_none() && old.output_path.is_none() && old.own.is_empty() && links.is_empty()
+        {
             // The newest one stays.
             let (now, before) = old.versions.split_last()?;
             self.replace(before, now, now_data);
@@ -228,6 +231,7 @@ impl Remade {
         }
         let mut item = now.as_ref().clone();
         item.insert("data".to_string(), Value::Object(data.clone()));
+        item.extend(old.own.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(path) = &old.output_path {
             item.insert(
                 "outputPath".to_string(),

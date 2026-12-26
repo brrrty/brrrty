@@ -5584,6 +5584,7 @@ fn build_once(
                             data
                         }),
                         output_path: None,
+                        own: IndexMap::new(),
                         lacks: late
                             .then(|| p.source.withheld.iter().map(|(k, _)| k.clone()).collect()),
                     }

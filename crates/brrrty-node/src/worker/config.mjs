@@ -1537,6 +1537,13 @@ function configRecorder() {
     }
     return out;
   };
+  // The keys an item has of its own: 11ty reads these to build and place the page, or Brrrty
+  // makes them itself, so a write to one is refused (`outputPath` aside). Any other key is a
+  // property of the callback's own, which only templates and functions read.
+  const ITEMS_OWN = new Set([
+    "_templateContent", "content", "data", "date", "filePathStem", "fileSlug", "groupNumber",
+    "inputPath", "page", "pageNumber", "rawInput", "template", "templateContent", "url",
+  ]);
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
@@ -1546,8 +1553,8 @@ function configRecorder() {
   // A name for each item, for the text of a value that links to it.
   const itemNames = new WeakMap();
   let itemsNamed = 0;
-  // Follows what a callback writes onto the items it was given: `outputPath`, and the values of
-  // keys of `data`: plain ones, and links to other items (`p.data.prevPost = posts[i - 1]`), which
+  // Follows what a callback writes onto the items it was given: `outputPath`, properties of its
+  // own (`p.year = 2020`: plain values), and the values of keys of `data`: plain ones, and links to other items (`p.data.prevPost = posts[i - 1]`), which
   // cross as the items they are. 11ty hands out the live pages, so those reach the page that is written; here
   // they land on the worker's one copy of the item, which every later callback is given too, and
   // are sent with the callback's result as `[index, in data, key, value]`.
@@ -1567,12 +1574,13 @@ function configRecorder() {
     };
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
     // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
-    // to be so already, as one list may be written onto every page.
-    const followable = (v, known, inside = new Set()) => {
+    // to be so already, as one list may be written onto every page. Without `links`, no items:
+    // Brrrty makes a link anew only where it is in `data`.
+    const followable = (v, known, links, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
       const at = placesOf().get(v);
-      if (at !== undefined) return !at.data;
+      if (at !== undefined) return links && !at.data;
       if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
@@ -1580,7 +1588,7 @@ function configRecorder() {
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && followable(d.value, known, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, known, links, inside);
       });
       inside.delete(v);
       if (ok) known.add(v);
@@ -1595,6 +1603,7 @@ function configRecorder() {
     });
     // What was followable when written: `done` looks at all of it again.
     const checked = new WeakSet();
+    const checkedOwn = new WeakSet();
     const add = (id, at, key, value) => {
       written.delete(id);
       written.set(id, [at.i, at.data, key, value]);
@@ -1613,7 +1622,13 @@ function configRecorder() {
       follows(target, key, value) {
         const at = placesOf().get(target);
         if (at === undefined || typeof key !== "string") return false;
-        if (at.data ? REREAD.has(key) || !followable(value, checked) : key !== "outputPath" || typeof value !== "string") return false;
+        if (at.data) {
+          if (REREAD.has(key) || !followable(value, checked, true)) return false;
+        } else if (key === "outputPath") {
+          if (typeof value !== "string") return false;
+        } else if (ITEMS_OWN.has(key) || key in Object.prototype || !followable(value, checkedOwn, false)) {
+          return false;
+        }
         const id = `${at.i} ${at.data} ${key}`;
         const now = ownDescriptor(target, key);
         if (now && !("value" in now)) lacked.add(id);
@@ -1625,14 +1640,14 @@ function configRecorder() {
       // Every write of the call, and the earlier values it changed where they are.
       done() {
         const known = new WeakSet();
+        const knownOwn = new WeakSet();
         const texts = new Map();
         for (const [id, was] of writtenObjects) {
           const { at, key, value } = was;
+          // Looked at for each place it is in: an item's own property can't hold a link.
+          if (!followable(value, at.data ? known : knownOwn, at.data)) throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
           let text = texts.get(value);
-          if (text === undefined) {
-            if (!followable(value, known)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-            texts.set(value, (text = textOf(value)));
-          }
+          if (text === undefined) texts.set(value, (text = textOf(value)));
           if (text === was.text) continue;
           was.text = text;
           written.set(id, [at.i, at.data, key, value]);
