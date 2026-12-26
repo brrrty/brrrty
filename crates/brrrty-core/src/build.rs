@@ -2621,21 +2621,13 @@ impl Deferred {
                 })
                 .collect()
         }
-        let place = |names: &Arc<IndexMap<String, Value>>| match self.run(shared, names) {
-            Ok(pages) => Ok(Some(pages)),
-            // It may have read one of those.
-            Err(p) => Err(p),
-        };
         // The pages' data may hold the time, which isn't what is compared.
         let _clock = StopGuard::now();
         let mut runs: Vec<Vec<Prepared>> = Vec::new();
         // Every run warns of the same things: the first one's stay.
         let mut warned = None;
         for names in any_order::reordered(&known) {
-            let Some(pages) = place(&names)? else {
-                return Ok(None);
-            };
-            runs.push(pages);
+            runs.push(self.run(shared, &names)?);
             let mut warnings = lock(&shared.warnings);
             let len = *warned.get_or_insert(warnings.len());
             warnings.truncate(len);

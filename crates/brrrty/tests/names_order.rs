@@ -504,50 +504,59 @@ fn a_page_that_shows_the_order_of_the_name_pages_in_a_collection_is_refused() {
     if !has_node() {
         return;
     }
+    let bodies = [
+        "{{ collections.all | urls }}",
+        "{% for p in collections.all %}{{ p.url }} {% endfor %}",
+        "{{ collections | allUrls }}",
+        "{% fromCtx %}",
+        // Handed to a function inside another value.
+        "{% kw x=collections %}",
+        "{{ {x: collections} | allUrlsIn }}",
+        "{{ [collections] | allUrlsIn }}",
+        "{% set c = collections %}{{ {x: c} | allUrlsIn }}",
+        // The first call sends the object, the second refers to it.
+        "{{ {x: collections} | allUrlsIn | length }}{{ {x: collections} | allUrlsIn }}",
+        // The data of a nested template, which gets a copy.
+        "{% renderTemplate 'njk', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderTemplate 'liquid', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderTemplate 'njk', {c: collections} %}{% for p in c.all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
+        "{% renderFile './src/_includes/all.njk', collections %}",
+        "{{ '{% for p in all %}{{ p.url }} {% endfor %}' | renderContent('njk', collections) }}",
+    ];
+    let shows: Vec<(String, &str)> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, body)| (format!("src/shows{n}.njk"), *body))
+        .collect();
     for add_all in KEPT {
-        for body in [
-            "{{ collections.all | urls }}",
-            "{% for p in collections.all %}{{ p.url }} {% endfor %}",
-            "{{ collections | allUrls }}",
-            "{% fromCtx %}",
-            // Handed to a function inside another value.
-            "{% kw x=collections %}",
-            "{{ {x: collections} | allUrlsIn }}",
-            "{{ [collections] | allUrlsIn }}",
-            "{% set c = collections %}{{ {x: c} | allUrlsIn }}",
-            // The first call sends the object, the second refers to it.
-            "{{ {x: collections} | allUrlsIn | length }}{{ {x: collections} | allUrlsIn }}",
-            // The data of a nested template, which gets a copy.
-            "{% renderTemplate 'njk', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
-            "{% renderTemplate 'liquid', collections %}{% for p in all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
-            "{% renderTemplate 'njk', {c: collections} %}{% for p in c.all %}{{ p.url }} {% endfor %}{% endrenderTemplate %}",
-            "{% renderFile './src/_includes/all.njk', collections %}",
-            "{{ '{% for p in all %}{{ p.url }} {% endfor %}' | renderContent('njk', collections) }}",
-        ] {
-            let t = site(&[
-                (
-                    "src/_includes/all.njk",
-                    "{% for p in all %}{{ p.url }} {% endfor %}",
-                ),
-                ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
-                ("src/shows.njk", body),
-                ("src/fine.njk", "{{ collections.post.length }}"),
-            ]);
-            let (o, out) = build(&t);
-            assert_eq!(o.status.code(), Some(1), "{add_all}{body}: {out}");
-            assert_eq!(written(&t, "shows/index.html"), None, "{add_all}{body}");
-            assert!(out.contains("src/shows.njk"), "{out}");
-            assert_eq!(
-                written(&t, "fine/index.html").as_deref(),
-                Some("2"),
-                "{out}"
-            );
-            assert_eq!(
-                written(&t, "tags/post/index.html").as_deref(),
-                Some("post"),
-                "{out}"
-            );
+        let pages = kept(add_all, "", "{{ tag }}");
+        let mut files = vec![
+            (
+                "src/_includes/all.njk",
+                "{% for p in all %}{{ p.url }} {% endfor %}",
+            ),
+            ("src/tag-pages.njk", pages.as_str()),
+            ("src/fine.njk", "{{ collections.post.length }}"),
+        ];
+        files.extend(shows.iter().map(|(path, body)| (path.as_str(), *body)));
+        let t = site(&files);
+        let (o, out) = build(&t);
+        assert_eq!(o.status.code(), Some(1), "{add_all}{out}");
+        for (n, (path, body)) in shows.iter().enumerate() {
+            let page = written(&t, &format!("shows{n}/index.html"));
+            assert_eq!(page, None, "{add_all}{body}");
+            assert!(out.contains(path.as_str()), "{add_all}{body}: {out}");
         }
+        assert_eq!(
+            written(&t, "fine/index.html").as_deref(),
+            Some("2"),
+            "{out}"
+        );
+        assert_eq!(
+            written(&t, "tags/post/index.html").as_deref(),
+            Some("post"),
+            "{out}"
+        );
     }
 }
 
