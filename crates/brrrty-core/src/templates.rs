@@ -513,7 +513,9 @@ impl Langs<'_> {
         let out = (node.js.run)(&w.source, data, file.as_deref(), &node.host).map_err(|why| {
             let why = why.strip_prefix(brrrty_js::REFUSAL_PREFIX).unwrap_or(&why);
             error(
-                format!("the site's own LiquidJS, which runs its `addLiquidTag` tags: {why}"),
+                format!(
+                    "rendering with the site's own LiquidJS, for its `addLiquidTag` tags: {why}"
+                ),
                 None,
                 JS_LIQUID_GAP_HELP,
             )
@@ -714,4 +716,45 @@ pub(crate) fn nunjucks_problem(
         }
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(tags: &[&str]) -> crate::options::JsLiquid {
+        crate::options::JsLiquid {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            run: Arc::new(|_, _, _, _| Err("not run".to_string())),
+        }
+    }
+
+    #[test]
+    fn a_custom_tag_is_found_however_it_is_written() {
+        let js = node(&["hi", "assign_local"]);
+        let l = LiquidInNode::new(&js, Value::Undefined);
+        for yes in [
+            "{% hi %}",
+            "{%hi%}",
+            "a {%- hi -%} b",
+            "{%-hi-%}",
+            "{%\n  hi 'x'\n%}",
+            "{% if a %}{% assign_local b = 1 %}{% endif %}",
+            "{% liquid\n  assign a = 1\n  hi a\n%}",
+        ] {
+            assert!(l.has_tag(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "hi",
+            "{{ hi }}",
+            "{% high %}",
+            "{% hi_there %}",
+            "{% hi-there %}",
+            "{% assign hi = 1 %}",
+            "{% liquid\n  assign hi = 1\n%} hi",
+        ] {
+            assert!(!l.has_tag(no), "{no}");
+        }
+    }
 }

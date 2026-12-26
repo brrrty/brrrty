@@ -208,8 +208,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     return t;
   };
 
-  // Named for the refusals that say which function was running.
-  return async function liquidTemplate(source, data, file, host) {
+  const run = async (source, data, file, host) => {
     const missing = new Set();
     // The page's own copy of the top level, which `increment` writes. A key that refuses to be
     // read keeps doing so, and one with nothing in it counts as missing when it is read.
@@ -256,4 +255,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       return { brrrtyThrew: String(e?.originalError?.message ?? e?.message ?? e), line, column, file: e?.token?.file };
     }
   };
+  // What a refusal says was running: a template of the site's, not this function.
+  described.set(run, "this template, or a tag, filter or shortcode it uses,");
+  return run;
 }
