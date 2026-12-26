@@ -5547,6 +5547,16 @@ fn build_once(
         let unordered = (!whole).then(|| unordered_for(c)).flatten();
         lock(&tried_guards).push((open, unordered, watched_for(c)));
     };
+    let site_texts = || {
+        let custom: Vec<String> = opts
+            .config
+            .custom_extensions
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let loaded = js_calls.as_ref().map_or(Vec::new(), |c| c.reads(js_hooks));
+        reorders::texts(&root, &out, &custom, loaded)
+    };
     let guard_reordered = |c: &Arc<IndexMap<String, Value>>| guard_tried(c, true);
     let names = order_unknown
         .as_ref()
@@ -5699,8 +5709,7 @@ fn build_once(
                     .map(|c| c.name.clone())
                     .collect(),
                 guard: &guard_reordered,
-                root: &root,
-                out: &out,
+                texts: &site_texts,
             };
             reorders::Turns::new(followed, jobs.len())
         });
