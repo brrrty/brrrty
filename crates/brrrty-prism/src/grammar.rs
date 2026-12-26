@@ -45,6 +45,9 @@ pub struct Pattern {
     pub alias: Vec<String>,
     /// The grammar the token's text is tokenized with.
     pub inside: Option<GrammarId>,
+    /// The pattern is in the grammar only in some load orders, so code it
+    /// matches is refused.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -232,6 +235,7 @@ impl Grammars {
                         greedy: p["greedy"].as_bool().unwrap_or(false),
                         alias: strings(&p["alias"]),
                         inside: id(&p["inside"])?.map(GrammarId),
+                        optional: p["optional"].as_bool().unwrap_or(false),
                     });
                 }
                 tokens.push(Token { name, patterns });

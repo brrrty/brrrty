@@ -354,6 +354,14 @@ impl Tokenizer<'_> {
                         match_len = m.end - m.index;
                     }
 
+                    if pattern.optional {
+                        return Err(Refusal(format!(
+                            "Prism's `{}` pattern is there only once another page has loaded \
+                             its language, which depends on the order pages render in",
+                            token.name
+                        )));
+                    }
+
                     let str_len = str_end - str_start;
                     let match_start = str_start + from;
                     let match_end = match_start + match_len;

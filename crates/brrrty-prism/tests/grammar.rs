@@ -1,6 +1,6 @@
 //! The grammars in grammars/prism.json, as loaded.
 
-use brrrty_prism::grammar::{Grammars, grammars};
+use brrrty_prism::grammar::{GrammarId, Grammars, grammars};
 
 fn id(g: &Grammars, lang: &str) -> usize {
     g.language(lang)
@@ -161,6 +161,19 @@ fn markdown_front_matter_depends_on_load_order() {
         ["front-matter-block/0 > front-matter/0: inside"]
     );
     assert!(g.order_dependent("javascript").is_empty());
+}
+
+/// Only pug's filters for languages Brrrty has are optional.
+#[test]
+fn pug_filters_depend_on_load_order() {
+    let g = grammars();
+    let mut optional: Vec<&str> = (0..g.grammars.len())
+        .flat_map(|i| g.tokens(GrammarId(i)))
+        .filter(|t| t.patterns.iter().any(|p| p.optional))
+        .map(|t| t.name.as_str())
+        .collect();
+    optional.sort_unstable();
+    assert_eq!(optional, ["filter-less", "filter-markdown", "filter-sass"]);
 }
 
 #[test]
