@@ -233,6 +233,10 @@ pub struct Compare {
     pub different_paths: Vec<String>,
     pub missing_paths: Vec<String>,
     pub extra_paths: Vec<String>,
+    /// The files 11ty's own builds differ in, when Brrrty's output is equal to
+    /// a later one of them rather than the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub varies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1772,6 +1776,21 @@ fn compare(reference: &Path, actual: &Path, full: bool, work: &Path) -> Option<C
     Some(out)
 }
 
+/// How many more times 11ty builds a site whose files differ.
+const REBUILDS: usize = 5;
+
+/// 11ty's own builds of a site aren't always the same, so Brrrty's output is
+/// compared with a few more of them. `rebuild` builds the reference again.
+fn compare_rebuilds(
+    first: Compare,
+    _reference: &Path,
+    _actual: &Path,
+    _work: &Path,
+    _rebuild: impl FnMut() -> Option<PathBuf>,
+) -> Compare {
+    first
+}
+
 /// Whether the site's 11ty config names `node_modules` (a passthrough copy
 /// out of a package, usually), so the host copy needs the installed files.
 fn config_mentions_node_modules(dir: &Path) -> bool {
@@ -2078,6 +2097,48 @@ mod tests {
         };
         assert_eq!(times(&build), times(&host));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Brrrty's output against an 11ty whose builds alternate between `a` and
+    /// `b`, `a` first: the result, and how often 11ty built again.
+    fn against_alternating_11ty(brrrty: [&str; 2]) -> (Compare, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, pages: [&str; 2]| {
+            let out = dir.path().join(name);
+            fs::create_dir_all(&out).unwrap();
+            fs::write(out.join("about.html"), pages[0]).unwrap();
+            fs::write(out.join("index.html"), pages[1]).unwrap();
+            fs::write(out.join("same.html"), "same").unwrap();
+            out
+        };
+        let reference = write("_ref", ["a", "a"]);
+        let actual = write("_brrrty", brrrty);
+        let first = compare(&reference, &actual, true, dir.path()).unwrap();
+        let mut builds = 0;
+        let out = compare_rebuilds(first, &reference, &actual, dir.path(), || {
+            builds += 1;
+            let pages = if builds % 2 == 1 { "b" } else { "a" };
+            Some(write("_ref_again", [pages, pages]))
+        });
+        (out, builds)
+    }
+
+    #[test]
+    fn output_equal_to_another_11ty_build_is_identical_and_reported_as_varying() {
+        let (c, builds) = against_alternating_11ty(["b", "b"]);
+        assert_eq!((c.identical, c.different), (3, 0), "{c:?}");
+        assert!(c.different_paths.is_empty(), "{c:?}");
+        assert_eq!(c.varies, ["about.html", "index.html"]);
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn a_mix_of_two_11ty_builds_is_different() {
+        let (c, builds) = against_alternating_11ty(["a", "b"]);
+        assert_eq!((c.identical, c.different), (2, 1), "{c:?}");
+        assert_eq!(c.different_paths, ["index.html"]);
+        assert!(c.varies.is_empty(), "{c:?}");
+        assert_eq!(builds, REBUILDS);
     }
 
     #[test]
