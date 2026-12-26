@@ -1133,3 +1133,33 @@ fn a_paginated_page_excluded_by_computed_data_keeps_its_tags_before_3_0() {
         assert_eq!(read(root, "list.txt"), expected, "11ty {version}");
     }
 }
+
+/// Probed with 11ty 2.0.1 and 3.1.8
+/// (https://github.com/brrrty/corpus/actions/runs/51929032930 and
+/// 51929035540): a template that paginates the collection it publishes to
+/// stops the build, unless it is excluded, which before 3.0 any truthy value
+/// does.
+#[test]
+fn a_circular_pagination_is_allowed_for_an_excluded_template() {
+    for (version, builds) in [("2.0.1", true), ("3.1.8", false)] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(root, "src/a.md", "---\ntags: [t]\n---\na\n");
+        write(
+            root,
+            "src/c.njk",
+            "---\npagination:\n  data: collections.t\n  size: 1\ntags: [t]\neleventyExcludeFromCollections: \"yes\"\npermalink: \"c/{{ pagination.pageNumber }}/\"\n---\nx\n",
+        );
+        let r = run(root);
+        let circular = errors(&r)
+            .iter()
+            .any(|p| p.message.starts_with("pagination circular reference"));
+        assert_eq!(circular, !builds, "11ty {version}: {:#?}", r.problems);
+        assert_eq!(root.join("_site/c/0/index.html").exists(), builds);
+    }
+}

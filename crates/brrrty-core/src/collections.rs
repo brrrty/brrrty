@@ -129,7 +129,7 @@ impl ExcludeRule {
     }
 }
 
-/// `getNormalizedExcludedCollections`.
+/// How 3.0 and later read the key (`getNormalizedExcludedCollections`).
 fn listed(data: &Data) -> Option<Exclude> {
     match data.get("eleventyExcludeFromCollections") {
         Some(Value::Bool(true)) => Some(Exclude::All),
