@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.193 - 2026-12-25
+
+- A `getAll()` collection whose pages come from several sets of JavaScript data files has no fixed order in 11ty. Brrrty refused every page that read one. A page is now tried with the orders 11ty's loading can give and written when they all come out the same, so only pages that show the order are refused, naming the collection. Some lists that shared tags can reorder are still refused (#973, #1089, #1070).
+- A template that makes one page per collection name, with those pages in the collections, now builds. A page that shows their order is still refused (#1027, #1141).
+- `templateEngineOverride` with `11ty.js`, and an override on a `.11ty.js` template or a file of an `addExtension` format, now does what 11ty does in most cases. `page.templateSyntax` of an `addExtension` file is now the extension's name (#1121, #1157).
+- `renderTransforms` can now be called from a `.11ty.js` template and from a custom engine (#1076, #1145).
+- The bundle plugin's `delayed` bundles are now swapped in before plugins' transforms run, as in 11ty. Before, a transform such as an HTML minifier never saw that code, and some pages were written without it with no error (#1062, #1144).
+- A filter that renders with the site's own markdown-it now gets the library set up as 11ty sets it up, and a page that rendered before any `.md` file is no longer written as `<pre>` where 11ty writes `<p>`, with no error (#1135, #1139).
+- A backslash is now escaped by `escape` only with nunjucks 3.2.4 or later, as nunjucks does. Before, a site on an older one got `&#92;` in its pages and feeds with no error (#1105, #1150).
+- A permalink without a file extension is now written on sites that use 11ty 2.x or older, which allows it (#1005, #1132).
+- Some sites whose config or data files can't run in strict mode were built, thrown away and built again. Brrrty now sees this before loading them and builds once (#1097, #1149).
+- A build that Brrrty runs a second time now starts from the files the first run began with. Before, `eleventy-img` could find what the first run had written and give a page the wrong image height with no error (regression since 0.2.188). An `eleventy.before` handler that writes a file a page reads now builds. It was refused before. While the second run goes on, files made since the first started are moved aside, usually to your user state folder, and a build that is killed there is cleaned up by the next one (#1049, #1052).
+- On 11ty 3.x with Node 22, pages now come out of `getAll()` and into collections in 11ty's order. Before, a tag list made from them could be in another order than 11ty's, with no error (#1006, #1104).
+- Indented text is a code block again for a site on 11ty before 2.0, as 11ty writes it. Before, those pages were written as plain paragraphs with no error (#1008, #1103).
+- `addToPage` from `getBundleManagers()` now adds its code to the page's bundle. Before, what a plugin added that way, such as `@11ty/font-awesome`'s icon sprites, was missing with no error (#1113, #1131).
+- `eleventyConfig.addBundle` with the `transforms` option, and the bundle plugin's own `transforms`, now build. They were refused before (#1060, #1110).
+- `page.lang` and other computed `page` values are no longer empty on a paginated page placed by an extension's `permalink` function (#1075, #1114).
+- A `.11ty.js` template whose `data` holds a Buffer, such as a stylesheet read with `fs.readFile`, now builds. A page that reads it outside JavaScript is refused, naming the key (#1061, #1109).
+- Two images that write one output file, because `filenameFormat` has no `id`, now get a warning naming both. 11ty doesn't keep a fixed one of them (#999, #1101).
+- A filter added with `{ brrrtyPure: true }` is now called once for each distinct set of arguments, dates included, so sites that mark their filters this way can build faster (#533, #1130).
+- Ctrl-C'd or killed builds no longer leave `brrrty-worker-*` folders in the temp folder. Folders left by older versions stay (#1095, #1118).
+- A deleted key in a long data list that also has a gap is no longer missed when Brrrty checks whether a function changed a data file's values. That check is also cheaper (#909, #1096, #1102).
+
 ## 0.2.192 - 2026-12-25
 
 - A plugin that renders templates with 11ty itself inside a shortcode, such as `eleventy-plugin-og-image`, now works with 11ty 3. Before, it failed with `TemplateRender must receive a TemplateConfig instance`. A template rendered this way that uses bundles, `inputPathToUrl` or the i18n filters is refused by name (#976, #1072).
