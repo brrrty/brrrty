@@ -1,6 +1,6 @@
 //! The grammars in grammars/prism.json, as loaded.
 
-use brrrty_prism::grammar::{Grammars, grammars};
+use brrrty_prism::grammar::{GrammarId, Grammars, grammars};
 
 fn id(g: &Grammars, lang: &str) -> usize {
     g.language(lang)
@@ -161,6 +161,19 @@ fn markdown_front_matter_depends_on_load_order() {
         ["front-matter-block/0 > front-matter/0: inside"]
     );
     assert!(g.order_dependent("javascript").is_empty());
+}
+
+/// Only pug's filters for languages Brrrty has are optional.
+#[test]
+fn pug_filters_depend_on_load_order() {
+    let g = grammars();
+    let mut optional: Vec<&str> = (0..g.grammars.len())
+        .flat_map(|i| g.tokens(GrammarId(i)))
+        .filter(|t| t.patterns.iter().any(|p| p.optional))
+        .map(|t| t.name.as_str())
+        .collect();
+    optional.sort_unstable();
+    assert_eq!(optional, ["filter-less", "filter-markdown", "filter-sass"]);
 }
 
 #[test]
@@ -350,4 +363,30 @@ fn every_hook_a_grammar_adds_is_implemented() {
             "{lang}: Prism adds hooks Brrrty doesn't implement"
         );
     }
+}
+
+/// The docs say how many of Prism's languages Brrrty has, in three places.
+#[test]
+fn the_docs_count_the_languages() {
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("../grammars/prism.json")).unwrap();
+    let names = json["languages"].as_object().unwrap();
+    let components = json["components"].as_array().unwrap();
+    let have = components
+        .iter()
+        .filter(|c| names.contains_key(c[0].as_str().unwrap()))
+        .count();
+    let claim = format!("{have} of Prism's {} languages", components.len());
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    for file in [
+        "crates/brrrty-config/PORTING.md",
+        "site/docs/configuration.md",
+        "site/docs/differences.md",
+    ] {
+        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+        assert!(text.contains(&claim), "{file} doesn't say \"{claim}\"");
+    }
+    let differences = std::fs::read_to_string(format!("{root}/site/docs/differences.md")).unwrap();
+    let heading = format!("## Syntax highlighting has {have} languages");
+    assert!(differences.contains(&heading), "no \"{heading}\"");
 }

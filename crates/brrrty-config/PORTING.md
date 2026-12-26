@@ -557,26 +557,31 @@ language aliases (`sh`, `ts`, `html`, ...), `diff-` languages and line
 marks. The plugin highlights 11ty's own Markdown, not the output of a
 `markdown` filter a config adds.
 
-Brrrty has the grammars of 34 of Prism's 297 languages:
+Brrrty has the grammars of 41 of Prism's 297 languages:
 
 | Language | Aliases |
 |---|---|
 | `bash` | `sh`, `shell` |
 | `c` | |
 | `clike` | |
+| `cpp` | |
 | `css` | |
 | `diff` | |
 | `django` | `jinja2`, and `njk`, `nunjucks` (the plugin's own) |
+| `docker` | `dockerfile` |
 | `go` | |
+| `groovy` | |
 | `ignore` | `gitignore`, `hgignore`, `npmignore` |
 | `ini` | |
 | `java` | |
 | `javascript` | `js` |
 | `json` | `webmanifest` |
 | `jsx` | |
+| `kotlin` | `kt`, `kts` |
 | `less` | |
 | `liquid` | |
 | `lua` | |
+| `makefile` | |
 | `markdown` | `md` |
 | `markup` | `html`, `xml`, `svg`, `mathml`, `ssml`, `atom`, `rss` |
 | `markup-templating` | |
@@ -585,6 +590,7 @@ Brrrty has the grammars of 34 of Prism's 297 languages:
 | `php` | |
 | `powershell` | |
 | `properties` | |
+| `pug` | |
 | `python` | `py` |
 | `r` | |
 | `ruby` | `rb` |
@@ -595,12 +601,13 @@ Brrrty has the grammars of 34 of Prism's 297 languages:
 | `typescript` | `ts` |
 | `vim` | |
 | `yaml` | `yml` |
+| `zig` | |
 
 and Prism's own `plain` (`plaintext`, `txt`). `text`, and a name that is
 neither a Prism language nor an alias of one (`conf`, `zsh`, `console`,
 `terraform`, `JS`, `DIFF-js`, ...), are written as the plugin writes
 them: the code as it is, not escaped, with its `language-` class. Every
-other Prism language (`kotlin`, `cpp`, `docker`, ...) refuses the page.
+other Prism language (`swift`, `csharp`, `haskell`, ...) refuses the page.
 
 The options are 11ty's, in snake_case: `line_separator`,
 `error_on_invalid_language`, `always_wrap_line_highlights`, `trim`,
@@ -614,13 +621,18 @@ A page is refused, with the reason, when Brrrty can't highlight its code
 the way 11ty does:
 
 - a language Prism has that Brrrty doesn't have yet (above);
+- a `:less`, `:markdown` or `:sass` filter in Pug code. Prism's Pug grammar
+  has these only once another page has loaded that language, which depends
+  on the order pages render in;
 - a grammar that a language another page names would change. In 11ty,
   Prism keeps every language any page loaded for the rest of the build,
   and loading some languages changes others: `regex` reloads `javascript`
   and everything built on it (`markup`, `css`, `php`, `markdown`,
   `typescript`, `jsx`, `liquid`, `less`), `css-extras` and `js-extras` do
   the same, `php-extras` changes `php`, `opencl` and `cilkc` change `c`,
-  `graphql` reloads `typescript` and `jsx`. 21
+  `graphql` reloads `typescript` and `jsx`,
+  `opencl` and `cilkc` change `cpp` too, and `twig` or `stylus` add to
+  `pug`. 24
   languages do this (the
   `mutators` in brrrty-prism's `grammars/prism.json`, from Prism's
   `components.json` and from loading each one in Node). Before it builds,

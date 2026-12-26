@@ -269,6 +269,80 @@ fn java_and_properties_match_prism() {
     }
 }
 
+/// Output of Prism 1.30.0 through the plugin, for brrrty#1123.
+#[test]
+fn kotlin_groovy_zig_makefile_pug_cpp_and_docker_match_prism() {
+    let p = plugin();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "kotlin",
+            "data class A(val x: Int = 1) // c\nfun main() { println(\"v ${A().x}\") }\n",
+            "<pre class=\"language-kotlin\"><code class=\"language-kotlin\"><span class=\"token keyword\">data</span> <span class=\"token keyword\">class</span> <span class=\"token function\">A</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">val</span> x<span class=\"token operator\">:</span> Int <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">)</span> <span class=\"token comment\">// c</span>\n<span class=\"token keyword\">fun</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span> <span class=\"token function\">println</span><span class=\"token punctuation\">(</span><span class=\"token string-literal singleline\"><span class=\"token string\">\"v </span><span class=\"token interpolation\"><span class=\"token interpolation-punctuation punctuation\">${</span><span class=\"token expression\"><span class=\"token function\">A</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span>x</span><span class=\"token interpolation-punctuation punctuation\">}</span></span><span class=\"token string\">\"</span></span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "kt",
+            "@JvmStatic\nval s = \"\"\"raw $name\"\"\"\n",
+            "<pre class=\"language-kt\"><code class=\"language-kt\"><span class=\"token annotation builtin\">@JvmStatic</span>\n<span class=\"token keyword\">val</span> s <span class=\"token operator\">=</span> <span class=\"token string-literal multiline\"><span class=\"token string\">\"\"\"raw </span><span class=\"token interpolation\"><span class=\"token interpolation-punctuation punctuation\">$</span><span class=\"token expression\">name</span></span><span class=\"token string\">\"\"\"</span></span></code></pre>",
+        ),
+        (
+            "kts",
+            "plugins { kotlin(\"jvm\") version \"1.9.0\" }\n",
+            "<pre class=\"language-kts\"><code class=\"language-kts\">plugins <span class=\"token punctuation\">{</span> <span class=\"token function\">kotlin</span><span class=\"token punctuation\">(</span><span class=\"token string-literal singleline\"><span class=\"token string\">\"jvm\"</span></span><span class=\"token punctuation\">)</span> version <span class=\"token string-literal singleline\"><span class=\"token string\">\"1.9.0\"</span></span> <span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "groovy",
+            "@Grab(\"a:b:1\")\ndef x = \"n ${a.b} $c\"\ndef y = 's' // c\n",
+            "<pre class=\"language-groovy\"><code class=\"language-groovy\"><span class=\"token annotation punctuation\">@Grab</span><span class=\"token punctuation\">(</span><span class=\"token interpolation-string\"><span class=\"token string\">\"a:b:1\"</span></span><span class=\"token punctuation\">)</span>\n<span class=\"token keyword\">def</span> x <span class=\"token operator\">=</span> <span class=\"token interpolation-string\"><span class=\"token string\">\"n </span><span class=\"token interpolation\"><span class=\"token interpolation-punctuation punctuation\">${</span><span class=\"token expression\">a<span class=\"token punctuation\">.</span>b</span><span class=\"token interpolation-punctuation punctuation\">}</span></span><span class=\"token string\"> </span><span class=\"token interpolation\"><span class=\"token interpolation-punctuation punctuation\">$</span><span class=\"token expression\">c</span></span><span class=\"token string\">\"</span></span>\n<span class=\"token keyword\">def</span> y <span class=\"token operator\">=</span> <span class=\"token string\">'s'</span> <span class=\"token comment\">// c</span></code></pre>",
+        ),
+        (
+            "zig",
+            "const std = @import(\"std\");\npub fn main() !void { var x: u8 = 0x1f; }\n",
+            "<pre class=\"language-zig\"><code class=\"language-zig\"><span class=\"token keyword\">const</span> std <span class=\"token operator\">=</span> <span class=\"token builtin\">@import</span><span class=\"token punctuation\">(</span><span class=\"token string\">\"std\"</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span>\n<span class=\"token keyword\">pub</span> <span class=\"token keyword\">fn</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token class-name\"><span class=\"token operator\">!</span><span class=\"token builtin-type keyword\">void</span></span> <span class=\"token punctuation\">{</span> <span class=\"token keyword\">var</span> x<span class=\"token punctuation\">:</span> <span class=\"token class-name\"><span class=\"token builtin-type keyword\">u8</span></span> <span class=\"token operator\">=</span> <span class=\"token number\">0x1f</span><span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span></code></pre>",
+        ),
+        (
+            "makefile",
+            "# c\nCC := gcc\n.PHONY: all\nall: main.o\n\t$(CC) -o $@ $^\n",
+            "<pre class=\"language-makefile\"><code class=\"language-makefile\"><span class=\"token comment\"># c</span>\nCC <span class=\"token operator\">:=</span> gcc\n<span class=\"token builtin-target builtin\">.PHONY</span><span class=\"token punctuation\">:</span> all\n<span class=\"token target symbol\">all</span><span class=\"token punctuation\">:</span> main.o\n\t<span class=\"token variable\">$</span><span class=\"token punctuation\">(</span>CC<span class=\"token punctuation\">)</span> -o <span class=\"token variable\">$@</span> <span class=\"token variable\">$^</span></code></pre>",
+        ),
+        (
+            "pug",
+            "doctype html\nul#a.b\n  each v in list\n    li(data-x=v + 1)= v\n  script.\n    let a = 1;\n",
+            "<pre class=\"language-pug\"><code class=\"language-pug\"><span class=\"token doctype\">doctype html</span>\n<span class=\"token tag\">ul<span class=\"token attr-id\">#a</span><span class=\"token attr-class\">.b</span></span>\n  <span class=\"token flow-control\"><span class=\"token each\"><span class=\"token keyword\">each</span> v <span class=\"token keyword\">in</span></span> list</span>\n    <span class=\"token tag\">li<span class=\"token attributes\"><span class=\"token punctuation\">(</span><span class=\"token attr-name\">data-x</span><span class=\"token punctuation\">=</span><span class=\"token attr-value\">v <span class=\"token operator\">+</span> <span class=\"token number\">1</span></span><span class=\"token punctuation\">)</span></span></span><span class=\"token punctuation\">=</span><span class=\"token code\"> v</span>\n  <span class=\"token tag\">script</span><span class=\"token punctuation\">.</span><span class=\"token multiline-script\">\n    <span class=\"token keyword\">let</span> a <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span></code></pre>",
+        ),
+        (
+            "cpp",
+            "#include <vector>\ntemplate <typename T> class A : public B { std::vector<T> v{}; };\n",
+            "<pre class=\"language-cpp\"><code class=\"language-cpp\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;vector></span></span>\n<span class=\"token keyword\">template</span> <span class=\"token operator\">&lt;</span><span class=\"token keyword\">typename</span> <span class=\"token class-name\">T</span><span class=\"token operator\">></span> <span class=\"token keyword\">class</span> <span class=\"token class-name\">A</span> <span class=\"token operator\">:</span> <span class=\"token base-clause\"><span class=\"token keyword\">public</span> <span class=\"token class-name\">B</span></span> <span class=\"token punctuation\">{</span> std<span class=\"token double-colon punctuation\">::</span>vector<span class=\"token operator\">&lt;</span>T<span class=\"token operator\">></span> v<span class=\"token punctuation\">{</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span></code></pre>",
+        ),
+        (
+            "docker",
+            "# c\nFROM node:20 AS build\nRUN npm ci && \\\n  npm run build\nCMD [\"node\", \"x.js\"]\n",
+            "<pre class=\"language-docker\"><code class=\"language-docker\"><span class=\"token comment\"># c</span>\n<span class=\"token instruction\"><span class=\"token keyword\">FROM</span> node:20 <span class=\"token keyword\">AS</span> build</span>\n<span class=\"token instruction\"><span class=\"token keyword\">RUN</span> npm ci &amp;&amp; <span class=\"token operator\">\\</span>\n  npm run build</span>\n<span class=\"token instruction\"><span class=\"token keyword\">CMD</span> [<span class=\"token string\">\"node\"</span>, <span class=\"token string\">\"x.js\"</span>]</span></code></pre>",
+        ),
+        (
+            "dockerfile",
+            "FROM alpine\nENV A=\"b\"\n",
+            "<pre class=\"language-dockerfile\"><code class=\"language-dockerfile\"><span class=\"token instruction\"><span class=\"token keyword\">FROM</span> alpine</span>\n<span class=\"token instruction\"><span class=\"token keyword\">ENV</span> A=<span class=\"token string\">\"b\"</span></span></code></pre>",
+        ),
+    ];
+    for (lang, code, html) in cases {
+        let mut page = p.page();
+        assert_eq!(page.markdown(code, lang).as_deref(), Ok(*html), "{lang}");
+    }
+}
+
+/// Pug's `:less`, `:markdown` and `:sass` filters are only in the grammar once 11ty has loaded
+/// that language, which depends on the order pages render in.
+#[test]
+fn a_pug_filter_that_depends_on_other_pages_is_refused() {
+    let p = plugin();
+    for filter in ["less", "markdown", "sass"] {
+        let code = format!("div\n  :{filter}\n    a\n");
+        let refusal = format!("{:?}", p.page().markdown(&code, "pug").unwrap_err());
+        assert!(refusal.contains("filter"), "{filter}: {refusal}");
+    }
+}
+
 /// Which diff blocks each plugin version highlights with Prism's diff plugin, and what in the
 /// rest of the site makes that depend on page order.
 #[test]

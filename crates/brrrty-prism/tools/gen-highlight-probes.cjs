@@ -145,6 +145,13 @@ const FIXTURES = [
   ['scss', 'scss', ['scss']],
   ['java', 'java', ['java']],
   ['properties', 'properties', ['properties']],
+  ['kotlin', 'kotlin', ['kotlin', 'kt', 'kts']],
+  ['groovy', 'groovy', ['groovy']],
+  ['zig', 'zig', ['zig']],
+  ['makefile', 'makefile', ['makefile']],
+  ['pug', 'pug', ['pug']],
+  ['cpp', 'cpp', ['cpp']],
+  ['docker', 'docker', ['docker', 'dockerfile']],
 ];
 
 function fixtures(env, testsDir, outDir) {
@@ -153,7 +160,8 @@ function fixtures(env, testsDir, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const byName = {};
   for (const [dir, section, all] of FIXTURES) {
-    const names = all.filter((n) => FENCES.includes(n));
+    // A name with a file from an earlier run (md, xml) is kept up to date.
+    const names = all.filter((n) => FENCES.includes(n) || fs.existsSync(path.join(outDir, `${n}.json`)));
     if (!names.length) continue;
     const codes = [];
     const full = path.join(testsDir, dir);
