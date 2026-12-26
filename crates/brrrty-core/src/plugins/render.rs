@@ -13,7 +13,7 @@ use brrrty_js::Value;
 use indexmap::IndexMap;
 
 use crate::options::{CustomExtension, TemplateEngines};
-use crate::render::{Engines, Pipeline, engines_for};
+use crate::render::{Engines, Pipeline, empty_js_text, engines_for, names_js};
 use crate::templates::has_tags;
 
 /// What a nested render is asked.
@@ -123,7 +123,10 @@ impl Nested<'_> {
             Engines::Template(lang) => template(lang, source),
             Engines::Markdown { pre: Some(lang) } => markdown(&template(lang, source)?),
             Engines::Markdown { pre: None } => markdown(source),
-            Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_) => {
+            Engines::Js(_)
+            | Engines::MarkdownJs(_)
+            | Engines::HtmlJs(_)
+            | Engines::JsMarkdown(_) => {
                 Err("a JavaScript template engine is not supported here".to_string())
             }
         }
@@ -148,6 +151,9 @@ impl Nest for Nested<'_> {
         }
         let over = Value::String(syntax.as_str().into());
         let (engines, _) = engines_for("", Some(&over), self.engines).map_err(|p| p.message)?;
+        if content.is_empty() && names_js(&over) {
+            return Err(empty_js_text("`renderTemplate` was given no text").message);
+        }
         self.run(engines, content, req)
     }
 
@@ -198,6 +204,12 @@ impl Nest for Nested<'_> {
             };
         }
         let over = req.lang.map(|l| Value::String(l.into()));
+        // 11ty imports the file as a JavaScript template.
+        if over.as_ref().is_some_and(names_js) {
+            return Err(format!(
+                "Brrrty can't render a file as `11ty.js` with `renderFile` yet: {path}"
+            ));
+        }
         let engines = if over.is_some() {
             engines_for(ext, over.as_ref(), self.engines)
         } else if ["liquid", "njk", "md", "html"].contains(&ext) {

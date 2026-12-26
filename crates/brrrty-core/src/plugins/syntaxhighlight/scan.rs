@@ -370,7 +370,8 @@ fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Gl
         | Engines::Markdown { pre: None }
         | Engines::Js(_)
         | Engines::MarkdownJs(_)
-        | Engines::HtmlJs(_) => None,
+        | Engines::HtmlJs(_)
+        | Engines::JsMarkdown(_) => None,
         Engines::Template(l) | Engines::Markdown { pre: Some(l) } => Some(l),
     });
     f.front = Readers::of(data.lang);

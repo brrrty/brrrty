@@ -907,6 +907,7 @@ mod tests {
                     permalink_fn: false,
                     use_layouts: true,
                     plain_data: *plain_data,
+                    reads_text: true,
                 })
                 .collect()
         };

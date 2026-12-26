@@ -4248,7 +4248,14 @@ async function loadTemplate(req) {
   const root = Object.assign({}, data);
   const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
-  return { template: templates.length - 1, okText: JSON.stringify(wire) };
+  const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
+  if (hasOwnText(inst)) reply.ownText = true;
+  return reply;
+}
+
+// Whether an instance turns into text its own way, not as `[object Object]`.
+function hasOwnText(inst) {
+  return inst.toString !== Object.prototype.toString || inst.valueOf !== Object.prototype.valueOf || Symbol.toPrimitive in inst || Symbol.toStringTag in inst;
 }
 
 // A file of a custom extension (`addExtension`), as 11ty's src/Engines/Custom.js renders it:
@@ -4408,6 +4415,7 @@ async function renderPermalinkValue(ext, file, value, data) {
   await runCustomInit(entry);
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
+  const overridden = data?.templateEngineOverride !== undefined;
   const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
   // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
   // permalink as it is (11ty's `_getLink`), `undefined` the default.
@@ -4415,6 +4423,12 @@ async function renderPermalinkValue(ext, file, value, data) {
   if (typeof made === "function") return text(await made.call(filtersThis(false), data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
+  }
+  if (overridden) {
+    // 11ty renders the string with the override's engine, and from then on asks that engine, not
+    // this function, about the page's permalinks: only one both leave as it is has one answer.
+    if (made === value && !/\{[{%#]/.test(made)) return made;
+    throw refuse(`has a \`templateEngineOverride\`, and its extension's \`compileOptions.permalink\` returns a string that is changed or has template syntax, which Brrrty doesn't follow yet`);
   }
   const inst = customInstance(ext, inputPath, made);
   if (made !== undefined) lastCustomRender = inst;
