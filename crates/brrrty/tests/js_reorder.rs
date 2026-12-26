@@ -519,3 +519,181 @@ fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
         expect(page("b"), SORTED, &out);
     }
 }
+
+/// A `tt` page is a JavaScript function of its data, compiled by the site's own extension.
+const TT: &str = "c.addTemplateFormats(\"tt\");
+  const titles = (l) => l.map((p) => p.data.title).join();";
+
+fn engine(state: &str, pages: &[(&str, &str)]) -> String {
+    let does: String = pages
+        .iter()
+        .map(|(n, f)| format!("    {n}: {f},\n"))
+        .collect();
+    format!(
+        "{TT}\n  {state}\n  const does = {{\n{does}  }};
+  c.addExtension(\"tt\", {{ compile: (s) => does[s.trim()] }});"
+    )
+}
+
+const REVERSES: (&str, &str) = ("rev", "(d) => titles(d.collections.post.reverse())");
+const SHOWS: (&str, &str) = ("shows", "(d) => titles(d.collections.post)");
+
+/// An engine that keeps what a render was given would show the pages after a reverse the new
+/// order, which only 11ty's one list has. A `WeakMap` or a comparison never reads the list again.
+#[test]
+fn a_reverse_of_a_list_a_custom_engine_kept_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // What 11ty shows: the list as the reverse left it, or the text made before it.
+    for (what, keeps, uses, eleventy) in [
+        (
+            "a list",
+            "(d) => { kept ??= d.collections.post; return \"k\"; }",
+            "() => titles(kept)",
+            "two,three,one",
+        ),
+        (
+            "collections",
+            "(d) => { kept ??= d.collections; return \"k\"; }",
+            "() => titles(kept.post)",
+            "two,three,one",
+        ),
+        (
+            "the data",
+            "(d) => { kept ??= d; return \"k\"; }",
+            "() => titles(kept.collections.post)",
+            "two,three,one",
+        ),
+        (
+            "a list in an object",
+            "(d) => { kept ??= { l: [d.collections.post] }; return \"k\"; }",
+            "() => titles(kept.l[0])",
+            "two,three,one",
+        ),
+        (
+            "text by its list",
+            "(d) => { const l = d.collections.post; if (!memo.has(l)) memo.set(l, titles(l)); kept = l; return memo.get(l); }",
+            "(d) => { const l = d.collections.post; if (!memo.has(l)) memo.set(l, titles(l)); kept = l; return memo.get(l); }",
+            "one,three,two",
+        ),
+        (
+            "the last list",
+            "(d) => { const l = d.collections.post; if (kept !== l) { kept = l; text = titles(l); } return text; }",
+            "(d) => { const l = d.collections.post; if (kept !== l) { kept = l; text = titles(l); } return text; }",
+            "one,three,two",
+        ),
+    ] {
+        let config = engine(
+            "let kept, text; const memo = new WeakMap();",
+            &[("keeps", keeps), ("uses", uses), REVERSES],
+        );
+        let (page, out) = built(
+            &config,
+            &[("a.tt", "keeps"), ("b.tt", "rev"), ("c.tt", "uses")],
+        );
+        assert_eq!(page("b"), None, "{what}: {out}");
+        expect(page("c"), eleventy, &out);
+    }
+}
+
+/// The list is used after its render: in a timer, or by a promise nothing waited for.
+#[test]
+fn a_list_a_custom_engine_uses_after_its_render_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "",
+        &[
+            (
+                "late",
+                "(d) => { const l = d.collections.post; setTimeout(() => l.reverse(), 30); return \"l\"; }",
+            ),
+            (
+                "waits",
+                "async (d) => { await new Promise((r) => setTimeout(r, 200)); return titles(d.collections.post); }",
+            ),
+        ],
+    );
+    let (page, out) = built(&config, &[("a.tt", "late"), ("b.tt", "waits")]);
+    assert!(
+        page("a").is_none() || page("b").is_none(),
+        "neither is refused: {out}"
+    );
+}
+
+/// Without a reorder, what an engine keeps is the same list in 11ty and here.
+#[test]
+fn a_custom_engine_that_keeps_collections_and_reorders_nothing_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "let kept;",
+        &[(
+            "keeps",
+            "(d) => { kept ??= d.collections; return titles(kept.post); }",
+        )],
+    );
+    let (page, out) = built(&config, &[("a.tt", "keeps"), ("b.tt", "keeps")]);
+    for p in ["a", "b"] {
+        assert_eq!(page(p).as_deref(), Some("one,three,two"), "{p}: {out}");
+    }
+}
+
+/// 11ty renders the layouts of all pages side by side, and each reverse undoes the one before.
+#[test]
+fn a_layout_that_reverses_a_list_another_layout_reads_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "",
+        &[
+            (
+                "turn",
+                "(d) => titles(d.collections.post.reverse()) + d.content",
+            ),
+            ("plain", "(d) => `<i>${d.content}</i>`"),
+        ],
+    );
+    for (other, refused) in [("turn", true), ("plain", false)] {
+        let b = format!("---\nlayout: {other}.tt\n---\nb");
+        let (page, out) = built(
+            &config,
+            &[
+                ("_includes/turn.tt", "turn"),
+                ("_includes/plain.tt", "plain"),
+                ("a.njk", "---\nlayout: turn.tt\n---\na"),
+                ("b.njk", &b),
+            ],
+        );
+        assert_eq!(page("a").is_none(), refused, "{other}: {out}");
+        assert_eq!(page("b").is_none(), refused, "{other}: {out}");
+        if !refused {
+            assert_eq!(page("a").as_deref(), Some("two,three,onea"), "{out}");
+            assert_eq!(page("b").as_deref(), Some("<i>b</i>"), "{out}");
+        }
+    }
+}
+
+/// Any other change to the data is still refused, and so is a reverse next to one.
+#[test]
+fn a_custom_engine_that_changes_the_data_another_way_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for change in [
+        "d.collections.post.push(1)",
+        "d.collections.post[0] = d.collections.post[1]",
+        "Array.prototype.reverse.call(d.collections.post)",
+        "d.collections.post.reverse()[0].data.title = \"x\"",
+    ] {
+        let does = format!("(d) => {{ {change}; return \"w\"; }}");
+        let config = engine("", &[("writes", &does), SHOWS]);
+        let (page, out) = built(&config, &[("a.tt", "writes"), ("b.tt", "shows")]);
+        assert_eq!(page("a"), None, "{change}: {out}");
+        assert!(out.contains("changes the data it is given"), "{out}");
+    }
+}
