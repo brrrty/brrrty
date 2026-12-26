@@ -322,6 +322,26 @@ impl LocaleMap {
         Ok(url.to_string())
     }
 
+    /// `locale_url` given `false`, the `url` of a `permalink: false` page. 11ty's maps have a
+    /// "false" key then, so it finds that before it would call `endsWith` on the value, and
+    /// gives `false` back, or the URL of that page's translation. `None`: there is no such key,
+    /// and 11ty throws.
+    fn locale_url_of_false(
+        &self,
+        lang_override: Option<&str>,
+        page_url: &str,
+    ) -> Option<Result<Value, String>> {
+        self.locale_urls.contains_key("false").then(|| {
+            self.locale_url("false", lang_override, page_url).map(|u| {
+                if u == "false" {
+                    Value::Bool(false)
+                } else {
+                    Value::String(u.into())
+                }
+            })
+        })
+    }
+
     /// The `locale_links` filter: the other pages in the group of `url`.
     pub fn locale_links(&self, url: &str) -> Value {
         let list = self
@@ -425,12 +445,17 @@ fn url_input(input: &Value) -> Result<String, String> {
 pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
     Arc::new(move |input, args, _ctx| {
         let map = map_of(&map)?;
-        let url = url_input(input)?;
         let over = truthy_text(args.first());
         let here = match over {
             Some(_) => String::new(),
             None => page_url()?,
         };
+        if let Value::Bool(false) = input {
+            if let Some(found) = map.locale_url_of_false(over.as_deref(), &here) {
+                return found;
+            }
+        }
+        let url = url_input(input)?;
         map.locale_url(&url, over.as_deref(), &here)
             .map(|u| Value::String(u.into()))
     })
