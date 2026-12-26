@@ -1023,6 +1023,8 @@ pub(crate) struct ItemWrites {
 #[derive(Default, Clone)]
 pub(crate) struct Written {
     pub output_path: Option<String>,
+    /// The function's own properties of the item: no page's data has them.
+    pub own: IndexMap<String, Value>,
     /// As the function gave it: an item in it is one the worker was sent.
     pub data: IndexMap<String, Value>,
 }
@@ -1056,6 +1058,8 @@ impl ItemWrites {
             let written = self.pages.entry(w.page).or_default();
             if w.in_data {
                 written.data.insert(w.key, w.value);
+            } else if w.key != "outputPath" {
+                written.own.insert(w.key, w.value);
             } else if let Value::String(s) = w.value {
                 written.output_path = Some(s.to_string());
             }
@@ -1085,6 +1089,7 @@ impl ItemWrites {
                 versions: versions.clone(),
                 data,
                 output_path: written.and_then(|w| w.output_path.clone()),
+                own: written.map(|w| w.own.clone()).unwrap_or_default(),
                 lacks: None,
             });
         }
