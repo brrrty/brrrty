@@ -1589,3 +1589,84 @@ fn an_engine_override_brrrty_cannot_follow_on_an_extension_is_refused() {
         }
     });
 }
+
+/// The method 11ty runs a `compileOptions.permalink` function through, as much of it as the
+/// fixtures below replace.
+const TEMPLATE_CONTENT: &str = r#"class TemplateContent {
+  async _renderFunction(fn, ...args) {
+    return fn.call(Object.assign({}, this.config.javascriptFunctions), ...args);
+  }
+}
+module.exports = TemplateContent;
+"#;
+
+fn replaced_render_site(permalink: &str, source: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"const TemplateContent = require("@11ty/eleventy/src/TemplateContent");
+module.exports = (c) => {{
+  TemplateContent.prototype._renderFunction = async function (fn, ...args) {{
+    const mixins = Object.assign({{}}, this.config.javascriptFunctions);
+    if (fn.name !== "revved") return fn.call(mixins, ...args);
+    return fn(...args, this);
+  }};
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    compileOptions: {{ permalink: {permalink} }},
+    compile: (text) => () => text,
+  }});
+}};
+"#
+    );
+    site(&[
+        ("eleventy.config.js", &config),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"src/TemplateContent.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/TemplateContent.js",
+            TEMPLATE_CONTENT,
+        ),
+        ("src/a.foo", source),
+    ])
+}
+
+/// eleventy-sass with revision hashes: the replaced `_renderFunction` hands the permalink
+/// function the template, whose `inputContent` is the whole file.
+#[test]
+fn a_replaced_render_function_runs_the_extensions_permalink() {
+    if !has_node() {
+        return;
+    }
+    let t = replaced_render_site(
+        r#"async function revved(link, inputPath, template) {
+      template.config.uses.addDependency(inputPath, []);
+      const text = await template.inputContent;
+      return (data) => `${data.page.filePathStem}-${text.trim().length}.css`;
+    }"#,
+        "---\ntone: dark\n---\na{}\n",
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a-22.css")).unwrap(),
+        "a{}\n"
+    );
+}
+
+#[test]
+fn a_replaced_render_function_reading_more_of_the_template_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let t = replaced_render_site(
+        r#"async function revved(link, inputPath, template) {
+      return `/${template.outputFormat}.css`;
+    }"#,
+        "a{}\n",
+    );
+    let o = build(t.path());
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`outputFormat`"), "{}", text(&o));
+}
