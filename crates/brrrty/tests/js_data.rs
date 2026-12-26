@@ -4579,13 +4579,13 @@ fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
         return;
     }
     for code in [
-        "require('node:vm').runInThisContext('1');",
-        "new (require('node:vm').Script)('1');",
-        "new (require('node:vm').Script.prototype.constructor)('1');",
+        "load('node:vm').runInThisContext('1');",
+        "new (load('node:vm').Script)('1');",
+        "new (load('node:vm').Script.prototype.constructor)('1');",
         "process.getBuiltinModule('node:vm').runInNewContext('1');",
-        "require('node:v8');",
+        "load('node:v8');",
     ] {
-        let t = config_after_sloppy_file(code);
+        let t = config_after_sloppy_file(&format!("const load = (id) => require(id);\n{code}"));
         let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
         let out = text(&o);
         assert!(o.status.success(), "{code}: {out}");
@@ -4612,7 +4612,7 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
         ),
         (
             ".eleventy.js",
-            "const tag = require('./helper.js');\nrequire('node:vm');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            "const tag = require('./helper.js');\nrequire(['node:vm'][0]);\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
         ),
         ("src/a.njk", "{{ 'a' | tag | safe }}"),
         ("src/b.njk", "{{ 'b' | tag | safe }}"),
