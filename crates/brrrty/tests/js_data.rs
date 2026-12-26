@@ -4522,6 +4522,178 @@ fn a_build_that_will_walk_isnt_rendered_and_sent_back() {
     }
 }
 
+/// Finding out that the build will walk doesn't parse every file the config loads: on most sites
+/// that took longer than loading them (#1152). The file that settles it is found in the text.
+#[test]
+fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            (
+                format!("lib/m{i}.js"),
+                format!(
+                    "var made = {{}};\nexports.f{i} = function (s) {{ return made[s] || s; }};\n"
+                ),
+            )
+        })
+        .collect();
+    let loads: String = (0..40)
+        .map(|i| format!("var m{i} = require('./m{i}');\n"))
+        .collect();
+    files.push((
+        "lib/index.js".into(),
+        format!("{loads}var a = 1,\n  old = require('./legacy');\nexports.mark = function (v) {{ return old.f(v); }};\n"),
+    ));
+    files.push((
+        "lib/legacy.js".into(),
+        "exports.f = function (a) { arguments[0] = 2; return a; };\n".into(),
+    ));
+    files.push((
+        ".eleventy.js".into(),
+        "const { mark } = require('./lib/index.js');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n".into(),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | mark }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(out.contains("legacy.js is not in strict mode"), "{out}");
+    let parses = parses(&out);
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
+/// How many files the worker parsed before it loaded the config.
+fn parses(out: &str) -> usize {
+    out.split_once("looked ahead of the config in ")
+        .and_then(|(_, r)| r.split_once(" ms, "))
+        .and_then(|(_, r)| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no count of parses: {out}"))
+}
+
+/// A package's file of several megabytes (sass has one) takes longer to parse than most sites take
+/// to build, only to learn that the build walks. The site's own files are still looked through:
+/// one may be data that is worth freezing.
+#[test]
+fn a_very_large_package_file_isnt_parsed_to_learn_that_the_build_walks() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let big = format!(
+        "var made = {{}};\nexports.mark = function (a) {{ return a + arguments.length; }};\n{}",
+        "// a line that makes the file large\n".repeat(40_000)
+    );
+    for (file, walks) in [("node_modules/big/index.js", true), ("lib/big.js", false)] {
+        let t = site(&[
+            (file, &big),
+            (
+                ".eleventy.js",
+                &format!(
+                    "'use strict';\nconst big = require('./{file}');\nmodule.exports = (c) => {{\n  c.addFilter('mark', (v) => big.mark(v));\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"
+                ),
+            ),
+            ("src/index.njk", "{{ 1 | mark }}"),
+        ]);
+        let o = build(
+            t.path(),
+            &["--js-config", "node", "--js-data", "node"],
+            &[TRACE],
+        );
+        let out = text(&o);
+        assert!(o.status.success(), "{file}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("2"),
+            "{file}: {out}"
+        );
+        assert_eq!(out.contains(FROZEN), !walks, "{file}: {out}");
+        if walks {
+            assert!(out.contains("too large to look through"), "{file}: {out}");
+            // The config alone, to see that it always loads the file.
+            assert!(parses(&out) <= 1, "{file}: {out}");
+        }
+    }
+}
+
+/// Asking which version Node is takes a Node of its own, about 50 ms, and the config's worker
+/// doesn't have to wait for the answer to start (#1152).
+#[cfg(unix)]
+#[test]
+fn the_worker_starts_while_node_says_what_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "slow-node",
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then\n  sleep 1\n  echo answered >> order.txt\nelse\n  echo worker >> order.txt\nfi\nexec node \"$@\"\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = (c) => {\n  c.addFilter('tag', (s) => '<' + s + '>');\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ]);
+    let node = t.path().join("slow-node");
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--no-order-check"],
+        &[("BRRRTY_NODE", node.to_str().unwrap())],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<a>"), "{out}");
+    assert_eq!(
+        written(&t, "../order.txt").as_deref(),
+        Some("worker\nanswered\n"),
+        "{out}"
+    );
+}
+
+/// What was started as the worker before it turned out not to be Node is stopped, not waited for.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_isnt_node_is_stopped_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = site(&[
+        (
+            "not-node",
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then\n  echo '[\"v24.3.0\",\"2025b\",\"77.1\",\"function\",\"Bun\"]'\nelse\n  exec sleep 60\nfi\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = () => ({ dir: { input: 'src', output: '_site' } });\n",
+        ),
+        ("src/index.njk", "a"),
+    ]);
+    let node = t.path().join("not-node");
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let o = build(
+        t.path(),
+        &["--js-config", "node"],
+        &[("BRRRTY_NODE", node.to_str().unwrap())],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("the 11ty config can't run") && out.contains("it is Bun"),
+        "{out}"
+    );
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}: {out}");
+}
+
 /// Only files that are sure to load count: one the config names but may never load, or that
 /// only a `require` would find, doesn't make the build walk.
 #[test]

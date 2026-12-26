@@ -788,17 +788,23 @@ impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
     pub fn start(node: &NodeInfo, root: &Path, run_mode: RunMode) -> Result<Worker, WorkerError> {
-        Worker::start_as(node, root, run_mode, None)
+        Worker::start_as(&node.path, root, run_mode, None)
     }
 
     /// [`Worker::start`]; `replay` for one of the replay check's workers.
     pub(crate) fn start_as(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
         Worker::start_checked(node, root, run_mode, replay, true, None)
+    }
+
+    /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
+    /// may not be Node at all (see [`crate::ask_node`]).
+    pub fn discard(self) {
+        let _ = locked(&self.mux.child).kill();
     }
 
     /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
@@ -822,7 +828,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, None, order_check, None)
+        Worker::start_checked(&node.path, root, run_mode, None, order_check, None)
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -832,8 +838,11 @@ impl Worker {
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
     /// Only the time depends on this guess: the worker decides by what the config registers.
+    ///
+    /// `node` is the program alone, which may not have said yet that it is Node (see
+    /// [`crate::ask_node`]): wait for that before the first request.
     pub fn start_for_config(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         order_check: bool,
@@ -845,7 +854,7 @@ impl Worker {
     }
 
     fn start_checked(
-        node: &NodeInfo,
+        node: &Path,
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
@@ -859,10 +868,10 @@ impl Worker {
             None => walk_roots().starting(root).or(walk),
         };
         let cannot =
-            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.path.display()));
+            |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.display()));
         let source =
             SourceFile::new(&tempfile::env::temp_dir(), &worker_source()).map_err(cannot)?;
-        let mut cmd = Command::new(&node.path);
+        let mut cmd = Command::new(node);
         cmd.arg(source.path())
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
@@ -923,7 +932,7 @@ impl Worker {
         // The replay check's Node starts now, while this one loads.
         let replays = (replay.is_none() && order_check).then(|| {
             let boot = || crate::replay::Boot {
-                node: node.clone(),
+                node: node.to_path_buf(),
                 root: root.to_path_buf(),
                 run_mode,
                 walk: walk.clone(),

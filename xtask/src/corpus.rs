@@ -407,10 +407,15 @@ fn run_to(
                     )),
                 };
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => std::thread::sleep(next_look(start.elapsed())),
             Err(e) => return failed(format!("cannot wait: {e}")),
         }
     }
+}
+
+/// How long to wait before looking again whether a command that has run for `ran` is done.
+fn next_look(ran: Duration) -> Duration {
+    (ran / 200).clamp(Duration::from_millis(1), Duration::from_millis(50))
 }
 
 fn failed(msg: String) -> Step {
@@ -2166,6 +2171,21 @@ fn summary(r: &SiteResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step's time is a site's build time, set beside 11ty's, which the shell times to the
+    /// millisecond: what the wait adds must not count.
+    #[test]
+    fn looking_whether_a_build_is_done_adds_under_one_percent() {
+        for ms in [100, 400, 1000, 5000, 60_000] {
+            let ran = Duration::from_millis(ms);
+            assert!(
+                next_look(ran) * 100 <= ran,
+                "{:?} after {ran:?}",
+                next_look(ran)
+            );
+        }
+        assert!(next_look(Duration::ZERO) > Duration::ZERO);
+    }
 
     #[test]
     fn both_native_builds_see_the_same_file_times() {
