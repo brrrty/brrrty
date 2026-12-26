@@ -138,6 +138,26 @@ fn a_first_round_read_outside_a_collection_pagination_is_refused() {
     }
 }
 
+/// A function that takes `collections` out of the data and doesn't look inside is no different for
+/// what is in there.
+#[test]
+fn a_function_that_only_takes_the_collections_out_of_the_data_runs() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[(
+        "src/n.njk",
+        "---js\n{\n  title: \"T\",\n  eleventyComputed: {\n    n: ({ collections, title }) => title,\n    has: (d) => Boolean(d.collections) + typeof d.collections,\n  },\n}\n---\n{{ n }} {{ has }}",
+    )]);
+    let o = build(t.path());
+    let page = fs::read_to_string(t.path().join("_site/n/index.html"));
+    assert_eq!(
+        page.unwrap_or_else(|e| panic!("{e}: {}", text(&o))),
+        "T trueobject"
+    );
+    assert!(o.status.success(), "{}", text(&o));
+}
+
 /// A page whose own code fails on `collections` that another page's problem left out isn't blamed:
 /// the error to fix is the other page's.
 #[test]
