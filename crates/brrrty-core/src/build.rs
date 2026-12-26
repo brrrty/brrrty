@@ -2996,28 +2996,16 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
-const WRITES_HELP: &str =
-    "Build the list in a collection (`addCollection`) instead, and read it from there.";
-
-/// Why what computed functions write onto other pages can't be followed on this site, if it can't.
-fn writes_unfollowable(pages: &[Prepared], order_unknown: Option<&str>) -> Option<String> {
-    if let Some(why) = order_unknown {
-        return Some(format!(
-            "and the order 11ty runs them in isn't known, {why}"
-        ));
-    }
+/// Whether what computed functions write onto other pages can be followed on this site: the order
+/// 11ty runs them in is known (`ordered`), and no function reads Brrrty's own copy of the
+/// collections.
+fn writes_followable(pages: &[Prepared], ordered: bool) -> bool {
     // 11ty runs every page's first such value before any page's second, and Brrrty a page at a
-    // time.
-    if pages.iter().any(|p| p.deferred.len() > 1) {
-        return Some(
-            "and a page has more than one computed value that reads `collections`".to_string(),
-        );
-    }
-    // A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
-    pages
-        .iter()
-        .any(|p| p.deferred.iter().any(|d| !d.is_function()))
-        .then(|| "and a page has a computed string that reads `collections`".to_string())
+    // time. A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
+    ordered
+        && pages
+            .iter()
+            .all(|p| p.deferred.len() <= 1 && p.deferred.iter().all(AfterCollections::is_function))
 }
 
 /// Puts what a computed function wrote onto pages in their data, noting which in `written`.
@@ -3025,12 +3013,8 @@ fn writes_unfollowable(pages: &[Prepared], order_unknown: Option<&str>) -> Optio
 fn apply_writes(
     pages: &mut [Prepared],
     writes: Vec<PageWrite>,
-    unfollowable: Option<&str>,
     written: &mut BTreeSet<usize>,
 ) -> Result<(), String> {
-    if let Some(why) = unfollowable {
-        return Err(why.to_string());
-    }
     for w in writes {
         let is = |p: &Prepared| {
             p.data.get("page").is_some_and(|page| {
@@ -5468,34 +5452,26 @@ fn build_once(
         let mut late: Vec<usize> = Vec::new();
         // Pages a computed function wrote onto.
         let mut written: BTreeSet<usize> = BTreeSet::new();
-        // A function failed after writes: what the later ones would see isn't known. With why
-        // their writes can't be followed, when that is it.
-        let mut lost: Option<Option<String>> = None;
-        let writes_unfollowable = writes_unfollowable(&prepared, order_unknown.as_deref());
-        // Where writes are followed, these calls are in 11ty's order, so what one leaves for the
-        // next is what it is there: they stay in that order in the replay check.
-        let calls = writes_unfollowable
-            .is_none()
-            .then(|| brrrty_js::functions::Unit::new("4 computed"));
+        // A function failed after writes: what the later ones would see isn't known.
+        let mut lost = false;
+        // Where writes can't be followed they aren't at all: each function that writes is refused.
+        let follow = writes_followable(&prepared, order_unknown.is_none());
+        // Where they are, these calls are in 11ty's order, so what one leaves for the next is what
+        // it is there: they stay in that order in the replay check.
+        let calls = follow.then(|| brrrty_js::functions::Unit::new("4 computed"));
         for i in 0..prepared.len() {
             if prepared[i].deferred.is_empty() {
                 continue;
             }
             let mut writes = Vec::new();
             let p = &mut prepared[i];
-            let result = if let Some(why) = &lost {
-                let problem = Problem::error(
+            let result = if lost {
+                Err(Problem::error(
                     codes::DATA_UNSUPPORTED,
-                    match why {
-                        Some(why) => format!("computed functions write onto other pages' data, {why}"),
-                        None => "a computed function before this page's failed after one wrote onto other pages' data".to_string(),
-                    },
+                    "a computed function before this page's failed after one wrote onto other pages' data",
                 )
-                .with_path(&p.source.shown);
-                Err(match why {
-                    Some(_) => problem.with_help(WRITES_HELP),
-                    None => problem.following("Fix the problem reported above."),
-                })
+                .with_path(&p.source.shown)
+                .following("Fix the problem reported above."))
             } else if collections_value.is_some() {
                 let _unit = match &calls {
                     Some(calls) => UnitGuard::resume(calls),
@@ -5510,6 +5486,7 @@ fn build_once(
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
+                    follow,
                     &mut writes,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
@@ -5565,28 +5542,20 @@ fn build_once(
                     return Ok(());
                 }
                 let shown = prepared[i].source.shown.clone();
-                apply_writes(
-                    &mut prepared,
-                    writes,
-                    writes_unfollowable.as_deref(),
-                    &mut written,
-                )
-                .map_err(|why| {
-                    lost = Some(Some(why.clone()));
+                apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
+                    lost = true;
                     Problem::error(
                         codes::DATA_UNSUPPORTED,
                         format!("a computed function writes onto other pages' data, {why}"),
                     )
                     .with_path(&shown)
-                    .with_help(WRITES_HELP)
+                    .with_help("Build the list in a collection (`addCollection`) instead, and read it from there.")
                 })
             });
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
-                    if lost.is_none() && !written.is_empty() {
-                        lost = Some(None);
-                    }
+                    lost |= !written.is_empty();
                     let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.

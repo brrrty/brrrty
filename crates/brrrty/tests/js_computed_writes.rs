@@ -85,7 +85,7 @@ fn a_page_with_two_such_values_is_refused() {
     let second = "\n  c.addGlobalData(\"eleventyComputed.b\", () => (data) => data.collections.post.length);";
     refused(
         &(one_value("p.data.seen ??= [data.page.url];") + second),
-        "more than one computed value that reads `collections`",
+        "changes the data it is given",
     );
 }
 
@@ -98,7 +98,21 @@ fn a_computed_string_that_reads_the_collections_is_refused() {
         "\n  c.addGlobalData(\"eleventyComputed.b\", \"{{ collections.post | length }}\");";
     refused(
         &(one_value("p.data.seen ??= [data.page.url];") + second),
-        "computed",
+        "changes the data it is given",
+    );
+}
+
+/// Where writes can't be followed, only the pages that write are refused: a page that only reads
+/// the collections is still written.
+#[test]
+fn only_the_pages_that_write_are_refused_where_writes_cant_be_followed() {
+    if !has_node() {
+        return;
+    }
+    // Two values that read `collections`, so writes aren't followed; only page `one`'s writes.
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => (data) => {\n    const posts = data.collections.post ?? [];\n    if (data.page.fileSlug === \"one\" && posts[0]) posts[0].data.seen = [1];\n    return posts.length;\n  });\n  c.addGlobalData(\"eleventyComputed.b\", () => (data) => data.collections.post.length);",
+        "1 error,",
     );
 }
 

@@ -167,6 +167,7 @@ pub(crate) fn run_deferred(
     traps: &[(String, String)],
     langs: &Langs<'_>,
     shown: &Path,
+    follow: bool,
     writes: &mut Vec<PageWrite>,
 ) -> Result<BTreeSet<String>, Problem> {
     let mut undefined = BTreeSet::new();
@@ -242,7 +243,7 @@ pub(crate) fn run_deferred(
             page = Some(p);
         }
         let p = page.as_mut().expect("just made");
-        let following = brrrty_js::traps::swap_follow_writes(true);
+        let following = brrrty_js::traps::swap_follow_writes(follow);
         let values = p.run(&run);
         brrrty_js::traps::swap_follow_writes(following);
         let values = values.map_err(|(which, e)| match which {
