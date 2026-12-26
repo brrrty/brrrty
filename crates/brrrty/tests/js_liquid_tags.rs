@@ -302,6 +302,158 @@ fn a_page_that_may_read_what_a_tag_wrote_through_collections_is_refused() {
     assert_eq!(s.page("w/index.html"), "U");
 }
 
+/// `{% add key %}` appends a `+` to a top-level value, so a page that renders twice shows it.
+const ADD: &str = r#"c.addLiquidTag("add", () => ({
+  parse(t) { this.k = t.args.trim(); },
+  render(ctx) { ctx.environments[this.k] = (ctx.environments[this.k] ?? "") + "+"; return ""; },
+}));"#;
+
+const CONTENT_OF_T: &str = "{% for p in collections.t %}{{ p.templateContent }}{% endfor %}";
+const TITLES_OF_T: &str = "{% for p in collections.t %}{{ p.data.title }}{% endfor %}";
+const TITLES_OF_U: &str = "{% for p in collections.u %}{{ p.data.title }}{% endfor %}";
+
+/// Whether the problem `what` is reported for the page `src/{name}.liquid`, which isn't written.
+fn assert_refused(s: &Site, text: &str, name: &str, what: &str) {
+    assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
+    assert!(
+        text.contains(&format!("src/{name}.liquid: {what}")),
+        "{name}: {text}"
+    );
+}
+
+/// 11ty renders a page that reads content that isn't there yet again, after every other page, so it
+/// then sees what a later page wrote. (11ty 3.1.8: `a` is `W|W`, `c` is `orig`, the rest `W`.)
+#[test]
+fn a_page_that_renders_again_after_a_write_is_refused() {
+    let Some(m) = packages() else { return };
+    let content_of_r = "{% for p in collections.r %}{{ p.templateContent }}{% endfor %}";
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            ("a.liquid", &format!("{TITLES_OF_T}|{CONTENT_OF_T}")),
+            ("c.liquid", TITLES_OF_T),
+            (
+                "m.liquid",
+                "---\ntags: t\ntitle: orig\n---\n{% put title W %}{{ title }}",
+            ),
+            // What shows a refused page's content, in its own or in its layout, has it wrong too.
+            ("r.liquid", &format!("---\ntags: r\n---\n{TITLES_OF_T}")),
+            ("s.liquid", content_of_r),
+            ("u.liquid", "---\nlayout: l.liquid\n---\nu"),
+            ("_includes/l.liquid", content_of_r),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for reader in ["a", "r"] {
+        assert_refused(
+            &s,
+            &text,
+            reader,
+            "this page reads the collection `t`, which holds src/m.liquid",
+        );
+    }
+    for shows in ["s", "u"] {
+        assert_refused(
+            &s,
+            &text,
+            shows,
+            "this page reads `templateContent` of src/r.liquid",
+        );
+    }
+    assert_eq!(s.page("c/index.html"), "orig");
+    assert_eq!(s.page("m/index.html"), "W");
+}
+
+/// The second render starts from what the first one left. (11ty 3.1.8: `a` is `<o++|o++M>`, `n` is
+/// `<2|1M>`, `net` is `WMo`.)
+#[test]
+fn a_page_that_writes_and_renders_twice_is_refused_by_name() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!("{PUT}{ADD}"),
+        "",
+        &[
+            (
+                "a.liquid",
+                &format!(
+                    "---\ntitle: o\nlayout: l.liquid\n---\n{{% add title %}}{{{{ title }}}}{CONTENT_OF_T}"
+                ),
+            ),
+            (
+                "n.liquid",
+                &format!("{{% add zed %}}{{% increment n %}}{CONTENT_OF_T}"),
+            ),
+            // It puts the value back, but the first try stops before that.
+            (
+                "net.liquid",
+                &format!(
+                    "---\ntags: u\ntitle: o\n---\n{{{{ title }}}}{{% put title W %}}{CONTENT_OF_T}{{% put title o %}}{{{{ title }}}}"
+                ),
+            ),
+            ("o.liquid", TITLES_OF_U),
+            ("t.liquid", "---\ntags: t\n---\nM"),
+            ("_includes/l.liquid", "<{{ title }}|{{ content }}>"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for twice in ["a", "n", "net"] {
+        assert_refused(
+            &s,
+            &text,
+            twice,
+            "a tag here writes to the page's data, and 11ty renders this page twice",
+        );
+    }
+    assert_refused(
+        &s,
+        &text,
+        "o",
+        "this page reads the collection `u`, which holds src/net.liquid",
+    );
+    assert_eq!(s.page("t/index.html"), "M");
+}
+
+/// The first try stops at the content it reads, before the write: only the second one writes.
+/// (11ty 3.1.8: `a` is `MNW`, `b` is `o`, `c` is `WMN`, `d` is `MN++`.)
+#[test]
+fn a_page_that_reads_content_and_then_writes_has_it_written_once() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!("{PUT}{ADD}"),
+        "",
+        &[
+            (
+                "a.liquid",
+                &format!(
+                    "---\ntags: u\ntitle: o\n---\n{CONTENT_OF_T}{{% put title W %}}{{{{ title }}}}"
+                ),
+            ),
+            ("b.liquid", TITLES_OF_U),
+            ("c.liquid", &format!("{TITLES_OF_U}{CONTENT_OF_T}")),
+            (
+                "d.liquid",
+                "{% for p in collections.t %}{{ p.templateContent }}{% add n %}{% endfor %}{{ n }}",
+            ),
+            ("m.liquid", "---\ntags: t\n---\nM"),
+            ("n.liquid", "---\ntags: t\n---\nN"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "MNW", "{text}");
+    assert_eq!(s.page("b/index.html"), "o", "{text}");
+    assert_eq!(s.page("d/index.html"), "MN++", "{text}");
+    assert_refused(
+        &s,
+        &text,
+        "c",
+        "this page reads the collection `u`, which holds src/a.liquid",
+    );
+}
+
 /// The render plugin's tags run in Brrrty's own Liquid only.
 #[test]
 fn the_render_plugins_tag_next_to_a_custom_one_is_refused_by_name() {
