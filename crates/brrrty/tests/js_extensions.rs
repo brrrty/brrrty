@@ -1838,3 +1838,96 @@ fn a_replaced_render_function_reads_a_virtual_templates_content() {
         assert!(t.path().join("_site/a-4.css").exists());
     }
 }
+
+/// Every way a config can load the installed 11ty finds the same class: `require()` or `import`,
+/// of a CommonJS 11ty (2) or an ES module one (3), with the method replaced on the class that has
+/// it or on `Template`, which 11ty makes and which inherits it.
+#[test]
+fn a_replaced_render_function_is_found_however_the_config_loads_11ty() {
+    if !has_node() {
+        return;
+    }
+    for (version, esm) in [("2.0.1", false), ("3.1.8", true)] {
+        for config_esm in [false, true] {
+            for class in ["TemplateContent", "Template"] {
+                let load = match (config_esm, esm) {
+                    (true, _) => {
+                        format!("import T from \"./node_modules/@11ty/eleventy/src/{class}.js\";")
+                    }
+                    (false, true) => {
+                        format!("const T = require(\"@11ty/eleventy/src/{class}.js\").default;")
+                    }
+                    (false, false) => {
+                        format!("const T = require(\"@11ty/eleventy/src/{class}.js\");")
+                    }
+                };
+                let export = if config_esm {
+                    "export default"
+                } else {
+                    "module.exports ="
+                };
+                let config = format!(
+                    r#"{load}
+{export} (c) => {{
+  const orig = T.prototype._renderFunction;
+  T.prototype._renderFunction = async function (fn, ...args) {{
+    const r = await orig.call(this, fn, ...args);
+    return typeof r === "string" ? r.replace(".css", "-x.css") : r;
+  }};
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    compileOptions: {{ permalink: () => "/u.css" }},
+    compile: (text) => () => text,
+  }});
+}};
+"#
+                );
+                let kind = if esm { "module" } else { "commonjs" };
+                let package = format!(
+                    r#"{{"name":"@11ty/eleventy","version":"{version}","type":"{kind}","main":"src/Template.js"}}"#
+                );
+                let (content, template) = if esm {
+                    (
+                        TEMPLATE_CONTENT.replace("module.exports =", "export default"),
+                        "import TemplateContent from \"./TemplateContent.js\";\nexport default class Template extends TemplateContent {}\n",
+                    )
+                } else {
+                    (
+                        TEMPLATE_CONTENT.to_string(),
+                        "const TemplateContent = require(\"./TemplateContent.js\");\nmodule.exports = class Template extends TemplateContent {};\n",
+                    )
+                };
+                let t = site(&[
+                    (
+                        if config_esm {
+                            "eleventy.config.mjs"
+                        } else {
+                            "eleventy.config.js"
+                        },
+                        &config,
+                    ),
+                    ("node_modules/@11ty/eleventy/package.json", &package),
+                    (
+                        "node_modules/@11ty/eleventy/src/TemplateContent.js",
+                        &content,
+                    ),
+                    ("node_modules/@11ty/eleventy/src/Template.js", template),
+                    ("src/a.foo", "a{}"),
+                ]);
+                let case = format!("11ty {version}, ES module config: {config_esm}, {class}");
+                let o = build(t.path());
+                assert!(o.status.success(), "{case}: {}", text(&o));
+                assert_eq!(
+                    fs::read_to_string(t.path().join("_site/u-x.css"))
+                        .ok()
+                        .as_deref(),
+                    Some("a{}"),
+                    "{case}: {}",
+                    text(&o)
+                );
+                assert!(!t.path().join("_site/u.css").exists(), "{case}");
+            }
+        }
+    }
+}
