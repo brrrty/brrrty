@@ -2265,6 +2265,99 @@ mod tests {
         assert_eq!(builds, REBUILDS);
     }
 
+    /// Both builds of one native corpus run, on stand-ins for 11ty and Brrrty
+    /// that write down the folder they built in: a site can print it, as a
+    /// source map does.
+    #[test]
+    fn both_builds_run_in_the_same_project_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join("stand-in")).unwrap();
+        fs::write(
+            repo.join("package.json"),
+            r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.join("stand-in/package.json"),
+            r#"{"name":"@11ty/eleventy","version":"3.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.join("stand-in/cmd.cjs"),
+            "const fs = require('fs');\n\
+             const out = process.argv.find((a) => a.startsWith('--output=')).slice(9);\n\
+             fs.mkdirSync(out, { recursive: true });\n\
+             fs.writeFileSync(`${out}/where.txt`, process.cwd());\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "t",
+            ],
+        ] {
+            let ok = Command::new("git").arg("-C").arg(&repo).args(args).status();
+            assert!(ok.unwrap().success());
+        }
+        let brrrty = dir.path().join("brrrty");
+        fs::write(
+            &brrrty,
+            r#"#!/bin/sh
+case "$1" in
+  doctor) echo '{"verdict":"ok","builds":true,"pages_total":1,"pages_building":1,"groups":[]}' ;;
+  build)
+    while [ "$1" != --output ]; do shift; done
+    mkdir -p "$2"; printf %s "$(pwd -P)" > "$2/where.txt" ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&brrrty, fs::Permissions::from_mode(0o755)).unwrap();
+        let list = dir.path().join("sites.toml");
+        fs::write(
+            &list,
+            format!(
+                "[[site]]\nrepo = \"o/a\"\nurl = \"file://{}\"\n",
+                repo.display()
+            ),
+        )
+        .unwrap();
+        let results = dir.path().join("results.json");
+        run_corpus(
+            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            Options {
+                list,
+                sites_dir: dir.path().join("sites"),
+                work_dir: dir.path().join("work"),
+                output_dir: dir.path().join("out"),
+                results: results.clone(),
+                brrrty: Some(brrrty),
+                linux_brrrty: None,
+                only: Vec::new(),
+                limit: None,
+                time_limit: Duration::from_secs(120),
+                runs: 1,
+                remove_images: false,
+                keep_outputs: true,
+                runner: Runner::Native,
+            },
+        )
+        .unwrap();
+        let wrote = |name: &str| {
+            fs::read_to_string(dir.path().join("out/o__a").join(name).join("where.txt")).unwrap()
+        };
+        assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
     #[test]
     fn both_builds_write_to_the_same_output_path() {
         let dir = tempfile::tempdir().unwrap();

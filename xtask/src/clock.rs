@@ -245,6 +245,127 @@ mod tests {
         );
     }
 
+    /// What `script` prints under the seed preload, run from `dir`.
+    fn seeded_node(dir: &Path, script: &str) -> String {
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
+        let out = std::process::Command::new("node")
+            .arg("--require")
+            .arg(&shim)
+            .args(["-e", script])
+            .current_dir(dir)
+            .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn both_builds_seed_crypto() {
+        let dir = tempfile::tempdir().unwrap();
+        // Every draw on its own line, the ESM import of `node:crypto` among them.
+        std::fs::write(
+            dir.path().join("draws.mjs"),
+            "import c, { randomBytes, randomUUID } from 'node:crypto';\n\
+             console.log(randomBytes(8).toString('hex'));\n\
+             console.log(randomUUID());\n\
+             console.log(c.randomFillSync(new Uint32Array(4), 1, 2).join());\n\
+             console.log(c.getRandomValues(new Uint8Array(8)).join());\n\
+             console.log(globalThis.crypto.getRandomValues(new Uint16Array(4)).join());\n\
+             console.log(globalThis.crypto.randomUUID());\n\
+             console.log(c.randomInt(5, 1000000));\n\
+             randomBytes(8, (e, b) => console.log(b.toString('hex')));\n\
+             c.randomFill(new Uint8Array(8), (e, b) => console.log(b.join()));\n\
+             c.randomInt(1000000, (e, n) => console.log(n));\n",
+        )
+        .unwrap();
+        let draw = || {
+            let out = seeded_node(dir.path(), "import('./draws.mjs')");
+            let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
+            // The callbacks may finish in any order.
+            lines[7..].sort();
+            lines
+        };
+        let first = draw();
+        assert_eq!(first.len(), 10);
+        assert_eq!(first, draw());
+        // Seeded, not constant: the next draw of a place is another one.
+        let twice = seeded_node(
+            dir.path(),
+            "const f = () => require('crypto').randomUUID(); console.log(f()); console.log(f())",
+        );
+        let ids: Vec<&str> = twice.lines().collect();
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0].len(), 36);
+        assert_eq!(&ids[0][14..15], "4");
+    }
+
+    #[test]
+    fn a_dependencys_crypto_draws_do_not_shift_the_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("dep.js"),
+            "require('crypto').randomBytes(3);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("site.js"),
+            "module.exports = () => require('crypto').randomBytes(8).toString('hex');\n",
+        )
+        .unwrap();
+        assert_eq!(
+            seeded_node(dir.path(), "console.log(require('./site.js')())"),
+            seeded_node(
+                dir.path(),
+                "require('./dep.js'); console.log(require('./site.js')())"
+            )
+        );
+    }
+
+    /// nanoid fills a pool for 128 ids and cuts each one from it. Brrrty's
+    /// worker draws every id's bytes by itself (so ids don't follow the order
+    /// of the calls), and 11ty's build must do the same to draw the same ones.
+    #[test]
+    fn nanoid_ids_follow_the_place_that_asks_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let nanoid = dir.path().join("node_modules/nanoid");
+        std::fs::create_dir_all(&nanoid).unwrap();
+        std::fs::write(
+            nanoid.join("index.js"),
+            "const crypto = require('crypto');\n\
+             const POOL_SIZE_MULTIPLIER = 128\n\
+             let pool, poolOffset;\n\
+             module.exports = (bytes = 8) => {\n\
+               if (!pool || pool.length < bytes) {\n\
+                 pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n\
+                 crypto.randomFillSync(pool); poolOffset = 0;\n\
+               } else if (poolOffset + bytes > pool.length) {\n\
+                 crypto.randomFillSync(pool); poolOffset = 0;\n\
+               }\n\
+               poolOffset += bytes;\n\
+               return pool.subarray(poolOffset - bytes, poolOffset).toString('hex');\n\
+             };\n",
+        )
+        .unwrap();
+        for (file, name) in [("a.js", "a"), ("b.js", "b")] {
+            std::fs::write(
+                dir.path().join(file),
+                format!("exports.{name} = () => require('nanoid')();\n"),
+            )
+            .unwrap();
+        }
+        let a_alone = seeded_node(dir.path(), "console.log(require('./a.js').a())");
+        let a_second = seeded_node(
+            dir.path(),
+            "require('./b.js').b(); console.log(require('./a.js').a())",
+        );
+        assert_eq!(a_alone, a_second);
+    }
+
     #[test]
     fn offline_brrrty_builds_run_in_a_network_namespace_with_the_same_env() {
         let cmd = brrrty_build_in(Path::new("/bin/brrrty"), true, Build::Compared);
