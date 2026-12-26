@@ -2251,12 +2251,11 @@ fn load_page_inner(
         engine,
     };
     let templ = |pages: Pages| {
-        let raw = membership.exclude == Some(collections::Exclude::All);
+        let raw = membership.left_out();
         let all_excluded = match &pages {
-            Pages::Ready(p) if !values_paginated => p.first().map_or(raw, |first| {
-                collections::exclude_of(&first.data, shared.excludes)
-                    == Some(collections::Exclude::All)
-            }),
+            Pages::Ready(p) if !values_paginated => p
+                .first()
+                .map_or(raw, |first| shared.excludes.leaves_out(&first.data)),
             _ => raw,
         };
         Ok(Loaded::Template(Box::new(Templ {
@@ -2315,11 +2314,9 @@ fn load_page_inner(
         check_collection_target(
             &spec,
             &membership,
-            &values,
             from("pagination"),
             pagination_line,
             &shown,
-            shared.excludes,
         )?;
         return templ(Pages::Deferred(Box::new(Deferred {
             source: source.clone(),
@@ -2359,11 +2356,9 @@ fn load_page_inner(
 fn check_collection_target(
     spec: &Spec,
     membership: &Membership,
-    values: &Data,
     from: Option<String>,
     line: Option<usize>,
     shown: &Path,
-    rule: ExcludeRule,
 ) -> Result<(), Problem> {
     let key = spec.key();
     let fail = |p: Problem| pagination_problem(p, from.clone(), line, shown);
@@ -2377,7 +2372,7 @@ fn check_collection_target(
         ));
     }
     // 11ty's own check, which only knows the dotted spelling.
-    for tag in collections::included_tags(values, rule) {
+    for tag in membership.publishes_tags() {
         if key == format!("collections.{tag}") {
             return Err(fail(Problem::error(
                 codes::PAGINATION_INVALID,

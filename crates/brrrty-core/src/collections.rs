@@ -30,7 +30,7 @@ const STAGES: [&str; 4] = ["[basic]", "[userconfig]", "[keys]", "all"];
 
 /// `eleventyExcludeFromCollections`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Exclude {
+enum Exclude {
     /// `true`: the page is in no collection, not even `all`.
     All,
     /// A list, or a string split at commas: the page is left out of those tag
@@ -43,7 +43,7 @@ pub(crate) enum Exclude {
 #[derive(Debug, Clone)]
 pub(crate) struct Membership {
     pub tags: Vec<String>,
-    pub exclude: Option<Exclude>,
+    exclude: Option<Exclude>,
     /// The collection `pagination.data` reads, if it reads one.
     pub pagination: Option<String>,
     /// `pagination.data` is `collections` or `collections.all`, written just so
@@ -76,13 +76,20 @@ pub(crate) fn tags_of(data: &Data) -> Vec<String> {
     }
 }
 
-/// How the site's 11ty reads `eleventyExcludeFromCollections`.
+/// How the site's 11ty reads `eleventyExcludeFromCollections`. It answers two
+/// questions, from two sets of data that differ when a template is paginated
+/// (computed data reaches its pages, not the template):
+/// [`template`](Self::template), whether a template's pages are added to the
+/// collections, and [`item_tags`](Self::item_tags), which tags a page that was
+/// added is listed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExcludeRule {
-    /// Before 3.0: any truthy value keeps the page out of every collection.
+    /// Before 3.0: any truthy value in the template's data keeps its pages out
+    /// of every collection. An added page's own value is never read
+    /// (`getFilteredByTag` looks at `tags` only).
     Truthy,
-    /// `getNormalizedExcludedCollections`: `true` for every collection, a
-    /// list or a string for the tags it names.
+    /// `getNormalizedExcludedCollections`, for templates and pages alike:
+    /// `true` for every collection, a list or a string for the tags it names.
     Listed,
 }
 
@@ -94,17 +101,39 @@ impl ExcludeRule {
             ExcludeRule::Listed
         }
     }
+
+    /// What the template's `data` keeps its pages out of.
+    fn template(self, data: &Data) -> Option<Exclude> {
+        match self {
+            ExcludeRule::Truthy => data
+                .get("eleventyExcludeFromCollections")
+                .is_some_and(Value::js_truthy)
+                .then_some(Exclude::All),
+            ExcludeRule::Listed => listed(data),
+        }
+    }
+
+    /// Whether the template's `data` keeps its pages out of every collection.
+    pub fn leaves_out(self, data: &Data) -> bool {
+        self.template(data) == Some(Exclude::All)
+    }
+
+    /// The tags an added page with `data` is listed under.
+    fn item_tags(self, data: &Data) -> Vec<String> {
+        let tags = tags_of(data);
+        match self {
+            ExcludeRule::Truthy => tags,
+            // `getIncludedTagNames`.
+            ExcludeRule::Listed => without(tags, listed(data).as_ref()),
+        }
+    }
 }
 
-/// What `eleventyExcludeFromCollections` in `data` leaves the page out of.
-pub(crate) fn exclude_of(data: &Data, rule: ExcludeRule) -> Option<Exclude> {
-    let value = data.get("eleventyExcludeFromCollections")?;
-    if rule == ExcludeRule::Truthy {
-        return value.js_truthy().then_some(Exclude::All);
-    }
-    match value {
-        Value::Bool(true) => Some(Exclude::All),
-        Value::Array(list) => Some(Exclude::Tags(
+/// `getNormalizedExcludedCollections`.
+fn listed(data: &Data) -> Option<Exclude> {
+    match data.get("eleventyExcludeFromCollections") {
+        Some(Value::Bool(true)) => Some(Exclude::All),
+        Some(Value::Array(list)) => Some(Exclude::Tags(
             list.iter()
                 .filter_map(|v| match v {
                     Value::String(s) => Some(s.to_string()),
@@ -112,15 +141,14 @@ pub(crate) fn exclude_of(data: &Data, rule: ExcludeRule) -> Option<Exclude> {
                 })
                 .collect(),
         )),
-        Value::String(s) => Some(Exclude::Tags(s.split(',').map(str::to_string).collect())),
+        Some(Value::String(s)) => Some(Exclude::Tags(s.split(',').map(str::to_string).collect())),
         _ => None,
     }
 }
 
-/// The tag collections a page is in under `rule`: `getIncludedTagNames`.
-pub(crate) fn included_tags(data: &Data, rule: ExcludeRule) -> Vec<String> {
-    let tags = tags_of(data);
-    match exclude_of(data, rule) {
+/// `tags` without the ones `exclude` names.
+fn without(tags: Vec<String>, exclude: Option<&Exclude>) -> Vec<String> {
+    match exclude {
         Some(Exclude::All) => Vec::new(),
         Some(Exclude::Tags(out)) => tags.into_iter().filter(|t| !out.contains(t)).collect(),
         None => tags,
@@ -155,7 +183,7 @@ impl Membership {
         }
         Membership {
             tags: tags_of(data),
-            exclude: exclude_of(data, rule),
+            exclude: rule.template(data),
             pagination: consumes,
             over_all: matches!(source, Some("collections" | "collections.all")),
             imports,
@@ -166,20 +194,22 @@ impl Membership {
         }
     }
 
+    /// The template's pages are kept out of every collection.
+    pub fn left_out(&self) -> bool {
+        self.exclude == Some(Exclude::All)
+    }
+
+    /// The tag collections the template publishes to: `getIncludedTagNames`.
+    pub fn publishes_tags(&self) -> Vec<String> {
+        without(self.tags.clone(), self.exclude.as_ref())
+    }
+
     /// `TemplateData.getIncludedCollectionNames`, without empty names: none
     /// for a template that is in no collection.
     pub fn publishes(&self) -> Vec<String> {
-        if self.exclude == Some(Exclude::All) {
-            return Vec::new();
-        }
-        let out: &[String] = match &self.exclude {
-            Some(Exclude::Tags(t)) => t,
-            _ => &[],
-        };
-        std::iter::once("all".to_string())
-            .chain(self.tags.iter().cloned())
-            .filter(|t| !out.contains(t) && !t.is_empty())
-            .collect()
+        let mut names = vec!["all".to_string()];
+        names.extend(self.tags.iter().filter(|t| !t.is_empty()).cloned());
+        without(names, self.exclude.as_ref())
     }
 }
 
@@ -630,7 +660,7 @@ impl Page {
             item: Value::Object(Arc::new(item)),
             date_ms,
             input_path,
-            tags: included_tags(data, rule),
+            tags: rule.item_tags(data),
         }
     }
 }
@@ -2121,7 +2151,7 @@ mod tests {
         let s = |t: &str| Value::String(t.into());
         let tags = || ("tags", Value::Array(Arc::new(vec![s("t1"), s("t2")])));
         let key = "eleventyExcludeFromCollections";
-        let included = |v: Value| included_tags(&data(&[tags(), (key, v)]), ExcludeRule::Listed);
+        let included = |v: Value| ExcludeRule::Listed.item_tags(&data(&[tags(), (key, v)]));
         assert_eq!(included(Value::Bool(true)), Vec::<String>::new());
         assert_eq!(included(s("t1")), ["t2"]);
         assert_eq!(included(s("t1,t2")), Vec::<String>::new());
