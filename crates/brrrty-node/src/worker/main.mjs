@@ -1632,26 +1632,45 @@ function holdsWritten(value, met = new Set()) {
   return slotOf.has(v) || Object.values(v).some((x) => holdsWritten(x, met));
 }
 
+// The pages in a `collections` object, worked out once for all the calls that are given it: each
+// item's data to the item, the same by page (see `dataKeyOf`), and the data written onto. It is
+// looked at under any guard, so nothing counts as a read of the site's.
+const pagesIn = new WeakMap();
+
+function collectionPages(data) {
+  const unguarded = (v) => guardTarget.get(v) ?? unwrapProxy(v);
+  const given = ownDescriptor(data, "collections")?.value;
+  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set() };
+  const collections = unguarded(given);
+  let pages = pagesIn.get(collections);
+  if (pages !== undefined) return pages;
+  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set() }));
+  for (const k of Reflect.ownKeys(collections)) {
+    const value = reflectOwnDescriptor(collections, k)?.value;
+    const list = isObject(value) ? unguarded(value) : null;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const raw = unwrapProxy(item);
+      const d = isObject(raw) ? ownDescriptor(raw, "data")?.value : undefined;
+      if (!isObject(d)) continue;
+      const theirs = unwrapProxy(d);
+      pages.items.set(theirs, raw);
+      const which = dataKeyOf(theirs);
+      if (which !== null) pages.byPage.set(which, theirs);
+      if (pageSlots.has(theirs)) pages.written.add(theirs);
+    }
+  }
+  return pages;
+}
+
 // Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
 // data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
 // the worker's copy of the item, which later calls are given too, and is sent back with the value.
 function pageWrites(own, by) {
-  // Each collection item's data, to the item.
-  const items = new Map();
-  const collections = ownDescriptor(own, "collections")?.value;
-  if (isObject(collections)) {
-    for (const list of Object.values(unwrapProxy(collections))) {
-      if (!Array.isArray(list)) continue;
-      for (const item of unwrapProxy(list)) {
-        const raw = unwrapProxy(item);
-        const data = isObject(raw) ? ownDescriptor(raw, "data")?.value : undefined;
-        if (isObject(data)) items.set(unwrapProxy(data), raw);
-      }
-    }
-  }
+  const { items, byPage, written } = collectionPages(own);
   // The page's own item: in 11ty its data is the very object the function is given.
   const me = dataKeyOf(own);
-  const self = me === null ? undefined : [...items.keys()].find((d) => dataKeyOf(d) === me);
+  const self = me === null ? undefined : byPage.get(me);
   for (const [key] of pageSlots.get(self) ?? []) own[key] = self[key];
 
   const followable = (v, inside = new Set()) => {
@@ -1701,6 +1720,7 @@ function pageWrites(own, by) {
         const slot = had ?? { by, shape: null };
         slot.shape = null;
         slots.set(key, slot);
+        written.add(data);
         shapeOf(value, slot);
         if (data !== target) data[key] = value;
         return true;
@@ -1711,8 +1731,9 @@ function pageWrites(own, by) {
     // value can't be followed.
     done() {
       const out = [];
-      for (const [data, item] of items) {
-        for (const [key, slot] of pageSlots.get(data) ?? []) {
+      for (const data of written) {
+        const item = items.get(data);
+        for (const [key, slot] of pageSlots.get(data)) {
           const value = data[key];
           if (slot.shape !== null && unchanged(slot.shape) && slot.value === value) continue;
           if (!followable(value)) return null;
