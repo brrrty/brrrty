@@ -659,6 +659,7 @@ const RawFunction = Function;
 let acornModule;
 
 // Node's own copy of the acorn parser.
+let parsedCount = 0;
 function acornParser() {
   if (acornModule !== undefined) return acornModule;
   acornModule = null;
@@ -667,13 +668,25 @@ function acornParser() {
     if (typeof source === "string") {
       const m = { exports: {} };
       new RawFunction("exports", "module", source)(m.exports, m);
-      if (typeof m.exports.parse === "function") acornModule = m.exports;
+      if (typeof m.exports.parse === "function") {
+        const parse = m.exports.parse;
+        // Counted for `BRRRTY_JS_TRACE`: parsing is most of what looking ahead costs.
+        acornModule = {
+          parse(text, options) {
+            parsedCount++;
+            return parse(text, options);
+          },
+        };
+      }
     }
   } catch {
     acornModule = null;
   }
   return acornModule;
 }
+
+// The clock, for `BRRRTY_JS_TRACE`: not the one the site's code reads, whose reads are recorded.
+const rawNow = globalThis.performance.now.bind(globalThis.performance);
 
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 
@@ -6495,7 +6508,11 @@ async function handleRequest(req, after) {
       return;
     }
     // While the watcher starts.
-    if (req.op === "configLoad") lookAhead(req.path);
+    if (req.op === "configLoad") {
+      const started = rawNow();
+      lookAhead(req.path);
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
+    }
     // Site code runs from here on: the watcher is up first, or isn't
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;

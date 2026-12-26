@@ -4522,6 +4522,59 @@ fn a_build_that_will_walk_isnt_rendered_and_sent_back() {
     }
 }
 
+/// Finding out that the build will walk doesn't parse every file the config loads: on most sites
+/// that took longer than loading them (#1152). The file that settles it is found in the text.
+#[test]
+fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            (
+                format!("lib/m{i}.js"),
+                format!(
+                    "var made = {{}};\nexports.f{i} = function (s) {{ return made[s] || s; }};\n"
+                ),
+            )
+        })
+        .collect();
+    let loads: String = (0..40)
+        .map(|i| format!("var m{i} = require('./m{i}');\n"))
+        .collect();
+    files.push((
+        "lib/index.js".into(),
+        format!("{loads}var a = 1,\n  old = require('./legacy');\nexports.mark = function (v) {{ return old.f(v); }};\n"),
+    ));
+    files.push((
+        "lib/legacy.js".into(),
+        "exports.f = function (a) { arguments[0] = 2; return a; };\n".into(),
+    ));
+    files.push((
+        ".eleventy.js".into(),
+        "const { mark } = require('./lib/index.js');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n".into(),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | mark }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(out.contains("legacy.js is not in strict mode"), "{out}");
+    let parses: usize = out
+        .split_once("looked ahead of the config in ")
+        .and_then(|(_, r)| r.split_once(" ms, "))
+        .and_then(|(_, r)| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no count of parses: {out}"));
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
 /// Only files that are sure to load count: one the config names but may never load, or that
 /// only a `require` would find, doesn't make the build walk.
 #[test]
