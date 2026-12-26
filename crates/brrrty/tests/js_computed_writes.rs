@@ -148,3 +148,104 @@ fn a_write_to_a_key_11ty_reads_again_is_refused() {
         "changes the data it is given",
     );
 }
+
+/// 11ty starts every page's computed functions without waiting for the one before, so what the
+/// others see and in which order they write depends on where each one waits (the probes
+/// `1166-review-async-timer`, `1166-review-async-read` and `1166-review-r2-async-readafter`).
+const WAITS: &str = "waits for something";
+
+#[test]
+fn a_page_that_waits_before_it_writes_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // 11ty lists `one` last.
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"one\") await new Promise((r) => setTimeout(r, 20));\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
+        WAITS,
+    );
+}
+
+#[test]
+fn a_function_that_reads_waits_and_writes_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    const before = (data.seen ?? []).length;\n    await null;\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug + before + (data.seen ?? []).length);\n    return 1;\n  });",
+        WAITS,
+    );
+}
+
+#[test]
+fn a_function_that_writes_waits_and_reads_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    await null;\n    return (data.seen ?? []).join(\"+\");\n  });",
+        WAITS,
+    );
+}
+
+/// The first page only reads, after a wait; the ones after it write, which it would see in 11ty.
+#[test]
+fn a_write_after_a_page_that_waited_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"one\") {\n      await null;\n      return (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
+        "changes the data it is given",
+    );
+}
+
+/// The other way round: the page that waits comes after one that wrote.
+#[test]
+fn a_page_that_waits_after_a_write_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    if (data.page.fileSlug === \"two\") {\n      await null;\n      return (data.seen ?? []).length;\n    }\n    for (const p of data.collections.post ?? []) (p.data.seen ??= []).push(data.page.fileSlug);\n    return 1;\n  });",
+        WAITS,
+    );
+}
+
+/// Waiting is fine on a site whose functions write nothing.
+#[test]
+fn a_function_that_waits_and_writes_nothing_is_built() {
+    if !has_node() {
+        return;
+    }
+    let out = build(
+        "  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {\n    await null;\n    return (data.collections.post ?? []).length;\n  });",
+    );
+    assert_eq!(out.unwrap(), ";;");
+}
+
+/// A list the function also holds itself is changed with no write Brrrty can see.
+#[test]
+fn a_list_a_function_keeps_is_followed_when_it_changes_later() {
+    if !has_node() {
+        return;
+    }
+    let out = build(&format!(
+        "  const kept = [];\n{}",
+        one_value("p.data.seen ??= kept; if (p.data.title !== 1) kept.push(data.page.fileSlug);")
+    ));
+    let all = "one one two two a a";
+    assert_eq!(out.unwrap(), format!("{all};{all};"));
+}
+
+/// In 11ty the value is the list itself, so it shows what is added after it was returned.
+#[test]
+fn a_list_returned_first_and_written_later_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused(
+        "  const kept = [];\n  c.addGlobalData(\"eleventyComputed.a\", () => (data) => {\n    const p = data.collections.post?.[0];\n    if (!p) return [];\n    kept.push(data.page.fileSlug);\n    if (data.page.fileSlug === \"a\") {\n      p.data.seen = kept;\n      return [];\n    }\n    return kept;\n  });",
+        "changes the data it is given",
+    );
+}
