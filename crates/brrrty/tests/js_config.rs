@@ -12377,6 +12377,125 @@ fn js_collection_changing_a_value_it_wrote_reaches_the_page() {
     );
 }
 
+/// A callback that writes inside a value a computed function returned, which the site keeps and
+/// gives to more than one page: 11ty's pages hold that one object, so each of them shows it.
+/// Corpus probe `nested-computed-write` (11ty 3.1.8).
+#[test]
+fn js_collection_writing_inside_a_computed_value_reaches_every_page_that_has_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let list, stats;
+const photos = (c) => (list ??= c.getFilteredByGlob("src/p/*.md"));
+const count = (c) => {
+  if (stats) return stats;
+  const found = {}, n = {};
+  for (const p of photos(c)) {
+    const l = p.data.origin.data.set.lens;
+    found[l.name] ??= l;
+    n[l.name] = (n[l.name] || 0) + 1;
+  }
+  return (stats = Object.entries(n).map(([k, v]) => { found[k].number = v; return found[k]; }));
+};
+module.exports = (c) => {
+  c.addCollection("lenses", (col) => count(col));
+  c.addCollection("photos", (col) => photos(col));
+  c.addCollection("again", (col) => { photos(col)[1].data.origin.data.set.lens.number += 10; return photos(col).filter((p) => p.data.origin.data.set.lens.number > 5); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let page = |title: &str, day: u8| {
+        format!(
+            "---\ntitle: {title}\ndate: 2024-01-0{day}\n---\n{{{{ origin.data.set.lens.name }}}}/{{{{ origin.data.set.lens.number }}}}\n"
+        )
+    };
+    let (a, b, c) = (page("Alpha", 1), page("Beta", 2), page("Gamma", 3));
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "lib/info.js",
+                r#"const memo = {};
+module.exports = (slug) => (memo[slug] ??= { slug, data: { set: { lens: { name: slug === "p2" ? "wide" : "tele" } } } });
+"#,
+            ),
+            (
+                "src/_data/eleventyComputed.js",
+                r#"const info = require("../../lib/info.js");
+module.exports = { origin: (data) => (data.page.filePathStem.startsWith("/p/") ? info(data.page.fileSlug === "p3" ? "p1" : data.page.fileSlug) : null) };
+"#,
+            ),
+            ("src/p/p1.md", &a),
+            ("src/p/p2.md", &b),
+            ("src/p/p3.md", &c),
+            (
+                "src/index.njk",
+                r#"{% for l in collections.lenses %}{{ l.name }}={{ l.number }},{% endfor %}
+{% for p in collections.photos %}{{ p.data.title }}={{ p.data.origin.data.set.lens.number }},{% endfor %}
+{% for p in collections.again %}{{ p.data.title }}={{ p.data.origin.data.set.lens.number }},{% endfor %}
+"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        (
+            "index.html",
+            "tele=2,wide=11,\nAlpha=2,Beta=11,Gamma=2,\nBeta=11,\n",
+        ),
+        ("p/p1/index.html", "<p>tele/2</p>\n"),
+        ("p/p2/index.html", "<p>wide/11</p>\n"),
+        ("p/p3/index.html", "<p>tele/2</p>\n"),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
+/// A key of an item's `data` that holds an object is written like any other. Corpus probe
+/// `nested-object-overwrite` (11ty 3.1.8).
+#[test]
+fn js_collection_replacing_an_object_in_its_items_data_reaches_the_page() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = (c) => {
+  c.addCollection("posts", (col) => col.getFilteredByGlob("src/p/*.md").map((p, i) => { p.data.info = { number: i + 5 }; return p; }));
+  return { dir: { input: "src" } };
+};
+"#,
+            ),
+            (
+                "src/p/p1.md",
+                "---\ntitle: Alpha\ndate: 2024-01-01\ninfo:\n  number: 0\n---\n{{ info.number }}\n",
+            ),
+            (
+                "src/p/p2.md",
+                "---\ntitle: Beta\ndate: 2024-01-02\ninfo:\n  number: 0\n---\n{{ info.number }}\n",
+            ),
+            (
+                "src/index.njk",
+                "{% for p in collections.posts %}{{ p.data.title }}={{ p.data.info.number }},{% endfor %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        ("index.html", "Alpha=5,Beta=6,"),
+        ("p/p1/index.html", "<p>5</p>\n"),
+        ("p/p2/index.html", "<p>6</p>\n"),
+    ] {
+        let got = fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+        assert_eq!(got, want, "{page}");
+    }
+}
+
 /// Collections whose callback links its items to each other (the prev and next idiom), on a site
 /// whose add order isn't known. Corpus probe `item-links`, the same output from 11ty 3.1.8 and 2.0.1.
 const LINKED: &[(&str, &str)] = &[
