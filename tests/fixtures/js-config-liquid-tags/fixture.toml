@@ -1,0 +1,6 @@
+# addLiquidTag from the site's config: a simple tag, a block tag that parses its own body, a tag
+# that evaluates its argument and writes a variable, and a tag that renders a partial with an
+# object as its scope. Used in a page, a Markdown page, an include and a layout, next to filters,
+# shortcodes, loops and collections. Built by 11ty 3.1.8.
+node = true
+input = "src"

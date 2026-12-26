@@ -1,0 +1,4 @@
+---
+title: List
+---
+{% box "list" %}{% for p in collections.post %}<a href="{{ p.url }}">{{ p.data.title }}</a>{{ p.templateContent }}{% endfor %}{% endbox %}
