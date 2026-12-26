@@ -577,3 +577,39 @@ fn a_refused_sort_shows_in_the_list_the_config_keeps() {
         assert_eq!(got, "three,one,two,", "{out}");
     }
 }
+
+/// The same where the list is one that a filter keeps and gives again, which the next filter of
+/// the expression sorts.
+#[test]
+fn a_refused_sort_of_a_filters_kept_result_leaves_the_items_other_filters_keep() {
+    if !has_node() {
+        return;
+    }
+    let trail = "{% for p in collections.post | trail %}{{ p.data.title }},{% endfor %}";
+    let (page, out) = built(
+        &format!(
+            "{KEEPS}
+  let some;
+  c.addFilter(\"some\", (l) => (some ??= l.filter((p) => p.data.rank > 0)));"
+        ),
+        &[
+            ("a.njk", trail),
+            ("b.njk", "{{ collections.kept | some | byRank | titles }}"),
+            ("c.njk", trail),
+            ("d.njk", "{{ collections.kept | some | flip | titles }}"),
+            ("e.njk", trail),
+            ("f.njk", "{{ collections.kept | some | byRank | titles }}"),
+            ("g.njk", trail),
+        ],
+    );
+    let want = page("a");
+    assert!(want.is_some(), "{out}");
+    for p in ["c", "e", "g"] {
+        assert_eq!(page(p), want, "{p}: {out}");
+    }
+    for p in ["b", "f"] {
+        if let Some(got) = page(p) {
+            assert_eq!(got, "two,one,three", "{p}: {out}");
+        }
+    }
+}

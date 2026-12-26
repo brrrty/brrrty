@@ -1727,13 +1727,15 @@ let returnedAs = () => null;
 
 // After a call that is refused for sorting `list` in place: the site's code sees the new order in
 // each list that is the same one in 11ty, and a copy with the order before takes its place in
-// Brrrty's data, so nothing else the worker keeps has to go. Whether that could be done.
-function standIn(list, { before, sorts }) {
+// Brrrty's data, so nothing else the worker keeps has to go. Whether that could be done. `lent`:
+// the site's own list that the call was given a copy of, where that is known.
+function standIn(list, { before, sorts }, lent) {
   const id = idOf.get(list);
-  if (id === undefined || objects[id] !== list || Object.isFrozen(list)) return false;
+  if ((id !== undefined && objects[id] !== list) || Object.isFrozen(list)) return false;
   let theirs = siteLists.get(list);
   if (theirs === undefined) {
-    const own = returnedAs(before);
+    const given = lent !== null && lent.length === before.length && lent.every((x, i) => unwrapProxy(x) === before[i]);
+    const own = given ? lent : returnedAs(before);
     if (own === null) return false;
     theirs = { own, given: [] };
   }
@@ -1751,6 +1753,8 @@ function standIn(list, { before, sorts }) {
     }
     sorted.forEach((x, i) => (other[i] = elements.get(unwrapProxy(x))));
   }
+  // It came with the request, so nothing of Brrrty's holds it.
+  if (id === undefined) return true;
   const copy = before.slice();
   for (const o of holders) {
     for (const k of Object.keys(o)) if (ownDescriptor(o, k).value === list) o[k] = copy;
@@ -1868,6 +1872,16 @@ const ownedMembrane = {
 // next call of the same expression takes it by the same token (`owned`). Taking it removes it.
 const keptResults = new Map();
 const KEPT_MAX = 1024;
+// By the same token, a list a call gave that the site's code holds too. The next call is handed
+// Brrrty's copy of it, but where that call is refused for sorting it, this one is sorted as well
+// (see `standIn`).
+const lentResults = new Map();
+
+function takeLent(token) {
+  const v = lentResults.get(token);
+  lentResults.delete(token);
+  return v === undefined ? null : v;
+}
 
 function takeKept(token) {
   const v = keptResults.get(token);
@@ -5512,6 +5526,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   S().refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
   const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
+  const lent = link !== null && link.owned !== null && page === null ? takeLent(link.owned) : null;
   const late = lateWrite();
   if (late) return late;
   // A menu made before from the same collection (see `navigationReply`).
@@ -5565,13 +5580,13 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   } catch (e) {
     setLiveRoot(before);
     S().liveOwn = null;
-    const failed = callRefusal(fn, resorted);
+    const failed = callRefusal(fn, resorted, lent);
     if (failed) return failed;
     throw e;
   }
   setLiveRoot(before);
   S().liveOwn = null;
-  const failed = callRefusal(fn, resorted);
+  const failed = callRefusal(fn, resorted, lent);
   if (failed) return failed;
   // The list itself, in its new order: Brrrty makes it.
   if (moved?.same) return { okText: "null", moved };
@@ -5614,6 +5629,9 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
   if (keepIt) {
     if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
     keptResults.set(link.keep, result);
+  } else if (link !== null && link.keep !== null && Array.isArray(result) && !idOf.has(result) && !Object.isFrozen(result)) {
+    if (lentResults.size >= KEPT_MAX) lentResults.delete(lentResults.keys().next().value);
+    lentResults.set(link.keep, result);
   }
   if (menu !== null) menu.replies.set(menu.key, text);
   return { okText: text, value: result, moved };
@@ -5648,13 +5666,14 @@ function safeStringText(v) {
   return undefined;
 }
 
-// Why a call that just ran can't be used, if it can't. `resorted`: the lists it reordered.
-function callRefusal(fn, resorted = null) {
+// Why a call that just ran can't be used, if it can't. `resorted`: the lists it reordered; `lent`:
+// see `standIn`.
+function callRefusal(fn, resorted = null, lent = null) {
   let wroteData = takeWrote();
   const sorted = resorted !== null && resorted.size > 0;
   // Kept values may be what it changed: Brrrty sends them again. Not after a sort alone, where the
   // items a function keeps stay what they were.
-  if (sorted && !wroteData) wroteData = ![...resorted].every(([list, how]) => standIn(list, how));
+  if (sorted && !wroteData) wroteData = ![...resorted].every(([list, how]) => standIn(list, how, lent));
   const drops = wroteData && (sorted || S().refusedInCall === null);
   if (drops) dropPersistent();
   const how = drops ? { dropShared: true } : sorted ? { sharedWrite: true } : {};
