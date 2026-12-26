@@ -81,6 +81,50 @@ function notingGlobals(missing) {
   });
 }
 
+// Refuses the site's changes to the engine: 11ty renders every Liquid template with this one, and
+// those without a custom tag render in Brrrty's own. A filter or tag with a new name is no change to
+// those: a template that uses it says that it is unknown. (LiquidJS 9 keeps both in `impls`.)
+// Gives `ours(run)`: what `run` changes is Brrrty's own setup, and stays.
+function guardEngine(engine) {
+  let own = false;
+  const guard = (target, refused) => {
+    const check = (t, key) => {
+      if (own) return;
+      const why = refused(t, String(key));
+      if (why) throw refuse(`${why} of the site's LiquidJS, which 11ty renders every Liquid template with`);
+    };
+    return new Proxy(target, {
+      set(t, key, value) {
+        check(t, key);
+        t[key] = value;
+        return true;
+      },
+      defineProperty(t, key, d) {
+        check(t, key);
+        return Reflect.defineProperty(t, key, d);
+      },
+      deleteProperty(t, key) {
+        check(t, key);
+        return Reflect.deleteProperty(t, key);
+      },
+    });
+  };
+  for (const [kind, holder] of [["filter", "filters"], ["tag", "tags"]]) {
+    const replaced = (t, key) => (Object.hasOwn(t, key) ? `replaces the ${kind} \`${key}\`` : null);
+    if (engine[holder].impls) engine[holder].impls = guard(engine[holder].impls, replaced);
+    else engine[holder] = guard(engine[holder], replaced);
+  }
+  engine.options = guard(engine.options, (t, key) => (key === "globals" ? null : `sets the option \`${key}\``));
+  return (run) => {
+    own = true;
+    try {
+      run();
+    } finally {
+      own = false;
+    }
+  };
+}
+
 // The first key at the top level of `env` that isn't as it was in `before`, now: `topLevelChanges`
 // without the list. Undefined when there is none.
 function firstTopLevelChange(env, before) {
@@ -246,14 +290,24 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       },
       enumerable: true,
     });
+    const ours = guardEngine(engine);
+    ours(() => addFilters(host));
+    // In 11ty's order: the custom tags, then the shortcodes, a later one of a name replacing it.
+    for (const { name, fn } of tags) {
+      const tag = fn(engine);
+      ours(() => engine.registerTag(name, tag));
+    }
+    ours(() => addOwnTags(host));
+  };
+  const addFilters = (host) => {
     // The config's filters, then those Brrrty has under a name of their own or in their place.
     const ours = new Set(host.filters);
     for (const f of functions) {
       if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn);
     }
     for (const name of ours) addFilter(name, hostFilter(name, host.i18n));
-    // In 11ty's order: the custom tags, then the shortcodes, a later one of a name replacing it.
-    for (const { name, fn } of tags) engine.registerTag(name, fn(engine));
+  };
+  const addOwnTags = (host) => {
     for (const kind of ["shortcode", "pairedShortcode"]) {
       for (const f of functions) {
         if (f.kind === kind && (f.engine === "all" || f.engine === "liquid")) addShortcode(f.name, kind === "pairedShortcode", f.fn);

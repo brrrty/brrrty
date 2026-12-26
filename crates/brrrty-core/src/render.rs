@@ -687,6 +687,20 @@ fn highlight_problem(
 }
 
 impl Pipeline<'_> {
+    /// Whether a custom Liquid tag (`addLiquidTag`) may run in the page's own content.
+    pub fn runs_liquid_tag(&self, job: &Job<'_>) -> bool {
+        let lang = match job.engines {
+            Engines::Template(lang) => Some(lang),
+            Engines::Markdown { pre } => pre,
+            Engines::Raw
+            | Engines::Js(_)
+            | Engines::MarkdownJs(_)
+            | Engines::HtmlJs(_)
+            | Engines::JsMarkdown(_) => None,
+        };
+        lang == Some(Lang::Liquid) && self.langs.liquid_in_node(job.body)
+    }
+
     /// The page's content without its layouts: what 11ty calls
     /// `templateContent`, and what a collection item's `content` holds.
     /// `content`, and when it fails, what the page read that nothing

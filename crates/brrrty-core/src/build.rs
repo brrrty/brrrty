@@ -6485,6 +6485,12 @@ fn build_once(
     report
         .problems
         .extend(random_notes(&prepared, &randomness, &written_pages));
+    // 11ty renders a page without output too, and what a custom Liquid tag writes there is in other
+    // pages: its refusal counts, whether or not a page reads its content.
+    pointed.extend(
+        (0..prepared.len())
+            .filter(|&i| !writes(&prepared[i]) && pipeline.runs_liquid_tag(&jobs[i].job)),
+    );
     let mut explained: BTreeSet<usize> = BTreeSet::new();
     while let Some(j) = pointed.pop() {
         if writes(&prepared[j]) || !contents.renders(j) || !explained.insert(j) {
