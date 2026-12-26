@@ -625,6 +625,35 @@ impl Calls {
     }
 }
 
+/// What makes two records the same call: the function and what it was given. The rest of the
+/// request says which page asks.
+fn call_key(r: &Record) -> (Option<u32>, String) {
+    let args = parse(&r.text).get("args").map(Json::to_string);
+    (r.handle, args.unwrap_or_default())
+}
+
+/// The clock and random values to hand each record's replay: its own, or, for a call that read
+/// none, those the same call read on another page. A function that remembers the time for its
+/// arguments then remembers the same one whichever page calls it first.
+fn feeds(records: &[Record]) -> Vec<Option<&str>> {
+    let mut read: HashMap<(Option<u32>, String), &str> = HashMap::new();
+    for r in records {
+        if r.op == "call"
+            && let Some(clock) = &r.clock
+        {
+            read.entry(call_key(r)).or_insert(clock);
+        }
+    }
+    records
+        .iter()
+        .map(|r| match &r.clock {
+            Some(clock) => Some(&**clock),
+            None if r.op == "call" && !read.is_empty() => read.get(&call_key(r)).copied(),
+            None => None,
+        })
+        .collect()
+}
+
 fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
     w.deadline = Some(deadline(calls.slowest));
     // The clock and random values the first run's calls read, by kind,
@@ -650,6 +679,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         None,
     )?;
     let phases = calls.phases();
+    let feeds = feeds(&calls.records);
     if calls.plain() {
         let mut steps = Vec::with_capacity(calls.records.len());
         for phase in &phases {
@@ -662,10 +692,11 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
                     .map(Step::Call),
             );
         }
-        return ahead(w, calls, &steps);
+        return ahead(w, calls, &feeds, &steps);
     }
     let mut st = State {
         calls,
+        feeds,
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: 0,
@@ -726,7 +757,12 @@ const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes.
-fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
+fn ahead(
+    w: &mut Worker,
+    calls: &Calls,
+    feeds: &[Option<&str>],
+    steps: &[Step],
+) -> Result<(), Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -761,7 +797,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                         Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::Call(i) => {
                             let r = &calls.records[i];
-                            let (id, line) = w.line_for(&r.text, r.clock.as_deref());
+                            let (id, line) = w.line_for(&r.text, feeds[i]);
                             if !r.one_way {
                                 ids.push_back(id);
                             }
@@ -847,6 +883,8 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
 /// what the replay's worker has been sent.
 struct State<'c> {
     calls: &'c Calls,
+    /// See [`feeds`].
+    feeds: Vec<Option<&'c str>>,
     functions: HashMap<u64, u64>,
     /// The dynamic definitions the worker has.
     defined: HashSet<u32>,
@@ -970,7 +1008,7 @@ impl State<'_> {
             return w.write_line(&line).map_err(Failure::Runtime);
         }
         w.answers_feed = Some(r.answers.iter().cloned().collect());
-        let got = send(w, text, r.clock.as_deref());
+        let got = send(w, text, self.feeds[i]);
         w.answers_feed = None;
         let got = got?;
         // A function made by a call is matched up with the first run's as
