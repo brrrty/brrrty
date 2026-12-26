@@ -773,6 +773,10 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             }
         }
         Val::Obj(o) => o.get(key),
+        // A macro's function has only what every function has, so any other
+        // name reads as `undefined`, as under a macro that shares its name
+        // with data.
+        Val::Func(f) if is_macro(f) && !on_every_function(key) => None,
         Val::Func(_) => {
             return Err(unsupported(format!(
                 "Brrrty can't read `.{key}` of a function"
@@ -793,6 +797,34 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
         return Ok(Prop::Function);
     }
     Ok(Prop::Value(Val::undef()))
+}
+
+/// Whether `f` is a macro, held directly or read from a namespace or object.
+fn is_macro(f: &Func) -> bool {
+    match f {
+        Func::Macro { .. } => true,
+        Func::Method {
+            this: Val::Obj(o),
+            name,
+        } => matches!(o.get(name), Some(Val::Func(f)) if is_macro(&f)),
+        _ => false,
+    }
+}
+
+/// Whether a function has `key`, its own or inherited.
+fn on_every_function(key: &str) -> bool {
+    const FUNCTION: &[&str] = &[
+        "length",
+        "name",
+        "prototype",
+        "caller",
+        "arguments",
+        "apply",
+        "bind",
+        "call",
+        "__proto__",
+    ];
+    FUNCTION.contains(&key) || OBJECT_PROTO.contains(&key)
 }
 
 fn string_own(s: &str, key: &str) -> R<Option<Val>> {

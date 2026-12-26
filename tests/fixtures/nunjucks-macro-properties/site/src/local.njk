@@ -1,0 +1,6 @@
+{% macro metadata() %}<{{ metadata.feed }}|{{ metadata.feed.path | url }}>{% endmacro %}
+{{ metadata() }}
+[{{ metadata.feed }}][{{ metadata.title }}]
+{% from "meta.njk" import wrap %}
+{% call wrap() %}{% set f = wrap %}[{{ f.feed }}]{% endcall %}
+{% for i in [1] %}{% from "meta.njk" import metadata %}{{ metadata.title }}|{% endfor %}
