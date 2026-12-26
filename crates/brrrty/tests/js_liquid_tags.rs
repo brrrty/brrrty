@@ -173,6 +173,111 @@ fn a_tag_that_changes_the_sites_data_is_refused() {
     assert!(!text.contains("brrrty-worker-source"), "{text}");
 }
 
+/// `{% put key value %}` writes to the top level of the data it renders with.
+const PUT: &str = r#"c.addLiquidTag("put", () => ({
+  parse(t) { [this.k, this.v] = t.args.split(" "); },
+  render(ctx) { ctx.environments[this.k] = this.v; return ""; },
+}));"#;
+
+/// 11ty goes by these keys of a page's data after its content rendered: `layout` picks the layout,
+/// `page` is what the transforms get. (What layouts read is in the `js-config-liquid-tag-writes`
+/// fixtures.)
+#[test]
+fn a_tag_that_writes_a_key_11ty_goes_by_is_refused_by_name() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            ("a.liquid", "{% put layout l.liquid %}a"),
+            ("b.liquid", "{% put page x %}b"),
+            (
+                "c.liquid",
+                "---\nlayout: l.liquid\n---\n{% put content x %}c",
+            ),
+            ("d.liquid", "{% put collections x %}d"),
+            ("_includes/l.liquid", "<{{ content }}>"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for key in ["layout", "page", "content", "collections"] {
+        assert!(
+            text.contains(&format!("writes to `{key}` in the page's data")),
+            "{key}: {text}"
+        );
+    }
+}
+
+/// In 11ty the page's content, its layouts and the collections then have what the tag wrote.
+#[test]
+fn a_tag_that_writes_data_from_a_permalink_or_computed_data_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            (
+                "a.liquid",
+                "---\npermalink: \"a{% put title P %}/index.html\"\n---\n{{ title }}",
+            ),
+            (
+                "b.liquid",
+                "---\neleventyComputed:\n  other: \"{% put title C %}o\"\n---\n{{ title }}",
+            ),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    assert_eq!(
+        text.matches("writes to `title` in the data it renders with")
+            .count(),
+        2,
+        "{text}"
+    );
+}
+
+/// The collections hold each page's data itself: every layout renders after every content, so it
+/// sees what a tag wrote, and so does the content of a page rendered after the tag's.
+#[test]
+fn a_page_that_may_read_what_a_tag_wrote_through_collections_is_refused() {
+    let Some(m) = packages() else { return };
+    let list = "{% for p in collections.t %}{{ p.data.title }}{% endfor %}";
+    let other = "{% for p in collections.u %}{{ p.data.title }}{% endfor %}";
+    let s = Site::new(
+        PUT,
+        "",
+        &[
+            ("before.liquid", list),
+            (
+                "m.liquid",
+                "---\ntags: t\ntitle: orig\n---\n{% put title W %}{{ title }}",
+            ),
+            ("u.liquid", "---\ntags: u\ntitle: U\n---\nu"),
+            ("v.liquid", other),
+            ("w.liquid", "---\nlayout: u.liquid\n---\nw"),
+            ("y.liquid", "---\nlayout: t.liquid\n---\ny"),
+            ("z.liquid", list),
+            ("_includes/t.liquid", list),
+            ("_includes/u.liquid", other),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for refused in ["y", "z"] {
+        assert_eq!(s.page(&format!("{refused}/index.html")), "", "{text}");
+        assert!(text.contains(&format!("src/{refused}.liquid")), "{text}");
+    }
+    assert!(
+        text.contains("reads the collection `t`, which holds src/m.liquid"),
+        "{text}"
+    );
+    assert_eq!(s.page("before/index.html"), "orig");
+    assert_eq!(s.page("m/index.html"), "W");
+    assert_eq!(s.page("v/index.html"), "U");
+    assert_eq!(s.page("w/index.html"), "U");
+}
+
 /// The render plugin's tags run in Brrrty's own Liquid only.
 #[test]
 fn the_render_plugins_tag_next_to_a_custom_one_is_refused_by_name() {
