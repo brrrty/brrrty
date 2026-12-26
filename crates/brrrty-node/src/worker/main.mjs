@@ -6046,6 +6046,7 @@ async function handle(req) {
       // It crossed before a page's own too large data marked it. The config's
       // own functions aren't data.
       if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
+      if (req.remembersDate === true) timeZoneCounts = true;
       const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
       // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
       if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };

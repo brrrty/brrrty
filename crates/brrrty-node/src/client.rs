@@ -1689,6 +1689,9 @@ impl Worker {
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
+                if context.remembers_date {
+                    text.push_str(",\"remembersDate\":true");
+                }
                 let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");

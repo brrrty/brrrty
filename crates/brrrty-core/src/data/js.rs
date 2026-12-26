@@ -1438,6 +1438,10 @@ impl Caller for JsCalls {
         }
         let before = traps::recorded();
         let reorders = traps::reorders_noted();
+        // (A site's own promise isn't a proof: it answers for the time zone itself.)
+        brrrty_js::functions::set_remembers_date(
+            pure && purity == Purity::ProvenDates && dates_in(args) > 0,
+        );
         let (mut results, _) = self.send(Op::Call {
             f,
             this,
