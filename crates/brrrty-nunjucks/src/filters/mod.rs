@@ -149,6 +149,15 @@ pub(crate) fn run(
         &["first", "list", "join"],
         matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name),
     );
+    if r.interleaved > 0 && matches!(filter, Filter::User(_)) && r.engine.async_calls.contains(name)
+    {
+        let name = name
+            .strip_prefix(crate::parser::SHORTCODE_PREFIX)
+            .unwrap_or(name);
+        return Err(crate::jsops::unsupported(format!(
+            "Brrrty doesn't run the asynchronous `{name}` inside `{{% asyncAll %}}`"
+        )));
+    }
     match filter {
         Filter::Builtin(n) => builtin::run(r, n, args),
         Filter::User(f) => run_user(r, f, name, args, scope),

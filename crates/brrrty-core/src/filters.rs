@@ -65,6 +65,9 @@ pub fn register_nunjucks_filters(
     for f in js {
         if f.engine != FilterEngine::Liquid {
             engine.register_js_filter(&f.name, shared(&f.name, f.run.clone(), true));
+            if f.is_async {
+                engine.mark_async_filter(&f.name);
+            }
         }
     }
     for f in config {
@@ -76,11 +79,18 @@ pub fn register_nunjucks_filters(
         }
         for (name, f) in rss::nunjucks_filters(version) {
             engine.register_filter(name, f);
+            if name == "htmlToAbsoluteUrls" {
+                engine.mark_async_filter(name);
+            }
         }
     } else if html_base {
         for (name, f) in rss::html_base_filters(path_prefix.unwrap_or("/")) {
             engine.register_filter(name, shared(name, f, false));
         }
+    }
+    if rss.is_some() || html_base {
+        // `addAsyncFilter` in 11ty's HTML `<base>` plugin.
+        engine.mark_async_filter("transformWithHtmlBase");
     }
 }
 
@@ -90,6 +100,9 @@ pub fn register_nunjucks_shortcodes(engine: &mut Engine, shortcodes: &[JsConfigS
     for s in shortcodes {
         if s.engine != FilterEngine::Liquid {
             engine.register_shortcode(&s.name, s.paired, shared(&s.name, s.run.clone(), true));
+            if s.is_async {
+                engine.mark_async_shortcode(&s.name);
+            }
         }
     }
 }

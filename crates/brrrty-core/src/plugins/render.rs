@@ -357,4 +357,7 @@ pub fn register(
                 .map(|s| Value::String(s.into()))
         }),
     );
+    nunjucks.mark_async_shortcode("renderTemplate");
+    nunjucks.mark_async_shortcode("renderFile");
+    nunjucks.mark_async_filter("renderContent");
 }

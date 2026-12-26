@@ -160,6 +160,16 @@ pub(crate) struct ForStmt {
     pub len_slot: usize,
     pub body: Vec<Stmt>,
     pub else_: Option<Vec<Stmt>>,
+    /// `Some` for a loop Nunjucks compiles with `_compileAsyncLoop`.
+    pub callbacks: Option<Callbacks>,
+}
+
+/// A loop whose body is a JavaScript function of its own, called once per item.
+pub(crate) struct Callbacks {
+    /// `asyncAll`; otherwise `asyncEach`, a `for` around one.
+    pub parallel: bool,
+    /// The variables the body declares: undefined again at each call.
+    pub locals: std::ops::Range<usize>,
 }
 
 pub(crate) enum ForTargets {
@@ -508,13 +518,28 @@ fn is_super_call(e: &Expr) -> bool {
 
 /// Whether a `super()` call is anywhere under `n`, nested blocks included.
 fn node_has_super(n: &Node) -> bool {
-    let nodes_have = |ns: &[Node]| ns.iter().any(node_has_super);
+    node_any(n, &|_| false, &is_super_call)
+}
+
+/// Whether an `{% asyncAll %}` is anywhere under `n`. Nunjucks's transformer then turns a
+/// `for` around it into `asyncEach` and an `if` into `ifAsync`.
+fn node_has_async_all(n: &Node) -> bool {
+    let is = |n: &Node| matches!(n, Node::For(f) if f.kind == ast::ForKind::AsyncAll);
+    node_any(n, &is, &|_| false)
+}
+
+/// Whether `node` holds of `n` or a statement under it, or `expr` of an expression in one.
+fn node_any(n: &Node, node: &dyn Fn(&Node) -> bool, expr: &dyn Fn(&Expr) -> bool) -> bool {
+    if node(n) {
+        return true;
+    }
+    let nodes_have = |ns: &[Node]| ns.iter().any(|n| node_any(n, node, expr));
     let expr_has = |e: &Expr| {
         let mut found = false;
         for_each_child(e, &mut |x| {
-            found |= is_super_call(x)
-                || matches!(x, Expr::Caller { body, .. } if body.iter().any(node_has_super))
-                || matches!(x, Expr::Capture(c) if c.body.iter().any(node_has_super));
+            found |= expr(x)
+                || matches!(x, Expr::Caller { body, .. } if nodes_have(body))
+                || matches!(x, Expr::Capture(c) if nodes_have(&c.body));
         });
         found
     };
@@ -572,6 +597,70 @@ fn refuse(message: impl Into<String>, span: Span) -> Fail {
         at: at(span),
         help: None,
     }
+}
+
+/// A name the generated loop function already uses, or JavaScript reserves.
+fn taken_parameter(name: &str) -> bool {
+    const TAKEN: &[&str] = &[
+        "arguments",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "cb",
+        "class",
+        "colno",
+        "const",
+        "context",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "enum",
+        "env",
+        "eval",
+        "export",
+        "extends",
+        "false",
+        "finally",
+        "for",
+        "frame",
+        "function",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "interface",
+        "let",
+        "lineno",
+        "new",
+        "next",
+        "null",
+        "package",
+        "parentTemplate",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "runtime",
+        "static",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield",
+    ];
+    TAKEN.contains(&name) || name.starts_with("t_") || name.starts_with("frame_")
 }
 
 fn null_typename() -> Fail {
@@ -897,22 +986,36 @@ impl Compiler {
                 if i.is_async {
                     return Err(async_refused("ifAsync", i.span));
                 }
+                // `ifAsync`, around an `asyncAll`: the branches are in a function, and the
+                // rest of the region is in its callback.
+                let callbacks = node_has_async_all(n);
+                let kind = if callbacks {
+                    ScopeKind::Function
+                } else {
+                    ScopeKind::Region
+                };
                 let mut branches = Vec::new();
                 for b in &i.branches {
                     let cond = self.expr(&b.cond)?;
-                    branches.push((cond, self.body(ScopeKind::Region, &b.body)?));
+                    branches.push((cond, self.body(kind, &b.body)?));
                 }
                 let else_ = match &i.else_body {
-                    Some(e) => Some(self.body(ScopeKind::Region, e)?),
+                    Some(e) => Some(self.body(kind, e)?),
                     None => None,
                 };
+                if callbacks {
+                    self.open_callback()?;
+                }
                 Stmt::If {
                     span: i.span,
                     branches,
                     else_,
                 }
             }
-            Node::For(f) => Stmt::For(Box::new(self.for_loop(f)?)),
+            Node::For(f) => {
+                let callbacks = node_has_async_all(n);
+                Stmt::For(Box::new(self.for_loop(f, callbacks)?))
+            }
             Node::Set(s) => self.set(s)?,
             Node::SetAsync(s) => Stmt::SetAsync {
                 span: s.span,
@@ -1036,14 +1139,10 @@ impl Compiler {
         }))
     }
 
-    fn for_loop(&mut self, f: &ast::For) -> CRes<ForStmt> {
-        if f.kind != ast::ForKind::For {
-            let tag = if f.kind == ast::ForKind::AsyncEach {
-                "asyncEach"
-            } else {
-                "asyncAll"
-            };
-            return Err(async_refused(tag, f.span));
+    /// `callbacks`: the loop is an `asyncAll`, or has one inside.
+    fn for_loop(&mut self, f: &ast::For, callbacks: bool) -> CRes<ForStmt> {
+        if f.kind == ast::ForKind::AsyncEach {
+            return Err(async_refused("asyncEach", f.span));
         }
         let saved = self.push_frame(true);
         let r = (|| {
@@ -1062,6 +1161,21 @@ impl Compiler {
                 }
                 names.push(name.clone());
             }
+            if callbacks {
+                // The names are the JavaScript function's parameters.
+                if names.len() > 3 {
+                    return Err(refuse(
+                        "Brrrty runs a loop with `asyncAll` with at most three names",
+                        f.span,
+                    ));
+                }
+                if let Some(n) = names.iter().find(|n| taken_parameter(n)) {
+                    return Err(refuse(
+                        format!("Brrrty doesn't run a loop with `asyncAll` over the name `{n}`"),
+                        f.span,
+                    ));
+                }
+            }
             let targets = if names.len() == 1 {
                 let slot = self.new_slot();
                 self.bind(&names[0], slot);
@@ -1076,7 +1190,21 @@ impl Compiler {
                 }
                 ForTargets::Many { names, slots }
             };
-            let body = self.body(ScopeKind::Region, &f.body)?;
+            let first_local = *self.fns.last().expect("inside a function");
+            let kind = if callbacks {
+                ScopeKind::Function
+            } else {
+                ScopeKind::Region
+            };
+            let body = self.body(kind, &f.body)?;
+            let callbacks = callbacks.then(|| Callbacks {
+                parallel: f.kind == ast::ForKind::AsyncAll,
+                locals: first_local..*self.fns.last().expect("inside a function"),
+            });
+            // The rest of the region, `else` first, is in the loop's last callback.
+            if callbacks.is_some() {
+                self.open_callback()?;
+            }
             let else_ = match &f.else_body {
                 Some(e) => Some(self.body(ScopeKind::Tail, e)?),
                 None => None,
@@ -1088,6 +1216,7 @@ impl Compiler {
                 len_slot,
                 body,
                 else_,
+                callbacks,
             })
         })();
         self.cur = saved;

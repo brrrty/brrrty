@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use brrrty_js::Value;
 
-use crate::compile::{ForStmt, ForTargets};
+use crate::compile::{Callbacks, ForStmt, ForTargets};
 use crate::context::{Frame, Scope};
 use crate::jsops::{self, BinOp};
 use crate::render::{R, Renderer, too_many};
@@ -30,7 +30,9 @@ impl Renderer<'_> {
         let tpl = scope.tpl.clone();
         tpl.set_frame(tpl.frame().push(false));
         let arr = self.eval(&f.iter, scope)?;
-        if arr.truthy() {
+        if let Some(callbacks) = &f.callbacks {
+            self.callback_loop(f, callbacks, arr, scope, out)?;
+        } else if arr.truthy() {
             let arr = self.iterable(arr)?;
             match &f.targets {
                 ForTargets::One { name, slot } => {
@@ -97,12 +99,115 @@ impl Renderer<'_> {
                 }
             }
         }
-        if let Some(else_) = &f.else_
+        if f.callbacks.is_none()
+            && let Some(else_) = &f.else_
             && !scope.get(0, f.len_slot).truthy()
         {
             self.exec(else_, scope, out)?;
         }
         tpl.set_frame(tpl.frame().pop());
+        Ok(())
+    }
+
+    /// `asyncAll` and `asyncEach` as `_compileAsyncLoop` writes them, over
+    /// `runtime.asyncAll` and `runtime.asyncEach`. Unlike `for`: a falsy iterable is looped
+    /// over too, anything but an array is looped over by key, the names are always set in the
+    /// frame, and `else` asks for `arr.length`.
+    ///
+    /// The items run one after another. That is what Nunjucks does while nothing in the body
+    /// is asynchronous; an `asyncAll` that reaches such a call is refused there.
+    fn callback_loop(
+        &mut self,
+        f: &ForStmt,
+        callbacks: &Callbacks,
+        arr: Val,
+        scope: &Rc<Scope>,
+        out: &mut String,
+    ) -> R<()> {
+        let tpl = scope.tpl.clone();
+        let arr = self.iterable(arr)?;
+        let (names, slots): (Vec<&String>, Vec<usize>) = match &f.targets {
+            ForTargets::One { name, slot } => (vec![name], vec![*slot]),
+            ForTargets::Many { names, slots } => (names.iter().collect(), slots.clone()),
+        };
+        // `lib.keys(arr || {})` for what isn't an array.
+        let pairs = match &arr {
+            a if a.is_array() => None,
+            a if a.truthy() => Some(self.object_entries(a)?),
+            _ => Some(Vec::new()),
+        };
+        let len = match &pairs {
+            None => self.prop(&arr, "length")?,
+            Some(pairs) => {
+                if !pairs.is_empty() && names.len() != 2 {
+                    return Err(jsops::unsupported(
+                        "Nunjucks fails on a loop with `asyncAll` over an object or a string unless it has two names",
+                    ));
+                }
+                Val::num(pairs.len() as f64)
+            }
+        };
+        let waits = callbacks.parallel
+            && jsops::binary(BinOp::Lt, &Val::num(1.0), &len, self.ops())?.truthy();
+        if waits {
+            self.interleaved += 1;
+        }
+        let mut i = 0usize;
+        loop {
+            let values = match &pairs {
+                None => {
+                    let cur = self.prop(&arr, "length")?;
+                    if callbacks.parallel
+                        && !jsops::binary(BinOp::StrictEq, &cur, &len, self.ops())?.truthy()
+                    {
+                        return Err(jsops::unsupported(
+                            "Brrrty doesn't run an `asyncAll` that changes the length of its list",
+                        ));
+                    }
+                    if !jsops::binary(BinOp::Lt, &Val::num(i as f64), &cur, self.ops())?.truthy() {
+                        break;
+                    }
+                    let item = jsops::raw_index(&arr, &Val::num(i as f64), self.ops())?;
+                    if names.len() == 1 {
+                        vec![item]
+                    } else {
+                        (0..names.len())
+                            .map(|u| jsops::raw_index(&item, &Val::num(u as f64), self.ops()))
+                            .collect::<R<Vec<_>>>()?
+                    }
+                }
+                Some(pairs) => match pairs.get(i) {
+                    Some((k, v)) => vec![Val::str(k.clone()), v.clone()],
+                    None => break,
+                },
+            };
+            for local in callbacks.locals.clone() {
+                scope.put(0, local, Val::undef());
+            }
+            let frame = tpl.frame();
+            for ((name, slot), v) in names.iter().zip(&slots).zip(values) {
+                scope.put(0, *slot, v.clone());
+                frame.set(name, v, false)?;
+            }
+            self.loop_bindings(&frame, i, &len)?;
+            self.step()?;
+            self.exec(&f.body, scope, out)?;
+            i += 1;
+            check_count(i, self.engine.item_limit)?;
+        }
+        if waits {
+            self.interleaved -= 1;
+        }
+        if let Some(else_) = &f.else_ {
+            if matches!(&arr, Val::V(Value::Null | Value::Undefined)) {
+                return Err(jsops::unsupported(
+                    "Nunjucks fails on the `else` of a loop with `asyncAll` over nothing",
+                ));
+            }
+            if !self.prop(&arr, "length")?.truthy() {
+                self.exec(else_, scope, out)?;
+            }
+        }
         Ok(())
     }
 

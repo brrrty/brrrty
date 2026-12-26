@@ -190,6 +190,9 @@ pub(crate) struct Renderer<'a> {
     pub cache: HashMap<String, Arc<Program>>,
     undefined: BTreeSet<String>,
     chunk: Chunk,
+    /// The `asyncAll` loops over more than one item that are running. In Nunjucks, an
+    /// asynchronous call inside one lets the next item start before this one ends.
+    pub interleaved: usize,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -249,6 +252,7 @@ impl<'a> Renderer<'a> {
             cache: HashMap::new(),
             undefined: BTreeSet::new(),
             chunk: Chunk::default(),
+            interleaved: 0,
         }
     }
 
@@ -469,6 +473,11 @@ impl<'a> Renderer<'a> {
                 Ok(())
             }
             Stmt::SetAsync { name, body, .. } => {
+                if self.interleaved > 0 {
+                    return Err(jsops::unsupported(
+                        "Brrrty doesn't run `{% setAsync %}` inside `{% asyncAll %}`",
+                    ));
+                }
                 let name = self.eval(name, scope)?;
                 let name = jsops::to_string(&name, self.ops())?;
                 let v = Val::str(self.capture(body, scope)?);
